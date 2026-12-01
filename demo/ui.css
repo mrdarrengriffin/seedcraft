@@ -227,7 +227,9 @@ body.panel-open #panel { transform: none; visibility: visible; }
 #scaleBar { height: 4px; flex: none; border: 1px solid var(--text-muted); border-top: 0; }
 #readout.noscale .scale { display: none; }
 #maploading { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(50% + var(--off, 0px) / 2); transform: translateX(-50%); z-index: 10; pointer-events: none;
-  display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s3); color: var(--text-muted); }
+  display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: var(--s1) var(--s3); color: var(--text-muted);
+  max-width: calc(100vw - var(--off, 0px) - 4 * var(--edge)); font-variant-numeric: tabular-nums; }
+#maploadingTxt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #maploading .spin { width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }

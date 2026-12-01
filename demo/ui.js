@@ -90,7 +90,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 </aside>
 
 <div id="toasts" class="chrome" aria-live="polite"></div>
-<div id="maploading" class="surface chrome" hidden><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
+<div id="maploading" class="surface chrome" role="status" aria-live="polite" hidden><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
 <div id="viewbar" class="seg surface chrome" role="group" aria-label="View mode">${VIEWS.map(([id, ic, name, tip]) =>
     `<button class="btn" id="${id}" type="button" data-view="${id}" aria-pressed="false" data-tip="${esc(name)}\n${esc(tip)}">${icon(ic)}${name}</button>`).join('')}</div>
 <div id="mapctl" class="chrome">
@@ -370,10 +370,23 @@ function tick(now) {
             const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
             $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome;
         } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = a.biomeAt(p.x, p.z) ?? ''; }
-        // the 2D map fills in tile by tile: say so until every tile in view has something drawn
-        const mp = (a.ready || a.mapReady) && mode === '2d' ? a.mapProgress : null, loading = !!mp && mp.want > 0 && mp.covered < mp.want;
-        $('maploading').hidden = !loading;
-        if (loading) $('maploadingTxt').textContent = mp.covered ? `Drawing the map · ${Math.round(100 * mp.covered / mp.want)}%` : 'Starting the world generator…';
+        // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
+        // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
+        const segs = [], pct = (have, want) => Math.min(99, Math.floor(100 * have / Math.max(1, want))) + '%';
+        if (a.ready || a.mapReady) {
+            const lp = a.loadProgress ?? {chunks: 0, structures: 0, far: {have: 0, want: 0}};
+            if (mode === '2d') {
+                const mp = a.mapProgress;
+                if (mp.want > 0 && mp.covered < mp.want) segs.push(mp.covered ? `Map ${pct(mp.covered, mp.want)}` : 'Starting the world generator…');
+                if (lp.structures > 0 && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
+            } else {
+                if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain & caves ${pct(lp.terrain, lp.chunks)}`);
+                if (lp.chunks && lp.detail < lp.chunks) segs.push(`Trees, plants & buildings ${pct(lp.detail, lp.chunks)}`);
+                if (lp.far.want && lp.far.have < lp.far.want && lp.terrain >= lp.chunks) segs.push(`Far terrain ${pct(lp.far.have, lp.far.want)}`);
+            }
+        } else segs.push('Loading game data…');
+        $('maploading').hidden = !segs.length;
+        if (segs.length) { const t = segs.join(' · '); if ($('maploadingTxt').textContent !== t) $('maploadingTxt').textContent = t; }
         if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len) + (ppb * 6e7 < innerWidth * 3 ? ' · world 60,000 km' : ''); $('readout').classList.remove('noscale'); }
         else $('readout').classList.add('noscale');
         for (const [id, v] of [['pos', `${Math.round(p.x)}, ${Math.round(p.z)}`], ['seed', String(a.seed)]]) if (document.activeElement !== $(id) && $(id).value !== v) $(id).value = v;

@@ -1354,6 +1354,14 @@ globalThis.__app = {
     /** CSS pixels per block on the 2D map (and the orbit camera's ground plane at the centre). */
     get pxPerBlock() { return zoomOf(sizeOf()[1]); },
     /** 2D map tiles in view: drawn at the view's detail, covered by a coarser stand-in, wanted. */
+    /** What is still loading, for the indicator: 3D chunks (terrain + caves first, then trees, plants and buildings), far
+     *  terrain tiles, and the map's structure icons. */
+    get loadProgress() {
+        const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
+        for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
+        return {chunks: want, terrain, detail, far: {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount},
+            structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
+    },
     get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
     biomeAt(x, z) { if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
 };

@@ -658,7 +658,9 @@ function drawMap(ctx, v, phase) {
 }
 
 // ---- wiring -------------------------------------------------------------------------------------------------------------------
-globalThis.__finder = {jobs, drawMap, get state() { return F; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
+globalThis.__finder = {jobs, drawMap, get state() { return F; },
+    /** Structure-placement jobs for the map still to come back (the loading indicator). */
+    get loadingCells() { let n = 0; for (const k of F.wants.keys()) if (k.startsWith('cells|')) n++; return n; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
     locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },
     locateBiome: (name, x, y, z) => locateBiome([VBIOMES.indexOf(name)], x, y, z, searchToken)};
 function mountAll() { structUI.mount(); biomeUI.mount(); }
