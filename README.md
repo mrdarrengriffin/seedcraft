@@ -4,7 +4,7 @@
 
 **Explore any Minecraft: Java Edition seed in your browser: a map of the whole world, a 3D view down to single blocks, and a camera that flies into caves.**
 
-[![Open the explorer](https://img.shields.io/badge/▶_Open_the_explorer-3b8a3e?style=for-the-badge)](https://mrdarrengriffin.github.io/seedcraft-explorer/)
+[![Open the explorer](https://img.shields.io/badge/▶_Open_the_explorer-3b8a3e?style=for-the-badge)](https://seedcraft.app/)
 
 [![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![No build step](https://img.shields.io/badge/build-none-success)
@@ -12,11 +12,11 @@
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
 ![Minecraft 26.3](https://img.shields.io/badge/world%20generation-26.3-62b47a)
 
-<a href="https://mrdarrengriffin.github.io/seedcraft-explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
+<a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
   <img src="docs/hero.webp" alt="A plains village beside a river, cherry groves on the left, in the 3D view" width="100%">
 </a>
 
-<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://mrdarrengriffin.github.io/seedcraft-explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
+<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
 
 </div>
 
@@ -83,7 +83,7 @@ Every view has its own link: seed, position, zoom, angle, even a fly camera.
 
 ## 🚀 Quick start
 
-**Online:** open **https://mrdarrengriffin.github.io/seedcraft-explorer/**, type a seed, and explore.
+**Online:** open **https://seedcraft.app/**, type a seed, and explore.
 
 **Locally:** you need Python 3 (or any static file server) and a browser with WebGL 2. There's nothing to build and nothing to install.
 
