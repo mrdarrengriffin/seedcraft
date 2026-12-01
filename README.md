@@ -122,6 +122,7 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 | `dim` | `overworld` (default), `nether` or `end`. Nether x/z are overworld x/z ÷ 8; the Nether is cut at `cut` so its roof doesn't hide the caverns |
 | `fly=x,y,z,yaw,pitch` | Start in the fly camera |
 | `fov` | 3D field of view, 30–110 |
+| `far` | Far view in chunks: `0` (off), `32`, `64`, `128`, `256` or `512` (default 256; 128 on phones) |
 | `cut` | Nether only: leave out everything above this Y (default 100), so the roof doesn't hide the caverns |
 | `version` | `release`, `snapshot` or a version id to read from Mojang |
 | `workers` | Number of worker threads |
@@ -153,8 +154,10 @@ flowchart LR
     chunks --> cache[("Chunk cache")]
     chunks --> mesh["Light + mesh<br/><sub>12-byte instanced faces</sub>"]
     mesh --> gl["WebGL 2 renderer"]
-    workers -->|"climate + heights"| map["2D map tiles<br/>+ far terrain"]
-    map --> gl
+    workers -->|"climate + heights"| map["2D map tiles"]
+    workers -->|"density at noise-cell corners"| lod["Far terrain<br/><sub>voxel LOD, 2–64-block voxels</sub>"]
+    lod --> idb
+    lod --> gl
 ```
 
 <details>
@@ -189,6 +192,27 @@ You supply the server jar and accept Mojang's EULA yourself. None of it is commi
 </details>
 
 <details>
+<summary><b>🏔️ The far view</b></summary>
+
+<br>
+
+Beyond the exact chunks the terrain is faked the way Distant Horizons and Voxy do it: coarse voxels, out to the **Far view**
+distance (View panel, or `#far=`). They come straight from the world generator, without generating chunks:
+
+- The dimension's final density is read at the noise-cell corners every few blocks (where the game's interpolation needs no
+  work), blended in between, and every voxel is solid, the sea (the Nether's lava sea) or air. Cliffs, overhangs, arches and
+  the End's floating islands keep their shape; caves the sky can't reach are filled in.
+- Six detail levels, voxels of 2 to 64 blocks, in a quadtree around the camera: each level covers about four times the area of
+  the one below. A node is 32 × 32 voxel columns, meshed into merged rectangles and coloured from the blocks' averaged
+  textures, with each column's surface biome tint.
+- A node takes 2–25 ms in a worker. Nodes in view load first, before the exact chunks; the rest after them. The voxels are kept
+  in IndexedDB, so a revisit only meshes.
+- Exact chunks replace the far terrain where they are drawn, pixel by pixel; skirt faces close the seam where the exact ground
+  is lower.
+
+</details>
+
+<details>
 <summary><b>📁 Project layout</b></summary>
 
 <br>
@@ -202,6 +226,8 @@ demo/
 ├── jar.js               range-reads the client jar; IndexedDB cache
 ├── assets.js            block models and textures → GPU quad tables
 ├── exact.js             runs the exact generator in workers
+├── lod-voxel.js         far terrain: voxel LOD nodes straight from the world generator (workers)
+├── lod-view.js          far terrain: which nodes the view wants, their GPU buffers, the draw
 ├── vanilla/             the 26.3 world-generation port
 │   ├── features/        trees, plants, ores, lakes, geodes, dripstone…
 │   └── structures/      placement, jigsaw, mansion, stronghold, monument…
