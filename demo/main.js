@@ -513,7 +513,7 @@ function schedule(c, W, H) {
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         }
     }
-    if (fade < 1 && !fly && exact) {   // structure starts for the map icons, a block of grid cells per job
+    if (fade < 1 && !fly && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
         const zc = zoomOf(H), R = Math.hypot(W, H) / 2 / zc;
         for (const st of exactSets) {
             const span = st.spacing * 16, bs = span * STARTS_BLOCK;
@@ -528,6 +528,8 @@ function schedule(c, W, H) {
             }
         }
     }
+    // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
+    if (exact) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
     nearTilesReady = true; desiredTileCount = 0;
     if ((cam.dist < ARM || fly) && opts.surface) {
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
@@ -685,6 +687,9 @@ function drawMap(W, H, dpr) {
     }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (staleMap.size && mapHave === mapWant) { staleMap.forEach(b => b.close()); staleMap.clear(); }
+    // finder.js draws over the map: in world units here (biome highlight), in screen pixels below (structures, results)
+    const fv = globalThis.__finder && exact ? {cam, zc, dpr, z, c, s, cxp, cyp, W, H, bpp, span, tiles: visibleMapTiles(W, H, bpp), mapInfo, MAP_TILE, MAX_BPP, epoch} : null;
+    if (fv) globalThis.__finder.drawMap(ctx, fv, 'world');
     // the world border: nothing beyond it (dimmed), and its line
     const R = Math.hypot(W, H) / 2 / zc + span, x0 = Math.max(-BORDER, cam.x - R), x1 = Math.min(BORDER, cam.x + R), z0 = Math.max(-BORDER, cam.z - R), z1 = Math.min(BORDER, cam.z + R);
     ctx.fillStyle = 'rgba(8,10,14,0.88)';
@@ -719,7 +724,8 @@ function drawMap(W, H, dpr) {
         for (const [t, sx, sy] of labels) {
             if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue; placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy); }
     }
-    if (exact && exactSets.length && mapLayers.structures) {   // the exact world's structure starts (placement + biome checks by demo/vanilla/structures)
+    if (fv) globalThis.__finder.drawMap(ctx, fv, 'screen');
+    else if (exact && exactSets.length && mapLayers.structures) {   // the exact world's structure starts (placement + biome checks by demo/vanilla/structures)
         const R = Math.hypot(W, H) / 2 / zc, labels = [], s_ = s;
         for (const st of exactSets) {
             const span = st.spacing * 16, bs = span * STARTS_BLOCK;
@@ -1020,7 +1026,7 @@ globalThis.__app = {
     cam, opts, params,
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; },
-    get ground() { return ground; }, get fovDeg() { return fovDeg; },
+    get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
     setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
     goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },

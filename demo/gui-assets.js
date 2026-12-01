@@ -34,6 +34,7 @@ export const ITEMS = {
     heart_of_the_sea: 'item/heart_of_the_sea', bone: 'item/bone', cauldron: 'item/cauldron', totem: 'item/totem_of_undying', ender_eye: 'item/ender_eye',
     echo_shard: 'item/echo_shard', emerald: 'item/emerald', clock: 'item/clock_00', bundle: 'item/bundle', trial_key: 'item/trial_key',
     sandstone: 'block/chiseled_sandstone', mossy_cobblestone: 'block/mossy_cobblestone', prismarine: 'block/prismarine_bricks', sand: 'block/sand',
+    filled_map: 'item/filled_map', rail: 'block/rail', campfire: 'block/campfire_log',   // finder.js: buried treasure, mineshafts, abandoned camps
 };
 
 let urls = [];

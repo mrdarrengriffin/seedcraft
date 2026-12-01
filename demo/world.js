@@ -679,6 +679,7 @@ async function runJob0(world, m) {
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(keys);
     }
+    if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     if (world.ready) { const r = world.ready(); if (need) await r; }
     const t0 = performance.now();
     if (m.type === 'chunk') {

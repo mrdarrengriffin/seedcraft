@@ -147,7 +147,50 @@ export function createLocator(sg) {
     return out;
   }
 
-  return { startAt, cells, rings, locate, detail, sg };
+  // The n nearest starts to x, z that pass test(start): candidate chunks come straight from the placement (cheap arithmetic),
+  // ring of grid cells by ring, and only candidates nearer than anything unseen are generated, nearest first. Stops when the
+  // n-th find is nearer than every unseen cell (less a margin: a start's point can sit up to ~128 blocks from its chunk).
+  // Returns {starts: [...with d], reach} (reach: blocks searched all round; less than maxDist only when done early).
+  function nearest(setId, x, z, n = 1, test = null, maxDist = 60000, timeLimit = 30000) {
+    const set = setOf(setId), p = set.placement, out = [], t0 = Date.now(), MARGIN = 128;
+    const ok = st => st && (!test || test(st));
+    const add = st => out.push({ ...st, d: Math.hypot(st.x - x, st.z - z) });
+    if (p.type === 'concentric_rings') {
+      // the biome search moves a ring position by at most 112 blocks: resolve (the costly part) nearest first, only while it can matter
+      const cand = sg.state.ringPositions(p).map(g => ({ g, d: Math.hypot((g.ix << 4) + 8 - x, (g.iz << 4) + 8 - z) })).sort((a, b) => a.d - b.d);
+      for (const c of cand) {
+        if (out.length >= n && out[n - 1].d + 112 + MARGIN < c.d) break;
+        const [cx, cz] = c.g.resolve(), st = startAt(setId, cx, cz);
+        if (ok(st)) { add(st); out.sort((a, b) => a.d - b.d); }
+      }
+      return { starts: out.slice(0, n), reach: maxDist };
+    }
+    const cs = p.spacing * 16, gx0 = Math.floor((x >> 4) / p.spacing), gz0 = Math.floor((z >> 4) / p.spacing);
+    const edge = Math.min(x - gx0 * cs, (gx0 + 1) * cs - x, z - gz0 * cs, (gz0 + 1) * cs - z);
+    let queue = [];
+    for (let r = 0; ; r++) {
+      for (let i = -r; i <= r; i++) for (let k = -r; k <= r; k++) {
+        if (Math.max(Math.abs(i), Math.abs(k)) !== r) continue;
+        const [cx, cz] = p.potentialChunk(sg.seed, (gx0 + i) * p.spacing, (gz0 + k) * p.spacing);
+        queue.push({ cx, cz, d: Math.hypot((cx << 4) + 8 - x, (cz << 4) + 8 - z) });
+      }
+      const bound = r * cs + edge;   // every cell not yet queued is at least this far
+      queue.sort((a, b) => a.d - b.d);
+      let used = 0;
+      for (const c of queue) {
+        if (c.d > bound + MARGIN) break;
+        used++;
+        const st = startAt(setId, c.cx, c.cz);
+        if (ok(st)) add(st);
+      }
+      queue = queue.slice(used);
+      out.sort((a, b) => a.d - b.d);
+      if (out.length >= n && out[n - 1].d <= bound - MARGIN) return { starts: out.slice(0, n), reach: bound };
+      if (bound >= maxDist || Date.now() - t0 > timeLimit) return { starts: out.slice(0, n), reach: bound };
+    }
+  }
+
+  return { startAt, cells, rings, locate, detail, nearest, sg };
 }
 
 /** Squared distance from a start to a point (the generation point; horizontal). */
