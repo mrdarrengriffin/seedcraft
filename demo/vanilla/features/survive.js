@@ -89,6 +89,8 @@ export function createSurvival(B) {
         return (L, s, x, y, z) => B.prop(s, 'hanging') === 'true' ? hang(L.getBlock(x, y + 1, z)) : sup(L.getBlock(x, y - 1, z));
       }
       case 'AzaleaBlock': return vegetation(tag('supports_azalea'));
+      // NetherRootsBlock / NetherFungusBlock: their own supports_<block> tag; NetherSproutsBlock: supports_nether_sprouts
+      case 'NetherRootsBlock': case 'NetherFungusBlock': case 'NetherSproutsBlock': return vegetation(tag('supports_' + name.slice(10)));
       case 'CactusFlowerBlock': {
         const over = tag('support_override_cactus_flower');
         return (L, s, x, y, z) => { const b = L.getBlock(x, y - 1, z); return over(b) || B.sturdy(b, UP, 1); };

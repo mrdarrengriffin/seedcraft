@@ -11,16 +11,19 @@
 //   c.heightmap         Int32Array(256) WORLD_SURFACE_WG first-free y per column (index z * 16 + x)
 //   c.chunk             internal ProtoChunk-like object (aquifer, density context) for later stages
 //
-// Options: { carvers: false } skips carving (compare against a world without carvers).
+// Options: { carvers: false } skips carving (compare against a world without carvers);
+//          { dimension: 'overworld' | 'nether' | 'end' } picks the noise settings, dimension type and biome source.
 
 import { createGenerator } from './terrain.js';
 import { createBiomeSource } from './biomes.js';
 import { createSurfaceSystem, STATES } from './surface.js';
 import { createCarvers } from './carvers.js';
+import { dimensionOf } from './dimensions.js';
 
-export function createChunkGenerator(seed, loader, { carvers: doCarvers = true } = {}) {
-  const gen = createGenerator(BigInt(seed), loader);
-  const biomes = createBiomeSource(gen);
+export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
+  const dim = dimensionOf(dimension);
+  const gen = createGenerator(BigInt(seed), loader, { settings: dim.settings, dimensionType: dim.dimensionType });
+  const biomes = createBiomeSource(gen, dim.biomeSource);
   const surface = createSurfaceSystem(gen, biomes, loader);
   const carvers = createCarvers(gen, biomes, surface, loader);
   const minY = gen.minY;
@@ -40,5 +43,5 @@ export function createChunkGenerator(seed, loader, { carvers: doCarvers = true }
     if (!keepChunk) chunk.ctx.close();
     return res;
   }
-  return { gen, biomes, surface, carvers, generateChunkNoFeatures, STATES };
+  return { gen, biomes, surface, carvers, generateChunkNoFeatures, STATES, dimension: dim };
 }

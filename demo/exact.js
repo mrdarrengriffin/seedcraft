@@ -16,7 +16,10 @@
 import {createChunkGenerator} from './vanilla/chunkgen.js';
 import {STATES} from './vanilla/surface.js';
 import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
-import {BIOMES as VB} from './vanilla/biome-parameters.js';
+import {BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';
+import {NETHER_TABLE, END_BIOMES} from './vanilla/biomes.js';
+// the page's biome ids: the overworld's (ids as in its chunks), then the nether's and the End's (#dim; ExactWorld maps them)
+const VB = [...OW_BIOMES, ...NETHER_TABLE.BIOMES, ...END_BIOMES];
 import {defaultState} from './vanilla/block-defaults.js';
 import {renderKey, parseKey} from './assets.js';
 import {gunzipSync} from './inflate.js';
@@ -27,7 +30,7 @@ import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, e
 export const GENERATOR_VERSION = 'vanilla-26.3-2026-12-01';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
-/** The exact generator's biome list (ids as in its chunks); tint-table column = 16 + id. */
+/** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
 export const VBIOMES = VB;
 export const biomeLabel = n => n.replace(/^minecraft:/, '').split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
 
@@ -46,10 +49,13 @@ const COLORS = {
     sparse_jungle: [98, 139, 23], bamboo_jungle: [118, 142, 20], badlands: [217, 69, 21], wooded_badlands: [176, 151, 101], eroded_badlands: [255, 109, 61],
     cherry_grove: [255, 145, 200], dripstone_caves: [78, 48, 18], lush_caves: [40, 60, 0], deep_dark: [3, 31, 41], sulfur_caves: [190, 180, 60],
     dappled_forest: [200, 110, 40],
+    nether_wastes: [191, 59, 59], soul_sand_valley: [94, 56, 48], crimson_forest: [221, 8, 8], warped_forest: [73, 144, 123], basalt_deltas: [64, 54, 54],
+    the_end: [128, 128, 255], end_highlands: [181, 181, 255], end_midlands: [150, 150, 230], small_end_islands: [100, 100, 200], end_barrens: [110, 110, 170],
 };
 export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
-/** 2D map: flat colours; water darker in three depth steps. */
-export const mapShade = h => h >= SEA - 1 ? 1 : h >= 48 ? 0.94 : h >= 36 ? 0.86 : 0.78;
+/** 2D map: flat colours; water darker in three depth steps below the sea level (none in the Nether or End). */
+export const mapShade = (h, sea = SEA) => h >= sea - 1 ? 1 : h >= sea - 15 ? 0.94 : h >= sea - 27 ? 0.86 : 0.78;
+const END_VOID = [16, 12, 22];
 const FORESTED = /forest|taiga|jungle|grove|dark|garden|swamp|wooded/;
 
 // ---- main thread ---------------------------------------------------------------------------------------
@@ -130,28 +136,28 @@ export function generatorFingerprint() {
 
 /** The id of the exact generator for a data pack + seed + pipeline flags: the IndexedDB chunk-cache key prefix, and what every
  *  worker answer carries (main.js accepts only answers whose id equals the one it computes with this same function). */
-export function generatorId(pack, seed, features, structures) {
+export function generatorId(pack, seed, features, structures, dim = 'overworld') {
     pack.fp ??= fingerprint(pack.bytes, 1, fingerprint(new TextEncoder().encode(pack.names.join('\n'))));   // every byte; once per pack
-    return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|`;
+    return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|${dim === 'overworld' ? '' : dim + '|'}`;
 }
 
 /** The IndexedDB key prefix of a seed's 2D map tiles: generator version and code, a fingerprint of the world generator's data
  *  only (data/minecraft/worldgen and tags: the same before and after the rest of the game data has arrived), seed. */
-export function mapKeyOf(pack, seed) {
+export function mapKeyOf(pack, seed, dim = 'overworld') {
     if (pack.mapFp === undefined) {
         const enc = new TextEncoder(); let h = 0x811c9dc5;
         pack.names.forEach((n, i) => { if (/^data\/minecraft\/(worldgen|tags)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
         pack.mapFp = h;
     }
-    return `m|${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.mapFp}|${seed}|`;
+    return `m|${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
 }
 /** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). */
-export function mapPixels(ids, Hc, HG, S) {
+export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA) {
     const px = new Uint8ClampedArray(S * S * 4);
     for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
         const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-        const c = BIOME_COLORS[ids[j * S + i]], s = mapShade(h), o = (j * S + i) * 4;
+        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]], s = mapShade(h, sea), o = (j * S + i) * 4;
         px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
     }
     return px;
@@ -177,7 +183,7 @@ const CACHE_CHUNKS = 64;   // a worker's chunks wait here for their mesh job (~3
 const DECO_RECORDS = 200, DECO_HOT = 12;
 
 export class ExactWorld {
-    constructor(seed, pack, A, {features = false, structures = true, persist = true} = {}) {
+    constructor(seed, pack, A, {features = false, structures = true, persist = true, dim = 'overworld'} = {}) {
         this.seed = seed = String(seed); this.seedKey = seed; this.exact = true;   // signed 64-bit seed as a decimal string
         this.A = A; this.features = features; this.structures = structures;
         this.loader = packLoader(pack);
@@ -187,13 +193,18 @@ export class ExactWorld {
         // fingerprint of the generator's own source code (pack.code, computed by the page: no stale chunks from an edited
         // generator even when nobody bumped GENERATOR_VERSION) + game-data fingerprint (every byte, not sampled) + seed +
         // pipeline flags. Entries under any other prefix are never read; each entry also carries its full key (checked on read).
-        this.ckey = generatorId(pack, seed, features, structures);
+        this.dim = dim;   // #dim (demo/dimension.js): which dimension's generator (demo/vanilla/dimensions.js)
+        this.ckey = generatorId(pack, seed, features, structures, dim);
         this.genId = this.ckey;
         const t0 = performance.now();
-        this.cg = createChunkGenerator(seed, this.loader);
+        this.cg = createChunkGenerator(seed, this.loader, {dimension: dim});
         this.gen = this.cg.gen; this.bs = this.cg.biomes;
+        // ---- dimension adapter: the renderer's frame is the overworld's (y -64..319, page biome ids VB, water at 63)
+        this.gid = Uint8Array.from(this.bs.names, n => VB.indexOf(n));   // generator biome id → page biome id
+        this.yPad = (this.gen.minY - MINY) * 256;                          // nether / End chunks start at y 0
+        this.sea = dim === 'overworld' ? SEA : -1000;                       // no water level to draw (nether lava sea, End void)
         this.initMs = performance.now() - t0;
-        this.mapKey = mapKeyOf(pack, seed);
+        this.mapKey = mapKeyOf(pack, seed, dim);
         // A (the block assets) is null in a map-only world: the 2D map starts before the models and textures have arrived
         this.index = new Map((A?.keys ?? []).map((k, i) => [k, i]));
         this.byBlock = new Map();
@@ -217,7 +228,7 @@ export class ExactWorld {
             const {createStructureGenerator} = await import('./vanilla/structures/index.js'), L = this.loader;
             // structure templates (.nbt, gzip) read synchronously: the generator asks for them mid-chunk
             const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
-            return this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates});
+            return this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
         })().catch(e => { this.sgP = null; throw e; });
     }
     async setup() {
@@ -307,6 +318,23 @@ export class ExactWorld {
         if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
         return this.toFinal(this.proto(cx, cz), cx, cz);
     }
+    /** Nether / End chunks (y 0..255) into the renderer's y -64..319 frame (air below); the nether's roof (the solid run from
+     *  the top down to the first air, where there is air below it) is peeled off so the map and 3D view look inside. */
+    dimAdapt(blocks) {
+        if (!this.yPad) return blocks;
+        const out = new Uint16Array(this.yPad + blocks.length);
+        out.set(blocks, this.yPad);
+        if (this.dim === 'nether' && this.peelRoof !== false) {
+            const air = STATES.air, top = this.gen.noiseMinY + this.gen.noiseHeight - 1 - this.gen.minY;
+            for (let col = 0; col < 256; col++) {
+                let y = top;
+                while (y >= 0 && !air[blocks[y * 256 + col]]) y--;
+                if (y < 0 || y === top) continue;
+                for (let k = y + 1; k <= top; k++) out[this.yPad + k * 256 + col] = 0;
+            }
+        }
+        return out;
+    }
     /** Persist a finished chunk (vanilla state names + indices up to its top layer, surface heights and biomes). */
     save(cx, cz, src, L, hm, colBiome) {
         if (!this.persist) return;
@@ -317,14 +345,14 @@ export class ExactWorld {
         cachePut(key, encodeChunk(L, names, names.length <= 256 ? Uint8Array.from(idx) : idx, hm, colBiome, key));
     }
     toFinal(c, cx, cz) {
-        const src = c.blocks, n = src.length;
+        const src = this.dimAdapt(c.blocks), n = src.length;
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
         let top = 0;
         for (let i = 0; i < n; i++) { let r = map[src[i]]; if (r < 0) r = this.rid(src[i]); ids[i] = r; if (r) top = i; }
         const L = (top >> 8) + 1, bx = cx * 16, bz = cz * 16;
         const colBiome = new Uint8Array(256), hm = c.heightmap;
-        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.bs.biomeIdAt(bx + x, Math.max(MINY, hm[z * 16 + x] - 1), bz + z);
+        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.gid[this.bs.biomeIdAt(bx + x, Math.max(this.gen.minY, hm[z * 16 + x] - 1), bz + z)];
         this.save(cx, cz, src, L, hm, colBiome);
         return this.store(cx, cz, ids.slice(0, L * 256), L, colBiome);
     }
@@ -423,7 +451,7 @@ export class ExactWorld {
             let li = pal.indexOf(col); if (li < 0) { if (pal.length < 16) { li = pal.length; pal.push(col); } else li = 0; }
             biomes[(z + 2) * 20 + x + 2] = li;
         }
-        if (SEA - 1 > maxY) maxY = SEA - 1;
+        if (this.sea - 1 > maxY) maxY = this.sea - 1;
         return {vol, maxY, biomes, pal, structures: 0};
     }
 
@@ -454,7 +482,7 @@ export class ExactWorld {
         return out;
     }
     /** Surface biome (point path, as /locate) at block x, z for a surface height h. */
-    biomeAt(x, z, h) { return this.bs.getNoiseBiomeId(x >> 2, Math.floor(Math.max(h, SEA)) >> 2, z >> 2); }
+    biomeAt(x, z, h) { return this.gid[this.bs.getNoiseBiomeId(x >> 2, Math.floor(Math.max(h, this.sea)) >> 2, z >> 2)]; }
 
     /** The top block a LOD sample shows (material rules aren't run for LOD samples: a per-biome stand-in). */
     topState(b, h, slope) {
@@ -465,7 +493,12 @@ export class ExactWorld {
             podzol: this.idOf('minecraft:podzol'), mud: this.idOf('minecraft:mud'), calcite: this.idOf('minecraft:calcite'), packedIce: this.idOf('minecraft:packed_ice'),
             pale: this.idOf('minecraft:pale_moss_block'),
         };
-        if (h < SEA - 1) return /warm|lukewarm|beach/.test(n) ? I.sand : /deep/.test(n) ? I.gravel : I.sand;
+        if (this.dim !== 'overworld') {   // nether floors / End stone (the nether LOD shows the floor under the roof)
+            const D = this.topDim ??= {netherrack: this.idOf('minecraft:netherrack'), crimson_forest: this.idOf('minecraft:crimson_nylium'), warped_forest: this.idOf('minecraft:warped_nylium'),
+                soul_sand_valley: this.idOf('minecraft:soul_sand'), basalt_deltas: this.idOf('minecraft:basalt'), end: this.idOf('minecraft:end_stone')};
+            return D[n] ?? (this.dim === 'end' ? D.end : D.netherrack);
+        }
+        if (h < this.sea - 1) return /warm|lukewarm|beach/.test(n) ? I.sand : /deep/.test(n) ? I.gravel : I.sand;
         if (/badlands/.test(n)) return slope > 1.2 ? I.orange : h > 96 && n !== 'eroded_badlands' ? I.terracotta : I.redSand;
         if (/desert|beach$/.test(n) && n !== 'snowy_beach') return I.sand;
         if (/snowy|frozen|ice_spikes|^grove$|jagged/.test(n)) return n === 'snowy_taiga' || n === 'snowy_plains' ? I.snowyGrass : I.snow;
@@ -497,16 +530,17 @@ export class ExactWorld {
         const grid = n * n, vcount = grid + 4 * n;
         const pos = new Float32Array(vcount * 3), col = new Uint8Array(vcount * 4), nrm = new Int8Array(vcount * 4), hgrid = new Float32Array(grid), bgrid = new Uint8Array(grid);
         for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-            const k = (j + 1) * g + i + 1, v = j * n + i, h = H[k], b = B[k], wet = h < SEA - 1;
-            hgrid[v] = Math.max(h, wet ? SEA - 1 : h); bgrid[v] = b;
-            pos[v * 3] = i * stride; pos[v * 3 + 1] = wet ? SEA - 0.12 : Math.ceil(h); pos[v * 3 + 2] = j * stride;
+            const k = (j + 1) * g + i + 1, v = j * n + i, h = H[k], b = B[k], wet = h < this.sea - 1;
+            hgrid[v] = Math.max(h, wet ? this.sea - 1 : h); bgrid[v] = b;
+            pos[v * 3] = i * stride; pos[v * 3 + 1] = wet ? this.sea - 0.12 : Math.ceil(h); pos[v * 3 + 2] = j * stride;
             let c;
-            if (wet) { const t = Math.min(1, (SEA - h) / 28); c = waterColor(16 + b).map(x => x * (1 - 0.55 * t)); nrm.set([0, 127, 0, 0], v * 4); }
+            if (wet) { const t = Math.min(1, (this.sea - h) / 28); c = waterColor(16 + b).map(x => x * (1 - 0.55 * t)); nrm.set([0, 127, 0, 0], v * 4); }
             else {
                 const dx = H[k - 1] - H[k + 1], dz = H[k - g] - H[k + g], ny = 2 * stride, L = Math.hypot(dx, ny, dz);
                 nrm.set([dx / L * 127, ny / L * 127, dz / L * 127, 0], v * 4);
                 c = colorOf(this.topState(b, h, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride)), 16 + b);
                 if (FORESTED.test(VB[b])) c = c.map(x => x * 0.7);
+                if (this.dim === 'end' && h <= MINY + 1) c = [12, 9, 16];   // the End's void (no terrain in the column)
             }
             col.set([c[0], c[1], c[2], 255], v * 4);
         }
@@ -525,9 +559,13 @@ export class ExactWorld {
             try {
                 const {createStructureGenerator} = await import('./vanilla/structures/index.js');
                 const {largeFeatureRandom} = await import('./vanilla/structures/util.js');
-                this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: this.loader, generator: this.gen, biomeSource: this.bs, templates: () => null});
+                this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: this.loader, generator: this.gen, biomeSource: this.bs, templates: () => null, dimension: this.dim});
                 this.lfr = largeFeatureRandom;
             } catch (e) { console.warn('exact: structure placement unavailable', e); this.sg = null; }
+        }
+        if (this.sg && !this.stubOf) {   // a structure's generation point without its pieces (end cities need the island)
+            const {STRUCTURE_TYPES} = await import('./vanilla/structures/types.js');
+            this.stubOf = (id, cx, cz) => { const s = this.sg.getStructure(id); return STRUCTURE_TYPES[s.type]?.(this.sg.makeContext(s, cx, cz), s.def) ?? null; };
         }
         const sg = this.sg, set = sg?.sets.get(setId);
         if (!set || set.placement.type !== 'random_spread') return [];
@@ -535,14 +573,16 @@ export class ExactWorld {
         for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
             const [cx, cz] = p.potentialChunk(sg.seed, (gx0 + i) * p.spacing, (gz0 + j) * p.spacing);
             if (!p.isStructureChunk(sg.state, cx, cz)) continue;
-            const x = cx * 16 + 8, z = cz * 16 + 8, h = this.heights(x, z, 1, 1, 8)[0], b = sg.biomeAt(x >> 2, Math.floor(Math.max(h, SEA)) >> 2, z >> 2);
+            const x = cx * 16 + 8, z = cz * 16 + 8, h = this.heights(x, z, 1, 1, 8)[0], b = sg.biomeAt(x >> 2, Math.floor(Math.max(h, this.sea)) >> 2, z >> 2);
             const opts = set.structures.slice(), r = this.lfr(sg.seed, cx, cz);
             let total = opts.reduce((a, o) => a + o.weight, 0), pick = null;
             while (opts.length && !pick) {   // ChunkGenerator.tryGenerateStructure's weighted choice, failing ones dropped
                 let idx = 0;
                 if (set.structures.length > 1) { let c = r.nextIntBound(total); for (const o of opts) { c -= o.weight; if (c < 0) break; idx++; } }
                 const o = opts[idx];
-                if (sg.getStructure(o.id).biomes.has(b)) pick = o.id; else { opts.splice(idx, 1); total -= o.weight; }
+                // end cities also need the island under them (EndCityStructure: lowest corner ≥ 60): the stub, without pieces
+                const ok = sg.getStructure(o.id).biomes.has(b) && (o.id !== 'minecraft:end_city' || !!this.stubOf?.(o.id, cx, cz));
+                if (ok) pick = o.id; else { opts.splice(idx, 1); total -= o.weight; }
             }
             if (pick) out.push({id: pick, x, z, y: Math.ceil(h)});
         }
@@ -560,7 +600,7 @@ export class ExactWorld {
             const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
             ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h);
         }
-        const px = mapPixels(ids, Hc, HG, S);
+        const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea);
         return {px, ids, heights: Hc, hg: HG};
     }
     /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
@@ -570,7 +610,7 @@ export class ExactWorld {
             const b = await cacheGet(key);
             if (b && b.length === S * S + HG * HG * 4) {
                 const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
-                return {px: mapPixels(ids, heights, HG, S), ids, heights, hg: HG, cached: true};
+                return {px: mapPixels(ids, heights, HG, S, this.dim, this.sea), ids, heights, hg: HG, cached: true};
             }
         }
         const r = this.biomeTile(tx, tz, bpp, S);

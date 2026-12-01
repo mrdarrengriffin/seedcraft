@@ -52,7 +52,7 @@ export function makeWorld(seed, exact, genPack, opts = {}) {
 }
 /** Stand-in for an exact world that couldn't be built: every job fails, flagged, so nothing approximate is painted. */
 class UnavailableWorld {
-    constructor(seed, reason, opts = {}) { this.seed = seed; this.seedKey = String(seed); this.exact = true; this.unavailable = reason; this.genId = 'unavailable'; this.features = !!opts.features; this.structures = opts.structures !== false; }
+    constructor(seed, reason, opts = {}) { this.seed = seed; this.seedKey = String(seed); this.exact = true; this.unavailable = reason; this.genId = 'unavailable'; this.features = !!opts.features; this.structures = opts.structures !== false; this.dim = opts.dim ?? 'overworld'; }
 }
 
 // ---- noise -------------------------------------------------------------------------------------

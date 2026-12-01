@@ -3,6 +3,7 @@ import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SEC
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
+import {DIMENSION_INFO, dimensionFromParams, switchDimension} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId, mapKeyOf} from './exact.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
@@ -30,6 +31,8 @@ const store = {get: k => { try { return localStorage.getItem(k); } catch { retur
 let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
+// #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
+const DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -63,7 +66,7 @@ function updateExact() {
 function checkGenerator(data) {
     if (data.exactUnavailable) { if (exact) exactUnavailable(data.exactUnavailable, data.worker); data.failed = true; return; }
     if (data.failed || !data.gen) return;
-    const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES) : 'approx|' + seed;
+    const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES, DIMENSION) : 'approx|' + seed;
     if (data.gen === want) return;
     data.failed = true;
     // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
@@ -137,7 +140,7 @@ class Pool {
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2) w = pref;
         if (w.busy >= 2) return false;
-        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST});
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION});
         return true;
     }
     terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
@@ -363,7 +366,7 @@ async function installWorldgen(files) {
     pool.broadcast({type: 'worldgen', gen: genPack});
     updateExact();
 }
-const setsOf = json => Object.entries(EXACT_SETS).map(([n, color]) => {
+const setsOf = json => Object.entries(DIM.sets ?? EXACT_SETS).map(([n, color]) => {
     const p = json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
     return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
 }).filter(Boolean);
@@ -1037,7 +1040,7 @@ function gpuPoll() {
 function draw3D(c) {
     if (timerExt) gpuPoll();
     gpuBegin('clear');
-    const day = opts.sun, skyCol = underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
@@ -1235,7 +1238,7 @@ function hover(px, py, W, H) {
 }
 
 // ---- UI --------------------------------------------------------------------------------------------
-const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed); } catch { /* sandbox */ } };
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION)); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => setSeed($('seed').value);
 $('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
@@ -1326,6 +1329,7 @@ function screenshot() {
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
     cam, opts, params,
+    dimension: DIMENSION, switchDimension: to => switchDimension(to, DIMENSION, fly ?? cam),   // #dim (demo/dimension.js)
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },

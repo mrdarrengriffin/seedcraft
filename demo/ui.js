@@ -45,6 +45,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Controls</button>
   </div>
   ${section('view', 'View', `
+    ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
     ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
@@ -260,6 +261,14 @@ addEventListener('app-say', e => say(e.detail));
 const seedIn = $('seed');
 $('seedForm').addEventListener('submit', e => { e.preventDefault(); seedIn.blur(); });
 seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.value); if (text) say(`Text seed "${seedIn.value.trim()}" → ${seed}`); });
+// ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
+{
+    const sel = $('dimension');
+    sel.value = new URLSearchParams(location.hash.slice(1)).get('dim')?.replace(/^(minecraft:)?(the_)?/, '') || 'overworld';
+    if (![...sel.options].some(o => o.value === sel.value)) sel.value = 'overworld';
+    sel.closest('.sel').dataset.tip = 'Overworld, Nether or End. Nether x/z are overworld x/z ÷ 8; switching keeps your place.';
+    sel.addEventListener('change', () => app()?.switchDimension(sel.value));
+}
 for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
     form.addEventListener('submit', e => {
         e.preventDefault();

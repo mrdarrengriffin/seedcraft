@@ -13,6 +13,7 @@ import './mineshaft-place.js';
 import './scattered-place.js';
 import './stronghold-place.js';
 import './monument-place.js';
+import './fortress-place.js';
 import { desertPyramidAfterPlace } from './scattered-place.js';
 import { canonical, transformState, blockOf, parseState, stateString } from './blockstate.js';
 import { JigsawPiece } from './jigsaw.js';
@@ -22,6 +23,24 @@ import { STATES, getBlock, setBlock } from '../surface.js';
 const f32 = Math.fround;
 export const STEPS = ['raw_generation', 'lakes', 'local_modifications', 'underground_structures', 'surface_structures', 'strongholds',
   'underground_ores', 'underground_decoration', 'fluid_springs', 'vegetal_decoration', 'top_layer_modification'];
+
+// BlackstoneReplaceProcessor (nether ruined portals): stone family → blackstone family, keeping facing / half / slab type
+const BLACKSTONE_MAP = Object.fromEntries([
+  ['cobblestone', 'blackstone'], ['mossy_cobblestone', 'blackstone'], ['stone', 'polished_blackstone'], ['stone_bricks', 'polished_blackstone_bricks'],
+  ['mossy_stone_bricks', 'polished_blackstone_bricks'], ['cobblestone_stairs', 'blackstone_stairs'], ['mossy_cobblestone_stairs', 'blackstone_stairs'],
+  ['stone_stairs', 'polished_blackstone_stairs'], ['stone_brick_stairs', 'polished_blackstone_brick_stairs'], ['mossy_stone_brick_stairs', 'polished_blackstone_brick_stairs'],
+  ['cobblestone_slab', 'blackstone_slab'], ['mossy_cobblestone_slab', 'blackstone_slab'], ['smooth_stone_slab', 'polished_blackstone_slab'], ['stone_slab', 'polished_blackstone_slab'],
+  ['stone_brick_slab', 'polished_blackstone_brick_slab'], ['mossy_stone_brick_slab', 'polished_blackstone_brick_slab'], ['stone_brick_wall', 'polished_blackstone_brick_wall'],
+  ['mossy_stone_brick_wall', 'polished_blackstone_brick_wall'], ['cobblestone_wall', 'blackstone_wall'], ['mossy_cobblestone_wall', 'blackstone_wall'],
+  ['chiseled_stone_bricks', 'chiseled_polished_blackstone'], ['cracked_stone_bricks', 'cracked_polished_blackstone_bricks'], ['iron_bars', 'iron_chain'],
+].map(([a, b]) => ['minecraft:' + a, 'minecraft:' + b]));
+const BLACKSTONE_REPLACE = { process(world, info) {
+  const to = BLACKSTONE_MAP[blockOf(info.state)];
+  if (!to) return info;
+  const { props } = parseState(info.state), keep = {};
+  for (const k of ['facing', 'half', 'type']) if (props[k] !== undefined) keep[k] = props[k];
+  return { pos: info.pos, state: canonical(stateString(to, keep)), nbt: info.nbt };
+} };
 
 // ---------------------------------------------------------------- world adapters over surface.js chunks
 // makeRegionWorld: a WorldGenRegion-like view centred on chunk (cx, cz): reads/writes go to lookup(cx', cz') chunks within
@@ -198,6 +217,7 @@ export function createPlacer(sg, B) {
       }
       case 'jigsaw_replacement': return JIGSAW_REPLACEMENT;
       case 'nop': return { process: (w, i) => i };
+      case 'blackstone_replace': return BLACKSTONE_REPLACE;
       default: return { unsupported: type, process: (w, i) => i };
     }
   }
@@ -342,6 +362,20 @@ export function createPlacer(sg, B) {
       return true;
     },
     'minecraft:rupo': (w, p, chunkBB, ref, random) => placeRuinedPortal(w, p, chunkBB, ref, random),
+    // EndCityPiece: template (OW: keep air) + data markers; 'Chest…' rolls the chest below's loot seed (shulkers / elytra frames are entities)
+    'minecraft:ecp': (w, p, chunkBB, ref, random) => placeTemplatePiece(w, p, chunkBB, ref, [p.overwrite ? IGNORE_STRUCTURE_BLOCK : IGNORE_STRUCTURE_AND_AIR], true, p.tpos,
+      (m, q) => { if (m.startsWith('Chest') && chunkBB.isInside(q[0], q[1] - 1, q[2])) random?.nextLong(); }),
+    // NetherFossilPiece: the whole fossil (chunk box grown to the template box), then maybe a dried ghast on its floor
+    'minecraft:nefos': (w, p, chunkBB, ref) => {
+      const fbb = templateBB(p.tpos, p.rot, p.pivot, p.mirrorT, p.size), bb = chunkBB.copy().encapsulate(fbb);
+      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_AND_AIR], true);
+      const c = fbb.center(), r = Legacy.fromSeed(sg.seed).forkPositional().at(c[0], c[1], c[2]);
+      if (r.nextFloat() < 0.5) {
+        const x = fbb.minX + r.nextIntBound(fbb.xSpan), y = fbb.minY, z = fbb.minZ + r.nextIntBound(fbb.zSpan);
+        if (isAirS(w.get(x, y, z)) && bb.isInside(x, y, z)) w.set(x, y, z, canonical('minecraft:dried_ghast[facing=' + ['north', 'east', 'south', 'west'][r.nextIntBound(4)] + ']'));
+      }
+      return true;
+    },
     'minecraft:wmp': (w, p, bb, ref, random) => {   // WoodlandMansionPiece: chests / mob markers
       const DIRS = ['north', 'east', 'south', 'west'], rotd = d => DIRS[(DIRS.indexOf(d) + p.rot) & 3];
       placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_BLOCK], true, p.tpos, (m, q) => {
@@ -436,6 +470,7 @@ export function createPlacer(sg, B) {
     const procs = [props.airPocket ? IGNORE_STRUCTURE_BLOCK : IGNORE_STRUCTURE_AND_AIR, compileProcessor({ processor_type: 'minecraft:rule', rules }), blockAge(props.mossiness),
       { process: (world, info) => (FEATURES_CANNOT_REPLACE(world.get(info.pos[0], info.pos[1], info.pos[2])) ? null : info) },
       { process: (world, info) => (blockOf(world.get(info.pos[0], info.pos[1], info.pos[2])) === 'minecraft:lava' && !B.fullCollision(STATES.id(info.state)) ? { pos: info.pos, state: 'minecraft:lava[level=0]', nbt: info.nbt } : info) }];
+    if (props.replaceWithBlackstone) procs.push(BLACKSTONE_REPLACE);
     placeTemplate(w, template(p.templateId), p.tpos, ref, { rotation: p.rot, mirror: p.mirrorT, pivot: p.pivot, bb, processors: procs, waterlog: true, knownShape: false, random });
     if (!random) return true;
     const pb = p.bb;

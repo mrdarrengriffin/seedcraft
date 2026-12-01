@@ -6,6 +6,7 @@
 //     templates(id)           -> parsed structure-template NBT object ("minecraft:village/plains/houses/x") - sync
 //     generator               -> terrain.js createGenerator(...) (baseColumn for heightmaps)
 //     biomeSource             -> { getNoiseBiome(qx, qy, qz) -> "minecraft:..." } (biomes.js createBiomeSource)
+//     dimension               -> 'overworld' | 'nether' | 'end': which structure sets (STRUCTURE_SETS) are placed
 //   sg.startsInChunk(cx, cz)  -> [{ structure, set, cx, cz, pieces: [Piece...], bb, def }]   (ChunkGenerator.createStructures)
 //   sg.startTag(start)        -> plain object comparable with the chunk NBT "starts" entry
 //   sg.referencesForChunk(cx, cz) -> Map structure -> [start...] (createReferences, 8-chunk radius; start.cx/cz = the reference)
@@ -21,9 +22,14 @@ export const OVERWORLD_SETS = ['abandoned_camp', 'ancient_cities', 'buried_treas
   'ocean_monuments', 'ocean_ruins', 'pillager_outposts', 'ruined_portals', 'shipwrecks', 'strongholds', 'swamp_huts', 'trail_ruins', 'trial_chambers',
   'villages', 'woodland_mansions'].map(n => 'minecraft:' + n);
 
+// ChunkGeneratorStructureState.possibleStructureSets per dimension (sets with a structure that can occur in its biome source)
+export const NETHER_SETS = ['nether_complexes', 'nether_fossils', 'ruined_portals'].map(n => 'minecraft:' + n);
+export const END_SETS = ['minecraft:end_cities'];
+export const STRUCTURE_SETS = { overworld: OVERWORLD_SETS, nether: NETHER_SETS, end: END_SETS };
+
 const path = (id, kind) => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id]; return `${ns}/${kind}/${p}.json`; };
 
-export function createStructureGenerator({ seed, loader, generator, biomeSource, templates, sets: setIds = OVERWORLD_SETS, ringPositions: ringOverride }) {
+export function createStructureGenerator({ seed, loader, generator, biomeSource, templates, dimension = 'overworld', sets: setIds = STRUCTURE_SETS[dimension] ?? OVERWORLD_SETS, ringPositions: ringOverride }) {
   seed = BigInt(seed);
   // StructureTemplateManager.getOrCreate: a missing template is an empty one (size 0, no palettes) - vanilla pools reference a few
   const rawTemplates = templates, EMPTY_TEMPLATE = { size: [0, 0, 0], palette: [], blocks: [] }, tcache = new Map();
@@ -95,6 +101,7 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     const ctx = {
       poolCache,
       seed, cx, cz, minX: cx << 4, minZ: cz << 4, random: largeFeatureRandom(seed, cx, cz), seaLevel, minY, height, maxY: minY + height,
+      genMinY: generator.settings?.noise.min_y ?? minY, genDepth: generator.genDepth ?? height,
       loader, templates, tags, structure, biomeAt,
       baseHeight, column,
       firstOccupied: (x, z, type) => baseHeight(x, z, type) - 1,
@@ -205,6 +212,6 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     return starts.length ? forChunk(starts, cx, cz) : null;
   }
 
-  return { seed, sets, state, tags, templates, getStructure, generate, startsInChunk, startTag, referencesForChunk, beardifier, startBox,
+  return { seed, dimension, sets, state, tags, templates, getStructure, generate, startsInChunk, startTag, referencesForChunk, beardifier, startBox,
     baseHeight, column, biomeAt, makeContext, minY, height, seaLevel, loader, generator };
 }
