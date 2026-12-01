@@ -632,7 +632,7 @@ export function biomeTile(world, tx, tz, bpp) {
     const px = new Uint8ClampedArray(Sz * Sz * 4);
     for (let j = 0; j < Sz; j++) for (let i = 0; i < Sz; i++) {
         const k = (j + 1) * (Sz + 1) + i + 1, b = Bm[k], h = H[k], c = BIOMES[b].color, o = (j * Sz + i) * 4;
-        const s = h < SEA - 1 ? 0.55 + 0.45 * Math.min(1, Math.max(0, (h - 30) / 32)) : 1 + Math.max(-0.3, Math.min(0.3, (h - H[k - Sz - 2]) / bpp * 0.5));
+        const s = h >= SEA - 1 ? 1 : h >= 48 ? 0.94 : h >= 36 ? 0.86 : 0.78;   // flat colours; water in three depth steps (exact.js mapShade)
         px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
     }
     return px;

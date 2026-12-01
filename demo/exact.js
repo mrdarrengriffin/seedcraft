@@ -48,6 +48,8 @@ const COLORS = {
     dappled_forest: [200, 110, 40],
 };
 export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
+/** 2D map: flat colours; water darker in three depth steps. */
+export const mapShade = h => h >= SEA - 1 ? 1 : h >= 48 ? 0.94 : h >= 36 ? 0.86 : 0.78;
 const FORESTED = /forest|taiga|jungle|grove|dark|garden|swamp|wooded/;
 
 // ---- main thread ---------------------------------------------------------------------------------------
@@ -476,27 +478,18 @@ export class ExactWorld {
         return out;
     }
 
-    /** 2D map tile: 64x64 px of surface biomes (point path) at bpp blocks/px, shaded by a coarse height grid (every 8 px). */
+    /** 2D map tile: 64x64 px of surface biomes (point path) at bpp blocks/px, in flat colours (no hill shading); water is
+     *  darkened in three depth steps. Heights come from a coarse grid (every 8 px), for the hover readout and the depth steps. */
     biomeTile(tx, tz, bpp, S) {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
-        // heights every 8 px (hs blocks: a multiple of 16, on the noise-cell grid) with one extra ring for central differences
-        const HX = HG + 2, Hx = this.heights(x0 - hs, z0 - hs, HX, HX, hs), Hc = new Float32Array(HG * HG);
-        for (let j = 0; j < HG; j++) for (let i = 0; i < HG; i++) Hc[j * HG + i] = Hx[(j + 1) * HX + i + 1];
+        const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
         const hAt = (i, j) => { const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
             return (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w; };
-        // hill shading from the grid's slopes, interpolated like the heights (seamless across tiles; no 8-px blocks)
-        const Sh = new Float32Array(HG * HG);
-        for (let b = 0; b < HG; b++) for (let a = 0; a < HG; a++) {
-            const k = (b + 1) * HX + a + 1, gx = (Hx[k + 1] - Hx[k - 1]) / (2 * hs), gz = (Hx[k + HX] - Hx[k - HX]) / (2 * hs);
-            Sh[b * HG + a] = 1 + Math.max(-0.3, Math.min(0.3, (gx + gz) * 0.5));
-        }
-        const shAt = (i, j) => { const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
-            return (Sh[b * HG + a] * (1 - u) + Sh[b * HG + a + 1] * u) * (1 - w) + (Sh[(b + 1) * HG + a] * (1 - u) + Sh[(b + 1) * HG + a + 1] * u) * w; };
         const px = new Uint8ClampedArray(S * S * 4), ids = new Uint8Array(S * S);
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
             const h = hAt(i, j), b = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h), c = BIOME_COLORS[b], o = (j * S + i) * 4;
             ids[j * S + i] = b;
-            const s = h < SEA - 1 ? 0.55 + 0.45 * Math.min(1, Math.max(0, (h - 30) / 32)) : shAt(i, j);
+            const s = mapShade(h);
             px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
         }
         return {px, ids, heights: Hc, hg: HG};
