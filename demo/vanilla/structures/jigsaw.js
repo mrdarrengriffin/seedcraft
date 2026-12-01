@@ -207,6 +207,7 @@ export function jigsaw(ctx, def) {
   const centerY = bottomY + local[1];
   return {
     pos: [cx, centerY, cz],
+    info: { start: centerEl.location ?? null },   // the start piece's template (locate.js: a village's variant, e.g. zombie)
     pieces: () => {
       const pieces = [center];
       if (maxDepth > 0) {

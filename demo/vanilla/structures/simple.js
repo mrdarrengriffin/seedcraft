@@ -202,6 +202,7 @@ export function ruined_portal(ctx, def) {
   const origin = [base[0], y, base[2]];
   return {
     pos: origin,
+    info: { template: id },   // locate.js: giant portals
     pieces: () => {
       const biome = ctx.biomeAt(origin[0] >> 2, origin[1] >> 2, origin[2] >> 2);
       const props = { cold: !!setup.can_be_cold && coldEnoughToSnow(ctx.loader, biome, origin, ctx.seaLevel), mossiness: setup.mossiness, airPocket,
