@@ -96,7 +96,7 @@ python serve.py          # → http://localhost:8765/
 > [!TIP]
 > The site is fully static, so GitHub Pages or any static host serves it as is. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
 
-## 🎮 Controls
+## ⌨️ Controls
 
 | | Mouse / keyboard | Touch |
 |---|---|---|
