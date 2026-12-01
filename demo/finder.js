@@ -14,6 +14,7 @@ import {spiralLength, LOCATE_BIOME, locateBiomeDist} from './vanilla/biome-locat
 const app = () => globalThis.__app, ui = () => globalThis.__ui;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const DEFAULT_HIDDEN = ['mineshafts', 'ruined_portals', 'shipwrecks', 'ocean_ruins', 'buried_treasures'].map(k => 'minecraft:' + k);
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('./finder.css', import.meta.url).href; document.head.append(css);
 
@@ -103,7 +104,11 @@ function checkEpoch() {
     if (a.epoch !== F.epoch || a.seed !== F.seed) {
         const was = F.seed;
         F = fresh(); F.epoch = a.epoch; F.seed = a.seed;
-        if (was === null) { try { for (const id of JSON.parse(store.get('seedx-hidden') ?? '[]')) a.mapLayers.hidden.add(id); } catch { /* none saved */ } }
+        if (was === null) {   // what's shown: the visitor's own choice, else the bigger structures (the small, very common ones start hidden)
+            const saved = store.get('seedx-hidden');
+            const ids = saved !== null ? (() => { try { return JSON.parse(saved); } catch { return []; } })() : DEFAULT_HIDDEN;
+            for (const id of ids) a.mapLayers.hidden.add(id);
+        }
         searchToken++;
         if (was !== null) { structUI.refresh(); biomeUI.refresh(); }
     }

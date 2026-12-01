@@ -4,7 +4,7 @@ import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, switchDimension} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId, mapKeyOf} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId, mapKeyOf, dimKey} from './exact.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 
@@ -33,6 +33,8 @@ let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(stor
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 // #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
 const DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
+// the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
+let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -66,7 +68,7 @@ function updateExact() {
 function checkGenerator(data) {
     if (data.exactUnavailable) { if (exact) exactUnavailable(data.exactUnavailable, data.worker); data.failed = true; return; }
     if (data.failed || !data.gen) return;
-    const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES, DIMENSION) : 'approx|' + seed;
+    const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES, dimKey(DIMENSION, netherCut)) : 'approx|' + seed;
     if (data.gen === want) return;
     data.failed = true;
     // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
@@ -140,7 +142,7 @@ class Pool {
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2) w = pref;
         if (w.busy >= 2) return false;
-        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION});
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
         return true;
     }
     terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
@@ -945,7 +947,7 @@ const OPEN_CONN = new Uint16Array(SECTIONS).fill(ALL_PAIRS);
 let vg = null;
 function sectionVisibility(c, pl) {
     const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
-    if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 3)};
+    if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 7)};   // each section: queued once, plus at most once more per face it is entered by
     const {conn, ch, entry, dirs, state, queue} = vg, rr = opts.radius * opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
     state.fill(0);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
@@ -971,7 +973,7 @@ function sectionVisibility(c, pl) {
             if (i === 0 || j === 0 || i === G - 1 || j === G - 1) for (let sy = 0; sy < SECTIONS; sy++) seed(cell, sy, 64, 0);
         }
     }
-    for (let qh = 0; qh < qt; qh++) {
+    for (let qh = 0, qn = queue.length; qh < qt && qh < qn; qh++) {   // the queue is bounded: a re-entry past its end is dropped (that section stays as already seen)
         const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
         const h = ch[cell]; if (h) h.vis |= 1 << sy;
         const i = cell % G, j = (cell - i) / G;
@@ -991,7 +993,7 @@ function sectionVisibility(c, pl) {
                 continue;
             }
             if (!conn[nc] || !inView(nc, ns)) continue;
-            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; queue[qt++] = nn;
+            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else if (ch[nc]) ch[nc].vis |= 1 << ns;
         }
     }
     stats.sections = qt;
@@ -1108,7 +1110,7 @@ function draw3D(c) {
     gl.bindVertexArray(null);
     gpuEnd();
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
-    if (opts.clouds && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
+    if (opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
 }
 
 // ---- input ----------------------------------------------------------------------------------------
@@ -1243,7 +1245,8 @@ $('seed').value = seed;
 $('seed').onchange = () => setSeed($('seed').value);
 $('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
-$('clouds').checked = opts.clouds; $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
+$('clouds').checked = opts.clouds; if (DIMENSION !== 'overworld') $('clouds').closest('label, .check, div').hidden = true;   // only the overworld has clouds
+ $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
@@ -1329,6 +1332,13 @@ function screenshot() {
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
     cam, opts, params,
+    get netherCut() { return netherCut; },
+    /** The nether's cut height: regenerates the 3D chunks (the 2D biome map stays). */
+    setNetherCut(y) {
+        y = Math.max(32, Math.min(127, Math.round(y))); if (y === netherCut) return;
+        netherCut = y; clearAll(true);
+        try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
+    },
     dimension: DIMENSION, switchDimension: to => switchDimension(to, DIMENSION, fly ?? cam),   // #dim (demo/dimension.js)
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },

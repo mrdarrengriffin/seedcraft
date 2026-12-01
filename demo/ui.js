@@ -46,6 +46,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
+    <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
     ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
@@ -268,6 +269,14 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     if (![...sel.options].some(o => o.value === sel.value)) sel.value = 'overworld';
     sel.closest('.sel').dataset.tip = 'Overworld, Nether or End. Nether x/z are overworld x/z ÷ 8; switching keeps your place.';
     sel.addEventListener('change', () => app()?.switchDimension(sel.value));
+    // the nether's cut height: everything above it is left out, so the roof doesn't hide the caverns
+    if (sel.value === 'nether') {
+        const cut = $('cut'), out = $('cutOut'), v = Number(new URLSearchParams(location.hash.slice(1)).get('cut')) || 100;
+        $('cutRow').hidden = false; cut.value = v; out.textContent = cut.value;
+        cut.closest('.slider, .field, label, div').dataset.tip = 'Leave out everything above this height. The roof is at Y 127; lower it to look into lower caverns.';
+        cut.addEventListener('input', () => { out.textContent = cut.value; });
+        cut.addEventListener('change', () => app()?.setNetherCut(Number(cut.value)));
+    }
 }
 for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
     form.addEventListener('submit', e => {

@@ -136,6 +136,8 @@ export function generatorFingerprint() {
 
 /** The id of the exact generator for a data pack + seed + pipeline flags: the IndexedDB chunk-cache key prefix, and what every
  *  worker answer carries (main.js accepts only answers whose id equals the one it computes with this same function). */
+/** The cache's dimension part: the nether's chunks depend on the cut height too. */
+export const dimKey = (dim, cut) => dim === 'nether' ? `nether@${cut}` : dim;
 export function generatorId(pack, seed, features, structures, dim = 'overworld') {
     pack.fp ??= fingerprint(pack.bytes, 1, fingerprint(new TextEncoder().encode(pack.names.join('\n'))));   // every byte; once per pack
     return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|${dim === 'overworld' ? '' : dim + '|'}`;
@@ -183,7 +185,8 @@ const CACHE_CHUNKS = 64;   // a worker's chunks wait here for their mesh job (~3
 const DECO_RECORDS = 200, DECO_HOT = 12;
 
 export class ExactWorld {
-    constructor(seed, pack, A, {features = false, structures = true, persist = true, dim = 'overworld'} = {}) {
+    constructor(seed, pack, A, {features = false, structures = true, persist = true, dim = 'overworld', cut = 100} = {}) {
+        this.cut = cut;   // the nether: everything above this Y is left out (the roof), so the map and 3D view look inside
         this.seed = seed = String(seed); this.seedKey = seed; this.exact = true;   // signed 64-bit seed as a decimal string
         this.A = A; this.features = features; this.structures = structures;
         this.loader = packLoader(pack);
@@ -194,7 +197,7 @@ export class ExactWorld {
         // generator even when nobody bumped GENERATOR_VERSION) + game-data fingerprint (every byte, not sampled) + seed +
         // pipeline flags. Entries under any other prefix are never read; each entry also carries its full key (checked on read).
         this.dim = dim;   // #dim (demo/dimension.js): which dimension's generator (demo/vanilla/dimensions.js)
-        this.ckey = generatorId(pack, seed, features, structures, dim);
+        this.ckey = generatorId(pack, seed, features, structures, dimKey(dim, cut));
         this.genId = this.ckey;
         const t0 = performance.now();
         this.cg = createChunkGenerator(seed, this.loader, {dimension: dim});
@@ -318,20 +321,15 @@ export class ExactWorld {
         if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
         return this.toFinal(this.proto(cx, cz), cx, cz);
     }
-    /** Nether / End chunks (y 0..255) into the renderer's y -64..319 frame (air below); the nether's roof (the solid run from
-     *  the top down to the first air, where there is air below it) is peeled off so the map and 3D view look inside. */
+    /** Nether / End chunks (y 0..255) into the renderer's y -64..319 frame (air below). The nether is cut at a chosen
+     *  height (#cut, default Y 100) so the bedrock roof and the ceiling above it don't hide the caverns. */
     dimAdapt(blocks) {
         if (!this.yPad) return blocks;
         const out = new Uint16Array(this.yPad + blocks.length);
         out.set(blocks, this.yPad);
-        if (this.dim === 'nether' && this.peelRoof !== false) {
-            const air = STATES.air, top = this.gen.noiseMinY + this.gen.noiseHeight - 1 - this.gen.minY;
-            for (let col = 0; col < 256; col++) {
-                let y = top;
-                while (y >= 0 && !air[blocks[y * 256 + col]]) y--;
-                if (y < 0 || y === top) continue;
-                for (let k = y + 1; k <= top; k++) out[this.yPad + k * 256 + col] = 0;
-            }
+        if (this.dim === 'nether') {   // cut the world at this.cut: the roof and anything above it are left out
+            const from = Math.max(0, this.cut + 1 - this.gen.minY);
+            out.fill(0, this.yPad + from * 256);
         }
         return out;
     }

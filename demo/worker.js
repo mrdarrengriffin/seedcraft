@@ -15,8 +15,8 @@ const handle = async ({data: m}) => {
     if (m.type === 'worldgen') { genPack = m.gen; world = null; return; }   // the world generator's data before the block assets: 2D map jobs only
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
-        || (m.exact && (world.dim ?? 'overworld') !== (m.dim ?? 'overworld')))   // #dim: nether / end (exact generator only)
-        world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld'});
+        || (m.exact && ((world.dim ?? 'overworld') !== (m.dim ?? 'overworld') || (m.dim === 'nether' && world.cut !== undefined && world.cut !== m.cut))))   // #dim: nether / end (exact generator only)
+        world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld', cut: m.cut ?? 100});
     let out;
     try { out = await runJob(world, m); }
     catch (e) { out = {msg: {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []}; }   // the job is dropped, not the worker

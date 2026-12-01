@@ -122,6 +122,7 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 | `dim` | `overworld` (default), `nether` or `end`. Nether x/z are overworld x/z ÷ 8; the Nether is shown with its roof peeled off |
 | `fly=x,y,z,yaw,pitch` | Start in the fly camera |
 | `fov` | 3D field of view, 30–110 |
+| `cut` | Nether only: leave out everything above this Y (default 100), so the roof doesn't hide the caverns |
 | `version` | `release`, `snapshot` or a version id to read from Mojang |
 | `workers` | Number of worker threads |
 | `procedural` | The procedural stand-in world (no game data) |
