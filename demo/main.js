@@ -739,8 +739,6 @@ function drawMap(W, H, dpr) {
         for (const [t, sx, sy] of labels) {
             if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue; placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy); }
     }
-    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.5 * dpr;
-    const k = 8 * dpr; ctx.beginPath(); ctx.moveTo(cxp - k, cyp); ctx.lineTo(cxp + k, cyp); ctx.moveTo(cxp, cyp - k); ctx.lineTo(cxp, cyp + k); ctx.stroke();
 }
 
 // ---- 3D frame -------------------------------------------------------------------------------------
