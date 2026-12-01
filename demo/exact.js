@@ -200,6 +200,7 @@ export class ExactWorld {
         A?.keys.forEach((k, i) => { const {name, props} = parseKey(k); let l = this.byBlock.get(name); if (!l) this.byBlock.set(name, l = []); l.push({id: i, props}); });
         this.map = new Int32Array(0);
         this.cache = new Map();
+        this.tcache = new Map();   // terrain-stage chunks (no features, no structure pieces): the first 3D picture, never saved
         this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
         this.finished = [];    // chunks finalised during the current job (their edges go back to the main thread)
         if (A) { this.bedrock = this.idOf('minecraft:bedrock'); this.water = this.idOf('minecraft:water'); }
@@ -210,16 +211,21 @@ export class ExactWorld {
     /** Whether every chunk [cx, cz] in keys is in this worker's memory (a job over them generates nothing). */
     have(keys) { return keys.every(([cx, cz]) => this.cache.has(cx + ',' + cz)); }
     ready() { return this.readyP ??= this.setup(); }
+    /** The structure generator (with the templates), on its own: the terrain stage needs it (beardifier) before the features. */
+    structureGen() {
+        return this.sgP ??= (async () => {
+            const {createStructureGenerator} = await import('./vanilla/structures/index.js'), L = this.loader;
+            // structure templates (.nbt, gzip) read synchronously: the generator asks for them mid-chunk
+            const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
+            return this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates});
+        })().catch(e => { this.sgP = null; throw e; });
+    }
     async setup() {
         if (!this.features || this.deco) return;
         try {
-            const [{createDecorator}, {createStructureGenerator}, {createPlacer}] = await Promise.all([
-                import('./vanilla/decorate.js'), import('./vanilla/structures/index.js'), import('./vanilla/structures/place.js')]);
+            const [{createDecorator}, {createPlacer}, sg] = await Promise.all([
+                import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), this.structureGen()]);
             const L = this.loader;
-            // structure templates (.nbt, gzip) read synchronously: the generator asks for them mid-chunk
-            const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
-            const sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates});
-            this.sg = sg;
             this.deco = createDecorator(this.cg, L, {mode: 'shared', cacheChunks: DECO_RECORDS, hot: DECO_HOT, finalsCache: 2});
             const placer = createPlacer(sg, this.deco.B);
             if (this.structures) this.deco.setStructures({sg, placer}); else this.deco.setTemplatePlacer(placer);
@@ -323,22 +329,57 @@ export class ExactWorld {
         return this.store(cx, cz, ids.slice(0, L * 256), L, colBiome);
     }
     store(cx, cz, ids, L, colBiome) {
+        const f = this.makeEntry(cx, cz, ids, L, colBiome);
+        this.cache.set(cx + ',' + cz, f);
+        while (this.cache.size > CACHE_CHUNKS) this.cache.delete(this.cache.keys().next().value);
+        this.finished.push(f);
+        return f;
+    }
+    makeEntry(cx, cz, ids, L, colBiome) {
         const sides = [new Uint16Array(16 * L), new Uint16Array(16 * L), new Uint16Array(16 * L), new Uint16Array(16 * L)];
         for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) {
             const o = y * 256;
             sides[0][y * 16 + i] = ids[o + i * 16]; sides[1][y * 16 + i] = ids[o + i * 16 + 15];
             sides[2][y * 16 + i] = ids[o + i]; sides[3][y * 16 + i] = ids[o + 240 + i];
         }
-        const f = {cx, cz, ids, L, maxY: MINY + L - 1, colBiome, sides};
-        this.cache.set(cx + ',' + cz, f);
-        while (this.cache.size > CACHE_CHUNKS) this.cache.delete(this.cache.keys().next().value);
-        this.finished.push(f);
-        return f;
+        return {cx, cz, ids, L, maxY: MINY + L - 1, colBiome, sides};
     }
     chunk(cx, cz) {
         const k = cx + ',' + cz, c = this.cache.get(k);
         if (c) { this.cache.delete(k); this.cache.set(k, c); return c; }
         return this.final(cx, cz);
+    }
+    /** Terrain stage (progressive 3D): the chunk as noise, surface rules and carvers leave it, in the renderer's ids — before
+     *  features and structures (and the structures' terrain adaptation: that comes with the buildings). Shown until the final
+     *  chunk replaces it; generated on its own (the feature stage's shared world is not touched, so final chunks are exactly
+     *  as without this stage). */
+    terrain(cx, cz) {
+        const k = cx + ',' + cz, t = this.tcache.get(k);
+        if (t) return t;
+        const c = this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const src = c.blocks, n = src.length;
+        if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
+        const map = this.map, ids = new Uint16Array(n);
+        let top = 0;
+        for (let i = 0; i < n; i++) { let r = map[src[i]]; if (r < 0) r = this.rid(src[i]); ids[i] = r; if (r) top = i; }
+        const L = (top >> 8) + 1, bx = cx * 16, bz = cz * 16, colBiome = new Uint8Array(256), hm = c.heightmap;
+        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.bs.biomeIdAt(bx + x, Math.max(MINY, hm[z * 16 + x] - 1), bz + z);
+        const f = this.makeEntry(cx, cz, ids.slice(0, L * 256), L, colBiome);
+        this.tcache.set(k, f);
+        while (this.tcache.size > CACHE_CHUNKS) this.tcache.delete(this.tcache.keys().next().value);
+        return f;
+    }
+    /** The mesher's input for a terrain-stage chunk: neighbours' terrain chunks this worker has, else its own edge repeated. */
+    terrainPadded(cx, cz) {
+        const c = this.terrain(cx, cz);
+        return this.padVolume(c, k => { const [dx, dz] = NB[k], f = this.tcache.get((cx + dx) + ',' + (cz + dz)); return f ? {s: f.sides[NB_SIDE[k]], L: f.L} : null; });
+    }
+    /** Whether the final chunk is already made (this worker's memory or the IndexedDB cache): no terrain stage needed. */
+    async hasFinal(cx, cz) {
+        if (this.cache.has(cx + ',' + cz)) return true;
+        if (!this.persist) return false;
+        const known = await (this.known ??= cacheKeys(this.ckey));
+        return known.has(this.ckey + cx + ',' + cz);
     }
     /** The edge strips of the chunks finalised since the last call (for the main thread's edge store). */
     takeEdges() { const out = this.finished.map(f => ({cx: f.cx, cz: f.cz, L: f.L, sides: f.sides})); this.finished = []; return out; }
@@ -346,7 +387,17 @@ export class ExactWorld {
     /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
      *  nb[k] (optional, from the main thread): {L, s} = the strip NB_SIDE[k] of neighbour NB[k]. */
     padded(cx, cz, nb = null) {
-        const c = this.chunk(cx, cz), vol = new Uint16Array(LAYER * PH);
+        const c = this.chunk(cx, cz);
+        return this.padVolume(c, k => {
+            if (nb?.[k]) { this.counters.fromMain++; return nb[k]; }
+            const [dx, dz] = NB[k], key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key), f = this.chunk(cx + dx, cz + dz);
+            this.counters[had ? 'fromCache' : 'neighbourGen']++;
+            return {s: f.sides[NB_SIDE[k]], L: f.L};
+        });
+    }
+    /** strip(k) → {s, L}: the strip NB_SIDE[k] of neighbour NB[k], or null to repeat the chunk's own edge there. */
+    padVolume(c, strip) {
+        const vol = new Uint16Array(LAYER * PH);
         vol.fill(this.bedrock, 0, LAYER);
         const ids = c.ids;
         for (let y = 0; y < c.L; y++) for (let z = 0; z < 16; z++) {
@@ -355,16 +406,12 @@ export class ExactWorld {
         }
         let maxY = c.maxY;
         for (let k = 0; k < 8; k++) {
-            const [dx, dz] = NB[k], side = NB_SIDE[k];
-            let s, L;
-            if (nb?.[k]) { s = nb[k].s; L = nb[k].L; this.counters.fromMain++; }
-            else {
-                const key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key), f = this.chunk(cx + dx, cz + dz);
-                s = f.sides[side]; L = f.L; this.counters[had ? 'fromCache' : 'neighbourGen']++;
-            }
+            const [dx, dz] = NB[k], got = strip(k), own = !got;
+            // own: the chunk's own outer strip on that side stands in (x strips for the corners, as the neighbours' are)
+            const s = own ? c.sides[dx === 1 ? 1 : dx === -1 ? 0 : dz === 1 ? 3 : 2] : got.s, L = own ? c.L : got.L;
             if (MINY + L - 1 > maxY) maxY = Math.min(MINY + HEIGHT - 1, MINY + L - 1);
             if (dx && dz) {   // a corner column
-                const i = dz === 1 ? 0 : 15, px = dx === 1 ? 17 : 0, pz = dz === 1 ? 17 : 0;
+                const i = own ? (dz === 1 ? 15 : 0) : (dz === 1 ? 0 : 15), px = dx === 1 ? 17 : 0, pz = dz === 1 ? 17 : 0;
                 for (let y = 0; y < L; y++) vol[px + P * (pz + P * (y + 1))] = s[y * 16 + i];
             } else if (dx) { const px = dx === 1 ? 17 : 0; for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) vol[px + P * (i + 1 + P * (y + 1))] = s[y * 16 + i]; }
             else { const pz = dz === 1 ? 17 : 0; for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) vol[i + 1 + P * (pz + P * (y + 1))] = s[y * 16 + i]; }

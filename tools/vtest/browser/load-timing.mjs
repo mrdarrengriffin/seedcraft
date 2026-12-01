@@ -5,7 +5,8 @@
 // Every time is in ms since navigation start, measured in the page (performance.now()):
 //   mapPx     first map-tile pixels on the 2D canvas (sampled at 16 points away from the centre text)
 //   mapDone   every map tile in view at the view's detail
-//   lod       first surface-LOD tile on the GPU · chunk1 first exact chunk on the GPU · done  every chunk in the render radius
+//   lod       first surface-LOD tile on the GPU · chunk1 first 3D chunk (terrain stage or final) · final1 first final chunk
+//   view      every chunk in the render radius drawn (terrain stage or final) · done  every one final
 //   jsFrame   main-thread JS per animation frame (all rAF callbacks), while loading and while orbiting
 import {spawn} from 'node:child_process'; import fs from 'node:fs';
 const label = process.argv[2] ?? 'run', scenarios = process.argv.slice(3).length ? process.argv.slice(3) : ['map', '3d'];
@@ -46,7 +47,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
       if (d.stats.mapWant && d.stats.mapHave === d.stats.mapWant) mark('mapDone');
       if (d.tiles.have > 0) mark('lod');
       if (d.chunks.size > 0) mark('chunk1');
-      if (d.desired.length && d.desired.every(k => d.chunks.has(k))) mark('done');
+      const fin = k => d.chunks.has(k) && !d.chunks.get(k).terrain;
+      if ([...d.chunks.keys()].some(fin)) mark('final1');
+      if (d.desired.length && d.desired.every(k => d.chunks.has(k))) mark('view');
+      if (d.desired.length && d.desired.every(fin)) mark('done');
     }
     raf(probe);
   };

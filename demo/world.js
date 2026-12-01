@@ -754,6 +754,7 @@ async function runJob0(world, m) {
         need = !world.have(keys);
     }
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
+    if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed
     if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) { const r = world.ready(); if (need) await r; }
     const t0 = performance.now();
     if (m.type === 'chunk') {
@@ -773,6 +774,11 @@ async function runJob0(world, m) {
         if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
         return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
+    }
+    if (m.type === 'terrain') {   // exact, progressive 3D: the terrain stage of a chunk, meshed (shown until its final chunk arrives)
+        const g = world.terrainPadded(m.cx, m.cz), t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz), t2 = performance.now();
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
+            transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer]};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
         const f = world.chunk(m.cx, m.cz), edges = world.takeEdges();

@@ -418,7 +418,11 @@ async function loadJar(file, want = $('gameVersion').value) {
 
 // ---- caches ------------------------------------------------------------------------------------
 const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // exact: chunks' edge strips for their neighbours' jobs; map tiles' biome ids + heights
-const chunks = new Map(), chunkAt = (cx, cz) => chunks.get(cx + ',' + cz), pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
+// chunks: what's on the GPU, final chunks and (progressive 3D) terrain-stage stand-ins ({terrain: true}); light across edges
+// (relightSeeds) only ever looks at final chunks
+const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' + cz); return c?.terrain ? undefined : c; }, hasFinal = k => { const c = chunks.get(k); return !!c && !c.terrain; };
+const pendingTerrain = new Set(), terrainSkip = new Set();
+const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
 // one vertex array for every chunk: no attributes, only the shared index buffer (faces come from each chunk's texture)
@@ -457,22 +461,24 @@ function clearAll(keepMap = false) {
         staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); exactStarts.clear(); pendingStarts.clear(); pendingMap.clear();
     }
     edgeStore.clear();
-    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); uploads.length = 0;
+    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); uploads.length = 0;
 }
 function upload(job) {
     if (job.kind === 'chunk') {
         const {cx, cz, d} = job, key = cx + ',' + cz;
-        if (job.relit) { pendingRelight.delete(key); if (!chunks.has(key)) return; stats.relit++; }
+        if (job.terrain) { if (chunks.has(key)) return; }   // a terrain stand-in never replaces anything
+        else if (job.relit) { pendingRelight.delete(key); if (!hasFinal(key)) return; stats.relit++; }
         else pendingChunks.delete(key);   // pending until it is on the GPU, so it's never requested twice
         const born = job.relit ? chunks.get(key).born : performance.now();
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
         setCoverage(cx, cz, true);
+        if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
         for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
             const k = (cx + dx) + ',' + (cz + dz);
-            if (chunks.has(k) && !relightWanted.has(k) && !params.has('norelight') && relightSeeds(cx + dx, cz + dz, chunkAt)) relightWanted.add(k);
+            if (hasFinal(k) && !relightWanted.has(k) && !params.has('norelight') && relightSeeds(cx + dx, cz + dz, chunkAt)) relightWanted.add(k);
         }
     } else {
         const {tx, tz, stride, d} = job, key = tx + ',' + tz;
@@ -585,22 +591,34 @@ function schedule(c, W, H) {
             if (have?.stride === stride) continue;
             const pkey = key + '@' + stride;
             if (pendingTiles.has(pkey)) continue;
-            jobs.push({pri: d * 0.35, key: pkey, set: pendingTiles, msg: {type: 'surface', tx, tz, size: SURF_TILE, stride},
+            jobs.push({pri: d * 0.35 - 2e5, key: pkey, set: pendingTiles, msg: {type: 'surface', tx, tz, size: SURF_TILE, stride},
                 done: (dd, e) => { stats.tilesBuilt++; if (e !== epoch) return pendingTiles.delete(pkey); uploads.push({kind: 'tile', tx, tz, stride, pkey, d: dd, pri: d * 0.35}); }});
         }
         for (const key of tiles.keys()) if (!want.has(key)) { const t = tiles.get(key); if (Math.hypot((t.tx + 0.5) * SURF_TILE - cam.x, (t.tz + 0.5) * SURF_TILE - cam.z) > R * 1.4 + SURF_TILE) dropTile(key); }
     }
     desiredChunkKeys = [];
     if (mode === '3d' && opts.exact && assets && (cam.dist < EXACT_DIST || fly)) {
-        const R = opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
+        const R = opts.radius, cpl = frustumPlanes(c.VP), ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
         for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
             if (dx * dx + dz * dz > R * R) continue;
             const cx = ccx + dx, cz = ccz + dz, key = cx + ',' + cz;
             desiredChunkKeys.push(key);
-            if (chunks.has(key) || pendingChunks.has(key)) continue;
-            // nearest first; in fly mode, what's in front of the camera before what's behind it
+            const cur = chunks.get(key);
+            if ((cur && !cur.terrain) || pendingChunks.has(key)) continue;
+            // nearest first; in fly mode, what's in front of the camera before what's behind it; then what's in the view
             let d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
             if (fly) { const ahead = ((cx * 16 + 8 - fly.x) * c.d[0] + (cz * 16 + 8 - fly.z) * c.d[2]) / Math.max(1, d); d *= ahead < -0.2 ? 1.6 : 1; }
+            else if (!boxVisible(cpl, cx * 16 - c.pos[0], -64 - c.pos[1], cz * 16 - c.pos[2], cx * 16 + 16 - c.pos[0], 200 - c.pos[1], cz * 16 + 16 - c.pos[2])) d = d * 1.5 + 48;
+            // progressive 3D: the chunk's terrain stage first (noise, surface, caves: ~1/8 of the work of a decorated chunk),
+            // shown until the final chunk (features, structures) replaces it
+            if (exact && FEATURES && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
+                // spread over every worker by 2x2-chunk blocks (no shared state to reuse: the regions of the feature stage would
+                // leave workers idle), neighbours mostly on the same worker (its terrain chunks pad the mesh)
+                const owner = ((Math.imul(cx >> 1, 73856093) ^ Math.imul(cz >> 1, 19349663)) >>> 0) % pool.size;
+                jobs.push({pri: d - 1e5, key, set: pendingTerrain, prefer: () => owner, msg: {type: 'terrain', cx, cz, prefer: owner},
+                    done: (dd, e) => { pendingTerrain.delete(key); if (e !== epoch) return; if (dd.skip) { terrainSkip.add(key); return; }
+                        stats.terrainBuilt = (stats.terrainBuilt ?? 0) + 1; (stats.terrainMs ??= []).push([dd.genMs, dd.meshMs]); uploads.push({kind: 'chunk', terrain: true, cx, cz, d: dd, pri: d}); }});
+            }
             // exact, two phases: 'gen' jobs make chunks (each once, by region owner) and report their edge strips; the
             // mesh job waits until the chunk and its 8 neighbours are made, then runs on the worker holding the chunk
             if (exact) {
@@ -619,11 +637,11 @@ function schedule(c, W, H) {
         // second light pass: chunks whose edges see brighter light from a neighbour, rebuilt with that light seeded in
         const desiredSet = new Set(desiredChunkKeys);
         for (const key of relightWanted) {
-            if (!chunks.has(key)) { relightWanted.delete(key); continue; }
+            if (!hasFinal(key)) { relightWanted.delete(key); continue; }
             if (pendingRelight.has(key)) continue;
             // coalesce: wait until every wanted neighbour is on the GPU, then relight once with all their edge light
             { const [kx, kz] = key.split(',').map(Number); let waiting = false;
-              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz); if (!chunks.has(nk) && desiredSet.has(nk)) { waiting = true; break; } }
+              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz); if (!hasFinal(nk) && desiredSet.has(nk)) { waiting = true; break; } }
               if (waiting) continue; }
             const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
@@ -1269,7 +1287,7 @@ function frame(now) {
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
-    if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(k => chunks.has(k))) {
+    if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
         stats.benchResult = `${desiredChunkKeys.length} chunks in ${ms.toFixed(0)} ms with ${stats.bench.workers} worker${stats.bench.workers > 1 ? 's' : ''} → ${(desiredChunkKeys.length / ms * 1000).toFixed(0)} chunks/s`;
         stats.bench = null;
@@ -1287,12 +1305,12 @@ function exactSummary() {
 const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));
 function renderStats() {
     const now = performance.now(); stats.done = stats.done.filter(t => now - t < 2000);
-    const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(k => chunks.has(k)).length, naive = stats.solids * 12;
+    const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(hasFinal).length, naive = stats.solids * 12;
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
         ['Generator', exact ? 'Minecraft 26.3 (exact)' + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted`],
-        ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` : `${chunks.size} cached`],
+        ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
         ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],
         ['Surface LOD tiles', `${tiles.size}/${desiredTileCount}`],
