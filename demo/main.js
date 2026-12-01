@@ -8,13 +8,13 @@ import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 
 // ---- constants ---------------------------------------------------------------------------------
-// The 2D map and every distance <-> zoom conversion use the fixed 45° reference ("the renderer's vertical
-// field of view is 45°"); the FOV slider changes only the 3D projection (orbit and fly) and its ray picking.
-const FOV = Math.PI / 4, TAN = Math.tan(FOV / 2);
+// The 2D map and every distance <-> zoom conversion use the 3D view's vertical field of view (the FOV slider), so the map
+// and the 3D view frame the same ground at any FOV and the hand-off between them never jumps in scale.
 const BORDER = 29999984;                                       // the world border, ±X and ±Z
 const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, FADE_MS = 200;
-const MIN_DIST = 12, MAX_DIST = Math.ceil(BORDER * 1.12 / TAN), MAX_3D = 1250;   // zoomed right out, the whole world fits the screen height
-const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * MAX_DIST * TAN / 240));             // the map's coarsest level (blocks per pixel), down to a 240 px tall view
+const MIN_DIST = 12, MAX_3D = 1250;
+const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);                           // zoomed right out, the whole world fits the screen height
+const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
@@ -490,8 +490,8 @@ function camera(w, h) {
     const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
     const f = [sy, 0, -cy], r = [cy, 0, sy], back = [-f[0] * st, ct, -f[2] * st];
     const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist, cam.z + back[2] * cam.dist], d = back.map(v => -v), u = cross3(r, d);
-    const tan = mode === '3d' ? TAN3 : TAN;   // the 2D map (and the orbit camera that pans it) stays on the 45° reference
-    const halfDiag = cam.dist * Math.max(TAN, tan) * Math.hypot(1, aspect);
+    const tan = TAN3;   // the 2D map uses the 3D view's field of view too: the same framing in both, no jump at the hand-off
+    const halfDiag = cam.dist * tan * Math.hypot(1, aspect);
     const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
     return {pos, r, u, d, tilt, aspect, radius, tan, VP: mat(pos, r, u, d, aspect, Math.max(0.1, cam.dist * 0.02), cam.dist + radius * 1.6 + 400, tan)};
 }
@@ -676,7 +676,7 @@ function pump() {
 }
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
-const zoomOf = H => H / (2 * cam.dist * TAN);
+const zoomOf = H => H / (2 * cam.dist * TAN3);
 function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
 function visibleMapTiles(W, H, bpp) {
     const R = Math.hypot(W, H) / 2 / zoomOf(H), span = MAP_TILE * bpp, out = [];
@@ -892,7 +892,7 @@ function twoFinger(W, H) {
     else {
         let dAng = n.ang - g.ang; if (dAng > Math.PI) dAng -= 2 * Math.PI; else if (dAng < -Math.PI) dAng += 2 * Math.PI;
         cam.yaw += TWIST * dAng;
-        if (n.d > 4 && g.d > 4) cam.dist = Math.max(MIN_DIST, Math.min(MAX_DIST, cam.dist * g.d / n.d));
+        if (n.d > 4 && g.d > 4) cam.dist = Math.max(MIN_DIST, Math.min(maxDist(), cam.dist * g.d / n.d));
         if (g.anchor) { const q = groundAt(camera(W, H), n.mx, n.my, W, H); if (q) { cam.x += g.anchor[0] - q[0]; cam.z += g.anchor[1] - q[1]; } }
     }
     Object.assign(g, {a: n.a, b: n.b, mx: n.mx, my: n.my, d: n.d, ang: n.ang});
@@ -924,7 +924,7 @@ view.addEventListener('wheel', e => {
 }, {passive: false});
 function zoomAt(factor, px, py) {
     const [W, H] = sizeOf(), before = groundAt(camera(W, H), px, py, W, H);
-    cam.dist = Math.max(MIN_DIST, Math.min(MAX_DIST, cam.dist * factor));
+    cam.dist = Math.max(MIN_DIST, Math.min(maxDist(), cam.dist * factor));
     const after = groundAt(camera(W, H), px, py, W, H);
     if (before && after) { cam.x += before[0] - after[0]; cam.z += before[1] - after[1]; }
 }
@@ -959,7 +959,7 @@ for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
-const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
+const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
 setFov(fovDeg);
 $('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
 $('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
@@ -1114,7 +1114,7 @@ function frame(now) {
         if (keys.has('q')) cam.yaw -= 0.0015 * dt;
         if (keys.has('e')) cam.yaw += 0.0015 * dt;
         if (keys.has('=') || keys.has('+')) cam.dist = Math.max(MIN_DIST, cam.dist * (1 - 0.0015 * dt));
-        if (keys.has('-')) cam.dist = Math.min(MAX_DIST, cam.dist * (1 + 0.0015 * dt));
+        if (keys.has('-')) cam.dist = Math.min(maxDist(), cam.dist * (1 + 0.0015 * dt));
         if (flight) { const t = Math.min(1, (now - flight.t0) / flight.ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; cam.dist = flight.from * (flight.to / flight.from) ** e; if (t >= 1) flight = null; }
         cam.x = clampB(cam.x); cam.z = clampB(cam.z);
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
@@ -1169,7 +1169,7 @@ function renderStats() {
     ];
     $('stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
     $('benchOut').textContent = stats.benchResult || '';
-    $('distBar').style.width = Math.max(0, Math.min(100, 100 * Math.log(MAX_DIST / cam.dist) / Math.log(MAX_DIST / MIN_DIST))) + '%';
+    $('distBar').style.width = Math.max(0, Math.min(100, 100 * Math.log(maxDist() / cam.dist) / Math.log(maxDist() / MIN_DIST))) + '%';
 }
 
 // debugging/profiling hook (read-only use from the console)
