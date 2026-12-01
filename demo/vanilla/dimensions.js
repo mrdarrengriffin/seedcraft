@@ -4,7 +4,7 @@
 //   DIMENSIONS.nether → { id, key, settings, dimensionType, biomeSource, coordinateScale, hasCeiling, … }
 //
 // key:          the dimension's registry key (region folder world/dimensions/minecraft/<key>)
-// settings:     noise_settings id; dimensionType: dimension_type id (chunk min_y / height; null = the noise range)
+// settings:     noise_settings id; dimensionType: dimension_type min_y / height (as in dimension_type/*.json; null = the noise range)
 // biomeSource:  createBiomeSource options (multi_noise + parameter table, or the_end)
 // coordinateScale: dimension_type coordinate_scale (overworld x/z = nether x/z * 8)
 
@@ -16,11 +16,11 @@ export const DIMENSIONS = {
     biomeSource: { source: 'multi_noise' }, coordinateScale: 1, hasCeiling: false,
   },
   nether: {
-    id: 'nether', key: 'the_nether', settings: 'minecraft:nether', dimensionType: 'minecraft:the_nether',
+    id: 'nether', key: 'the_nether', settings: 'minecraft:nether', dimensionType: { id: 'minecraft:the_nether', min_y: 0, height: 256 },
     biomeSource: { source: 'multi_noise', table: NETHER_TABLE }, coordinateScale: 8, hasCeiling: true,
   },
   end: {
-    id: 'end', key: 'the_end', settings: 'minecraft:end', dimensionType: 'minecraft:the_end',
+    id: 'end', key: 'the_end', settings: 'minecraft:end', dimensionType: { id: 'minecraft:the_end', min_y: 0, height: 256 },
     biomeSource: { source: 'the_end' }, coordinateScale: 1, hasCeiling: false,
   },
 };

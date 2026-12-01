@@ -119,6 +119,7 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 |---|---|
 | `seed` | World seed: a signed 64-bit number, or any text (hashed the way the game does it, with Java's `String.hashCode`) |
 | `x`, `z`, `dist`, `yaw`, `tilt` | Camera position, distance, heading and extra tilt |
+| `dim` | `overworld` (default), `nether` or `end`. Nether x/z are overworld x/z ÷ 8; the Nether is shown with its roof peeled off |
 | `fly=x,y,z,yaw,pitch` | Start in the fly camera |
 | `fov` | 3D field of view, 30–110 |
 | `version` | `release`, `snapshot` or a version id to read from Mojang |

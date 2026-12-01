@@ -13,8 +13,9 @@ self.onmessage = e => { queue = queue.then(() => handle(e)); };
 const handle = async ({data: m}) => {
     if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
-    if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures))
-        world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false});
+    if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
+        || (m.exact && (world.dim ?? 'overworld') !== (m.dim ?? 'overworld')))   // #dim: nether / end (exact generator only)
+        world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld'});
     let out;
     try { out = await runJob(world, m); }
     catch (e) { out = {msg: {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []}; }   // the job is dropped, not the worker

@@ -21,7 +21,8 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
   const [ns, path] = settingsId.split(':');
   const settings = loader.json(`${ns}/worldgen/noise_settings/${path}.json`);
   const dc = createDensityContext(BigInt(seed), loader, { legacyRandom: !!settings.legacy_random_source });
-  const dt = dimensionType ? loader.json(`${dimensionType.split(':')[0]}/dimension_type/${dimensionType.split(':')[1]}.json`) : null;
+  // dimensionType: an id (read from dimension_type/*.json) or {min_y, height} (the browser's data pack only has worldgen/**)
+  const dt = !dimensionType ? null : typeof dimensionType === 'string' ? loader.json(`${dimensionType.split(':')[0]}/dimension_type/${dimensionType.split(':')[1]}.json`) : dimensionType;
   const seaLevel = settings.sea_level;
   const minY = dt ? dt.min_y : settings.noise.min_y, height = dt ? dt.height : settings.noise.height;
   const noiseMinY = Math.max(settings.noise.min_y, minY);

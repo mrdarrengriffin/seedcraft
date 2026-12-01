@@ -344,3 +344,43 @@ run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8
   mostly matches. So the number of RandomSource draws of the log-iterating decorators (= 4 × logs, cocoa: logs within 2 of the
   lowest) differs from the game for jungle trees — the `logs` list differs (below-trunk dirt handling looked equal; needs a Java
   trace of TreeDecorator.Context.logs()).
+
+## Nether and End (2026-12-01) — `createChunkGenerator(seed, loader, {dimension: 'nether' | 'end'})`
+```
+node refgen-dims.mjs <seed> <name> <strip> <dim:cx0,cz0,cx1,cz1>…   # reference worlds in any dimension (TOOLS_DIR=<dir> puts them elsewhere)
+node dim-diff.mjs <nether|end> [seed] [world] [carvers|surface] [rects]    # biomes + terrain/surface/carvers vs region files
+node dim-feature-diff.mjs <nether|end> [seed] [world] [rects] [--structures] [--explain] [--mode=isolated]
+DIM=nether probe/runs.sh starts <seed> x0 z0 x1 z1                    # StructProbe for the nether / end generator
+node dim-structure-test.mjs <nether|end> [seed] [range] [regex]        # starts + pieces vs the probe
+node dim-structure-blocks-test.mjs <nether|end> [seed] [world] [rects] # blocks in piece boxes vs a features-stripped world
+```
+- demo/vanilla/dimensions.js: settings (nether / end noise settings), chunk range from the dimension type (0..255) while the
+  noise fill covers the noise settings' range (0..127, NoiseSettings.clampToHeightAccessor; `gen.genDepth` = 128). Vertical anchors
+  (surface rules, carvers, features, fossils) resolve against WorldGenerationContext = max(chunk min y, generator min y),
+  min(chunk height, gen depth), sea level — `relative_to_sea_level` anchors exist (basalt columns' lava check).
+- Biomes: the nether preset is five points (datagen report biome_parameters/minecraft/nether.json) through the same RTree;
+  temperature / vegetation are `createForLegacyNetherBiome` noises (LegacyFbmInitializer: octave -7..-6 from a legacy random
+  seeded seed+0 / seed+1, skipped octaves consume 262 draws, two stacks, second at ×1.0181268882175227). TheEndBiomeSource: the_end
+  within 64 chunks, else erosion (= end/islands) at the chunk centre (point sample on both paths: no resolver for chunks).
+- end_outer_islands (EndIslandFunction): SimplexNoise(LegacyRandomSource(seed) after 17292 draws), `getHeightValue(x/8, z/8)` with
+  Java int division, float maths; memoised per 8×8 section. distance_to_point was already there.
+- Nether/End have no aquifers (Aquifer.createDisabled; the carver mask uses it too). Nether material rules needed nothing new.
+- Features: random_neighbor_spread, single_block_pillar, projected_random_patchy_square, stepped_column_cluster,
+  netherrack_replace_blobs, delta_feature (BlockPos.withinBoxByManhattanDistance order), huge_fungus; end_spike (sizes = 0..9
+  shuffled by Util.toShuffledList with a legacy random seeded by `new SingleThreadedRandomSource(seed).nextLong() & 65535`, the
+  crystal's yaw draws one float), end_platform, end_gateway, chorus_plant, end_island. Nether roots / fungi / sprouts survive on
+  their own supports_<block> tags.
+- Structures: per-dimension structure sets (ChunkGeneratorStructureState.possibleStructureSets): nether = nether_complexes,
+  nether_fossils, ruined_portals; end = end_cities. Bastions are jigsaw (no change needed), nether ruined portals add
+  BlackstoneReplaceProcessor, fortresses are code-built (fortress.js / fortress-place.js; the start piece's id is nebcr),
+  nether fossils read the noise column (air over the default block, above sea level) and may add a dried ghast (positional
+  random at the template box centre), end cities: EndCityPieces generators with the collision rule on genDepth tags, ship once.
+  Wall banners pop without solid support (shapes.js).
+- Verification (seed 20261130): terrain + biomes 100% (nether 320 chunks, end 420 chunks, carvers on and off). Features vs
+  tick-frozen worlds: end 401 chunks 100%; nether 332 chunks 99.77% blocks / 94.9% feature blocks — decoration-order cascades in
+  crimson/warped forests (each fungus's draws shift the next): with fungi made sparse by a data-pack overlay 99.997% / 99.85%.
+  End gateway (chunk 93,3) 100%. Structures vs StructProbe: nether chunks -64..63 290/290 starts, 2653/2653 pieces; end
+  chunks -200..199 38/38 end cities, 2121/2121 pieces. Blocks in piece boxes: fortress 49,780, bastion 130,626, nether fossil
+  479, ruined portal 700 — all 100%; end cities 42,367/42,369 (two stair shapes across a chunk border, order-dependent).
+  Full pipeline with structures vs full server worlds: end 162 chunks 100%, nether 227 chunks 99.72%.
+- Not ported: the dragon fight's exit portal / obsidian platform written when a player enters (not world generation).
