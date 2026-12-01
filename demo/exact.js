@@ -110,7 +110,7 @@ export function worldgenStateKeys(files, json) {
  *  for the chunk-cache keys: a changed generator never reads chunks an older one stored, whether or not GENERATOR_VERSION
  *  was bumped. Fetches the module texts (normally from the HTTP cache); null if that isn't possible (then only the
  *  version tag guards the cache). */
-let codeFp = null;
+let codeFp = null, lodFp = null;
 export function generatorFingerprint() {
     return codeFp ??= (async () => {
         try {
@@ -132,6 +132,14 @@ export function generatorFingerprint() {
             return `c${seen.size}.${h.toString(36)}`;
         } catch (e) { console.warn('exact: generator fingerprint unavailable', e?.message ?? e); return null; }
     })();
+}
+/** The far terrain's cache-key fingerprint (lod-voxel.js): the generator's, plus lod-voxel.js's own text (everything else it
+ *  imports is the generator's). */
+export function lodFingerprint() {
+    return lodFp ??= generatorFingerprint().then(async g => {
+        try { const r = await fetch(new URL('./lod-voxel.js', import.meta.url)); return `${g}.${fingerprint(new TextEncoder().encode(await r.text())).toString(36)}`; }
+        catch { return g ?? 'nofp'; }
+    });
 }
 
 /** The id of the exact generator for a data pack + seed + pipeline flags: the IndexedDB chunk-cache key prefix, and what every
