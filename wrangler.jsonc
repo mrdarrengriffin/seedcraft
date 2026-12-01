@@ -1,0 +1,10 @@
+// Cloudflare Workers (static assets only: no build, no server code). Deployed from GitHub on every push to main.
+// Response headers (cross-origin isolation) come from _headers.
+{
+  "name": "seedcraft-explorer",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": ".",
+    "not_found_handling": "404-page"
+  }
+}
