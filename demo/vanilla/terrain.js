@@ -15,11 +15,18 @@ import { createDensityContext, SamplerContext, makeVolume } from './density.js';
 export const AIR = 0, SOLID = 1, WATER = 2, LAVA = 3;
 const WAY_BELOW_MIN_Y = -32512;
 
-export function createGenerator(seed, loader, { settings: settingsId = 'minecraft:overworld' } = {}) {
+// dimensionType: a dimension_type id. The chunk spans its min_y/height, the noise fill the intersection with the noise
+// settings' range (NoiseSettings.clampToHeightAccessor). Nether/End: chunk y 0..255, noise y 0..127 (genDepth 128).
+export function createGenerator(seed, loader, { settings: settingsId = 'minecraft:overworld', dimensionType = null } = {}) {
   const [ns, path] = settingsId.split(':');
   const settings = loader.json(`${ns}/worldgen/noise_settings/${path}.json`);
   const dc = createDensityContext(BigInt(seed), loader, { legacyRandom: !!settings.legacy_random_source });
-  const minY = settings.noise.min_y, height = settings.noise.height, seaLevel = settings.sea_level;
+  const dt = dimensionType ? loader.json(`${dimensionType.split(':')[0]}/dimension_type/${dimensionType.split(':')[1]}.json`) : null;
+  const seaLevel = settings.sea_level;
+  const minY = dt ? dt.min_y : settings.noise.min_y, height = dt ? dt.height : settings.noise.height;
+  const noiseMinY = Math.max(settings.noise.min_y, minY);
+  const noiseHeight = Math.min(settings.noise.min_y + settings.noise.height, minY + height) - noiseMinY;
+  const genDepth = settings.noise.height;   // ChunkGenerator.getGenDepth (vertical anchors, carvers)
   const router = {};
   for (const [k, fn] of Object.entries(settings.noise_router)) {
     const s = dc.getSampler(fn);
@@ -43,18 +50,18 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
   // fields: SamplerContext user fields (beardifier, …). keepContext: return the chunk's caching SamplerContext
   // (the game reuses NoiseChunk.cachingSamplers() for material rules / carvers) instead of recycling its buffers.
   function fillChunk(cx, cz, fields = {}, { keepContext = false } = {}) {
-    const vol = makeVolume(16, height, 16, cx * 16, minY, cz * 16);
+    const vol = makeVolume(16, noiseHeight, 16, cx * 16, noiseMinY, cz * 16), yOff = noiseMinY - minY;
     const ctx = new SamplerContext({ caches: true, fields, pool: keepContext ? new Map() : pool });
-    const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : null;
+    const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : new DisabledAquifer(picker);
     const density = new Float32Array(vol.size);
     finalDensity.sampleVolume(ctx, density, vol);
-    const blocks = new Uint8Array(vol.size);
-    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = height - 1; y >= 0; y--) {
-      const d = density[y + (x + z * 16) * height], by = minY + y;
+    const blocks = new Uint8Array(16 * height * 16);   // the whole chunk; outside the noise range stays air
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = noiseHeight - 1; y >= 0; y--) {
+      const d = density[y + (x + z * 16) * noiseHeight], by = noiseMinY + y;
       let s;
       if (aquifer) s = aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d);
       else s = d > 0 ? -1 : statusAt(picker(by), by);
-      blocks[(y * 16 + z) * 16 + x] = s === -1 ? SOLID : s;
+      blocks[((y + yOff) * 16 + z) * 16 + x] = s === -1 ? SOLID : s;
     }
     if (!keepContext) ctx.close();
     return {
@@ -65,23 +72,29 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
 
   // NoiseBasedChunkGenerator.iterateNoiseColumn — height of the first block matching `test` from the top.
   function baseColumn(x, z) {
-    const vol = makeVolume(1, height, 1, x, minY, z);
+    const vol = makeVolume(1, noiseHeight, 1, x, noiseMinY, z);
     const ctx = new SamplerContext({ caches: true });
     const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : null;
     const density = new Float32Array(vol.size);
     finalDensity.sampleVolume(ctx, density, vol);
-    const col = new Uint8Array(height);
-    for (let y = height - 1; y >= 0; y--) {
-      const s = aquifer ? aquifer.computeSubstance(x, minY + y, z, density[y]) : density[y] > 0 ? -1 : statusAt(picker(minY + y), minY + y);
-      col[y] = s === -1 ? SOLID : s;
+    const col = new Uint8Array(height), yOff = noiseMinY - minY;
+    for (let y = noiseHeight - 1; y >= 0; y--) {
+      const by = noiseMinY + y;
+      const s = aquifer ? aquifer.computeSubstance(x, by, z, density[y]) : density[y] > 0 ? -1 : statusAt(picker(by), by);
+      col[y + yOff] = s === -1 ? SOLID : s;
     }
     return col;
   }
 
-  return { seed, settings, density: dc, router, finalDensity, fillChunk, baseColumn, minY, height, seaLevel };
+  return { seed, settings, dimensionType: dt, density: dc, router, finalDensity, fillChunk, baseColumn, minY, height, seaLevel, genDepth, noiseMinY, noiseHeight };
 }
 
 const statusAt = (st, y) => (y < st.level ? st.type : AIR);
+// Aquifer.createDisabled (nether, end): solid above 0 density, else the fluid picker's fluid at y
+class DisabledAquifer {
+  constructor(picker) { this.picker = picker; this.shouldScheduleFluidUpdate = false; }
+  computeSubstance(x, y, z, density) { return density > 0 ? -1 : statusAt(this.picker(y), y); }
+}
 const statusEq = (a, b) => a.level === b.level && a.type === b.type;
 const gridY = y => Math.floor(y / 12);
 const similarity = (d1, d2) => 1.0 - (d2 - d1) / 25.0;

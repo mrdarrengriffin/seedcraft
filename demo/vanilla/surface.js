@@ -112,8 +112,10 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     MYCELIUM = STATES.id('minecraft:mycelium'), DIRT = STATES.id('minecraft:dirt');
   const B = name => biomeSource.ids.get(name);
   const climates = biomeSource.names.map(n => biomeClimate(loader.json(`minecraft/worldgen/biome/${n.slice(10)}.json`)));
-  const resolveAnchor = a => a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? minY + a.above_bottom
-    : a.below_top !== undefined ? height - 1 + minY - a.below_top : seaLevel + a.above_sea_level;
+  // WorldGenerationContext: max(level min y, generator min y), min(level height, generator gen depth)
+  const anchorMinY = Math.max(minY, settings.noise.min_y), anchorHeight = Math.min(height, gen.genDepth ?? height);
+  const resolveAnchor = a => a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? anchorMinY + a.above_bottom
+    : a.below_top !== undefined ? anchorHeight - 1 + anchorMinY - a.below_top : seaLevel + a.above_sea_level;
 
   function getSurfaceDepth(x, z) {
     return Math.trunc(surfaceNoise.get(x, 0.0, z) * 2.75 + 3.0 + posRandom.at(x, 0, z).nextDouble() * 0.25);

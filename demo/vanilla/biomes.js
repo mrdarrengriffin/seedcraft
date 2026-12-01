@@ -15,7 +15,28 @@
 // game's "last result" seed candidate, so equal-distance ties resolve the same way for the same query order.
 
 import { SamplerContext, makeVolume } from './density.js';
-import { BIOMES, INTERVALS, ENTRIES } from './biome-parameters.js';
+import { BIOMES as OW_BIOMES, INTERVALS as OW_INTERVALS, ENTRIES as OW_ENTRIES } from './biome-parameters.js';
+
+// Parameter tables: { BIOMES, INTERVALS, ENTRIES } (see biome-parameters.js). The overworld's comes from the datagen report;
+// the nether preset (MultiNoiseBiomeSourceParameterList.Preset.NETHER, datagen report biome_parameters/minecraft/nether.json)
+// is five points, in ParameterList order.
+const OVERWORLD_TABLE = { BIOMES: OW_BIOMES, INTERVALS: OW_INTERVALS, ENTRIES: OW_ENTRIES };
+function pointTable(list) {   // [[biome, temperature, humidity, continentalness, erosion, depth, weirdness, offset]] (all points)
+  const q = v => Math.trunc(Math.fround(Math.fround(v) * 10000));
+  const BIOMES = [], INTERVALS = [], ENTRIES = [], iv = new Map();
+  const ivx = v => { const k = q(v); if (!iv.has(k)) { iv.set(k, INTERVALS.length / 2); INTERVALS.push(k, k); } return iv.get(k); };
+  for (const [b, ...p] of list) { if (!BIOMES.includes(b)) BIOMES.push(b); ENTRIES.push(BIOMES.indexOf(b), ...p.slice(0, 6).map(ivx), q(p[6])); }
+  return { BIOMES, INTERVALS, ENTRIES };
+}
+export const NETHER_TABLE = pointTable([
+  ['minecraft:nether_wastes', 0, 0, 0, 0, 0, 0, 0],
+  ['minecraft:soul_sand_valley', 0, -0.5, 0, 0, 0, 0, 0],
+  ['minecraft:crimson_forest', 0.4, 0, 0, 0, 0, 0, 0],
+  ['minecraft:warped_forest', 0, 0.5, 0, 0, 0, 0, 0.375],
+  ['minecraft:basalt_deltas', -0.5, 0, 0, 0, 0, 0, 0.175],
+]);
+// TheEndBiomeSource's possible biomes, in its collectPossibleBiomes order
+export const END_BIOMES = ['minecraft:the_end', 'minecraft:end_highlands', 'minecraft:end_midlands', 'minecraft:small_end_islands', 'minecraft:end_barrens'];
 
 const quant = v => Math.trunc(Math.fround(v * 10000));
 const sq = v => v * v;
@@ -23,7 +44,7 @@ function pdist(min, max, t) { const above = t - max, below = min - t; return abo
 
 // ---------------------------------------------------------------- Climate.RTree
 // Node: { min: Float64Array(7), max: Float64Array(7), children?: Node[], value?: biome id }
-function makeLeaf(e) {
+function makeLeaf(e, { INTERVALS, ENTRIES }) {
   const min = new Float64Array(7), max = new Float64Array(7);
   for (let d = 0; d < 6; d++) { const i = ENTRIES[e + 1 + d]; min[d] = INTERVALS[i * 2]; max[d] = INTERVALS[i * 2 + 1]; }
   min[6] = max[6] = ENTRIES[e + 7];
@@ -85,23 +106,24 @@ function searchNode(node, t, candidate) {
   return best;
 }
 
-let sharedRoot = null;
-function root() {
-  if (!sharedRoot) {
+const roots = new Map();   // per parameter table
+function root(T) {
+  let r = roots.get(T);
+  if (!r) {
     const leaves = [];
-    for (let e = 0; e < ENTRIES.length; e += 8) leaves.push(makeLeaf(e));
-    sharedRoot = build(leaves, 19);
+    for (let e = 0; e < T.ENTRIES.length; e += 8) leaves.push(makeLeaf(e, T));
+    roots.set(T, r = build(leaves, 19));
   }
-  return sharedRoot;
+  return r;
 }
 
 // The same tree flattened into typed arrays (node i: bounds BMIN/BMAX[i*7..], children CH[CS[i]..CS[i+1]), biome VAL[i]
 // for leaves (-1 for inner nodes)); flatSearch is searchNode over it — same visiting order and arithmetic.
-let flat = null;
-function flatTree() {
-  if (flat) return flat;
+const flats = new Map();
+function flatTree(T) {
+  if (flats.has(T)) return flats.get(T);
   const nodes = [];
-  (function number(n) { n._i = nodes.length; nodes.push(n); if (n.children) n.children.forEach(number); })(root());
+  (function number(n) { n._i = nodes.length; nodes.push(n); if (n.children) n.children.forEach(number); })(root(T));
   const N = nodes.length, BMIN = new Float64Array(N * 7), BMAX = new Float64Array(N * 7), VAL = new Int32Array(N), CS = new Int32Array(N + 1);
   const CH = [];
   nodes.forEach((n, i) => {
@@ -110,7 +132,9 @@ function flatTree() {
     CS[i] = CH.length; if (n.children) for (const c of n.children) CH.push(c._i);
   });
   CS[N] = CH.length;
-  return (flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH) });
+  const flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH) };
+  flats.set(T, flat);
+  return flat;
 }
 function flatDist(F, i, t) {
   const mn = F.BMIN, mx = F.BMAX, o = i * 7;
@@ -176,20 +200,32 @@ const lcg = (r, c) => BigInt.asIntN(64, (r * ((r * 6364136223846793005n + 144269
 function fiddle(r) { return (Number(((r >> 24n) % 1024n + 1024n) % 1024n) / 1024.0 - 0.5) * 0.9; }
 
 // ---------------------------------------------------------------- biome source
-export function createBiomeSource(gen, { cacheChunks = 4096 } = {}) {
-  const tree = root();
+// source: 'multi_noise' with a parameter table (overworld default, NETHER_TABLE), or 'the_end' (TheEndBiomeSource).
+export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noise', table = OVERWORLD_TABLE } = {}) {
+  const end = source === 'the_end';
+  const BIOMES = end ? END_BIOMES : table.BIOMES;
   const r = gen.router;
   const fns = [r.temperature, r.vegetation, r.continents, r.erosion, r.depth, r.ridges].map(f => f.sampler);
   const minY = gen.minY, height = gen.height, qMinY = minY >> 2, qH = height >> 2;
   const zoomSeed = obfuscateSeed(gen.seed);
   const target = new Float64Array(7);
-  const F = flatTree();
+  const F = end ? null : flatTree(table);
   let last = -1;   // Climate.RTree.lastResult (ThreadLocal in the game), a flat node index
   const find = () => { last = flatSearch(F, 0, target, last); return F.VAL[last]; };
+  // TheEndBiomeSource.getNoiseBiome: the_end within 64 chunks of the origin, else by erosion (= end/islands) at the
+  // chunk centre (point sample, also on the chunk path: it has no createResolverForChunk of its own)
+  const erosion = fns[3];
+  function endBiomeId(ctx, qx, qy, qz) {
+    const cx = qx >> 2, cz = qz >> 2;
+    if (cx * cx + cz * cz <= 4096) return 0;
+    const h = erosion.sampleValue(ctx, (cx * 2 + 1) * 8, qy << 2, (cz * 2 + 1) * 8);
+    return h > 0.25 ? 1 : h >= -0.0625 ? 2 : h < -0.21875 ? 3 : 4;
+  }
 
   // point path: Climate.Sampler.sample → sampleValue per function (uncached context)
   function getNoiseBiomeId(qx, qy, qz) {
     const ctx = new SamplerContext(), x = qx << 2, y = qy << 2, z = qz << 2;
+    if (end) return endBiomeId(ctx, qx, qy, qz);
     for (let i = 0; i < 6; i++) target[i] = quant(fns[i].sampleValue(ctx, x, y, z));
     target[6] = 0;
     return find();
@@ -203,6 +239,16 @@ export function createBiomeSource(gen, { cacheChunks = 4096 } = {}) {
     const key = cx * 4194304 + cz;
     let out = chunkCache.get(key);
     if (out) return out;
+    if (end) {
+      out = new Uint8Array(16 * qH);
+      const ctx = new SamplerContext({ caches: true });
+      for (let sy = 0; sy < qH; sy += 4) for (let x = 0; x < 4; x++) for (let y = sy; y < sy + 4; y++) for (let z = 0; z < 4; z++)
+        out[(y * 4 + z) * 4 + x] = endBiomeId(ctx, (cx << 2) + x, qMinY + y, (cz << 2) + z);
+      ctx.close();
+      if (chunkCache.size >= cacheChunks) chunkCache.delete(chunkCache.keys().next().value);
+      chunkCache.set(key, out);
+      return out;
+    }
     const vol = makeVolume(4, qH, 4, cx << 4, qMinY << 2, cz << 4, 4, 4, 4);
     const ctx = new SamplerContext({ caches: true });
     const bufs = fns.map(f => { const b = new Float32Array(vol.size); f.sampleVolume(ctx, b, vol); return b; });

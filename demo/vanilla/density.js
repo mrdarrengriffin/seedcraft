@@ -16,7 +16,8 @@
 // A loader is { json(path) → object } where path is e.g. "minecraft/worldgen/density_function/overworld/continents.json".
 
 import { Xoroshiro, Legacy } from './random.js';
-import { NormalNoise, createBlendedFbmSet, makeVolume, volumeEquals, lerp as flerp, lerp3 as flerp3 } from './noise.js';
+import { SimplexNoise } from './structures/climate.js';
+import { NormalNoise, createLegacyNetherNoise, createBlendedFbmSet, makeVolume, volumeEquals, lerp as flerp, lerp3 as flerp3 } from './noise.js';
 export { makeVolume };
 
 const fr = Math.fround;
@@ -104,7 +105,7 @@ const BINARY = new Set(['add', 'sub', 'mul', 'div', 'min', 'max']);
 const ROUND = new Set(['floor', 'round', 'ceil', 'truncate']);
 
 /** Every density function type this port implements (26.3); data of other versions may use more. */
-export const SUPPORTED_DF_TYPES = new Set([...UNARY, ...BINARY, ...ROUND, 'constant', 'noise', 'shift_a', 'shift_b', 'shift', 'old_blended_noise', 'gradient', 'pow', 'spline', 'lerp', 'clamp', 'range_choice', 'interval_select', 'cache', 'blend_density', 'blend_alpha', 'blend_offset', 'beardifier', 'interpolated', 'slice', 'find_top_surface', 'distance_to_point']);
+export const SUPPORTED_DF_TYPES = new Set([...UNARY, ...BINARY, ...ROUND, 'constant', 'noise', 'shift_a', 'shift_b', 'shift', 'old_blended_noise', 'gradient', 'pow', 'spline', 'lerp', 'clamp', 'range_choice', 'interval_select', 'cache', 'blend_density', 'blend_alpha', 'blend_offset', 'beardifier', 'interpolated', 'slice', 'find_top_surface', 'distance_to_point', 'end_outer_islands']);
 function parse(j) {
   if (typeof j === 'number') return { t: 'constant', value: fr(j) };
   if (typeof j === 'string') return { t: 'ref', id: normId(j) };
@@ -132,6 +133,7 @@ function parse(j) {
     case 'slice': return { t: 'slice', axis: j.axis, coord: j.coordinate | 0, input: P(j.input) };
     case 'find_top_surface': return { t: 'find_top_surface', density: P(j.density), upper: P(j.upper_bound), lower: j.lower_bound | 0, cell: j.cell_height | 0 };
     case 'distance_to_point': return { t: 'distance_to_point', point: j.point, metric: j.metric };
+    case 'end_outer_islands': return { t: 'end_islands' };
     default: throw new Error('unsupported density function type ' + j.type);
   }
 }
@@ -191,11 +193,18 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
     id = normId(id);
     let n = noiseInstances.get(id);
     if (!n) {
-      if (id === 'minecraft:nether/temperature' || id === 'minecraft:nether/vegetation') throw new Error('legacy nether biome noise not ported');
-      n = new NormalNoise(loader.json(idPath(id, 'noise'))).create(posRandom.fromHashOf(id));
+      // RandomState: the nether biome noises use createForLegacyNetherBiome(new LegacyRandomSource(seed + 0 / + 1))
+      if (id === 'minecraft:nether/temperature' || id === 'minecraft:nether/vegetation')
+        n = createLegacyNetherNoise(loader.json(idPath(id, 'noise')), Legacy.fromSeed(BigInt.asIntN(64, BigInt(seed) + (id === 'minecraft:nether/temperature' ? 0n : 1n))));
+      else n = new NormalNoise(loader.json(idPath(id, 'noise'))).create(posRandom.fromHashOf(id));
       noiseInstances.set(id, n);
     }
     return n;
+  }
+  let endNoise = null;   // EndIslandFunction: SimplexNoise(new LegacyRandomSource(seed) after 17292 draws, no offset)
+  function endIslandNoise() {
+    if (!endNoise) { const r = Legacy.fromSeed(BigInt.asIntN(64, BigInt(seed))); r.consumeCount(17292); endNoise = new SimplexNoise(r, true); }
+    return endNoise;
   }
   function createRandom(name) {
     return legacyRandom && name === 'minecraft:terrain' ? Legacy.fromSeed(seed) : posRandom.fromHashOf(name);
@@ -223,6 +232,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
       case 'interval_select': a = n.fns.reduce((s, f) => s | axes(f), axes(n.input)); break;
       case 'blend_alpha': case 'blend_offset': a = 5; break;
       case 'beardifier': case 'distance_to_point': a = 7; break;
+      case 'end_islands': a = 5; break;
       case 'slice': a = axes(n.input) & ~AXIS_BIT[n.axis]; break;
       case 'find_top_surface': a = (axes(n.density) | axes(n.upper)) & ~AY; break;
       case 'spline': { let s = 0; forEachCoord(n.spline, c => { s |= axes(c); }); a = s; break; }
@@ -249,7 +259,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
     };
     switch (n.t) {
       case 'constant': case 'blended': case 'gradient': case 'blend_alpha': case 'blend_offset': case 'beardifier':
-      case 'distance_to_point': case 'prepared': return n;
+      case 'distance_to_point': case 'end_islands': case 'prepared': return n;
       case 'shift_a': case 'shift_b': case 'shift': return { t: n.t, noise: n.noise };  // Java returns a new instance
       case 'ref': { const v = resolveRef(n.id); const nv = R(v); return nv === v ? n : nv; }
       case 'noise': return upd(['sx', 'sy', 'sz']);
@@ -387,6 +397,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
       case 'find_top_surface': return new SliceYSampler(new FindTopSurfaceSampler(C(n.density), C(n.upper), n.lower, n.cell), 0);
       case 'spline': return new SplineSampler(n.spline, compile);
       case 'distance_to_point': return new DistanceSampler(n.point, n.metric);
+      case 'end_islands': return new EndIslandSampler(endIslandNoise());
       default: throw new Error('compile: ' + n.t);
     }
   }
@@ -637,6 +648,44 @@ class PowSampler {  // general form; the game special-cases constant exponents �
     ctx.release(eb);
   }
   sampleValue(ctx, x, y, z) { return fr(Math.pow(this.base.sampleValue(ctx, x, y, z), this.exponent.sampleValue(ctx, x, y, z))); }
+}
+// EndIslandFunction (end_outer_islands): (getHeightValue(noise, blockX / 8, blockZ / 8) - 8) / 128, constant in y. Java int
+// division (truncation) and float maths; height values memoised per 8×8 section.
+class EndIslandSampler {
+  constructor(noise) { this.noise = noise; this.memo = new Map(); this.island = new Map(); }
+  isIsland(cx, cz) {   // islandNoise.get(chunkX, chunkZ) < -0.9F (memoised per chunk)
+    const k = cx * 4294967296 + cz;
+    let v = this.island.get(k);
+    if (v === undefined) { if (this.island.size > 262144) this.island.clear(); v = this.noise.get2(cx, cz) < fr(-0.9); this.island.set(k, v); }
+    return v;
+  }
+  height(sx, sz) {
+    const k = sx * 4294967296 + sz;
+    let v = this.memo.get(k);
+    if (v !== undefined) return v;
+    const cx = Math.trunc(sx / 2), cz = Math.trunc(sz / 2), subX = sx % 2, subZ = sz % 2;
+    let doffs = -100.0;
+    for (let xo = -12; xo <= 12; xo++) for (let zo = -12; zo <= 12; zo++) {
+      const tx = cx + xo, tz = cz + zo;
+      if (tx * tx + tz * tz > 4096 && this.isIsland(tx, tz)) {
+        const size = fr(fr(fr(fr(Math.abs(tx)) * 3439.0) + fr(fr(Math.abs(tz)) * 147.0)) % 13.0) + 9.0;
+        const xd = fr(subX - xo * 2), zd = fr(subZ - zo * 2);
+        let nd = fr(100.0 - fr(fr(Math.sqrt(fr(fr(xd * xd) + fr(zd * zd)))) * fr(size)));
+        nd = nd < -100.0 ? -100.0 : Math.min(nd, 80.0);
+        doffs = Math.max(doffs, nd);
+      }
+    }
+    if (this.memo.size > 262144) this.memo.clear();
+    this.memo.set(k, doffs);
+    return doffs;
+  }
+  sampleValue(ctx, x, y, z) { return fr(fr(this.height(Math.trunc(x / 8), Math.trunc(z / 8)) - 8.0) / 128.0); }
+  sampleVolume(ctx, out, vol) {
+    for (let z = 0; z < vol.sizeZ; z++) for (let x = 0; x < vol.sizeX; x++) {
+      const v = this.sampleValue(ctx, vol.minX + x * vol.stepX, 0, vol.minZ + z * vol.stepZ), o = (x + z * vol.sizeX) * vol.sizeY;
+      out.fill(v, o, o + vol.sizeY);
+    }
+  }
 }
 class DistanceSampler {
   constructor(p, metric) { this.p = p; this.metric = metric; }

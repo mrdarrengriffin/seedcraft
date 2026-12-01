@@ -351,3 +351,34 @@ export function createBlendedFbmSet(params, random) {
   const main = createFbm(random, -7, mainSmear, 12.75);
   return { minLimit, maxLimit, main, xzMul, yMul, mainXzMul: xzMul / params.xz_factor, mainYMul: yMul / params.y_factor };
 }
+
+// NormalNoise.createForLegacyNetherBiome (nether temperature / vegetation): two LegacyFbmInitializer stacks drawn one after
+// the other from one legacy random (seed + 0 / seed + 1), combined like NormalNoise.create (second at INPUT_FACTOR).
+export function createLegacyNetherNoise(json, random) {
+  const nn = new NormalNoise(json);
+  const count = json.octave_count ?? 1, baseOctave = json.base_octave;
+  const amps = json.amplitude_modifiers?.length ? json.amplitude_modifiers : new Array(count).fill(1.0);
+  const fbm = () => {   // LegacyFbmInitializer.createForLegacyNetherBiome → layers [noise, frequency, amplitude]
+    const octaves = amps.length, zero = -baseOctave, levels = new Array(octaves).fill(null);
+    const zeroNoise = new PerlinNoise(random);
+    if (zero >= 0 && zero < octaves && amps[zero] !== 0) levels[zero] = zeroNoise;
+    for (let i = zero - 1; i >= 0; i--) {
+      if (i < octaves && amps[i] !== 0) levels[i] = new PerlinNoise(random);
+      else random.consumeCount(262);
+    }
+    if (zero < octaves - 1) throw new Error('Positive octaves are temporarily disabled');
+    let factor = Math.pow(2.0, -zero), valueFactor = Math.pow(2.0, octaves - 1) / (Math.pow(2.0, octaves) - 1.0);
+    const out = [];
+    for (let i = 0; i < octaves; i++) {
+      if (levels[i]) out.push([levels[i], factor, fr(valueFactor * amps[i])]);
+      factor *= 2.0; valueFactor /= 2.0;
+    }
+    return out;
+  };
+  const first = fbm(), second = fbm();
+  const vf = fr(nn.normalizationFactor * (json.base_amplitude ?? 1.0));
+  const noises = [], freqs = [], as = [];
+  for (const [n, f, a] of first) { noises.push(n); freqs.push(f * 1.0); as.push(fr(a * vf)); }
+  for (const [n, f, a] of second) { noises.push(n); freqs.push(f * INPUT_FACTOR); as.push(fr(a * vf)); }
+  return new NoiseStack(noises, freqs, as);
+}

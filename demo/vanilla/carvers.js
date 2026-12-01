@@ -53,7 +53,8 @@ function intProvider(j) {
 }
 
 export function createCarvers(gen, biomeSource, surface, loader) {
-  const minY = gen.minY, genDepth = gen.height, seed = BigInt.asIntN(64, BigInt(gen.seed));
+  // WorldGenerationContext: min gen y = max(chunk min y, generator min y), gen depth = min(chunk height, generator depth)
+  const minY = Math.max(gen.minY, gen.noiseMinY ?? gen.minY), genDepth = Math.min(gen.height, gen.genDepth ?? gen.height), seed = BigInt.asIntN(64, BigInt(gen.seed));
   const anchor = a => a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? minY + a.above_bottom : genDepth - 1 + minY - a.below_top;
   function heightProvider(j) {
     switch (j.type.replace('minecraft:', '')) {
