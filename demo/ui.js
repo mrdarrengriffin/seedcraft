@@ -36,6 +36,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   <span class="grow only-wide"></span>
   <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
   <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
+  ${REPO ? `<a class="btn ghost square gh" id="repoLink" href="${esc(REPO)}" target="_blank" rel="noopener" aria-label="Source code on GitHub" data-tip="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>` : ''}
 </header>
 <p id="seedHelp" hidden>A number from −9223372036854775808 to 9223372036854775807, or any text (turned into a number the way the game does).</p>
 
@@ -95,6 +96,19 @@ document.body.insertAdjacentHTML('afterbegin', `
 <div id="mapctl" class="chrome">
   <button class="btn" id="zoomIn" type="button" aria-label="Zoom in" data-tip="Zoom in · wheel or +">+</button>
   <button class="btn" id="zoomOut" type="button" aria-label="Zoom out" data-tip="Zoom out · wheel or −">−</button>
+</div>
+<div id="flypad" class="chrome" aria-label="Fly controls">
+  <div class="dpad">
+    <button class="btn" type="button" data-key="w" style="grid-area: f" aria-label="Forward">▲</button>
+    <button class="btn" type="button" data-key="a" style="grid-area: l" aria-label="Left">◀</button>
+    <button class="btn" type="button" data-key="d" style="grid-area: r" aria-label="Right">▶</button>
+    <button class="btn" type="button" data-key="s" style="grid-area: b" aria-label="Back">▼</button>
+  </div>
+  <div class="updown">
+    <button class="btn" type="button" data-key=" " aria-label="Up">Up</button>
+    <button class="btn" type="button" data-key="shift" aria-label="Down">Down</button>
+    <button class="btn" type="button" data-toggle="r" aria-pressed="false" aria-label="Fast">Fast</button>
+  </div>
 </div>
 <div id="readout" class="surface chrome" aria-live="off">
   <div id="roPos">–</div><div id="roBiome"></div>

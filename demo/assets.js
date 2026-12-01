@@ -12,7 +12,7 @@ import {blockEntityModel, DYE_RGB} from './entities.js';
 export const T = {   // the terrain generator's blocks, by Minecraft state key
     air: 'minecraft:air', stone: 'minecraft:stone', deepslate: 'minecraft:deepslate[axis=y]', bedrock: 'minecraft:bedrock', dirt: 'minecraft:dirt',
     grass: 'minecraft:grass_block[snowy=false]', grassSnowy: 'minecraft:grass_block[snowy=true]', sand: 'minecraft:sand', sandstone: 'minecraft:sandstone',
-    gravel: 'minecraft:gravel', clay: 'minecraft:clay', snowBlock: 'minecraft:snow_block', water: 'minecraft:water', lava: 'minecraft:lava',
+    gravel: 'minecraft:gravel', clay: 'minecraft:clay', snowBlock: 'minecraft:snow_block', snowLayer: 'minecraft:snow[layers=1]', water: 'minecraft:water', lava: 'minecraft:lava',
     oakLog: 'minecraft:oak_log[axis=y]', oakLeaves: 'minecraft:oak_leaves', birchLog: 'minecraft:birch_log[axis=y]', birchLeaves: 'minecraft:birch_leaves',
     spruceLog: 'minecraft:spruce_log[axis=y]', spruceLeaves: 'minecraft:spruce_leaves', shortGrass: 'minecraft:short_grass', fern: 'minecraft:fern',
     tallGrassLo: 'minecraft:tall_grass[half=lower]', tallGrassHi: 'minecraft:tall_grass[half=upper]', dandelion: 'minecraft:dandelion', poppy: 'minecraft:poppy',

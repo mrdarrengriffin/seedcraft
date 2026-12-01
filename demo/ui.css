@@ -98,6 +98,8 @@ body.hide-gui .chrome { display: none !important; }
 .btn.ghost:hover { background: var(--surface-hover); border-color: var(--border); }
 .btn.ghost:disabled { background: transparent; border-color: transparent; }
 .btn.square { width: var(--h); padding: 0; }
+a.btn { text-decoration: none; }
+.btn.gh svg { width: 16px; height: 16px; display: block; }
 .btn.wide { width: 100%; }
 .btn .label { overflow: hidden; text-overflow: ellipsis; }
 .btn.warn { color: var(--warn); }
@@ -283,3 +285,18 @@ html.narrow #f3 { flex-direction: column; gap: var(--s2); right: var(--edge); to
 html.narrow .f3col { max-width: 100%; }
 html.narrow #stats > div { align-self: flex-start; text-align: left; }
 @media (prefers-reduced-motion: reduce) { #panel { transition: none; } #maploading .spin { animation: none; } }
+
+/* fly pad: touch screens only, while flying. Left: move (D-pad); right: up, down, fast. Drag anywhere else to look. */
+#flypad { display: none; }
+@media (any-pointer: coarse) {
+  body.flying #flypad { display: block; }
+  body.flying #mapctl { display: none; }
+}
+#flypad .btn { width: var(--h-zoom); height: var(--h-zoom); min-width: 0; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#flypad .btn.held, #flypad .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+#flypad .dpad { position: fixed; z-index: 10; left: var(--edge); bottom: calc(var(--edge) + 80px); display: grid; gap: var(--s1);
+  grid-template-areas: ". f ." "l . r" ". b ."; grid-template-columns: repeat(3, var(--h-zoom)); grid-template-rows: repeat(3, var(--h-zoom)); }
+#flypad .updown { position: fixed; z-index: 10; right: var(--edge); bottom: calc(2 * var(--edge) + var(--h)); display: flex; flex-direction: column; gap: var(--s1); }
+#flypad .updown .btn { width: auto; padding: 0 var(--s3); font-size: var(--fs-meta); }
+html.narrow #flypad .dpad, html.narrow #flypad .updown { bottom: calc(var(--bar-h) + 2 * var(--edge) + var(--h)); }
+html.narrow body.panel-open #flypad { display: none; }

@@ -806,31 +806,94 @@ const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
 const sizeOf = () => [view.clientWidth, view.clientHeight];
 view.addEventListener('contextmenu', e => e.preventDefault());
+// Mouse: drag pans, right/Shift-drag turns and tilts. Touch: one finger pans; two fingers pinch to zoom, twist to
+// turn, and slide together up or down to tilt. A two-finger gesture picks tilt or pinch/twist from its first ~12 px of
+// movement and keeps it, so a pinch never tilts by accident. In fly mode one finger looks around (the pad moves).
+const touches = new Map();   // pointerId -> {x, y}
+let gesture = null;
+const TWIST = -1;            // yaw per radian of finger twist: the world turns with the fingers
+const twoPts = () => { const [a, b] = [...touches.values()]; return {a: {...a}, b: {...b}, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x)}; };
+function startDrag(x, y, rotate) { const [W, H] = sizeOf(); drag = {x, y, rotate, anchor: groundAt(lastCam ?? camera(W, H), x, y, W, H)}; }
+function startGesture() {
+    const [W, H] = sizeOf(), g = twoPts();
+    gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
+}
 view.addEventListener('pointerdown', e => {
     flight = null;
-    if (fly) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } drag = {x: e.offsetX, y: e.offsetY, look: true}; return; }
-    view.setPointerCapture(e.pointerId);
-    const [W, H] = sizeOf();
-    drag = {x: e.offsetX, y: e.offsetY, rotate: e.button === 2 || e.shiftKey, anchor: groundAt(lastCam, e.offsetX, e.offsetY, W, H)};
+    const touch = e.pointerType === 'touch';
+    if (fly) {
+        if (!touch) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
+        if (touch && drag) return;   // one finger looks; extra fingers are ignored
+        drag = {x: e.offsetX, y: e.offsetY, look: true, id: e.pointerId}; return;
+    }
+    try { view.setPointerCapture(e.pointerId); } catch { /* already released */ }
+    if (touch) {
+        touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
+        if (touches.size === 2) { drag = null; startGesture(); return; }
+        if (touches.size > 2) return;
+    }
+    startDrag(e.offsetX, e.offsetY, e.button === 2 || e.shiftKey);
 });
 view.addEventListener('pointermove', e => {
     const [W, H] = sizeOf();
     if (fly) {
         const locked = document.pointerLockElement === view;
-        if (locked || drag?.look) {
-            const dx = locked ? e.movementX : e.offsetX - drag.x, dy = locked ? e.movementY : e.offsetY - drag.y;
-            fly.yaw += dx * 0.003; fly.pitch = Math.max(-1.55, Math.min(1.55, fly.pitch - dy * 0.003));
+        if (locked || (drag?.look && (drag.id === undefined || drag.id === e.pointerId))) {
+            const dx = locked ? e.movementX : e.offsetX - drag.x, dy = locked ? e.movementY : e.offsetY - drag.y, k = e.pointerType === 'touch' ? 0.005 : 0.003;
+            fly.yaw += dx * k; fly.pitch = Math.max(-1.55, Math.min(1.55, fly.pitch - dy * k));
             if (drag) { drag.x = e.offsetX; drag.y = e.offsetY; }
         }
         return;
     }
-    hover(e.offsetX, e.offsetY, W, H);
+    if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
+        touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
+        if (touches.size >= 2 && gesture) { twoFinger(W, H); return; }
+    } else hover(e.offsetX, e.offsetY, W, H);
     if (!drag) return;
     if (drag.rotate) { cam.yaw += (e.offsetX - drag.x) * 0.006; cam.tiltBias = Math.max(0, Math.min(0.9, cam.tiltBias - (e.offsetY - drag.y) * 0.004)); }
     else if (drag.anchor) { const p = groundAt(camera(W, H), e.offsetX, e.offsetY, W, H); if (p) { cam.x += drag.anchor[0] - p[0]; cam.z += drag.anchor[1] - p[1]; } }
     drag.x = e.offsetX; drag.y = e.offsetY;
 });
-view.addEventListener('pointerup', () => { drag = null; });
+function twoFinger(W, H) {
+    const n = twoPts(), g = gesture;
+    if (!g.mode) {
+        const s = g.start, da = [n.a.x - s.a.x, n.a.y - s.a.y], db = [n.b.x - s.b.x, n.b.y - s.b.y];
+        if (Math.max(Math.hypot(...da), Math.hypot(...db)) < 12) return;
+        // both fingers mostly vertical, same direction, spacing about unchanged: a tilt; anything else: pinch/twist/pan
+        const vertical = v => Math.abs(v[1]) > 1.5 * Math.abs(v[0]);
+        const tilt = vertical(da) && vertical(db) && Math.sign(da[1]) === Math.sign(db[1]) && Math.abs(n.d - s.d) < 0.5 * Math.min(Math.abs(da[1]), Math.abs(db[1])) + 6;
+        g.mode = tilt ? 'tilt' : 'pinch';
+        Object.assign(g, {a: s.a, b: s.b, mx: s.mx, my: s.my, d: s.d, ang: s.ang});   // apply the movement so far too
+    }
+    if (g.mode === 'tilt') cam.tiltBias = Math.max(0, Math.min(0.9, cam.tiltBias - (n.my - g.my) * 0.005));
+    else {
+        let dAng = n.ang - g.ang; if (dAng > Math.PI) dAng -= 2 * Math.PI; else if (dAng < -Math.PI) dAng += 2 * Math.PI;
+        cam.yaw += TWIST * dAng;
+        if (n.d > 4 && g.d > 4) cam.dist = Math.max(MIN_DIST, Math.min(MAX_DIST, cam.dist * g.d / n.d));
+        if (g.anchor) { const q = groundAt(camera(W, H), n.mx, n.my, W, H); if (q) { cam.x += g.anchor[0] - q[0]; cam.z += g.anchor[1] - q[1]; } }
+    }
+    Object.assign(g, {a: n.a, b: n.b, mx: n.mx, my: n.my, d: n.d, ang: n.ang});
+}
+const endPointer = e => {
+    if (fly) { if (!drag || drag.id === undefined || drag.id === e.pointerId) drag = null; return; }
+    if (e.pointerType !== 'touch') { drag = null; return; }
+    touches.delete(e.pointerId);
+    if (touches.size >= 2) { startGesture(); return; }
+    gesture = null; drag = null;
+    if (touches.size === 1) { const [t] = touches.values(); startDrag(t.x, t.y, false); }   // carry on panning with the finger left
+};
+view.addEventListener('pointerup', endPointer);
+view.addEventListener('pointercancel', endPointer);
+// on-screen fly pad (touch): holding a button holds its key; "Fast" toggles the speed key
+for (const b of document.querySelectorAll('#flypad [data-key]')) {
+    const k = b.dataset.key, release = () => { keys.delete(k); b.classList.remove('held'); };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); try { b.setPointerCapture(e.pointerId); } catch { /* ok */ } keys.add(k); b.classList.add('held'); });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, release);
+    b.addEventListener('contextmenu', e => e.preventDefault());
+}
+for (const b of document.querySelectorAll('#flypad [data-toggle]')) b.addEventListener('click', () => {
+    const k = b.dataset.toggle, on = !keys.has(k); on ? keys.add(k) : keys.delete(k); b.setAttribute('aria-pressed', String(on));
+});
 view.addEventListener('wheel', e => {
     e.preventDefault(); flight = null;
     if (fly) { fly.speed = Math.max(2, Math.min(200, fly.speed * Math.exp(-e.deltaY * 0.002))); return; }
@@ -851,7 +914,7 @@ addEventListener('keydown', e => {
     keys.add(k);
 });
 addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
-addEventListener('blur', () => keys.clear());
+addEventListener('blur', () => { keys.clear(); document.querySelectorAll('#flypad [data-toggle]').forEach(b => b.setAttribute('aria-pressed', 'false')); });
 function hover(px, py, W, H) {
     if (!lastCam || lastCam.fly) return;
     const p = groundAt(lastCam, px, py, W, H); if (!p) return;
@@ -962,6 +1025,8 @@ globalThis.__app = {
     goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },
     structureList, locate, screenshot, mapLayers,
+    /** The ground point (x, z) under a view pixel. */
+    pick(px, py) { const [W, H] = sizeOf(); return groundAt(camera(W, H), px, py, W, H); },
     /** Zoom about the middle of the view (factor < 1 zooms in). */
     zoomBy(f) { flight = null; if (fly) return; const [W, H] = sizeOf(); zoomAt(f, W / 2, H / 2); },
     /** CSS pixels per block on the 2D map (and the orbit camera's ground plane at the centre). */

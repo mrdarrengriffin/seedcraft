@@ -285,6 +285,8 @@ export function generateChunk(world, cx, cz) {
             continue;
         }
         if (above) continue;
+        // the game always covers snowy grass with a snow layer: its own top is the untinted (grey) grass texture
+        if (ground === S.grassSnowy) { if (S.snowLayer) vol[at(y + 1)] = S.snowLayer; continue; }
         if (ground === S.grass) {
             const nearWater = [1, -1, P, -P].some(o => vol[at(y) + o] === S.water);
             if (nearWater && r < 0.18) { const hgt = 1 + Math.floor(r2 * 3); for (let t = 1; t <= hgt; t++) if (!vol[at(y + t)]) vol[at(y + t)] = S.sugarCane; continue; }
@@ -598,7 +600,8 @@ export function surfaceTile(world, tx, tz, size, stride) {
         else {
             const dx = H[k - 1] - H[k + 1], dz = H[k - g] - H[k + g], ny = 2 * stride, L = Math.hypot(dx, ny, dz);
             nrm.set([dx / L * 127, ny / L * 127, dz / L * 127, 0], v * 4);
-            c = colorOf(surfaceFor(b, Math.ceil(h) - 1, false, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride) > 1.6)[0], b);
+            const top = surfaceFor(b, Math.ceil(h) - 1, false, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride) > 1.6)[0];
+            c = colorOf(top === S.grassSnowy ? S.snowBlock : top, b);   // snowy grass is seen under its snow layer
             if (BIOMES[b].trees > 0.02) c = c.map(x => x * 0.7);
         }
         col.set([c[0], c[1], c[2], 255], v * 4);
