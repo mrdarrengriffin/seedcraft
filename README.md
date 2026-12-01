@@ -125,7 +125,8 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 | `workers` | Number of worker threads |
 | `procedural` | The procedural stand-in world (no game data) |
 | `approx` | The approximate generator, even when game data is loaded |
-| `tint`, `nofeatures`, `nostructures`, `nochunkcache`, `norelight` | Debugging switches |
+| `tint`, `nofeatures`, `nostructures`, `nochunkcache`, `norelight`, `nocull` | Debugging switches (`nocull`: draw every section, no occlusion culling) |
+| `gputime` | GPU time per render pass, in `__demo.gpuMs` |
 
 </details>
 
@@ -136,7 +137,7 @@ The explorer draws the world with the game's own block textures, models and stru
 - **From Mojang's servers.** `demo/jar.js` reads the jar's table of contents, then fetches only the entries it needs with HTTP range requests: about 7 MB of a roughly 40 MB jar.
 - **From your own copy.** Pick or drop `.minecraft/versions/<version>/<version>.jar` on the page.
 
-What it extracts is cached in your browser's IndexedDB and never uploaded anywhere. Without game data the explorer still works: it shows a procedural stand-in world with its own textures and pixel font.
+The world generator's data (about 0.4 MB) is read first, so the 2D map starts drawing while the rest downloads. What it extracts is cached in your browser's IndexedDB and never uploaded anywhere. Without game data the explorer still works: it shows a procedural stand-in world with its own textures and pixel font.
 
 ## ⚙️ How it works
 
