@@ -34,7 +34,7 @@ let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
-const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false};
+const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
 let staleMap = new Map();   // map tiles of replaced game data, drawn until new tiles cover the view
 let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, startedAtVillage = false;
 // exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
@@ -382,6 +382,7 @@ async function install(src, label) {
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json);
     uploadAssets(compiled.gpu);
+    await loadClouds(src.files);
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
@@ -803,6 +804,93 @@ function drawMap(W, H, dpr) {
     }
 }
 
+// ---- clouds ------------------------------------------------------------------------------------------------
+// The game's cloud layer: textures/environment/clouds.png (256 x 256, repeating) seen from above, each pixel a 12 x 12-block
+// cell, the layer 4 blocks thick at the dimension's cloud height (overworld: minecraft:visual/cloud_height 192.33, colour
+// #ccffffff = white at 80 %), drifting 0.03 blocks a tick (0.6 a second) — the pattern slides towards -X. Faces are shaded
+// like blocks (top 1, sides 0.9 / 0.8, bottom 0.7). Drawn as instanced cell faces (faces between two cloud cells left out)
+// in two passes, depth then colour, so only the nearest cloud surface blends over the world; faded out with distance, and
+// near an orbit camera so they never hide what it looks at.
+const CLOUD_Y = 192.33, CLOUD_H = 4, CELL = 12, CLOUD_ALPHA = 0.8, CLOUD_SPEED = 0.6, CLOUD_RANGE = 768;
+const CLOUD_VS = `#version 300 es
+precision highp float; precision highp int;
+layout(location=0) in ivec3 aCell;   // cell x, z (from uCell0), face 0..5 (+X -X +Y -Y +Z -Z)
+uniform mat4 uVP; uniform vec3 uOrigin;
+const int TRI[6] = int[6](0, 1, 2, 0, 2, 3);
+const vec3 C[24] = vec3[24](
+  vec3(1,0,0), vec3(1,1,0), vec3(1,1,1), vec3(1,0,1),   vec3(0,0,0), vec3(0,0,1), vec3(0,1,1), vec3(0,1,0),
+  vec3(0,1,0), vec3(0,1,1), vec3(1,1,1), vec3(1,1,0),   vec3(0,0,0), vec3(1,0,0), vec3(1,0,1), vec3(0,0,1),
+  vec3(0,0,1), vec3(1,0,1), vec3(1,1,1), vec3(0,1,1),   vec3(0,0,0), vec3(0,1,0), vec3(1,1,0), vec3(1,0,0));
+const float SHADE[6] = float[6](0.9, 0.9, 1.0, 0.7, 0.8, 0.8);
+out float vShade; out vec3 vPos;
+void main() {
+  vec3 p = C[aCell.z * 4 + TRI[gl_VertexID]];
+  vPos = uOrigin + vec3(float(aCell.x) * ${CELL}.0, 0.0, float(aCell.y) * ${CELL}.0) + p * vec3(${CELL}.0, ${CLOUD_H}.0, ${CELL}.0);
+  vShade = SHADE[aCell.z];
+  gl_Position = uVP * vec4(vPos, 1.0);
+}`;
+const CLOUD_FS = `#version 300 es
+precision highp float;
+uniform vec3 uLight; uniform vec4 uFade; uniform int uPass;   // uFade: far fade start, end; near fade start, end (0 = none)
+in float vShade; in vec3 vPos; out vec4 o;
+void main() {
+  float d = length(vPos.xz), a = ${CLOUD_ALPHA} * (1.0 - smoothstep(uFade.x, uFade.y, d));
+  if (uFade.w > 0.0) a *= smoothstep(uFade.z, uFade.w, length(vPos));
+  if (a < 0.03) discard;
+  o = vec4(uLight * vShade, a);
+}`;
+const cloudProg = program(CLOUD_VS, CLOUD_FS), cloudVao = gl.createVertexArray(), cloudBuf = gl.createBuffer();
+let cloudMask = null, cloudKey = '', cloudCount = 0, cloudCell0 = [0, 0];
+/** clouds.png → which of its 256 x 256 cells hold cloud (alpha), or null without game data. */
+async function loadClouds(files) {
+    const b = files?.get('assets/minecraft/textures/environment/clouds.png');
+    cloudMask = null; cloudKey = '';
+    if (!b) return;
+    try {
+        const img = await decodePng(b), m = new Uint8Array(img.w * img.h);
+        for (let i = 0; i < m.length; i++) m[i] = img.data[i * 4 + 3] > 10 ? 1 : 0;
+        cloudMask = {m, w: img.w, h: img.h};
+    } catch (e) { console.warn('clouds', e); }
+}
+function drawClouds(c, day, skyCol) {
+    if (!cloudMask) return;
+    const drift = (performance.now() / 1000 * CLOUD_SPEED) % (cloudMask.w * CELL);
+    // world x of cell i's west edge: i * 12 - drift (the texture is read at x + drift); z: j * 12 - 0.33 (the game's z nudge)
+    const ccx = Math.floor((c.pos[0] + drift) / CELL), ccz = Math.floor((c.pos[2] + 0.33) / CELL), N = Math.ceil(CLOUD_RANGE / CELL);
+    const key = ccx + ',' + ccz;
+    if (key !== cloudKey) {   // the cells around the camera: rebuilt when it (or the drift) crosses a cell
+        cloudKey = key; cloudCell0 = [ccx - N, ccz - N];
+        const {m, w, h} = cloudMask, at = (i, j) => m[(((j % h) + h) % h) * w + (((i % w) + w) % w)];
+        const out = new Int16Array((2 * N + 1) ** 2 * 12); let n = 0;
+        for (let dj = -N; dj <= N; dj++) for (let di = -N; di <= N; di++) {
+            if (di * di + dj * dj > N * N) continue;
+            const i = ccx + di, j = ccz + dj;
+            if (!at(i, j)) continue;
+            const push = f => { if (n * 3 + 3 > out.length) return; out[n * 3] = di + N; out[n * 3 + 1] = dj + N; out[n * 3 + 2] = f; n++; };
+            push(2); push(3);
+            if (!at(i + 1, j)) push(0); if (!at(i - 1, j)) push(1); if (!at(i, j + 1)) push(4); if (!at(i, j - 1)) push(5);
+        }
+        gl.bindVertexArray(cloudVao); gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuf); gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0, n * 3), gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 3, gl.SHORT, 6, 0); gl.vertexAttribDivisor(0, 1); gl.bindVertexArray(null);
+        cloudCount = n;
+    }
+    if (!cloudCount) return;
+    const U = cloudProg.u, far = Math.min(CLOUD_RANGE, Math.max(320, c.radius * 1.8));
+    gl.useProgram(cloudProg.p); gl.bindVertexArray(cloudVao);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP);
+    gl.uniform3f(U.uOrigin, cloudCell0[0] * CELL - drift - c.pos[0], CLOUD_Y - c.pos[1], cloudCell0[1] * CELL - 0.33 - c.pos[2]);
+    gl.uniform4f(U.uFade, far * 0.55, far, c.fly ? 0 : cam.dist * 0.3, c.fly ? 0 : cam.dist * 0.85);
+    const lit = 0.16 + 0.84 * day;
+    gl.uniform3f(U.uLight, Math.min(1, lit + skyCol[0] * 0.05), Math.min(1, lit + skyCol[1] * 0.05), Math.min(1, lit * 1.02));
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.colorMask(false, false, false, false); gl.depthMask(true);      // 1: depth of the nearest cloud surface
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, cloudCount);
+    gl.colorMask(true, true, true, true); gl.depthMask(false);         // 2: that surface blended over the world
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, cloudCount);
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    stats.calls += 2; stats.clouds = cloudCount;
+}
+
 // ---- section visibility (as the game's section occlusion graph) -----------------------------------------
 // A breadth-first walk over 16-block sections from the camera's: into a neighbouring section through a face, out of it only
 // through faces its cells connect to the face it was entered by (world.js sectionConnectivity), never back towards the camera,
@@ -974,7 +1062,8 @@ function draw3D(c) {
     }
     gl.bindVertexArray(null);
     gpuEnd();
-    Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length});
+    Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
+    if (opts.clouds && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
 }
 
 // ---- input ----------------------------------------------------------------------------------------
@@ -1109,6 +1198,7 @@ $('seed').value = seed;
 $('seed').onchange = () => setSeed($('seed').value);
 $('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
+$('clouds').checked = opts.clouds; $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };

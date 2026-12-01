@@ -50,7 +50,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}</div>`, true)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
   ${section('structs', 'Structures', `
     <div class="field"><input id="structQ" type="search" spellcheck="false" placeholder="Find a structure…" aria-label="Find a structure"></div>
     <ul id="structList" class="list" aria-label="Structures"></ul>
