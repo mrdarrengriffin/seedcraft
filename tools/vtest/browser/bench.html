@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>gen bench</title><body><pre id="out">running…</pre>
+<script type="module">
+// Browser worker benchmark of the exact generator: ?workers=N&chunks=M (per worker)&mode=gen|exact
+const q = new URLSearchParams(location.search), N = +(q.get('workers') ?? 4), M = +(q.get('chunks') ?? 40);
+const [idx, bin] = await Promise.all([fetch('pack.json').then(r => r.json()), fetch('pack.bin').then(r => r.arrayBuffer())]);
+const pack = { names: idx.names, offs: Uint32Array.from(idx.offs), bytes: new Uint8Array(bin) };
+const t0 = performance.now(), res = [];
+await Promise.all(Array.from({ length: N }, (_, w) => new Promise(done => {
+  const wk = new Worker((q.get('w') ?? 'bench-worker') + '.js', { type: 'module' });
+  wk.onmessage = ({ data }) => { res[w] = data; wk.terminate(); done(); };
+  wk.onerror = e => { res[w] = { error: e.message }; done(); };
+  wk.postMessage({ pack, w, M, seed: '20261130' });
+})));
+const wall = performance.now() - t0, total = N * M;
+const r = { workers: N, chunksPerWorker: M, wallMs: Math.round(wall), chunksPerSec: +(total / wall * 1000).toFixed(1),
+  initMs: res.map(x => Math.round(x.initMs)), firstMs: res.map(x => Math.round(x.firstMs)), steadyMs: res.map(x => +x.steadyMs?.toFixed(1)), stages: res[0].stages, err: res.find(x => x.error)?.error };
+document.getElementById('out').textContent = JSON.stringify(r, null, 1); window.__result = r;
+</script>

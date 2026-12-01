@@ -1,0 +1,504 @@
+// exact.js — the real game's world for a seed: Minecraft 26.3 world generation (demo/vanilla, block-exact against
+// the server) wired into the demo's workers, meshing, surface LOD and 2D map.
+//
+// Main thread (no generation here):  packWorldgen(files) → one buffer of data/** for the workers;
+//                                     worldgenStateKeys(json, blockNames) → every state the asset compiler must know;
+//                                     VBIOMES / biomeColor / biomeLabel for the map legend and hover readout.
+// Worker:                             new ExactWorld(seed, pack, payload) → padded(cx, cz, nb) (18x18 volume for the
+//                                     mesher), surfaceTile(…), biomeTile(…).
+//
+// Chunk pipeline per worker (ExactWorld.chunk): proto chunk (biomes → noise → material rules → carvers, chunkgen.js)
+// → [structures: hook] → [features: hook, needs the 3x3 neighbourhood of proto chunks] → final chunk, converted to
+// the renderer's state ids and cached (LRU). The mesher's 1-block border comes from the 8 neighbours' final chunks:
+// edges the main thread already has (each job reports the edge strips of every chunk it finalised), else this
+// worker's cache, else generated here. Chunk jobs are routed to workers by 4x4-chunk region, so a worker's cache
+// usually holds the neighbours already.
+import {createChunkGenerator} from './vanilla/chunkgen.js';
+import {STATES} from './vanilla/surface.js';
+import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
+import {BIOMES as VB} from './vanilla/biome-parameters.js';
+import {defaultState} from './vanilla/block-defaults.js';
+import {renderKey, parseKey} from './assets.js';
+import {gunzipSync} from './inflate.js';
+import {parseNBT} from './nbt.js';
+import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, encodeChunk, decodeChunk} from './chunk-cache.js';
+
+/** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
+export const GENERATOR_VERSION = 'vanilla-26.3-2026-12-01';
+
+const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
+/** The exact generator's biome list (ids as in its chunks); tint-table column = 16 + id. */
+export const VBIOMES = VB;
+export const biomeLabel = n => n.replace(/^minecraft:/, '').split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+
+// Map colours: the demo's own where the names match, the rest after Amidst / cubiomes conventions.
+const COLORS = {
+    ocean: [0, 0, 112], deep_ocean: [0, 0, 80], beach: [250, 222, 85], plains: [141, 179, 96], forest: [5, 102, 33], desert: [250, 148, 24],
+    snowy_plains: [255, 255, 255], taiga: [11, 102, 89], stony_peaks: [123, 143, 116], river: [0, 0, 255],
+    frozen_ocean: [112, 112, 214], deep_frozen_ocean: [64, 64, 144], cold_ocean: [32, 32, 112], deep_cold_ocean: [32, 32, 56],
+    lukewarm_ocean: [0, 0, 144], deep_lukewarm_ocean: [0, 0, 64], warm_ocean: [0, 0, 172], frozen_river: [160, 160, 255],
+    mushroom_fields: [255, 0, 255], stony_shore: [162, 162, 132], snowy_beach: [250, 240, 192], swamp: [7, 249, 178], mangrove_swamp: [44, 204, 142],
+    windswept_hills: [96, 96, 96], windswept_gravelly_hills: [136, 136, 136], windswept_forest: [80, 112, 80], windswept_savanna: [229, 218, 135],
+    snowy_taiga: [49, 85, 74], old_growth_pine_taiga: [89, 102, 81], old_growth_spruce_taiga: [129, 142, 121], birch_forest: [48, 116, 68],
+    old_growth_birch_forest: [88, 156, 108], dark_forest: [64, 81, 26], pale_garden: [105, 109, 99], flower_forest: [45, 142, 73],
+    sunflower_plains: [181, 219, 136], meadow: [96, 164, 69], grove: [71, 114, 108], snowy_slopes: [196, 196, 196], jagged_peaks: [220, 220, 200],
+    frozen_peaks: [176, 179, 206], ice_spikes: [180, 220, 220], savanna: [189, 178, 95], savanna_plateau: [167, 157, 100], jungle: [83, 123, 9],
+    sparse_jungle: [98, 139, 23], bamboo_jungle: [118, 142, 20], badlands: [217, 69, 21], wooded_badlands: [176, 151, 101], eroded_badlands: [255, 109, 61],
+    cherry_grove: [255, 145, 200], dripstone_caves: [78, 48, 18], lush_caves: [40, 60, 0], deep_dark: [3, 31, 41], sulfur_caves: [190, 180, 60],
+    dappled_forest: [200, 110, 40],
+};
+export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
+const FORESTED = /forest|taiga|jungle|grove|dark|garden|swamp|wooded/;
+
+// ---- main thread ---------------------------------------------------------------------------------------
+/** Whether the game data's overworld generator only uses density function types this 26.3 port implements (other versions,
+ *  e.g. 26.4 snapshots with minecraft:upscale, get the approximate generator). Returns null if fine, else the first unknown type. */
+export function unsupportedWorldgen(files, json) {
+    const walk = v => {   // every object with a string `type` in a density function tree is a density function
+        if (!v || typeof v !== 'object') return null;
+        if (Array.isArray(v)) { for (const x of v) { const r = walk(x); if (r) return r; } return null; }
+        if (typeof v.type === 'string' && !SUPPORTED_DF_TYPES.has(v.type.replace(/^minecraft:/, ''))) return v.type;
+        for (const x of Object.values(v)) { const r = walk(x); if (r) return r; }
+        return null;
+    };
+    for (const n of files.keys()) {
+        if (/^data\/minecraft\/worldgen\/density_function\/.+\.json$/.test(n) && !/\/(nether|end)\//.test(n)) { const r = walk(json(n)); if (r) return r; }
+    }
+    return walk(json('data/minecraft/worldgen/noise_settings/overworld.json')?.noise_router);
+}
+/** Everything under data/ the workers' generator may read (worldgen JSON, tags, structure templates), as one buffer. */
+export function packWorldgen(files) {
+    const names = [...files.keys()].filter(n => n.startsWith('data/')).sort(),   // sorted: the same bytes (and chunk-cache fingerprint) whichever way the files were loaded
+          offs = new Uint32Array(names.length + 1);
+    let total = 0; names.forEach((n, i) => { offs[i] = total; total += files.get(n).length; }); offs[names.length] = total;
+    // one SharedArrayBuffer when the page is cross-origin isolated: every worker reads the same ~15 MB instead of a copy each
+    const shared = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated;
+    const bytes = new Uint8Array(shared ? new SharedArrayBuffer(total) : new ArrayBuffer(total)); names.forEach((n, i) => bytes.set(files.get(n), offs[i]));
+    return {names, offs, bytes};
+}
+/** The block states the exact generator can place, for the asset compiler: every block's default state, plus every
+ *  state written out in the worldgen data (material rules, features, processors…). json(path) → object|null. */
+export function worldgenStateKeys(files, json) {
+    const out = new Set(), blocks = new Set();
+    for (const n of files.keys()) { const m = /^assets\/minecraft\/blockstates\/(.+)\.json$/.exec(n); if (m) { blocks.add('minecraft:' + m[1]); out.add(defaultState('minecraft:' + m[1])); } }
+    const add = (name, props) => {
+        if (!blocks.has(name)) return;
+        const d = parseKey(defaultState(name)).props, p = {...d, ...props};
+        out.add(name + (Object.keys(p).length ? '[' + Object.keys(p).sort().map(k => k + '=' + p[k]).join(',') + ']' : ''));
+    };
+    const walk = v => {
+        if (typeof v === 'string') { const m = /^(minecraft:[a-z0-9_]+)(?:\[(.*)\])?$/.exec(v); if (m && m[2]) add(m[1], parseKey(v).props); return; }
+        if (!v || typeof v !== 'object') return;
+        if (Array.isArray(v)) { v.forEach(walk); return; }
+        const nm = v.Name ?? v.id, pr = v.Properties ?? v.properties;
+        if (typeof nm === 'string' && pr && typeof pr === 'object') add(nm.includes(':') ? nm : 'minecraft:' + nm, Object.fromEntries(Object.entries(pr).map(([k, x]) => [k, String(x)])));
+        for (const x of Object.values(v)) walk(x);
+    };
+    for (const n of files.keys()) if (/^data\/minecraft\/worldgen\/.+\.json$/.test(n)) walk(json(n));
+    return [...out];
+}
+
+/** Fingerprint of the exact generator's source code (this module and everything it imports, statically or with import()),
+ *  for the chunk-cache keys: a changed generator never reads chunks an older one stored, whether or not GENERATOR_VERSION
+ *  was bumped. Fetches the module texts (normally from the HTTP cache); null if that isn't possible (then only the
+ *  version tag guards the cache). */
+let codeFp = null;
+export function generatorFingerprint() {
+    return codeFp ??= (async () => {
+        try {
+            const seen = new Map(), queue = [new URL('./exact.js', import.meta.url).href];
+            const IMPORT = /\b(?:import|export)\s*(?:[\w*{}\s,$]+\s*from\s*)?\(?\s*['"](\.{1,2}\/[^'"]+\.js)['"]/g;
+            while (queue.length) {
+                const url = queue.shift();
+                if (seen.has(url)) continue;
+                const r = await fetch(url);
+                const text = r.ok ? await r.text() : '#' + r.status; seen.set(url, text);   // a path only named in a comment: no file
+                if (!r.ok) continue;
+                // real imports only: comment lines (e.g. usage examples in a module's header) are not followed (no 404s)
+                const code = text.split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+                for (const m of code.matchAll(IMPORT)) queue.push(new URL(m[1], url).href);
+            }
+            const enc = new TextEncoder();
+            let h = 0x811c9dc5;
+            for (const url of [...seen.keys()].sort()) { h = fingerprint(enc.encode(url.replace(/^.*\/demo\//, '')), 1, h); h = fingerprint(enc.encode(seen.get(url)), 1, h); }
+            return `c${seen.size}.${h.toString(36)}`;
+        } catch (e) { console.warn('exact: generator fingerprint unavailable', e?.message ?? e); return null; }
+    })();
+}
+
+/** The id of the exact generator for a data pack + seed + pipeline flags: the IndexedDB chunk-cache key prefix, and what every
+ *  worker answer carries (main.js accepts only answers whose id equals the one it computes with this same function). */
+export function generatorId(pack, seed, features, structures) {
+    pack.fp ??= fingerprint(pack.bytes, 1, fingerprint(new TextEncoder().encode(pack.names.join('\n'))));   // every byte; once per pack
+    return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|`;
+}
+
+// ---- worker ----------------------------------------------------------------------------------------------
+/** A synchronous loader over packWorldgen's buffer: json("minecraft/worldgen/noise/x.json") (paths under data/). */
+export function packLoader(pack) {
+    const at = new Map(pack.names.map((n, i) => [n, i])), dec = new TextDecoder(), cache = new Map();
+    const raw = path => { const i = at.get('data/' + path); if (i === undefined) throw new Error(`not found: data/${path}`); return pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]); };
+    return {
+        json(path) { let v = cache.get(path); if (v === undefined) { v = JSON.parse(dec.decode(raw(path).slice())); cache.set(path, v); } return v; },   // slice: TextDecoder refuses shared memory
+        bytes: raw, has: path => at.has('data/' + path),
+    };
+}
+
+const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];   // neighbour order of a chunk job's `nb`
+// the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
+export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
+export const NB_OFFSETS = NB;
+const CACHE_CHUNKS = 64;   // a worker's chunks wait here for their mesh job (~35 per worker for a radius-10 view)
+// decorated mode, per worker: proto records kept by decorate.js (packed ~27 KB, `hot` of them unpacked at 196 KB) ≈ 8 MB
+const DECO_RECORDS = 200, DECO_HOT = 12;
+
+export class ExactWorld {
+    constructor(seed, pack, A, {features = false, structures = true, persist = true} = {}) {
+        this.seed = seed = String(seed); this.seedKey = seed; this.exact = true;   // signed 64-bit seed as a decimal string
+        this.A = A; this.features = features; this.structures = structures;
+        this.loader = packLoader(pack);
+        // IndexedDB chunk cache key prefix: generator version, game-data fingerprint, seed, pipeline flags
+        this.persist = persist;
+        // IndexedDB chunk cache key prefix — every chunk stored under it was made by exactly this generator: version tag +
+        // fingerprint of the generator's own source code (pack.code, computed by the page: no stale chunks from an edited
+        // generator even when nobody bumped GENERATOR_VERSION) + game-data fingerprint (every byte, not sampled) + seed +
+        // pipeline flags. Entries under any other prefix are never read; each entry also carries its full key (checked on read).
+        this.ckey = generatorId(pack, seed, features, structures);
+        this.genId = this.ckey;
+        const t0 = performance.now();
+        this.cg = createChunkGenerator(seed, this.loader);
+        this.gen = this.cg.gen; this.bs = this.cg.biomes;
+        this.initMs = performance.now() - t0;
+        this.index = new Map(A.keys.map((k, i) => [k, i]));
+        this.byBlock = new Map();
+        A.keys.forEach((k, i) => { const {name, props} = parseKey(k); let l = this.byBlock.get(name); if (!l) this.byBlock.set(name, l = []); l.push({id: i, props}); });
+        this.map = new Int32Array(0);
+        this.cache = new Map();
+        this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
+        this.finished = [];    // chunks finalised during the current job (their edges go back to the main thread)
+        this.bedrock = this.idOf('minecraft:bedrock'); this.water = this.idOf('minecraft:water');
+        this.deco = null;         // demo/vanilla/decorate.js createDecorator(...) when features are on (#features)
+    }
+    /** Async set-up before the first job: the feature stage (demo/vanilla/decorate.js), opt-in with #features while it's
+     *  being ported. Its decorateChunk(cx, cz) keeps its own 5x5 proto-chunk world, so final() only swaps the call. */
+    /** Whether every chunk [cx, cz] in keys is in this worker's memory (a job over them generates nothing). */
+    have(keys) { return keys.every(([cx, cz]) => this.cache.has(cx + ',' + cz)); }
+    ready() { return this.readyP ??= this.setup(); }
+    async setup() {
+        if (!this.features || this.deco) return;
+        try {
+            const [{createDecorator}, {createStructureGenerator}, {createPlacer}] = await Promise.all([
+                import('./vanilla/decorate.js'), import('./vanilla/structures/index.js'), import('./vanilla/structures/place.js')]);
+            const L = this.loader;
+            // structure templates (.nbt, gzip) read synchronously: the generator asks for them mid-chunk
+            const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
+            const sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates});
+            this.sg = sg;
+            this.deco = createDecorator(this.cg, L, {mode: 'shared', cacheChunks: DECO_RECORDS, hot: DECO_HOT, finalsCache: 2});
+            const placer = createPlacer(sg, this.deco.B);
+            if (this.structures) this.deco.setStructures({sg, placer}); else this.deco.setTemplatePlacer(placer);
+        }
+        catch (e) {
+            // never fall back to undecorated chunks (they would be cached and shown as final): retry with the next jobs (a
+            // dynamic import can fail transiently while 8 workers start), then report the exact pipeline unavailable
+            this.deco = null; this.setupFails = (this.setupFails ?? 0) + 1;
+            console.warn('exact: feature stage set-up failed', this.setupFails, e);
+            if (this.setupFails >= 3) this.setupError = 'feature stage unavailable: ' + String(e?.message ?? e);
+            else this.readyP = null;
+        }
+    }
+    /** Before a job: load finished chunks this job will need from the IndexedDB cache into memory (generation is sync). */
+    /** keys: chunks the job needs; made: whether they were certainly generated already (by any worker: mesh/relight jobs),
+     *  then they are looked up even if this worker's key list (read at start) doesn't know them. */
+    async prefetch(keys, made = false) {
+        if (!this.persist) return;
+        this.known ??= cacheKeys(this.ckey);   // which chunks are stored at all (read once per worker world)
+        const known = await this.known;
+        const want = keys.filter(([cx, cz]) => !this.cache.has(cx + ',' + cz) && (made || known.has(this.ckey + cx + ',' + cz)));
+        if (!want.length) return;
+        // read whole 8x8-chunk regions per transaction (compressed, kept until used: jobs come region by region)
+        this.raw ??= new Map(); this.rawRegions ??= new Set();
+        const regions = new Set(want.map(([cx, cz]) => (cx >> 3) + ',' + (cz >> 3)));
+        const fetch = [];
+        for (const r of regions) {
+            if (this.rawRegions.has(r)) continue;
+            this.rawRegions.add(r);
+            const [rx, rz] = r.split(',').map(Number);
+            for (let z = 0; z < 8; z++) for (let x = 0; x < 8; x++) { const k = this.ckey + (rx * 8 + x) + ',' + (rz * 8 + z); if (known.has(k) && !this.cache.has((rx * 8 + x) + ',' + (rz * 8 + z))) fetch.push(k); }
+        }
+        if (fetch.length) for (const [k, v] of await cacheGetRaw(fetch)) this.raw.set(k, v);
+        if (this.raw.size > 2000) { this.raw.clear(); this.rawRegions.clear(); }   // ~5-10 KB each
+        await Promise.all(want.map(async ([cx, cz]) => {
+            const key = this.ckey + cx + ',' + cz, v = this.raw.get(key);
+            this.raw.delete(key);
+            const b = v ? await inflateEntry(v) : await cacheGet(key);   // saved after its region was read: one more lookup
+            if (!b || this.cache.has(cx + ',' + cz)) return;
+            try {
+                const d = decodeChunk(b);
+                if (d.key !== key) throw new Error(`entry made for ${d.key}`);   // older format or a foreign entry: regenerate
+                const ids = new Uint16Array(d.L * 256), rmap = d.names.map(n => this.resolveName(n));
+                for (let i = 0; i < ids.length; i++) ids[i] = rmap[d.idx[i]];
+                this.counters.fromDisk = (this.counters.fromDisk ?? 0) + 1;
+                this.store(cx, cz, ids, d.L, d.colBiome);
+            } catch (e) { console.warn('exact: ignoring cached chunk', cx, cz, e?.message ?? e); }
+        }));
+    }
+    /** A vanilla state name → the renderer's state id (its render-relevant properties; else the closest registered state). */
+    resolveName(name) {
+        const A = this.A, k = renderKey(name, A.renderProps);
+        let id = this.index.get(k);
+        if (id !== undefined) return id;
+        const {name: block, props} = parseKey(name), cands = this.byBlock.get(block);
+        if (block === 'minecraft:cave_air' || block === 'minecraft:void_air') return 0;   // air (no model)
+        if (!cands) { if (!this.warned?.has(block)) { (this.warned ??= new Set()).add(block); console.warn('exact: no model for', name); } return 0; }
+        let best = cands[0].id, bs = -1e9;
+        for (const c of cands) { let sc = 0; for (const [p, v] of Object.entries(c.props)) sc += props[p] === v ? 1 : p === 'waterlogged' || p === 'level' ? -20 : -1; if (sc > bs) { bs = sc; best = c.id; } }
+        return best;
+    }
+    idOf(name) { return this.resolveName(defaultState(name)); }
+    rid(sid) {
+        if (sid >= this.map.length) { const m = new Int32Array(Math.max(STATES.names.length, sid + 1) + 64).fill(-1); m.set(this.map); this.map = m; }
+        let r = this.map[sid];
+        if (r < 0) r = this.map[sid] = this.resolveName(STATES.names[sid]);
+        return r;
+    }
+
+    // ---- chunks: proto (generator) → final (renderer ids), cached --------------------------------------
+    proto(cx, cz) { return this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false}); }
+    final(cx, cz) {
+        // Without features a final chunk is the proto chunk. With them (#features), decorate.js decorates the 3x3 chunks
+        // around this one on its own 5x5 proto world (cached per worker; 'gen' jobs are routed by 4x4 region so a worker's
+        // chunks share it). Structures then come in through createDecorator's placeStructuresForStep hook and the
+        // beardifier (generateChunkNoFeatures(cx, cz, {beardifier})) — both inside demo/vanilla, no change needed here.
+        this.counters.generated++;
+        if (this.features && !this.deco) throw new Error('exact: feature stage not set up');   // never cache an undecorated chunk as final
+        if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
+        return this.toFinal(this.proto(cx, cz), cx, cz);
+    }
+    /** Persist a finished chunk (vanilla state names + indices up to its top layer, surface heights and biomes). */
+    save(cx, cz, src, L, hm, colBiome) {
+        if (!this.persist) return;
+        const n = L * 256, pal = new Map(), names = [], idx = new Uint16Array(n);
+        for (let i = 0; i < n; i++) { const v = src[i]; let k = pal.get(v); if (k === undefined) { k = names.length; pal.set(v, k); names.push(STATES.names[v]); } idx[i] = k; }
+        const key = this.ckey + cx + ',' + cz;
+        this.known?.then(k => k.add(key));   // later jobs of this worker (relights, neighbours) read it back instead of regenerating
+        cachePut(key, encodeChunk(L, names, names.length <= 256 ? Uint8Array.from(idx) : idx, hm, colBiome, key));
+    }
+    toFinal(c, cx, cz) {
+        const src = c.blocks, n = src.length;
+        if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
+        const map = this.map, ids = new Uint16Array(n);
+        let top = 0;
+        for (let i = 0; i < n; i++) { let r = map[src[i]]; if (r < 0) r = this.rid(src[i]); ids[i] = r; if (r) top = i; }
+        const L = (top >> 8) + 1, bx = cx * 16, bz = cz * 16;
+        const colBiome = new Uint8Array(256), hm = c.heightmap;
+        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.bs.biomeIdAt(bx + x, Math.max(MINY, hm[z * 16 + x] - 1), bz + z);
+        this.save(cx, cz, src, L, hm, colBiome);
+        return this.store(cx, cz, ids.slice(0, L * 256), L, colBiome);
+    }
+    store(cx, cz, ids, L, colBiome) {
+        const sides = [new Uint16Array(16 * L), new Uint16Array(16 * L), new Uint16Array(16 * L), new Uint16Array(16 * L)];
+        for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) {
+            const o = y * 256;
+            sides[0][y * 16 + i] = ids[o + i * 16]; sides[1][y * 16 + i] = ids[o + i * 16 + 15];
+            sides[2][y * 16 + i] = ids[o + i]; sides[3][y * 16 + i] = ids[o + 240 + i];
+        }
+        const f = {cx, cz, ids, L, maxY: MINY + L - 1, colBiome, sides};
+        this.cache.set(cx + ',' + cz, f);
+        while (this.cache.size > CACHE_CHUNKS) this.cache.delete(this.cache.keys().next().value);
+        this.finished.push(f);
+        return f;
+    }
+    chunk(cx, cz) {
+        const k = cx + ',' + cz, c = this.cache.get(k);
+        if (c) { this.cache.delete(k); this.cache.set(k, c); return c; }
+        return this.final(cx, cz);
+    }
+    /** The edge strips of the chunks finalised since the last call (for the main thread's edge store). */
+    takeEdges() { const out = this.finished.map(f => ({cx: f.cx, cz: f.cz, L: f.L, sides: f.sides})); this.finished = []; return out; }
+
+    /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
+     *  nb[k] (optional, from the main thread): {L, s} = the strip NB_SIDE[k] of neighbour NB[k]. */
+    padded(cx, cz, nb = null) {
+        const c = this.chunk(cx, cz), vol = new Uint16Array(LAYER * PH);
+        vol.fill(this.bedrock, 0, LAYER);
+        const ids = c.ids;
+        for (let y = 0; y < c.L; y++) for (let z = 0; z < 16; z++) {
+            const o = (y * 16 + z) * 16, d = 1 + P * (z + 1 + P * (y + 1));
+            for (let x = 0; x < 16; x++) vol[d + x] = ids[o + x];
+        }
+        let maxY = c.maxY;
+        for (let k = 0; k < 8; k++) {
+            const [dx, dz] = NB[k], side = NB_SIDE[k];
+            let s, L;
+            if (nb?.[k]) { s = nb[k].s; L = nb[k].L; this.counters.fromMain++; }
+            else {
+                const key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key), f = this.chunk(cx + dx, cz + dz);
+                s = f.sides[side]; L = f.L; this.counters[had ? 'fromCache' : 'neighbourGen']++;
+            }
+            if (MINY + L - 1 > maxY) maxY = Math.min(MINY + HEIGHT - 1, MINY + L - 1);
+            if (dx && dz) {   // a corner column
+                const i = dz === 1 ? 0 : 15, px = dx === 1 ? 17 : 0, pz = dz === 1 ? 17 : 0;
+                for (let y = 0; y < L; y++) vol[px + P * (pz + P * (y + 1))] = s[y * 16 + i];
+            } else if (dx) { const px = dx === 1 ? 17 : 0; for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) vol[px + P * (i + 1 + P * (y + 1))] = s[y * 16 + i]; }
+            else { const pz = dz === 1 ? 17 : 0; for (let y = 0; y < L; y++) for (let i = 0; i < 16; i++) vol[i + 1 + P * (pz + P * (y + 1))] = s[y * 16 + i]; }
+        }
+        // biome per column (zoomed, at the surface) → a per-chunk palette of ≤ 16 tint-table columns
+        const biomes = new Uint8Array(400), pal = [];
+        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+            const col = 16 + c.colBiome[z * 16 + x];
+            let li = pal.indexOf(col); if (li < 0) { if (pal.length < 16) { li = pal.length; pal.push(col); } else li = 0; }
+            biomes[(z + 2) * 20 + x + 2] = li;
+        }
+        if (SEA - 1 > maxY) maxY = SEA - 1;
+        return {vol, maxY, biomes, pal, structures: 0};
+    }
+
+    // ---- surface heights without generating chunks: final density at the noise cell corners ---------------
+    // A column's density is sampled every 8 blocks (cell corners: no interpolation work) from Y -40 to 288 and the
+    // surface placed at the zero crossing. Within ~1 block of the real terrain away from overhangs, ~0.4 ms a column.
+    // (preliminary_surface_level is ~3x cheaper per sample but sits up to ~15 blocks below the real ground.)
+    heights(x0, z0, nx, nz, step) {
+        const Y0 = -40, NY = 42, out = new Float32Array(nx * nz), fd = this.gen.finalDensity;
+        const surf = (d, o, stride) => {
+            for (let j = NY - 1; j > 0; j--) { const a = d[o + (j - 1) * stride], b = d[o + j * stride]; if (a > 0 && b <= 0) return Y0 + (j - 1) * 8 + 8 * a / (a - b); }
+            return d[o] > 0 ? Y0 + NY * 8 : MINY;
+        };
+        if (step % 4 === 0 && x0 % 4 === 0 && z0 % 4 === 0) {
+            // one bulk volume over the cell corners (step 4: the game's own corner path; coarser grids: cornerGrid makes
+            // interpolated functions pass corners straight through, the values the per-column volumes below get)
+            const vol = makeVolume(nx, NY, nz, x0, Y0, z0, step, 8, step), d = new Float32Array(vol.size), ctx = new SamplerContext({caches: true, cornerGrid: true});
+            fd.sampleVolume(ctx, d, vol); ctx.close();
+            for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) out[j * nx + i] = surf(d, (i + j * nx) * NY, 1);
+        } else {
+            const d = new Float32Array(NY);
+            for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+                const vol = makeVolume(1, NY, 1, x0 + i * step, Y0, z0 + j * step, 1, 8, 1), ctx = new SamplerContext({caches: true});
+                fd.sampleVolume(ctx, d, vol); ctx.close();
+                out[j * nx + i] = surf(d, 0, 1);
+            }
+        }
+        return out;
+    }
+    /** Surface biome (point path, as /locate) at block x, z for a surface height h. */
+    biomeAt(x, z, h) { return this.bs.getNoiseBiomeId(x >> 2, Math.floor(Math.max(h, SEA)) >> 2, z >> 2); }
+
+    /** The top block a LOD sample shows (material rules aren't run for LOD samples: a per-biome stand-in). */
+    topState(b, h, slope) {
+        const n = VB[b].slice(10), I = this.top ??= {
+            grass: this.idOf('minecraft:grass_block'), snowyGrass: this.resolveName('minecraft:grass_block[snowy=true]'), sand: this.idOf('minecraft:sand'),
+            redSand: this.idOf('minecraft:red_sand'), terracotta: this.idOf('minecraft:terracotta'), orange: this.idOf('minecraft:orange_terracotta'),
+            snow: this.idOf('minecraft:snow_block'), stone: this.idOf('minecraft:stone'), gravel: this.idOf('minecraft:gravel'), mycelium: this.idOf('minecraft:mycelium'),
+            podzol: this.idOf('minecraft:podzol'), mud: this.idOf('minecraft:mud'), calcite: this.idOf('minecraft:calcite'), packedIce: this.idOf('minecraft:packed_ice'),
+            pale: this.idOf('minecraft:pale_moss_block'),
+        };
+        if (h < SEA - 1) return /warm|lukewarm|beach/.test(n) ? I.sand : /deep/.test(n) ? I.gravel : I.sand;
+        if (/badlands/.test(n)) return slope > 1.2 ? I.orange : h > 96 && n !== 'eroded_badlands' ? I.terracotta : I.redSand;
+        if (/desert|beach$/.test(n) && n !== 'snowy_beach') return I.sand;
+        if (/snowy|frozen|ice_spikes|grove|jagged/.test(n)) return n === 'snowy_taiga' || n === 'snowy_plains' ? I.snowyGrass : I.snow;
+        if (/stony|windswept_gravelly/.test(n)) return n === 'windswept_gravelly_hills' && slope < 1 ? I.gravel : I.stone;
+        if (n === 'mushroom_fields') return I.mycelium;
+        if (/old_growth_(pine|spruce)/.test(n)) return I.podzol;
+        if (n === 'mangrove_swamp') return I.mud;
+        if (slope > 1.6) return I.stone;
+        return I.grass;
+    }
+
+    /** Far LOD heightfield tile — same output as world.js surfaceTile, from exact heights and biomes. */
+    surfaceTile(tx, tz, size, stride, colorOf, waterColor) {
+        const n = size / stride + 1, g = n + 2, x0 = tx * size, z0 = tz * size;
+        // sample grid: every G = max(8, stride) blocks (on the noise-cell grid), one ring beyond the tile; finer strides
+        // interpolate (G 4 would be ~4x the cost for detail the exact chunks cover anyway)
+        const G = Math.max(8, stride), gn = (size + 2 * G) / G + 1, gx0 = x0 - G, gz0 = z0 - G;
+        const SH = this.heights(gx0, gz0, gn, gn, G);
+        const SB = new Uint8Array(gn * gn);
+        for (let j = 0; j < gn; j++) for (let i = 0; i < gn; i++) SB[j * gn + i] = this.biomeAt(gx0 + i * G, gz0 + j * G, SH[j * gn + i]);
+        const H = new Float32Array(g * g), B = new Uint8Array(g * g);
+        for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) {
+            const fx = (x0 + (i - 1) * stride - gx0) / G, fz = (z0 + (j - 1) * stride - gz0) / G;
+            const ix = Math.min(gn - 2, Math.max(0, Math.floor(fx))), iz = Math.min(gn - 2, Math.max(0, Math.floor(fz))), ax = fx - ix, az = fz - iz;
+            const h00 = SH[iz * gn + ix], h10 = SH[iz * gn + ix + 1], h01 = SH[(iz + 1) * gn + ix], h11 = SH[(iz + 1) * gn + ix + 1];
+            H[j * g + i] = (h00 * (1 - ax) + h10 * ax) * (1 - az) + (h01 * (1 - ax) + h11 * ax) * az;
+            B[j * g + i] = SB[Math.min(gn - 1, Math.round(fz)) * gn + Math.min(gn - 1, Math.round(fx))];
+        }
+        const grid = n * n, vcount = grid + 4 * n;
+        const pos = new Float32Array(vcount * 3), col = new Uint8Array(vcount * 4), nrm = new Int8Array(vcount * 4), hgrid = new Float32Array(grid), bgrid = new Uint8Array(grid);
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+            const k = (j + 1) * g + i + 1, v = j * n + i, h = H[k], b = B[k], wet = h < SEA - 1;
+            hgrid[v] = Math.max(h, wet ? SEA - 1 : h); bgrid[v] = b;
+            pos[v * 3] = i * stride; pos[v * 3 + 1] = wet ? SEA - 0.12 : Math.ceil(h); pos[v * 3 + 2] = j * stride;
+            let c;
+            if (wet) { const t = Math.min(1, (SEA - h) / 28); c = waterColor(16 + b).map(x => x * (1 - 0.55 * t)); nrm.set([0, 127, 0, 0], v * 4); }
+            else {
+                const dx = H[k - 1] - H[k + 1], dz = H[k - g] - H[k + g], ny = 2 * stride, L = Math.hypot(dx, ny, dz);
+                nrm.set([dx / L * 127, ny / L * 127, dz / L * 127, 0], v * 4);
+                c = colorOf(this.topState(b, h, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride)), 16 + b);
+                if (FORESTED.test(VB[b])) c = c.map(x => x * 0.7);
+            }
+            col.set([c[0], c[1], c[2], 255], v * 4);
+        }
+        return {pos, col, nrm, n, hgrid, bgrid};
+    }
+
+    /** Structure starts on the map, from demo/vanilla/structures (loaded on first use; null if it can't load): for each
+     *  grid cell (gx, gz) of a random_spread set, the game's candidate chunk, its frequency / exclusion checks, then the
+     *  weighted structure choice with each structure's biome check at the chunk centre's surface. Pieces aren't
+     *  generated (jigsaw needs the templates), so a start whose layout would fail can still show. */
+    async startsIn(setId, gx0, gz0, n) {
+        if (!this.lfr) {
+            try { this.lfr = (await import('./vanilla/structures/util.js')).largeFeatureRandom; } catch (e) { console.warn('exact: structure placement unavailable', e); this.sg = null; }
+        }
+        if (this.sg === undefined) {
+            try {
+                const {createStructureGenerator} = await import('./vanilla/structures/index.js');
+                const {largeFeatureRandom} = await import('./vanilla/structures/util.js');
+                this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: this.loader, generator: this.gen, biomeSource: this.bs, templates: () => null});
+                this.lfr = largeFeatureRandom;
+            } catch (e) { console.warn('exact: structure placement unavailable', e); this.sg = null; }
+        }
+        const sg = this.sg, set = sg?.sets.get(setId);
+        if (!set || set.placement.type !== 'random_spread') return [];
+        const p = set.placement, out = [];
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+            const [cx, cz] = p.potentialChunk(sg.seed, (gx0 + i) * p.spacing, (gz0 + j) * p.spacing);
+            if (!p.isStructureChunk(sg.state, cx, cz)) continue;
+            const x = cx * 16 + 8, z = cz * 16 + 8, h = this.heights(x, z, 1, 1, 8)[0], b = sg.biomeAt(x >> 2, Math.floor(Math.max(h, SEA)) >> 2, z >> 2);
+            const opts = set.structures.slice(), r = this.lfr(sg.seed, cx, cz);
+            let total = opts.reduce((a, o) => a + o.weight, 0), pick = null;
+            while (opts.length && !pick) {   // ChunkGenerator.tryGenerateStructure's weighted choice, failing ones dropped
+                let idx = 0;
+                if (set.structures.length > 1) { let c = r.nextIntBound(total); for (const o of opts) { c -= o.weight; if (c < 0) break; idx++; } }
+                const o = opts[idx];
+                if (sg.getStructure(o.id).biomes.has(b)) pick = o.id; else { opts.splice(idx, 1); total -= o.weight; }
+            }
+            if (pick) out.push({id: pick, x, z, y: Math.ceil(h)});
+        }
+        return out;
+    }
+
+    /** 2D map tile: 64x64 px of surface biomes (point path) at bpp blocks/px, shaded by a coarse height grid (every 8 px). */
+    biomeTile(tx, tz, bpp, S) {
+        const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
+        // heights every 8 px (hs blocks: a multiple of 16, on the noise-cell grid) with one extra ring for central differences
+        const HX = HG + 2, Hx = this.heights(x0 - hs, z0 - hs, HX, HX, hs), Hc = new Float32Array(HG * HG);
+        for (let j = 0; j < HG; j++) for (let i = 0; i < HG; i++) Hc[j * HG + i] = Hx[(j + 1) * HX + i + 1];
+        const hAt = (i, j) => { const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
+            return (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w; };
+        // hill shading from the grid's slopes, interpolated like the heights (seamless across tiles; no 8-px blocks)
+        const Sh = new Float32Array(HG * HG);
+        for (let b = 0; b < HG; b++) for (let a = 0; a < HG; a++) {
+            const k = (b + 1) * HX + a + 1, gx = (Hx[k + 1] - Hx[k - 1]) / (2 * hs), gz = (Hx[k + HX] - Hx[k - HX]) / (2 * hs);
+            Sh[b * HG + a] = 1 + Math.max(-0.3, Math.min(0.3, (gx + gz) * 0.5));
+        }
+        const shAt = (i, j) => { const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
+            return (Sh[b * HG + a] * (1 - u) + Sh[b * HG + a + 1] * u) * (1 - w) + (Sh[(b + 1) * HG + a] * (1 - u) + Sh[(b + 1) * HG + a + 1] * u) * w; };
+        const px = new Uint8ClampedArray(S * S * 4), ids = new Uint8Array(S * S);
+        for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+            const h = hAt(i, j), b = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h), c = BIOME_COLORS[b], o = (j * S + i) * 4;
+            ids[j * S + i] = b;
+            const s = h < SEA - 1 ? 0.55 + 0.45 * Math.min(1, Math.max(0, (h - 30) / 32)) : shAt(i, j);
+            px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
+        }
+        return {px, ids, heights: Hc, hg: HG};
+    }
+}

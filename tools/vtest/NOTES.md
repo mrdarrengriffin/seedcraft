@@ -1,0 +1,346 @@
+# 26.3 worldgen port — notes
+
+JS port: `demo/vanilla/{random,noise,density,terrain}.js`. Tests here; reference values come from
+`probe/Probe.java` (the game's own classes, bootstrapped with `VanillaRegistries.createWorldLookup()`, no server).
+
+## Running
+```
+probe/build.sh                                   # javac against server-inner.jar + libraries
+probe/run.sh rng|noise <seed> > ref/<mode>-<seed>.txt
+probe/run.sh df <seed> <density fn ids…|noise_settings:<aquifer part>> > ref/df-<seed>.txt
+probe/run.sh chunk <seed> <cx> <cz> <ABSOLUTE out.bin> …   # final_density float32 + fill codes, Beardifier.EMPTY
+node rng-test.mjs | noise-test.mjs | df-test.mjs | chunk-test.mjs [seed]
+node refgen-stripped.mjs <seed> -8 -8 7 7 [carvers,features,structures]   # reference worlds without later stages
+node terrain-diff.mjs [seed]      # vs region files: stripped / carvers-only / no-carvers / full worlds
+node bench.mjs                    # steady-state ms/chunk
+```
+
+## 26.x behaviour that differs from 1.18–1.21
+- **Noise is float32.** `PerlinNoise` computes relative coords (cast from double), gradient dots, smoothstep and
+  lerps in `float`; `NoiseStack` accumulates `value += amp * noise` in float; density functions are float.
+  Coordinates (wrap, offsets, `block * scale * freq`) stay double. Every float op is `Math.fround`ed.
+- **Two noise paths with different rounding**: `get()` dots as `(gx*rx + gy*ry) + gz*rz`; bulk
+  `addToVolume()` as `(gx*rx + gz*rz) + gy*ry` and scales coords as `block * (scale*freq)` vs `(block*scale)*freq`.
+  Chunk fill samples `final_density` with `sampleVolume` (bulk); plain `noise` nodes use `addToVolume`,
+  but **shifted noise (`shift_x/z`, e.g. continents/erosion/ridges/temperature) uses `get()` even in bulk**.
+  Aquifer barrier/floodedness/spread/lava, find_top_surface probing and biome climate use the point path.
+- **NormalNoise rebuilt**: octave list (`OctaveInfo`) from `base_octave`/`octave_count`/`amplitude_modifiers`
+  (zero modifiers skipped), normalization from an estimated deviation (0.2702247831245211 per unit amplitude,
+  target `sum|amp|/3`, `DoubleStream.sum` = Kahan-compensated); `base_amplitude` in the JSON already holds the
+  parity factor. `create(random)` forks two positional factories; octave seeds are `fromHashOf("octave_<index>")`;
+  stack layers interleave first/second (second at freq × 1.0181268882175227), both with
+  `(float)(normFactor * amplitude)`. `LEGACY` normalization exists but no vanilla noise uses it.
+- **old_blended_noise** = three `NoiseStack`s of `SmearedPerlinNoise` (16/16/8 octaves, created freq 1 → 2^-k,
+  random = `fromHashOf("minecraft:terrain")`) compiled to `lerp(clamp(main+0.5,0,1), min, max)`; the /512, /128,
+  /10 factors are folded into the per-layer amplitudes. Smearing (`computeFudgeY`) uses `(double)1.0E-7F`.
+- **No flat_cache / cache_2d / cache_once / cache_all_in_cell any more**: one `cache` type, de-duplicated by
+  structural equality of its input, plus an automatic **slice** pass (`SLICE_UNIFORM_AXES`) that samples
+  sub-trees on fewer axes. Climate noises are now evaluated per block (no quart quantization in the DF graph).
+- **Caching semantics**: a cache cell keeps the last *volume* buffer; a later point query inside that volume
+  returns the bulk value. Harmless for vanilla terrain (no point query hits a cached bulk-vs-point-different
+  node), but the next stages must reuse the chunk's context (`fillChunk(..., {keepContext:true}).ctx`) to match
+  the game where NoiseChunk.cachingSamplers() is reused (material rules, carvers).
+- **interpolated** (cell 4×8): corners sampled as a strided volume; filled z-lerp → x-lerp → y by *accumulating*
+  `value += step` (float), not per-y lerp. The point path uses `lerp3` of the 8 corners — different rounding.
+- **New DF types used by the overworld**: `gradient` (axis+tiling; replaces y_clamped_gradient), `lerp`, `sub`,
+  `div`, `negate`, `interval_select` (spaghetti/caves), `find_top_surface` (preliminary_surface_level), `slice`.
+  Compiler shortcuts: const-operand samplers, `sub x c → add x -c`, `div x c → mul x (1/c)`, min/max drop a side
+  when ranges can't overlap (never happens in vanilla data — the server logs no warning). Point `mul`/`div`
+  return 0 when the left side is 0.
+- **Router** has only temperature, vegetation, continents, erosion, depth, ridges, chunk_surface_level,
+  final_density. Aquifer functions moved to `noise_settings.aquifers`; ore veins moved to `material_rule`
+  (they are no longer part of the noise fill).
+- **Aquifer rewritten**: surface level from `aquifers.surface_level` (= preliminary_surface_level, a
+  find_top_surface) sampled at quart-quantized x/z (bulk pre-fill of the whole grid, then point misses), +8
+  adjustment; 13 chunk-offset surface probes; random positions from
+  `fromHashOf("minecraft:aquifer").forkPositional().at(gridX, gridY, gridZ)`; spread noise sampled at
+  (x/16, y/40, z/16) cell coords and `(float)value * 10F`; lava noise at (x/64, y/40, z/64).
+- **Random**: unchanged algorithms; `nextDouble` multiplier `(double)1.110223E-16F` is exactly 2^-53.
+- **Final density** = `squeeze(interpolated(blend_density(…) * 0.64))` min noodle + `beardifier` (now a
+  context-bound sampler; `Beardifier.EMPTY` without structures).
+
+## Verification status (seed 20261130 unless noted)
+- rng 51/51, noise (all 62 overworld noises: layers, get, addToVolume) exact, density functions
+  (30 overworld fns + 6 aquifer fns, point + 3 volume shapes) 2556/2556 exact.
+- chunk fill vs the game's NoiseChunk+Aquifer: final density and block codes bit-exact for 8 chunks of seed
+  20261130 and 5 chunks each of seeds 1 and -4172144997902289642 (incl. |x| ≈ 30M, noise wrap path).
+- vs real region files (256 chunks): stripped world 99.99995% — the 13 differing blocks are water that flowed
+  after generation (level=1 / new sources from scheduled fluid ticks). Carvers explain 163,928 blocks (0.65%);
+  features/structures the rest of the full-world gap.
+
+## Approximate / not ported
+- Blending with old chunks (`blend_density`, `blend_alpha/offset`) — pass-through (no Blender), as for new worlds.
+- Beardifier — supplied via `fillChunk(cx, cz, { beardifier })` by the structure stage; default 0.
+- min/max interval-range compile shortcuts and the range-based point short-circuit are not computed (no effect on
+  vanilla data). `pow` uses JS `Math.pow` (Java's may differ in the last double bit before the float cast; unused in vanilla).
+- Nether legacy biome noise (`createForLegacyNetherBiome`), SimplexNoise, end islands: not ported.
+- `shouldScheduleFluidUpdate` is computed but the post-generation fluid ticking it triggers is not simulated.
+
+## Biomes, material rules, carvers (26.3) — `demo/vanilla/{biomes,surface,carvers,chunkgen}.js`
+```
+node gen-biome-params.mjs / gen-block-defaults.mjs   # regenerate demo/vanilla/biome-parameters.js / block-defaults.js from datagen reports
+node biome-test.mjs [seed]                            # stored chunk biomes vs region files
+node biome-point-test.mjs [seed]                      # point-path biomes vs probe `biomepoint` (createUncachedResolver)
+node refgen-areas.mjs <seed> <name> <strip|none> <cx0,cz0,cx1,cz1>…   # multi-rectangle reference worlds (areas.txt = biome-diverse set)
+node surface-diff.mjs [seed] [world] [carvers|surface] [rects|@areas.txt]   # full block-state diff incl. properties
+```
+- **Biome table**: the datagen report `biome_parameters/minecraft/overworld.json` is in ParameterList order and its
+  printed floats re-quantise exactly (`(long)((float)v * 10000F)`), so it is used as-is (7594 entries, 56 biomes).
+  RTree = `Climate.RTree` (19 children, stable sorts, `(min+max)/2` Java long division, bucket size
+  `19^floor(log(n-0.01)/log 19)`), searched with the `lastResult` seed candidate (strict `>` comparisons → ties keep
+  the earlier leaf / last result). Offset is a 7th dimension (target 0).
+- **Two biome paths**: chunks store biomes from `createResolverForChunk` = **bulk** `sampleVolume` of the six climate
+  functions over 4×96×4 quarts (step 4); `/locate`, the carver biome and the carver grass fix-up use the **point**
+  path (`createUncachedResolver`, `sampleValue`). They differ at ~0.04% of quarts (float rounding). Fill order per
+  section x→y→z. `BiomeManager.getBiome` (zoom) seed = first 8 bytes LE of sha256(seed LE); fiddles depend only on
+  the corner quart and are memoised.
+- **Material rules** (`material_rule`/`material_condition` registries replace surface rules): rules are compiled
+  against a `MaterialRuleContext`; ore veins (`ore_vein` rule: density/richness **prefilled in bulk** over the chunk
+  volume narrowed to the highest non-empty section, filler_gap point-sampled, random `fromHashOf("minecraft:ore")
+  .forkPositional().at(x,y,z)` → nextFloat ≤ density, nextFloat < richness && gap < 0, nextFloat < raw chance) run
+  before surface rules. `above_preliminary_surface` = `blockY >= floor(chunk_surface_level bulk at y 0) +
+  surfaceDepth - 8`. Prefill/preliminary sampling uses the noise fill's caching context in the game's order.
+  `getSurfaceDepth = (int)(surface.get(x,0,z)*2.75 + 3 + random.at(x,0,z).nextDouble()*0.25)` with the RandomState's
+  root positional factory. Biome conditions use the zoomed stored biome at each block. Temperature condition =
+  `Biome.coldEnoughToSnow` (legacy SimplexNoise seeds 1234/2345/3456, float maths). Eroded badlands pillars and
+  frozen-ocean icebergs as before; the WORLD_SURFACE_WG heightmap is updated live by every setBlockState (gradients
+  for `steep` read it as the x→z column loop proceeds). Region palettes store default states as a bare name.
+- **Carvers**: 17×17 source chunks (±8, range constant is 4 but the loop uses 8); carver list from the source
+  chunk's biome at block (minX, 0, minZ) via the point path; `setLargeFeatureSeed(seed + index, sx, sz)`;
+  `nextFloat() <= probability`. Cave `count` is an int provider (very_biased_to_bottom 0..14), `weird_thickness_bias`
+  (1/10: thickness *= nextFloat()*nextFloat()*3+1). Carving only marks a `CarvingMask` (minY+1 .. maxY-7); the mask is
+  then applied column by column (x, then z, runs top→bottom): skip bedrock (#uncarvable), state =
+  `aquifer.computeSubstance(x,y,z, 0)` (null/barrier → untouched; AIR is plain air, no cave_air), grass/mycelium above
+  exposed dirt → `MaterialSystem.topMaterial` (1×1×1 volume, point-path zoomed biome, stone depth 1/1).
+  `Mth.sin/cos` are the 65536-entry float table.
+- **Verification** (seed 20261130 unless noted; ours vs server with features+structures off):
+  carvers on, 256 chunks −8..7: 25,165,736/25,165,824 (99.99965%); 17 biome-diverse rectangles (badlands ×3,
+  eroded pillars, frozen/deep frozen ocean icebergs, peaks, swamp, desert, warm ocean, beaches, mushroom, sulfur/lush
+  caves, ice spikes; 320 chunks): 99.99969%; seed −4172144997902289642, 80 chunks: 100%. Carvers off vs stripped
+  worlds: 99.99995% / 99.99965%. Stored biomes 100% everywhere; point path 16336/16336 vs probe.
+  **Every remaining difference is post-generation ticking**, not generation: flowing water/lava (level≠0, new sources
+  from `markPosForPostProcessing` fluid updates), obsidian where flowing water met lava, ice from random-tick
+  freezing on a snowy beach, one grass→dirt under water (grass placed by the carver fix-up dies on random tick).
+- Speed: ~35–40 ms/chunk for biomes + fill + rules + carvers (fill ~15, rules ~13, carvers ~2–3, RTree build 65 ms once).
+- Not ported / approximate: fluid post-processing ticks; nether/end material rules untested (nether legacy biome noise
+  missing); `Mth.sin` table built with JS `Math.sin` (Java's may differ in a last bit before the float cast — no effect
+  seen); OCEAN_FLOOR_WG heightmap not maintained; RTree `lastResult` is per biome source (ThreadLocal per worker
+  thread in the game, so exact-tie outcomes there are thread-schedule dependent anyway).
+- For features: decoration seed = `WorldgenRandom.setDecorationSeed(worldSeed, minBlockX, minBlockZ)` then
+  `setFeatureSeed(decorationSeed, index, step)` (= `seed + index + 10000*step`), both on a Legacy-wrapped
+  WorldgenRandom; features see zoomed stored biomes (`biomeAt`) and need WORLD_SURFACE_WG + OCEAN_FLOOR_WG
+  (motion-blocking) heightmaps after carving, plus the fluid post-processing positions.
+
+## Browser integration (demo/exact.js)
+- jar.js fetches `data/minecraft/worldgen/**` + `tags/{block,fluid,worldgen/*}` (CACHE_VERSION 4; an older cache is topped up,
+  ~1300 files / 0.4 MB). main.js packs `data/**` into one buffer (exact.js `packWorldgen`) for the workers' sync loader.
+- assets.js registers every block's default state + every state spelled out in the worldgen JSON, reduced to render-relevant
+  properties (`renderKey`, `payload.renderProps`); quads are shared between states with the same model (2224 states, 18.7k quads).
+  Workers map vanilla STATES ids → renderer ids (exact key, else best property match).
+- Workers: 'gen' jobs (by 4x4-chunk region) make a chunk once and return its 4 edge strips; the mesh job runs on the worker
+  holding the chunk once its 8 neighbours exist, with their strips from the main thread. Tint table: column 16 + vanilla biome
+  id, per-chunk 16-entry palette uniform (`uPal`). LOD heights: final_density at cell corners every 8+ blocks (~0.3 ms/column;
+  preliminary_surface_level is cheaper but up to ~15 blocks low). Map: point-path surface biome per pixel + 9x9 height grid.
+- `#approx` forces the approximate generator; `#features` turns on demo/vanilla/decorate.js (opt-in while it's ported).
+- Check: `__demo.column(x, z)` in the page returns a column's states as the workers generate it (6/6 columns = Node = server).
+
+## Structures (demo/vanilla/structures/)
+Files: `index.js` (createStructureGenerator: placement, starts, references, beardifier), `placement.js` (random_spread /
+concentric_rings / frequency reducers / exclusion zones), `jigsaw.js` (pools, aliases, JigsawPlacement), `mineshaft.js`,
+`stronghold.js`, `simple.js` (buried treasure, swamp hut, desert pyramid, jungle temple, igloo, shipwreck, ocean ruins, ruined
+portals, monument building), `beardifier.js`, `place.js` (decoration-stage block placement: templates + processors, per-step
+order and random), `piecewriter.js` + `mineshaft-place.js` (code-built pieces), `blockstate.js` (rotate/mirror), `climate.js`
+(biome temperature + legacy SimplexNoise for the ruined-portal `cold` flag), `tags.js`, `util.js`.
+
+Ground truth: `probe/StructProbe.java` (`probe/runs.sh`), which loads registries **with tags** from the vanilla data pack the
+way WorldLoader does (RegistryDataLoader over a MultiPackResourceManager) and calls `Structure.generate` like
+`ChunkGenerator.createStructures`. Modes: `starts <seed> x0 z0 x1 z1` (JSON of `StructureStart.createTag`), `height`, `biome`,
+`biomegrid`, `rings`, `beard <seed> cx cz out.bin`. Its starts are identical to the server's chunk NBT (checked on the
+20261130 reference world). Tests: `node structure-test.mjs [seed] [x0,z0,x1,z1] [regex]`, `node beard-test.mjs`,
+`node structure-blocks-test.mjs <seed> <world> [rects]` against `refgen-areas.mjs <seed> struct features <rects>` (features
+stripped, structures on).
+
+26.x / port details worth knowing:
+- Heights for structure placement come from `generator.baseColumn` (a 1x384x1 noise column, no beardifier) — matches
+  `NoiseBasedChunkGenerator.getBaseHeight`. Biome checks use the point path (`getNoiseBiome`), memoised per quart.
+- `MaxDistance` given as a plain int sets vertical = horizontal (villages: 80/80). The free-space VoxelShape of
+  JigsawPlacement is an integer box minus placed boxes (deflate(0.25) ⇒ "all target cells free"). Placement queue =
+  SequencedPriorityIterator (max priority, FIFO). Missing templates (ancient city `intact_horizontal_wall_stairs_5`) are
+  empty templates (size 0, no jigsaws), like StructureTemplateManager.getOrCreate.
+- Jigsaw junction/ground-delta bookkeeping, expansion hack, pool aliases (`RandomSource.create(seed).forkPositional().at(pos)`,
+  legacy LCG) all as in the game; template jigsaw order = block entities sorted (y, x, z).
+- Strongholds: ring positions need only the cheap main-random sequence; each ring's 112-block biome search (its own fork)
+  is resolved lazily when a nearby chunk asks. Monument: only the building piece is stored in the start.
+- References use `StructureStart.getBoundingBox()` = piece box inflated by 12 when terrain_adaptation != none.
+- **Decoration-stage heightmaps**: in 26.x the chunk's persisted status while decorating is TERRAIN, whose heightmapsAfter()
+  are the final types, so WORLD_SURFACE_WG / OCEAN_FLOOR_WG stay frozen at end-of-terrain during structure placement
+  (gravity processor / terrain_matching paths, shipwreck & igloo & ocean-ruin heights, mineshaft isInterior). place.js
+  snapshots them (`freezeWorldgenHeightmaps(chunk, B)` — call before any writes).
+- Decoration random: `WorldgenRandom(new XoroshiroRandomSource)` — Legacy (BitRandomSource) algorithms over
+  `next(bits) = xoroshiro.nextLong() >>> (64-bits)`; `setDecorationSeed(seed, minX, minZ)`; per structure
+  `setFeatureSeed(decoSeed, index, step)` with index = position among *all* registry structures of that step (identifier
+  order, nether/end ones included). Several starts of one structure in a chunk are placed in fastutil LongOpenHashSet
+  iteration order of their packed chunk positions and share the random.
+- ProtoChunk.setBlockState only ignores exactly `minecraft:air` in an all-air section; cave_air is written (surface.js
+  setBlock skips every air-like state — place.js works around it). Mineshaft isInInvalidLocation uses the zoomed biome
+  (BiomeManager), not the quart biome. Ruined portals are placed whole by the chunk holding their box centre (writes into
+  neighbours) and read neighbour heightmaps. Fences/torches/ladders placed by code-built pieces are shape-updated when the
+  chunk becomes full (needs neighbour chunks: `finishChunk(world)` with `world.outside`).
+
+Status (seed 20261130 unless noted):
+- Starts + pieces vs the game: 529/529 starts, 49,386/49,386 pieces identical in chunks -128..127² (every overworld type
+  except woodland mansions); seed 1 and seed -4172144997902289642 (chunks -96..95²): 323/323 and 353/353 starts,
+  29,247/29,247 and 28,987/28,987 pieces. Starts cost ~0.3 ms/chunk (36,864 chunks in ~10 s; first stronghold query adds the
+  lazy ring search). Beardifier: 983,040/983,040 values (10 chunks)
+  bit-exact (villages beard_thin, trial chambers encapsulate, ancient city beard_box, stronghold bury).
+- Blocks inside structure piece boxes vs the struct world (1018 chunks): trial chambers, outposts, camps, shipwrecks, ocean
+  ruins 100%; mineshafts 99.90%; villages 99.72% and ancient cities 99.48% (the gap is feature_pool_elements — trees,
+  flowers, hay piles, sculk — which need `world.placeFeature`); ruined portals 97.6% (100% after the knownShape updates below). Whole chunks incl. beardified terrain
+  99.98%.
+- Code-built pieces (round 2, struct2 world: `refgen-areas.mjs 20261130 struct2 features <rects>`): monuments 100% (232k blocks:
+  room graph + fitters + wings/penthouse, sponge room, gold core), desert pyramids 100% (incl. suspicious sand afterPlace),
+  jungle temples 99.97%, swamp huts 99.8%, buried treasure 100%, strongholds 99.81% (every miss is flowing water from post-gen
+  fluid ticks: room-crossing fountains / aquifer water), mansions: starts + pieces exact (4 mansions, 2245 pieces incl. seed 1),
+  blocks 99.91% (remaining misses are leaf distances set by post-gen ticks). Round-1 world re-run: monuments 100%,
+  ruined portals 100%. 26.x ChestBlock.mirror keeps the chest type (only facing turns).
+- Decoration-stage details found on the way: scattered pieces fit to MOTION_BLOCKING_NO_LEAVES (live) and the first chunk that
+  places them fixes the height (desert pyramids also roll `-random.nextInt(3)` every call); the desert-pyramid cellar and
+  mansion allay markers use `WorldGenRegion.getRandom()` = positional "minecraft:worldgen_region_random" at the centre chunk;
+  TemplateStructurePieces are placed with knownShape=false, so placed voxels get updateShapeAtEdge + updateFromNeighbourShapes
+  (structures/shapes.js: fences, bars/panes, walls incl. tall/low + post, stairs shape, chests; anything else falls back to
+  `world.shapes` = the features stage's updateShape; crops fail canSurvive because there is no light yet).
+- Remaining known gaps: leaf distance / flowing water after generation (scheduled ticks run by the server later, not
+  generation); feature_pool_elements need `world.placeFeature(id, pos, random)` from the features stage; water-fill
+  propagation of template waterlogging (`toFill`) approximated.
+
+
+## Features / decoration step (26.3) — `demo/vanilla/decorate.js`, `demo/vanilla/features/*`
+```
+node feature-order-test.mjs                 # FeatureSorter port vs the game's per-step order (ref/feature-order.txt, FeatProbe order): 171/171
+node gen-block-info.mjs                     # demo/vanilla/features/block-info.js from ref/block-flags.txt + ref/block-classes.txt (FeatProbe blocks/classes)
+node refgen-features.mjs <seed> <name> <strip> <rects…>   # like refgen-areas.mjs but `tick freeze` + random tick speed 0 (no growth/flow after gen)
+node refgen-seq.mjs <seed> <name> <strip> <delayMs> <rects…>   # one forceload per chunk (does NOT make the order deterministic, see below)
+node feature-diff.mjs [seed] [world|full] [rects|@areas.txt] [--structures] [--explain] [--mode=isolated] [--prewarm=rect]
+node deco-order.mjs [seed] [world] [rect]   # infers which neighbour decoration ran later from overlapping ore writes
+node feature-bench.mjs [seed] [cx0] [cz0] [n]
+probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/solid render/full collision/BE/liquid, sturdy faces
+  FULL/CENTER/RIGID, collision- and occlusion-face fullness), classes (block class chains), order (featuresPerStep)
+```
+- **API**: `createDecorator(chunkGen, loader, { structures: {sg, placer}, templatePlacer, mode, cacheChunks })` →
+  `decorateChunk(cx, cz)` → `{ blocks, states, blockAt, heightmaps{WORLD_SURFACE, OCEAN_FLOOR, MOTION_BLOCKING,
+  MOTION_BLOCKING_NO_LEAVES, *_WG}, biomeAt }`; `requiredChunks(cx, cz)` = the 5×5 no-features chunks it needs;
+  `setStructures({sg, placer})`: structures/place.js `placeStep` runs for every step before that step's features (the game's
+  interleaving), feature-pool elements use the adapter's `placeFeature` hook, base chunks get `sg.beardifier`.
+- **Seeding/order** (ChunkGenerator.applyBiomeDecoration): origin = (minBlockX, **minY = -64**, minBlockZ); WorldgenRandom over
+  **Xoroshiro** (LegacyRandomSource algorithms on `nextLong() >>> (64 - bits)`; `setSeed` re-seeds the xoroshiro but keeps the
+  Marsaglia gaussian spare across features); `setDecorationSeed`, then per step: structures by registry index, then the step's
+  features present in any biome of the **3×3 chunks' stored biomes**, sorted by global index, `setFeatureSeed(dec, index, step)`.
+  Global indices = FeatureSorter (TreeMap by (step, first-seen index), DFS, reversed) over the possible biomes in parameter-list
+  order. FeaturePlacer applies modifiers depth-first (a modifier's outputs are all computed, then recursed in order). The
+  `biome` filter = the placed feature is listed in the zoomed stored biome at the position.
+- **WorldGenRegion**: writes only inside the 3×3 (else dropped). ProtoChunk.setBlockState updates only the heightmaps of its
+  persisted status: TERRAIN/FEATURES → WORLD_SURFACE, OCEAN_FLOOR, MOTION_BLOCKING(_NO_LEAVES) live (tags
+  `blocks_motion_in_heightmap(_no_leaves)` + fluid); **WORLD_SURFACE_WG / OCEAN_FLOOR_WG are frozen at the end of terrain**.
+  OreFeature writes sections directly (no heightmaps/post-processing). Post-process marks: mushrooms (self), magma/soul sand
+  (above), multiface growth/spread, markAboveForPostProcessing (disks, lakes, fallen logs); at FULL (`postProcessChunk`) marked
+  blocks get updateFromNeighbourShapes (W,E,N,S,D,U) and water sources over magma/soul sand become bubble columns.
+- **Java collections matter**: trees iterate `HashSet<BlockPos>` (decorator random draws, leaf BFS) → `javaset.js` emulates
+  HashMap iteration order incl. resizes, 9-bins resizing below capacity 64, red-black tree bins (treeify, insert after parent,
+  moveRootToFront, split/untreeify); identical to a JVM HashSet for 40 random position sets (20–900 entries).
+- **Block behaviour** comes from the game (block-info.js, 53 KB, flags keyed by the minimal property subset) + class chains
+  (canSurvive/updateShape dispatch in survive.js/shapes.js; 26.x support rules are `supports_*` tags). Optional codec defaults
+  matter (large_dripstone's floor_to_ceiling_search_range = 30 is absent from the data). Light is not computed: mushroom/crop
+  `rawBrightness` is 0 (they always survive).
+- **Feature types** (every overworld one): ore, scattered_ore, simple_block (double plants, mossy carpet), random/simple/weighted/
+  boolean selectors, sequence, overlay, no_op, block_column, block_pile, disk, freeze_top_layer, tree (straight, giant,
+  mega_jungle, forking, dark_oak, bending, fancy, cherry, upwards_branching, poplar trunks; blob, bush, fancy, spruce, pine,
+  mega_pine, acacia, dark_oak, jungle, random_spread, cherry, poplar foliage; mangrove roots; two/three-layer sizes; trunk_vine,
+  leave_vine, cocoa, beehive (bee random draws), alter_ground, attached_to_leaves/logs, place_on_ground, pale_moss,
+  creaking_heart, shelf_mushroom; leaf-distance BFS + updateShapeAtEdge), fallen_tree, lake, spring_feature, monster_room (chest
+  loot-seed draw), multiface_growth + MultifaceSpreader, sculk_patch (SculkSpreader worldgen mode), underwater_magma, speleothem,
+  speleothem_cluster, large_dripstone, geode, (waterlogged_)vegetation_patch, root_system, vines, bamboo, block_blob, huge
+  mushrooms, iceberg, blue_ice, spike, coral_claw, coral_tree, fossil and template (via structures/place.js templates; its
+  processors use positional randoms, not the feature random → fossil rot/coal blocks approximate). Placement: count,
+  count_on_every_layer, in_square, height_range (all height providers), heightmap, biome, rarity_filter, random_chance,
+  block_predicate_filter, surface_water_depth_filter, surface_relative_threshold_filter, environment_scan, noise_based_count,
+  noise_threshold_count, offset, randomly_selected, fixed_placement, cuboid.
+- **Decoration order is not reproducible**: a chunk is decorated once its 3×3 reached TERRAIN; a ChunkGenerationTask
+  decorates its 3×3 x-major, but which task gets there first depends on async terrain futures and ticket propagation (even one
+  forceload per chunk generates a 5×5 FULL / 7×7 decorated area). Overlaps (ore blobs, trees across borders, petals placed
+  before trees flipping surface_water_depth_filter → the rest of that chunk's tree attempts diverge) differ run to run;
+  deco-order.mjs finds no consistent total order. `shared` mode (default): each chunk decorated once, in request order
+  (undecorated 3×3 neighbours x-major) — deterministic for a request sequence. `isolated` mode (fresh 5×5, 9 decorations per
+  chunk) is request-order independent but 9× the work.
+- **Verification** (ours vs tick-frozen worlds with structures off): 17 biome-diverse rectangles (320 chunks): blocks 99.934%,
+  feature blocks (ref ≠ no-features) 99.38% reproduced; 2/3 of the remaining 20.6k mismatches are order-explained (the reference
+  block is what a single neighbour decoration writes there). Spawn rectangle (256 chunks, cherry grove with many cross-border
+  trees): 99.76% / 97.8%. Full world with structures (server-20261130, not tick-frozen, 196 interior chunks): 99.805% / 98.1%
+  (plus leaf-distance ticks, fluid flow). Remaining by category (areas): trees 3.5k, caves (sculk/dripstone) 1.5k, ice/snow 1.3k
+  (iceberg overlaps), plants 0.2k, ores 0.16k. Not exact: decoration order; light-dependent survival (mushrooms, crops);
+  fossil/template processor randomness; fluid ticks during post-processing; HashMap tree-bin removal in the leaf BFS.
+- **Speed** (node, shared mode, 10×10 block): ~45–60 ms per final chunk incl. the amortised no-features generation of the
+  neighbour ring (25–35 ms of it); a decoration alone ~10–20 ms (sculk/geode chunks more). One chunk record = 196 KB;
+  `cacheChunks` (default 1024) bounds it; only finalised records are evicted (decorations never touch a final chunk again).
+
+## Performance (2026-12-01) — every change bit-exact (suite.mjs + golden-test.mjs against a frozen copy of the earlier code)
+```
+node suite.mjs [quick]                 # the whole exactness suite, one line per test (incl. feature-diff with/without structures)
+node golden-test.mjs <old vanilla dir>  # blocks / heightmaps / biomes / final density / router / base columns / point biomes vs a frozen copy
+node stage-bench.mjs [seed] [n]         # steady ms/chunk per stage (VANILLA=<dir> benches another copy; X=, Z= move the area)
+browser/: make-pack.mjs + bench.html?workers=N[&w=deco-worker] (generator only, in Chrome workers), demo-bench.mjs (time to a full
+view of the real demo; COLD=1 forgets the IndexedDB chunk cache), fps.mjs (frame times), wprof.mjs (CPU profiles of every worker)
+run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8799.
+```
+- density.js: pointwise sub-trees (unary/binary/const/clamp/range_choice/lerp/interval_select/round) are wrapped in FusedSampler:
+  one generated loop (new Function) per sub-tree; interpolated leaves sharing a cell grid are filled cell by cell inside that loop
+  (same z→x→y-accumulation rounding as fillCell), other leaves are sampled in the per-node order, so cache cells see the same
+  volumes. Point path unchanged. Without eval (CSP) the per-node path runs.
+- noise.js: perlin.wat (tools/vtest/wasm, `node build.mjs` re-embeds it) — bulk octave loop and NoiseStack.get in WebAssembly f32/f64
+  arithmetic (Java float rounding natively, same operation order). y terms hoisted per call in the JS fallback (NO_WASM=1).
+- biomes.js: RTree searched over flat typed arrays; chunkZoom(cx, cz) for the material rules (per-chunk fiddle/neighbour tables, lazy
+  neighbour chunk biomes in the old order so RTree lastResult ties are unchanged) + biome-presence bitsets per quart column.
+- surface.js: runs of biome conditions in a sequence become one biome switch; biome conditions skip the zoom for block columns whose
+  reachable quart columns hold none of the set. carvers.js skips unmarked mask columns. beardifier.js culls pieces > 12 blocks away
+  per column (their terms are exactly 0).
+- ms/chunk (Node, one thread, base chunk = biomes+fill+rules+carvers): 35–40 → ~15 (fill 15 → 6, rules 13 → 5, carvers 3 → 2.5).
+- Browser: worker count min(8, cores/2) (#workers=N): the decorated pipeline stops scaling at ~6 workers (memory bandwidth), more
+  workers only starve the main thread. LOD heights sample one corner-grid volume (SamplerContext cornerGrid) instead of a column
+  each (3–5× faster, identical values). Finished chunks persist in IndexedDB (demo/chunk-cache.js; key = GENERATOR_VERSION + data
+  fingerprint + seed + pipeline flags; #nochunkcache disables) — bump GENERATOR_VERSION in exact.js whenever output changes.
+- Features/structures in the browser: decorate.js shared mode with bounded memory (features/world.js packs idle records per section,
+  4/8-bit palettes, ~27 KB; ≤ 200 records, 12 unpacked per worker); a chunk whose record was evicted after neighbours wrote into it
+  is rebuilt in isolation (never re-decorated in the shared world). Gen jobs are routed by 8×8-chunk region in features mode.
+- Browser loading details: worker jobs run strictly one after another (worker.js queue), so a job's IndexedDB read can't be undone by
+  another job evicting what it read; reads are batched per 8×8-chunk region in one transaction; mesh/relight jobs always try the disk
+  for their own chunk (another worker may have made it); the feature-stage set-up is only awaited when a job must generate; the
+  data pack is sorted so the cache fingerprint doesn't depend on how the files were loaded. Relights wait until all wanted
+  neighbours are on the GPU (≈1 per chunk, 6–15 ms). The page shows a neutral loading screen until the real data is installed (the
+  procedural stand-in world only if that fails / #procedural, labelled); old map tiles stay drawn until new ones cover the view.
+  Game data whose overworld density functions this port doesn't implement (exact.js unsupportedWorldgen, e.g. 26.4 `upscale`)
+  gets the approximate generator with a status line.
+
+## Generator integrity + far-coordinate sweep (2026-12-01, the "desert disk" report)
+- Report: seed 20261130 at x −2,490,822 z 11,496,765 showed a circular desert inside forest. Not reproducible with the current
+  generator: Node, the browser workers (fresh profile, reload from IndexedDB) and the server all give forest/plains/river there
+  (server diff of 16×16 chunks: terrain 99.99993%, full pipeline 99.81%). The user's downloaded client.jar is **26.4-pre-2**
+  (minecraft:upscale → approximate stand-in, correctly labelled). The page could, however, show chunks that were not made by
+  the current exact generator: (1) the IndexedDB chunk cache was keyed by a hand-bumped GENERATOR_VERSION — today's many
+  generator edits (served live by the dev server) kept the same key, so chunks stored by an intermediate build were shown
+  forever, in the disk of chunks loaded at that time; (2) a worker whose ExactWorld constructor threw silently became an
+  approximate world, and its mesh/relight jobs painted approximate chunks among exact ones; (3) a failed feature-stage set-up
+  (dynamic import) silently produced undecorated chunks that were cached as final.
+- Fixes: cache key = version tag + **fingerprint of the generator source** (exact.js crawls its import graph, comments
+  skipped) + full-byte data fingerprint + seed + flags; every entry carries its full key and is checked on read (malformed /
+  foreign entries ignored). world.js makeWorld never falls back: UnavailableWorld answers `exactUnavailable`; runJob tags every
+  answer with the generator id; main.js checkGenerator drops answers from any other generator and switches the whole page to
+  the approximate world with a status line when a worker can't run exact. Feature set-up retries, then reports unavailable.
+- Seeds are 64-bit decimal strings end to end (demo/seed.js: Long.parseLong rules, else String.hashCode; the approximate
+  generator folds to 32 bits).
+- Sweep (`find-areas.mjs`, `sweep.mjs`, `refgen-features.mjs <seed> sweep[-terrain] …`): 26 areas, |x|,|z| up to 29M, seeds
+  20261130, 1, −4172144997902289642 — results in evidence/sweep-*.md. Terrain/surface/carvers 99.9993–100% everywhere.
+- **Open: jungles** (full pipeline 99.0–99.5%, feature blocks 90–96%). Isolated with datapack overlays (loader.mjs
+  DATA_OVERLAY + refgen EXTRA_PACK): trees_jungle → gold blocks: positions 100%; jungle_tree without decorators: trees identical
+  per chunk; with only trunk_vine or only cocoa: the random sequence diverges after the first decorated tree; leave_vine alone
+  mostly matches. So the number of RandomSource draws of the log-iterating decorators (= 4 × logs, cocoa: logs within 2 of the
+  lowest) differs from the game for jungle trees — the `logs` list differs (below-trunk dirt handling looked equal; needs a Java
+  trace of TreeDecorator.Context.logs()).

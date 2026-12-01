@@ -1,0 +1,106 @@
+// node feature-diff.mjs [seed] [world] [rects…|@areas.txt] [--mode=shared|isolated] [--limit=N]
+//   world: tools/server-<seed>-<world> (default nostruct: features on, structures off — made by refgen-features.mjs)
+// Compares decorate.js final chunks (block states incl. properties) with the region files. Besides the overall block match it
+// reports the feature-relevant part: blocks where the reference differs from the no-features chunk ("feature blocks") and how
+// many of those we reproduce, plus mismatches grouped by feature category of the involved block.
+import fs from 'node:fs'; import zlib from 'node:zlib';
+import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
+import { createPlacer } from '../../demo/vanilla/structures/place.js';
+import { parseNBT } from '../../demo/nbt.js';
+import { readChunk } from '../anvil.mjs';
+import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
+import { createDecorator } from '../../demo/vanilla/decorate.js';
+import { defaultState } from '../../demo/vanilla/block-defaults.js';
+import { STATES } from '../../demo/vanilla/surface.js';
+import { fileLoader } from './loader.mjs';
+
+const args = process.argv.slice(2), opts = Object.fromEntries(args.filter(a => a.startsWith('--')).map(a => { const [k, v = 'true'] = a.slice(2).split('='); return [k, v]; }));
+const [seed = '20261130', world = 'nostruct', ...rectArgs] = args.filter(a => !a.startsWith('--'));
+let rects = rectArgs.length ? rectArgs : ['-7,-7,6,6'];
+if (rects[0]?.startsWith('@')) rects = fs.readFileSync(new URL(rects[0].slice(1), import.meta.url), 'utf8').trim().split(/\s+/);
+rects = rects.map(r => r.split(',').map(Number));
+const dir = decodeURIComponent(new URL(`../server-${seed}${world === 'full' ? '' : '-' + world}/world/dimensions/minecraft/overworld/region`, import.meta.url).pathname).replace(/^\/([A-Z]:)/, '$1');
+const loader = fileLoader();
+const cg = createChunkGenerator(seed, loader);
+// structure templates (fossils, desert wells use them as features); --structures also places structure pieces + beardifier
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates });
+const deco = createDecorator(cg, loader, { mode: opts.mode ?? 'shared', ...(opts.cache ? { cacheChunks: +opts.cache } : {}), ...(opts.hot ? { hot: +opts.hot } : {}), ...(opts.finals ? { finalsCache: +opts.finals } : {}) });
+const placer = createPlacer(sg, deco.B);
+if (opts.structures) deco.setStructures({ sg, placer }); else deco.setTemplatePlacer(placer);
+const norm = new Map();
+const refName = n => { let v = norm.get(n); if (v === undefined) norm.set(n, v = n.includes('[') ? n : defaultState(n)); return v; };
+
+const CATS = [
+  ['ore', /_ore$|^minecraft:(raw_.*_block|tuff|granite|diorite|andesite|gravel|dirt|infested_.*)$/],
+  ['tree', /_log$|_wood$|_leaves$|beehive|bee_nest|cocoa|mangrove_roots|vine$|creaking_heart|pale_moss|leaf_litter|shelf_mushroom/],
+  ['plant', /grass$|fern|flower|bush|tulip|poppy|dandelion|orchid|allium|bluet|daisy|cornflower|lily|rose|peony|lilac|sunflower|petals|mushroom|pumpkin|melon|sugar_cane|cactus|berry|wildflowers|eyeblossom|torchflower|dead_bush|dry_grass|azalea|moss/],
+  ['water/ice/snow', /water|ice|snow|kelp|seagrass|sea_pickle|coral|bubble/],
+  ['lava/magma', /lava|magma|obsidian/],
+  ['disk', /^minecraft:(sand|clay|gravel|grass_block|mud)$/],
+  ['cave', /dripstone|lichen|amethyst|calcite|basalt|cave_vines|dripleaf|hanging_roots|rooted_dirt|clay|sculk|sulfur|cinnabar|spore/],
+  ['dungeon', /cobblestone|spawner|chest/],
+  ['stone', /^minecraft:(stone|deepslate|air|cave_air)$/],
+];
+const cat = n => { const b = n.replace(/\[.*/, ''); for (const [c, re] of CATS) if (re.test(b)) return c; return 'other'; };
+
+// --explain: classify mismatches whose reference block was written at that position by some neighbouring chunk's decoration
+// run alone (or is the no-features block) as "order-dependent" (decoration order between neighbours is thread-timing dependent)
+const isoCache = new Map();
+function isolatedWrites(cx, cz) {
+  const k = cx + ',' + cz; let w = isoCache.get(k); if (w) return w;
+  const W = deco.newWorld(); deco.decorateOnly(W, cx, cz); w = new Map();
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) { const r = W.peek(cx + dx, cz + dz); if (r) w.set((cx + dx) + ',' + (cz + dz), r.blocks); }
+  if (isoCache.size > 400) isoCache.clear();
+  isoCache.set(k, w); return w;
+}
+let explained = 0;
+let tot = 0, ok = 0, featTot = 0, featOk = 0, ours0 = 0, n = 0, missing = 0, ms = 0;
+const bad = new Map(), byCat = new Map(), perChunk = [];
+const limit = +(opts.limit ?? 1e9);
+const t0 = performance.now();
+// --prewarm=x0,z0,x1,z1: request final chunks in the server's forceload task order (x outer, z inner) before measuring
+if (opts.prewarm) { const [a, b, c, d] = opts.prewarm.split(',').map(Number); for (let cx = a; cx <= c; cx++) for (let cz = b; cz <= d; cz++) deco.decorateChunk(cx, cz); }
+outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+  if (n >= limit) break outer;
+  const c = readChunk(dir, cx, cz);
+  if (!c || c.status !== 'minecraft:full') { missing++; continue; }
+  const t = performance.now();
+  const g = deco.decorateChunk(cx, cz);
+  ms += performance.now() - t; n++;
+  const base = cg.generateChunkNoFeatures(cx, cz, opts.structures ? { keepChunk: false, beardifier: sg.beardifier(cx, cz) } : { keepChunk: false });
+  let cb = 0;
+  for (let y = g.minY; y < g.minY + g.height; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+    const r = refName(c.blockAt(x, y, z)), o = g.blockAt(x, y, z), b0 = base.blockAt(x, y, z);
+    tot++;
+    const isFeat = r !== b0;
+    if (isFeat) featTot++;
+    if (o !== b0) ours0++;
+    if (r === o) { ok++; if (isFeat) featOk++; continue; }
+    cb++;
+    if (opts.explain) {
+      let hit = false;
+      for (let dx = -1; dx <= 1 && !hit; dx++) for (let dz = -1; dz <= 1 && !hit; dz++) {
+        const b = isolatedWrites(cx + dx, cz + dz).get(cx + ',' + cz);
+        if (b && STATES.names[b[((y - g.minY) * 16 + z) * 16 + x]] === r) hit = true;
+      }
+      if (hit || r === b0) { explained++; continue; }
+    }
+    const k = `${r}  <-ours-  ${o}`; const e = bad.get(k) ?? [0, `chunk ${cx},${cz} local ${x} ${y} ${z}`]; e[0]++; bad.set(k, e);
+    const ck = isFeat ? cat(r) : cat(o);
+    byCat.set(ck, (byCat.get(ck) ?? 0) + 1);
+  }
+  if (cb) perChunk.push([`${cx},${cz}`, cb]);
+}
+console.log(`seed ${seed}, world server-${seed}${world === 'full' ? '' : '-' + world}, mode ${opts.mode ?? 'shared'}, ${n} chunks${missing ? ` (${missing} missing)` : ''}`);
+console.log(`blocks: ${ok}/${tot} exact = ${(100 * ok / tot).toFixed(5)}%  (${tot - ok} differ)`);
+console.log(`feature blocks (ref != no-features): ${featTot}, reproduced ${featOk} = ${(100 * featOk / Math.max(1, featTot)).toFixed(3)}%; we changed ${ours0}`);
+if (opts.explain) console.log(`order-dependent (ref block = no-features block or written by a single neighbour decoration): ${explained} of ${tot - ok} mismatches`);
+console.log(`time: ${(ms / n).toFixed(1)} ms/chunk incl. neighbour generation (${deco.stats.rebuilt ? deco.stats.rebuilt + " isolated rebuilds, " : ""}${deco.stats.decorations} decorations, ${(deco.stats.decoMs / Math.max(1, deco.stats.decorations)).toFixed(1)} ms each); total ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+if (deco.K.missing.size) console.log('unimplemented feature types:', [...deco.K.missing.keys()].join(' '));
+console.log('mismatches by category (of the feature block involved):', [...byCat].sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join(' '));
+if (bad.size) {
+  console.log('\nmismatches (ref <- ours), count, first example:');
+  for (const [k, [cnt, ex]] of [...bad].sort((a, b) => b[1][0] - a[1][0]).slice(0, +(opts.top ?? 40))) console.log(`  ${String(cnt).padStart(7)}  ${k}   e.g. ${ex}`);
+  console.log('chunks with most differences:', perChunk.sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, v]) => `${k}:${v}`).join(' '));
+}

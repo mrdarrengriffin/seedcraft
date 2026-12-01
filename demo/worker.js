@@ -1,0 +1,22 @@
+// worker.js — one of N identical module workers; each one does a job (generate, light, mesh) end to end.
+// 'setup' brings the compiled block states/quads/structures; results go back as transferables.
+// With the game's worldgen data ('setup' brings it packed), jobs flagged `exact` run the real 26.3 generator (exact.js).
+// A job flagged `exact` is never answered by the approximate generator: if the exact one can't be built here, every job
+// fails with `exactUnavailable` (world.js makeWorld) and the page decides (it switches the whole world, never mixes).
+import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
+
+let world = null, genPack = null;
+// Jobs run one after another: a job's async part (exact: reading finished chunks from IndexedDB) must not interleave with
+// another job's synchronous part, which could evict the chunks just read and regenerate them.
+let queue = Promise.resolve();
+self.onmessage = e => { queue = queue.then(() => handle(e)); };
+const handle = async ({data: m}) => {
+    if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
+    if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
+    if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures))
+        world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false});
+    let out;
+    try { out = await runJob(world, m); }
+    catch (e) { out = {msg: {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []}; }   // the job is dropped, not the worker
+    self.postMessage(out.msg, out.transfer);
+};

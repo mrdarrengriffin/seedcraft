@@ -1,0 +1,404 @@
+// ui.js — the interface: an ordinary map app (top bar, collapsible side panel, map controls) drawn with the game's widgets.
+// Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
+// data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
+// controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
+import {NAME, VERSION, REPO} from './brand.js';
+import {applyGameGui, loadFallbackFont, drawnIcon} from './gui-assets.js';
+import {initAttach} from './attach.js';
+import {parseSeed} from './seed.js';
+
+const app = () => globalThis.__app;
+const $ = id => document.getElementById(id);
+const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+document.title = NAME;
+
+// ---- markup ------------------------------------------------------------------------------------------------------------
+// One small design system (ui.css): a clean UI font at 12/13/15 px, one control height, one button family. The game's look
+// is the accent: item icons, the wordmark in its bitmap font, and its tooltip.
+const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
+const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
+const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
+const select = (id, label, options = '') => `<label class="sel"><span>${label}</span><select id="${id}">${options}</select></label>`;
+const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}</summary><div class="sec-body">${body}</div></details>`;
+const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
+
+document.body.insertAdjacentHTML('afterbegin', `
+<div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas></div>
+<div id="fatal" hidden><p>${esc(NAME)} needs WebGL 2, which this browser doesn't offer.</p></div>
+
+<header id="topbar" class="surface chrome">
+  <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
+  <div class="brand">${icon('map')}<canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas></div>
+  <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
+  <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
+  <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
+  <span class="grow only-wide"></span>
+  <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
+  <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
+</header>
+<p id="seedHelp" hidden>A number from −9223372036854775808 to 9223372036854775807, or any text (turned into a number the way the game does).</p>
+
+<aside id="panel" class="surface chrome" aria-label="Controls">
+  <div class="peek">
+    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Controls</button>
+  </div>
+  ${section('view', 'View', `
+    <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
+      <button class="btn" id="random2" type="button">Random seed</button></div>
+    ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
+    ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
+    ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}</div>`, true)}
+  ${section('structs', 'Structures', `
+    <div class="field"><input id="structQ" type="search" spellcheck="false" placeholder="Find a structure…" aria-label="Find a structure"></div>
+    <ul id="structList" class="list" aria-label="Structures"></ul>
+    <p class="note" id="structNote"></p>`)}
+  ${section('data', 'Game data', `
+    <p class="note strong" id="dataStatus" aria-live="polite">Starting…</p>
+    ${select('gameVersion', 'Version', '<option value="release">Latest release</option><option value="snapshot">Latest snapshot</option>')}
+    <div class="row"><button class="btn primary" id="loadMojang" type="button" data-tip="Reads only the files it needs from Mojang's official jar (HTTP range requests)">Load from Mojang</button>
+      <button class="btn" id="jarPick" type="button" data-tip=".minecraft/versions/&lt;version&gt;/&lt;version&gt;.jar — or drop it on the page">Use my .jar…</button></div>
+    <input type="file" id="jarFile" accept=".jar,application/java-archive" hidden>
+    <p class="note" id="genStatus"></p>
+    <p class="note">Textures, models, structures, world-generation data, item icons and the wordmark's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
+    <div id="attachBox" class="attach" hidden>
+      <p class="note strong">Attach to this page</p>
+      <p class="note" id="attachStatus"></p>
+      <div class="row"><button class="btn" id="attachPick" type="button" hidden>Attach my .jar…</button><button class="btn" id="attachRemove" type="button" hidden>Remove</button></div>
+      <input type="file" id="attachFile" accept=".jar,application/java-archive" hidden>
+    </div>`)}
+  ${section('adv', 'Advanced', `
+    <div class="checks">
+      ${check('mips', 'Mipmaps', 'Smooths distant textures; off: sparkle and moiré at a distance')}
+      ${check('ssaa', 'Supersampling', 'Smoother block edges at 2× resolution; costs GPU time')}
+      ${check('f3on', 'Debug overlay (F3)')}
+      ${check('exact', 'Exact chunks', 'Block-exact chunks, generated and meshed in workers')}
+      ${check('surface', 'Surface LOD', 'A cheap sampled heightfield that appears first and fills the distance')}
+      ${check('cover', 'Hide LOD under chunks', 'Each exact chunk switches off the overview beneath it')}
+      ${check('nearest', 'Nearest first', 'Off = random order: the view stays patchy for longer')}
+      ${check('budget', 'Upload budget', '4 ms of GPU uploads per frame; off = everything at once (frame spikes)')}
+      ${check('tint', 'Tint LOD levels', 'Green = exact · orange/pink/purple/blue = 2/4/8/16-block heightfield · red box = 2D fallback tile')}
+    </div>
+    ${select('workers', 'Workers')}
+    <button class="btn wide" id="bench" type="button" data-tip="Clears every exact chunk and times a rebuild of the visible radius">Cold-load benchmark</button>
+    <p class="note strong" id="benchOut" aria-live="polite"></p>`)}
+  ${section('about', 'About', `
+    <p class="note"><b>${esc(NAME)}</b> ${VERSION} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
+    <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>`)}
+</aside>
+
+<div id="toasts" class="chrome" aria-live="polite"></div>
+<div id="maploading" class="surface chrome" hidden><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
+<div id="viewbar" class="seg surface chrome" role="group" aria-label="View mode">${VIEWS.map(([id, ic, name, tip]) =>
+    `<button class="btn" id="${id}" type="button" data-view="${id}" aria-pressed="false" data-tip="${esc(name)}\n${esc(tip)}">${icon(ic)}${name}</button>`).join('')}</div>
+<div id="mapctl" class="chrome">
+  <button class="btn" id="zoomIn" type="button" aria-label="Zoom in" data-tip="Zoom in · wheel or +">+</button>
+  <button class="btn" id="zoomOut" type="button" aria-label="Zoom out" data-tip="Zoom out · wheel or −">−</button>
+</div>
+<div id="readout" class="surface chrome" aria-live="off">
+  <div id="roPos">–</div><div id="roBiome"></div>
+  <div class="scale"><span id="scaleBar"></span><span id="scaleTxt"></span></div>
+  <div id="distWrap" hidden><div id="distBar"></div></div><span id="badge" hidden></span>
+</div>
+<div id="f3" class="chrome" hidden><div id="f3L" class="f3col"></div><div id="stats" class="f3col"></div></div>
+<span id="hover" hidden></span>
+<div id="tooltip" class="tip chrome" role="tooltip" hidden></div>
+
+<dialog id="about" class="surface dialog" aria-labelledby="aboutH">
+  <h2 id="aboutH">About ${esc(NAME)}</h2>
+  <div class="prose">
+    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's 26.3 world generator, checked block by block against chunks from the official server.</p>
+    <h3>Credits</h3>
+    <p>Built on what open-source seed tools taught everyone: <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">Cubiomes</a> and <a href="https://github.com/toolbox4minecraft/amidst" target="_blank" rel="noopener">Amidst</a>.</p>
+    <h3>Unofficial</h3>
+    <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
+    <h3>License</h3>
+    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''} · version ${VERSION}</p>
+    <h3>Shortcuts</h3>
+    <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
+      <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
+      <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
+  </div>
+  <form method="dialog"><button class="btn primary">Done</button></form>
+</dialog>
+`);
+
+// ---- layout class and pixel-art scale -------------------------------------------------------------------------------------
+// One layout switch (≤700 px: bottom sheet) and no per-component scaling. Pixel art is drawn at a whole number of device
+// pixels per source pixel, so it stays crisp at 125 % / 150 % display scaling: icons are 16 source px × round(dpr) device
+// px; the wordmark and the F3 font 2 CSS px per font pixel, rounded to whole device pixels.
+const root = document.documentElement;
+let dpr = devicePixelRatio || 1;
+const narrow = () => innerWidth <= 700;
+/** Device pixels per font pixel for the bitmap font: about 2 CSS px, rounded half down (1.25× → 2, 1.5× → 3, 2× → 4). */
+const fontScale = () => Math.max(1, Math.ceil(2 * dpr - 0.5));
+function applyLayout() {
+    dpr = devicePixelRatio || 1;
+    root.classList.toggle('narrow', narrow());
+    const k = Math.max(1, Math.round(dpr)), f = fontScale();
+    root.style.setProperty('--icon', (16 * k / dpr) + 'px');
+    root.style.setProperty('--f3-fs', (8 * f / dpr) + 'px');
+    drawWordmark();
+}
+/** The wordmark: the bitmap font drawn into a canvas at device resolution (a whole number of device pixels per font pixel). */
+function drawWordmark() {
+    const c = $('wordmark'), f = fontScale(), x = c.getContext('2d');
+    const family = root.classList.contains('font-game') ? 'GuiGame' : root.classList.contains('font-fallback') ? 'GuiFallback' : '';
+    if (!family) { c.width = c.height = 0; c.style.width = c.style.height = '0'; return; }
+    const font = `${8 * f}px ${family}`;
+    x.font = font;
+    const w = Math.ceil(x.measureText(NAME).width), h = 8 * f;
+    c.width = w; c.height = h; c.style.width = (w / dpr) + 'px'; c.style.height = (h / dpr) + 'px';
+    x.font = font; x.textBaseline = 'alphabetic';
+    x.fillStyle = getComputedStyle(root).getPropertyValue('--text-strong').trim();
+    x.fillText(NAME, 0, 7 * f);
+}
+let dprQuery = null;
+function watchDpr() { dprQuery?.removeEventListener('change', onDpr); dprQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`); dprQuery.addEventListener('change', onDpr); }
+function onDpr() { applyLayout(); watchDpr(); }
+watchDpr();
+addEventListener('resize', applyLayout);
+applyLayout();
+
+// ---- icons, font ---------------------------------------------------------------------------------------------------------
+let icons = {};
+const iconFor = (name, color) => icons[name] ?? drawnIcon(name, color);
+function paintIcons() { for (const img of document.querySelectorAll('img[data-icon]')) img.src = iconFor(img.dataset.icon); }
+paintIcons();
+loadFallbackFont().then(drawWordmark);
+
+// ---- panel: side panel on wide screens, bottom sheet at ≤700 px --------------------------------------------------------
+// On narrow screens the sheet has three heights: a peek bar (title + view switch, the map takes the screen), half, full.
+const panelBtn = $('panelBtn'), sheetBtn = $('sheetBtn'), SHEETS = ['peek', 'half', 'full'];
+const isMobile = narrow;
+let sheet = SHEETS.includes(store.get('seedx-sheet')) ? store.get('seedx-sheet') : 'peek';
+function setSheet(s) {
+    sheet = s; document.body.dataset.sheet = s; store.set('seedx-sheet', s);
+    if (isMobile()) { document.body.classList.toggle('panel-open', s !== 'peek'); panelBtn.setAttribute('aria-expanded', String(s !== 'peek')); }
+    sheetBtn.setAttribute('aria-label', s === 'full' ? 'Collapse the controls' : 'Expand the controls');
+    if (s === 'peek') $('panel').scrollTop = 0;
+}
+function setPanel(open) {
+    if (isMobile()) { setSheet(open ? (sheet === 'peek' ? 'half' : sheet) : 'peek'); return; }
+    document.body.classList.toggle('panel-open', open);
+    panelBtn.setAttribute('aria-expanded', String(open));
+    store.set('seedx-panel', open ? '1' : '0');
+}
+function syncLayout() { if (isMobile()) setSheet(sheet); else setPanel(store.get('seedx-panel') !== '0'); }
+let wasMobile = isMobile();
+addEventListener('resize', () => { if (isMobile() !== wasMobile) { wasMobile = isMobile(); syncLayout(); } });
+syncLayout();
+panelBtn.addEventListener('click', () => setPanel(!document.body.classList.contains('panel-open')));
+// tap the peek bar: peek → half → full → peek; drag it: up grows, down shrinks
+let drag0 = null, dragged = false;
+sheetBtn.addEventListener('pointerdown', e => { drag0 = e.clientY; dragged = false; sheetBtn.setPointerCapture(e.pointerId); });
+sheetBtn.addEventListener('pointermove', e => { if (drag0 != null && Math.abs(e.clientY - drag0) > 12) dragged = true; });
+sheetBtn.addEventListener('pointerup', e => {
+    if (drag0 == null) return;
+    const dy = e.clientY - drag0, i = SHEETS.indexOf(sheet); drag0 = null;
+    if (dragged) setSheet(SHEETS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1) * (Math.abs(dy) > innerHeight * 0.3 ? 2 : 1)))]);
+});
+sheetBtn.addEventListener('click', () => { if (dragged) { dragged = false; return; } setSheet(SHEETS[(SHEETS.indexOf(sheet) + 1) % 3]); });
+/** Open the panel on one section (and scroll it into view). */
+function showSection(id) {
+    setPanel(true);
+    const d = $('sec-' + id); d.open = true;
+    requestAnimationFrame(() => d.scrollIntoView({block: 'start', behavior: 'smooth'}));
+}
+$('dataChip').addEventListener('click', () => showSection('data'));
+$('jarPick').addEventListener('click', () => $('jarFile').click());
+for (const b of [$('aboutBtn'), $('aboutBtn2')]) b.addEventListener('click', () => { hideTip(); $('about').showModal(); });
+
+// ---- tooltips: extra information only, on hover or keyboard focus -------------------------------------------------------
+const tip = $('tooltip');
+let tipOwner = null;
+const hideTip = () => { tip.hidden = true; tipOwner = null; };
+function tipFor(el) {
+    tipOwner = el;
+    tip.replaceChildren(...el.dataset.tip.split('\n').map((l, i) => { const d = document.createElement('div'); d.className = i ? 't-sub' : 't-title'; d.textContent = l; return d; }));
+    tip.hidden = false;
+    const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect(), gap = 4;
+    let top = r.bottom + gap; if (top + t.height > innerHeight - 4) top = r.top - t.height - gap;
+    tip.style.left = Math.max(4, Math.min(innerWidth - t.width - 4, r.left + r.width / 2 - t.width / 2)) + 'px';
+    tip.style.top = Math.max(4, top) + 'px';
+}
+let tipTimer = 0;
+document.addEventListener('pointerover', e => {
+    const el = e.target.closest?.('[data-tip]');
+    clearTimeout(tipTimer);
+    if (!el || e.pointerType === 'touch') { if (tipOwner && !el) hideTip(); return; }
+    if (el !== tipOwner) tipTimer = setTimeout(() => tipFor(el), 450);
+});
+document.addEventListener('focusin', e => { const el = e.target.closest?.('[data-tip]'); if (el && e.target.matches(':focus-visible')) tipFor(el); });
+document.addEventListener('focusout', () => { if (tipOwner) hideTip(); });
+document.addEventListener('pointerdown', () => { clearTimeout(tipTimer); if (tipOwner) hideTip(); }, true);
+
+// ---- toasts (messages from the explorer and the structure finder) ---------------------------------------------------------
+const toasts = $('toasts');
+function say(text, cls = '') {
+    const d = document.createElement('div'); d.className = 'toast tip ' + cls; d.textContent = text; toasts.append(d);
+    while (toasts.children.length > 3) toasts.firstChild.remove();
+    setTimeout(() => d.classList.add('fade'), 5000); setTimeout(() => d.remove(), 6000);
+}
+addEventListener('app-say', e => say(e.detail));
+
+// ---- seed and go-to ------------------------------------------------------------------------------------------------------
+// Seeds are signed 64-bit, kept as decimal strings (seed.js parses like the game); main.js applies the field on 'change'.
+const seedIn = $('seed');
+$('seedForm').addEventListener('submit', e => { e.preventDefault(); seedIn.blur(); });
+seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.value); if (text) say(`Text seed "${seedIn.value.trim()}" → ${seed}`); });
+for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
+    form.addEventListener('submit', e => {
+        e.preventDefault();
+        const n = input.value.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (n.length < 2 || n.some(isNaN)) { say('Type two numbers: x, z', 'warn'); return; }
+        const [x, z] = n.length >= 3 ? [n[0], n[2]] : n;
+        app()?.goto(x, z); input.blur();
+    });
+}
+
+// ---- view mode, map controls ---------------------------------------------------------------------------------------------
+document.addEventListener('click', e => { if (e.detail > 0 && e.target.closest('#viewbar, #mapctl')) e.target.closest('button')?.blur(); });
+$('random2').addEventListener('click', () => $('random').click());
+$('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
+$('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
+const layerStructs = $('layerStructs'), layerLabels = $('layerLabels');
+layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0';
+function applyLayers() {
+    const L = app()?.mapLayers; if (!L) return;
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked;
+    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0');
+}
+layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers);
+$('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
+
+// ---- structures: a searchable list with icons, show-on-map toggles, "go to nearest" ----------------------------------
+const STRUCT = {
+    villages: ['Village', 'bell'], village: ['Village', 'bell'], pillager_outposts: ['Pillager Outpost', 'crossbow'], outpost: ['Pillager Outpost', 'crossbow'],
+    ruined_portals: ['Ruined Portal', 'flint_and_steel'], portal: ['Ruined Portal', 'flint_and_steel'], igloos: ['Igloo', 'snowball'], igloo: ['Igloo', 'snowball'],
+    shipwrecks: ['Shipwreck', 'oak_boat'], shipwreck: ['Shipwreck', 'oak_boat'], ocean_ruins: ['Ocean Ruin', 'heart_of_the_sea'], ocean_ruin: ['Ocean Ruin', 'heart_of_the_sea'],
+    desert_pyramids: ['Desert Pyramid', 'sandstone'], jungle_temples: ['Jungle Temple', 'mossy_cobblestone'], swamp_huts: ['Swamp Hut', 'cauldron'],
+    woodland_mansions: ['Woodland Mansion', 'totem'], ocean_monuments: ['Ocean Monument', 'prismarine'], trail_ruins: ['Trail Ruins', 'brush'],
+    well: ['Desert Well', 'sand'], fossil: ['Fossil', 'bone'],
+};
+const pretty = id => String(id).replace('minecraft:', '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+const structInfo = s => { const k = String(s.id).replace('minecraft:', ''), m = STRUCT[k]; return {label: m?.[0] ?? pretty(s.label ?? k), icon: m?.[1] ?? k}; };
+let hiddenSaved = new Set(JSON.parse(store.get('seedx-hidden') ?? '[]'));
+function renderStructures() {
+    const a = app(), list = a?.structureList() ?? [], q = $('structQ').value.trim().toLowerCase();
+    if (a) { a.mapLayers.hidden.clear(); for (const id of hiddenSaved) a.mapLayers.hidden.add(id); }
+    const ul = $('structList');
+    ul.replaceChildren(...list.filter(s => !q || structInfo(s).label.toLowerCase().includes(q) || String(s.id).includes(q)).map(s => {
+        const {label, icon} = structInfo(s), li = document.createElement('li');
+        li.innerHTML = `<label class="check"><input type="checkbox"${hiddenSaved.has(s.id) ? '' : ' checked'} aria-label="Show ${esc(label)} on the map"><span class="box" aria-hidden="true"></span></label>
+            <img alt="" class="icon"><span class="name"${s.spacing ? ` data-tip="${esc(label)}\nAt most one per ${s.spacing}×${s.spacing} chunks"` : ''}>${esc(label)}</span><span class="dot" aria-hidden="true"></span>
+            <button class="btn ghost square go" type="button" aria-label="Go to the nearest ${esc(label)}" data-tip="Go to the nearest">→</button>`;
+        li.querySelector('img').src = iconFor(icon, s.color);
+        li.style.setProperty('--dot', s.color);
+        li.querySelector('input').addEventListener('change', e => {
+            if (e.target.checked) hiddenSaved.delete(s.id); else hiddenSaved.add(s.id);
+            store.set('seedx-hidden', JSON.stringify([...hiddenSaved])); renderStructures();
+        });
+        const go = li.querySelector('.go');
+        go.addEventListener('click', async () => {
+            go.disabled = true; go.textContent = '…';
+            try {
+                const f = await app()?.locate(s.id);
+                if (!f) say(`No ${label} found within reach.`, 'warn');
+                else { say(`${f.id && f.id !== s.id ? pretty(f.id) : label} at ${Math.round(f.x)}, ${Math.round(f.z)} · ${Math.round(f.d)} blocks away`); if (isMobile()) setPanel(false); }
+            } finally { go.disabled = false; go.textContent = '→'; }
+        });
+        return li;
+    }));
+    $('structNote').textContent = !list.length ? 'Structures appear once the world has loaded.' : a.exact ? 'Exact placement for this seed (biome checks included).' : 'Approximate placement (stand-in generator).';
+}
+$('structQ').addEventListener('input', renderStructures);
+
+// ---- keyboard extras: 1-3 views, P panel, F1 F2 F3, Esc --------------------------------------------------------------------
+async function takeShot() {
+    const a = app(); if (!a?.ready) return say('Nothing to capture yet.', 'warn');
+    const blob = await a.screenshot(); if (!blob) return;
+    const p = a.fly ?? a.cam, name = `${NAME.toLowerCase().replace(/\s+/g, '-')}_${a.seed}_${Math.round(p.x)}_${Math.round(p.z)}.png`;
+    const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = name;
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    say(`Saved ${name}`);
+}
+addEventListener('keydown', e => {
+    const k = e.key, typing = e.target.matches?.('input:not([type=range]):not([type=checkbox]), textarea, select');
+    if (k === 'F1') { e.preventDefault(); document.body.classList.toggle('hide-gui'); hideTip(); return; }
+    if (k === 'F2') { e.preventDefault(); takeShot(); return; }
+    if (k === 'F3') { e.preventDefault(); $('f3on').checked = !$('f3on').checked; $('f3').hidden = !$('f3on').checked; return; }
+    if (k === 'Escape') {
+        if (typing) { e.target.blur(); e.stopPropagation(); return; }
+        if (isMobile() && document.body.classList.contains('panel-open') && !app()?.fly) { setPanel(false); e.stopPropagation(); }
+        return;   // otherwise main.js: leave the fly camera
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === 'p' || k === 'P') { setPanel(!document.body.classList.contains('panel-open')); return; }
+    if (k === '1' || k === '2' || k === '3') { const id = VIEWS[Number(k) - 1][0]; if (!(k === '3' && app()?.fly)) $(id).click(); }
+}, true);
+
+// ---- game data: dress the GUI in the jar's sprites and font -----------------------------------------------------------
+addEventListener('app-gamedata', async e => {
+    const {files, label} = e.detail;
+    ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
+    paintIcons(); drawWordmark(); applyLayers(); renderStructures();
+    const stand = /procedural/i.test(label);
+    $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
+    $('dataChip').classList.toggle('warn', stand);
+});
+let needsJarSaid = false;
+new MutationObserver(() => {
+    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn'); }
+}).observe(document.body, {attributes: true, attributeFilter: ['class']});
+initAttach({box: $('attachBox'), status: $('attachStatus'), pick: $('attachPick'), file: $('attachFile'), remove: $('attachRemove')});
+
+// ---- per frame: cursor readout, scale bar, view buttons; F3 and fields a few times a second --------------------------------
+const view = $('view'), hoverEl = $('hover');
+let mouseIn = false;
+view.addEventListener('pointermove', () => { mouseIn = true; });
+view.addEventListener('pointerleave', () => { mouseIn = false; });
+const FACING = ['north', 'east', 'south', 'west'];
+const niceLen = b => { const p = 10 ** Math.floor(Math.log10(b)), m = b / p; return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p; };
+const fmtLen = b => b >= 1000 ? `${b / 1000}k blocks` : `${b} block${b === 1 ? '' : 's'}`;
+let slow = 0, lastMode = '';
+function tick(now) {
+    const a = app();
+    if (a && now - slow > 120) {
+        slow = now;
+        const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
+        if (mode !== lastMode) {
+            lastMode = mode;
+            const cur = mode === 'fly' ? 'flyMode' : mode === '3d' ? 'flyin' : 'flyout';
+            for (const b of document.querySelectorAll('[data-view]')) { const on = b.dataset.view === cur; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+        }
+        // cursor readout (main.js writes "x, z · biome · surface Y≈h" into #hover), else the camera centre
+        const parts = mouseIn && mode !== 'fly' ? hoverEl.textContent.split(' · ') : [];
+        if (parts.length >= 2) {
+            const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
+            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome;
+        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = a.biomeAt(p.x, p.z) ?? ''; }
+        // the 2D map fills in tile by tile: say so until every tile in view has something drawn
+        const mp = a.ready && mode === '2d' ? a.mapProgress : null, loading = !!mp && mp.want > 0 && mp.covered < mp.want;
+        $('maploading').hidden = !loading;
+        if (loading) $('maploadingTxt').textContent = mp.covered ? `Drawing the map · ${Math.round(100 * mp.covered / mp.want)}%` : 'Starting the world generator…';
+        if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len); $('readout').classList.remove('noscale'); }
+        else $('readout').classList.add('noscale');
+        for (const [id, v] of [['pos', `${Math.round(p.x)}, ${Math.round(p.z)}`], ['seed', String(a.seed)]]) if (document.activeElement !== $(id) && $(id).value !== v) $(id).value = v;
+        $('sunOut').textContent = $('sun').value + '%';
+        if (!$('f3').hidden) {
+            const yaw = a.fly ? a.fly.yaw : a.cam.yaw, dir = FACING[((Math.round(yaw / (Math.PI / 2)) % 4) + 4) % 4];
+            const lines = [`${NAME} ${VERSION} (${a.exact ? 'exact 26.3 terrain' : 'approximate terrain'})`, a.assetLabel, '',
+                `XYZ: ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}`, `Chunk: ${Math.floor(p.x / 16)} ${Math.floor(p.z / 16)}`,
+                `Facing: ${dir} (${(((yaw * 180 / Math.PI) % 360) + 360) % 360 | 0}°)`, `Biome: ${a.biomeAt(p.x, p.z) ?? '…'}`, '',
+                `Seed: ${a.seed}`, `Camera: ${mode === 'fly' ? 'flying' : mode === '3d' ? '3D orbit' : '2D map'} · distance ${a.cam.dist.toFixed(0)} · FOV ${a.fovDeg}°`,
+                `Window ${innerWidth}×${innerHeight} · device pixel ratio ${+dpr.toFixed(2)}`];
+            $('f3L').replaceChildren(...lines.map(t => { const d = document.createElement('div'); d.textContent = t; if (!t) d.className = 'gap'; return d; }));
+        }
+    }
+    requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+// sliders: let the thumb's position show in the label colour on keyboard use, nothing else to sync; main.js fills values
+globalThis.__ui = {say, setPanel, showSection};

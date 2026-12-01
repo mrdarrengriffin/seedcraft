@@ -1,0 +1,27 @@
+# Third-party material kept locally for research only: never publish
+recon/
+tool-artifact.html
+tools/*.jar
+tools/*.zip
+tools/*.log
+tools/*.txt
+tools/jdk-*/
+tools/decompiled*/
+tools/inner/
+tools/datagen/
+tools/client/
+tools/vanilla/
+tools/server*/
+tools/vanilla-outer/
+# game data extracted from a jar (never commit Mojang's files)
+**/assets/minecraft/
+**/data/minecraft/
+__pycache__/
+*.class
+tools/vtest/ref/
+tools/vtest/data/
+tools/vtest/evidence/
+tools/vtest/overlay/
+tools/vtest/probe/classes/
+tools/vtest/probe/logs/
+tools/vtest/probe/classpath.txt

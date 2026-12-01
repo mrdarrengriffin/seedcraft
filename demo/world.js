@@ -1,0 +1,730 @@
+// world.js — the deterministic world generator, shared by every worker and the main thread.
+//
+// The approximate generator: the same *shape* of pipeline as the game's, much smaller:
+//   1. 2D climate noise -> column height + biome           (Minecraft: continentalness, erosion, …)
+//   2. 3D density on a coarse 4x8x4 grid, interpolated     (Minecraft's "noise cells") + caves, lava, ores
+//   3. surface rules, trees, plants, kelp and seagrass
+//   4. structures from the game's own templates            (structures.js)
+//   5. sky + block light (flood fill, settled across chunk edges), then meshing: one 12-byte instance per visible model quad
+// Blocks are real Minecraft block states (ids from assets.js), so every block draws with the
+// game's own model and textures — or the procedural stand-ins when no jar is loaded.
+import {piecesIn, stampPieces, setStructureAssets} from './structures.js';
+import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W} from './exact.js';
+import {seed32} from './seed.js';
+
+export const CHUNK = 16, MINY = -64, HEIGHT = 384, SEA = 63;   // Minecraft 1.18+: Y -64 .. 319
+export const DEEP_OCEAN = 0, OCEAN = 1, BEACH = 2, PLAINS = 3, FOREST = 4, DESERT = 5, SNOWY_PLAINS = 6,
+    TAIGA = 7, STONY_PEAKS = 8, SNOWY_PEAKS = 9, RIVER = 10;
+export const BIOMES = [
+    {name: 'Deep Ocean', color: [0, 0, 80], trees: 0}, {name: 'Ocean', color: [0, 0, 112], trees: 0},
+    {name: 'Beach', color: [250, 222, 85], trees: 0}, {name: 'Plains', color: [141, 179, 96], trees: 0.004},
+    {name: 'Forest', color: [5, 102, 33], trees: 0.05}, {name: 'Desert', color: [250, 148, 24], trees: 0},
+    {name: 'Snowy Plains', color: [255, 255, 255], trees: 0.006}, {name: 'Taiga', color: [11, 102, 89], trees: 0.04},
+    {name: 'Stony Peaks', color: [123, 143, 116], trees: 0}, {name: 'Snowy Peaks', color: [196, 196, 196], trees: 0},
+    {name: 'River', color: [0, 0, 255], trees: 0},
+];
+
+// ---- assets (block states, quads) from assets.js ----------------------------------------------
+let A = null, S = null, SF = null, QC = null, QI = null, QS = null, QN = null, EM = null, QA = null, QD = null, SFL = null, SAM = null, FQ0 = null, SS0, SSN, SO0, SON, ST, OQ0, OQN, OW, SOFF;
+export function setAssets(payload) {
+    A = payload; S = A.terrain; SF = A.stateFlags; QC = A.quadCull; QI = A.quadInfo; QS = A.stateQuadStart; QN = A.stateQuadCount; EM = A.stateEmit; QA = A.quadAO;
+    QD = A.quadDir; SFL = A.stateFluid; SAM = A.stateAmount; FQ0 = A.fluidQ0;
+    SS0 = A.stateSlot0; SSN = A.stateSlotN; SO0 = A.slotOpt0; SON = A.slotOptN; ST = A.slotTotal; OQ0 = A.optQ0; OQN = A.optQN; OW = A.optW; SOFF = A.stateOffset;
+    setStructureAssets(payload); volCache.clear();
+}
+export const assetsLoaded = () => !!A;
+/** A worker's world: the exact 26.3 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
+/** Never a silent mix: when the exact generator was asked for and can't be built in this worker, the worker does NOT
+ *  fall back to the approximate one (its chunks would be painted among exact ones). It answers every job with
+ *  `exactUnavailable` instead and the page switches the whole world (see main.js / Pool). */
+export function makeWorld(seed, exact, genPack, opts = {}) {
+    if (exact) {
+        if (!genPack || !A) return new UnavailableWorld(seed, !A ? 'block assets not set up in this worker' : 'no worldgen data in this worker', opts);
+        let err;
+        for (let attempt = 0; attempt < 2; attempt++) {   // one retry: a transient allocation failure while 8 workers start at once
+            try { return new ExactWorld(seed, genPack, A, opts); }
+            catch (e) { err = e; console.warn('exact generator: construction failed', attempt ? '(retry)' : '', e?.message ?? e); }
+        }
+        return new UnavailableWorld(seed, String(err?.message ?? err), opts);
+    }
+    return new World(seed);
+}
+/** Stand-in for an exact world that couldn't be built: every job fails, flagged, so nothing approximate is painted. */
+class UnavailableWorld {
+    constructor(seed, reason, opts = {}) { this.seed = seed; this.seedKey = String(seed); this.exact = true; this.unavailable = reason; this.genId = 'unavailable'; this.features = !!opts.features; this.structures = opts.structures !== false; }
+}
+
+// ---- noise -------------------------------------------------------------------------------------
+function mulberry32(a) {
+    return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+export function hashInt(a, b) {
+    let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35);
+    h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d); h = Math.imul(h ^ h >>> 12, 0x297a2d39); return (h ^ h >>> 15) | 0;
+}
+export function hash2(seed, x, z) {
+    let h = seed ^ Math.imul(x, 0x27d4eb2d) ^ Math.imul(z, 0x165667b1);
+    h = Math.imul(h ^ h >>> 15, 0x85ebca6b); h = Math.imul(h ^ h >>> 13, 0xc2b2ae35); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+}
+const hash3 = (seed, x, y, z) => hash2(seed ^ Math.imul(y, 0x9e3779b1), x, z);
+const fade = t => t * t * t * (t * (t * 6 - 15) + 10), lerp = (t, a, b) => a + t * (b - a);
+function grad3(h, x, y, z) { h &= 15; const u = h < 8 ? x : y, v = h < 4 ? y : (h === 12 || h === 14 ? x : z); return ((h & 1) ? -u : u) + ((h & 2) ? -v : v); }
+function grad2(h, x, y) { switch (h & 7) { case 0: return x + y; case 1: return -x + y; case 2: return x - y; case 3: return -x - y; case 4: return x; case 5: return -x; case 6: return y; default: return -y; } }
+export class Perlin {
+    constructor(seed) {
+        const r = mulberry32(seed), p = new Uint8Array(256);
+        for (let i = 0; i < 256; i++) p[i] = i;
+        for (let i = 255; i > 0; i--) { const j = Math.floor(r() * (i + 1)); const t = p[i]; p[i] = p[j]; p[j] = t; }
+        this.p = new Uint8Array(512); for (let i = 0; i < 512; i++) this.p[i] = p[i & 255];
+        this.ox = r() * 256; this.oy = r() * 256; this.oz = r() * 256;
+    }
+    noise3(x, y, z) {
+        x += this.ox; y += this.oy; z += this.oz;
+        const X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z), p = this.p; x -= X; y -= Y; z -= Z;
+        const xi = X & 255, yi = Y & 255, zi = Z & 255, u = fade(x), v = fade(y), w = fade(z);
+        const A_ = p[xi] + yi, AA = p[A_] + zi, AB = p[A_ + 1] + zi, B = p[xi + 1] + yi, BA = p[B] + zi, BB = p[B + 1] + zi;
+        return lerp(w, lerp(v, lerp(u, grad3(p[AA], x, y, z), grad3(p[BA], x - 1, y, z)), lerp(u, grad3(p[AB], x, y - 1, z), grad3(p[BB], x - 1, y - 1, z))),
+            lerp(v, lerp(u, grad3(p[AA + 1], x, y, z - 1), grad3(p[BA + 1], x - 1, y, z - 1)), lerp(u, grad3(p[AB + 1], x, y - 1, z - 1), grad3(p[BB + 1], x - 1, y - 1, z - 1))));
+    }
+    noise2(x, y) {
+        x += this.ox; y += this.oy;
+        const X = Math.floor(x), Y = Math.floor(y), p = this.p; x -= X; y -= Y;
+        const xi = X & 255, yi = Y & 255, u = fade(x), v = fade(y), a = p[xi] + yi, b = p[xi + 1] + yi;
+        return lerp(v, lerp(u, grad2(p[a], x, y), grad2(p[b], x - 1, y)), lerp(u, grad2(p[a + 1], x, y - 1), grad2(p[b + 1], x - 1, y - 1)));
+    }
+}
+function fbm2(n, x, z, octaves) { let sum = 0, amp = 1, norm = 0, f = 1; for (let o = 0; o < octaves; o++) { sum += amp * n.noise2(x * f, z * f); norm += amp; amp *= 0.5; f *= 2.03; } return sum / norm; }
+const smooth = (a, b, x) => { let t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
+
+// ---- climate -> height + biome -------------------------------------------------------------------
+export class World {
+    constructor(seed) { this.seedKey = String(seed); this.seed = seed32(seed); this.genId = 'approx|' + this.seedKey;   // seed: 64-bit (decimal string); the stand-in generator folds it to 32 bits
+    this.n = Array.from({length: 10}, (_, k) => new Perlin(hashInt(this.seed, k))); this.b = 0; this.m = 0; }
+    sample(x, z) {
+        const n = this.n;
+        const cont = fbm2(n[0], x / 1400, z / 1400, 5) * 2.2, ero = fbm2(n[1], x / 700, z / 700, 4) * 2.2;
+        const rdg = 1 - Math.abs(fbm2(n[2], x / 380, z / 380, 5) * 2.4), det = fbm2(n[3], x / 90, z / 90, 3) * 2;
+        const land = smooth(-0.18, 0.06, cont), inland = smooth(0, 0.75, cont), mount = smooth(-0.05, -0.5, ero) * inland;
+        const oceanFloor = 62 + Math.min(cont, 0.06) * 42, lowland = 64.5 + inland * 16 + det * (3 + 4 * inland);
+        let h = oceanFloor + (lowland - oceanFloor) * land;
+        const r = rdg < 0 ? 0 : rdg;
+        h += mount * (r * r * 100 + det * 8 + 6);
+        const rv = Math.abs(fbm2(n[6], x / 520, z / 520, 4) * 2.2), riv = smooth(0.07, 0.015, rv) * land * (1 - smooth(0.1, 0.4, mount));
+        if (riv > 0 && h > 58) h += (58 - h) * riv;
+        if (h > 225) h = 225; else if (h < 14) h = 14;
+        const temp = fbm2(n[4], x / 1100, z / 1100, 3) * 2.2 - Math.max(0, h - 95) / 70, hum = fbm2(n[5], x / 850, z / 850, 3) * 2.2;
+        let b;
+        if (riv > 0.55 && h < SEA - 1) b = RIVER;
+        else if (h < SEA - 1.5) b = cont < -0.42 ? DEEP_OCEAN : OCEAN;
+        else if (h < SEA + 1.2 && mount < 0.15) b = temp > 0.5 && hum < 0 ? DESERT : BEACH;
+        else if (h > 124) b = temp < -0.2 ? SNOWY_PEAKS : STONY_PEAKS;
+        else if (temp < -0.42) b = hum > 0.1 ? TAIGA : SNOWY_PLAINS;
+        else if (temp > 0.42 && hum < 0.1) b = DESERT;
+        else if (hum > 0.12) b = temp < -0.1 ? TAIGA : FOREST;
+        else b = PLAINS;
+        this.b = b; this.m = mount;
+        return h;
+    }
+}
+/** The exact surface height of one column: the same density and the same float32 rounding as
+ *  generateChunk, evaluated for a single column (caves aside). Structures use it to sit on the real
+ *  ground rather than on the 2D estimate, which can be a few blocks off where the 3D noise is strong. */
+World.prototype.surfaceY = function (x, z) {
+    const f = Math.fround, h = f(this.sample(x, z)), m = f(this.m), b = this.b, amp = 0.35 + 1.6 * m, n = this.n;
+    const x0 = Math.floor(x / 4) * 4, z0 = Math.floor(z / 4) * 4, fx = (x - x0) * 0.25, fz = (z - z0) * 0.25;
+    const G = (gx, y, gz) => f(n[7].noise3(gx / 52, y / 30, gz / 52) + 0.5 * n[8].noise3(gx / 22, y / 14, gz / 22));
+    const levels = new Map(), lv = j => { let v = levels.get(j); if (v === undefined) { const y = MINY + j * 8;
+        const a = G(x0, y, z0), b1 = G(x0 + 4, y, z0), c = G(x0, y, z0 + 4), d = G(x0 + 4, y, z0 + 4);
+        const r0 = a + (b1 - a) * fx, r1 = c + (d - c) * fx; v = f(r0 + (r1 - r0) * fz); levels.set(j, v); } return v; };
+    let top = Math.floor(h);
+    for (let y = Math.ceil(h + amp * 9) + 1; y >= Math.floor(h - amp * 9) - 1; y--) {
+        const gy = (y - MINY) >> 3, fy = ((y - MINY) & 7) * 0.125;
+        let d = (h - y) / 9;
+        if (d < amp && d > -amp) d += (lv(gy) + (lv(gy + 1) - lv(gy)) * fy) * amp;
+        if (d > 0) { top = y; break; }
+    }
+    this.b = b; this.m = m;
+    return top;
+};
+
+/** Surface rules: [top block, the 3 under it]. */
+export function surfaceFor(b, y, under, steep) {
+    if (under) return b === DEEP_OCEAN ? [S.gravel, S.gravel] : b === RIVER && (y & 3) === 0 ? [S.clay, S.sand] : [S.sand, S.sand];
+    if (y >= 170) return [S.snowBlock, S.stone];
+    if (b === BEACH || b === DESERT) return [S.sand, S.sand];
+    if (steep || b === STONY_PEAKS) return [S.stone, S.stone];
+    if (b === SNOWY_PEAKS) return [S.snowBlock, S.stone];
+    if (b === SNOWY_PLAINS) return [S.grassSnowy, S.dirt];
+    return [S.grass, S.dirt];
+}
+
+// ---- chunk generation ----------------------------------------------------------------------------
+// 18x18 columns (the chunk + a 1-block border it computes itself) x (HEIGHT+2) layers.
+export const P = 18, PH = HEIGHT + 2, LAYER = P * P;
+function tri(G, i, j, k, fx, fy, fz) {
+    const b = i + 7 * (k + 7 * j);
+    const x00 = G[b] + (G[b + 1] - G[b]) * fx, x01 = G[b + 7] + (G[b + 8] - G[b + 7]) * fx, x10 = G[b + 49] + (G[b + 50] - G[b + 49]) * fx, x11 = G[b + 56] + (G[b + 57] - G[b + 56]) * fx;
+    const z0 = x00 + (x01 - x00) * fz, z1 = x10 + (x11 - x10) * fz; return z0 + (z1 - z0) * fy;
+}
+
+export function generateChunk(world, cx, cz) {
+    const bx = cx * 16, bz = cz * 16, seed = world.seed, n = world.n;
+    const HS = new Float32Array(400), BS = new Uint8Array(400), MS = new Float32Array(400);
+    let maxH = -1e9;
+    for (let j = 0; j < 20; j++) for (let i = 0; i < 20; i++) { const k = j * 20 + i, h = world.sample(bx + i - 2, bz + j - 2); HS[k] = h; BS[k] = world.b; MS[k] = world.m; if (h > maxH) maxH = h; }
+    const yTop = Math.min(MINY + HEIGHT - 1, Math.ceil(maxH + 18)), NY = ((yTop - MINY) >> 3) + 2;
+    const G = new Float32Array(49 * NY), CA = new Float32Array(49 * NY), CB = new Float32Array(49 * NY), CC = new Float32Array(49 * NY);
+    for (let j = 0; j < NY; j++) { const y = MINY + j * 8;
+        for (let k = 0; k < 7; k++) for (let i = 0; i < 7; i++) {
+            const x = bx - 4 + i * 4, z = bz - 4 + k * 4, idx = i + 7 * (k + 7 * j);
+            G[idx] = n[7].noise3(x / 52, y / 30, z / 52) + 0.5 * n[8].noise3(x / 22, y / 14, z / 22);
+            CA[idx] = n[9].noise3(x / 60, y / 34, z / 60); CB[idx] = n[9].noise3(x / 60 + 71.3, y / 34 + 13.7, z / 60 - 29.1);
+            CC[idx] = n[8].noise3(x / 38 + 300, y / 22, z / 38 - 300);   // "cheese" caverns
+        } }
+    const cG = new Float32Array(NY), cA = new Float32Array(NY), cB = new Float32Array(NY), cC = new Float32Array(NY);
+    const colLerp = (F, out, gx, gz, fx, fz) => { for (let j = 0; j < NY; j++) { const b = gx + 7 * (gz + 7 * j);
+        const x0 = F[b] + (F[b + 1] - F[b]) * fx, x1 = F[b + 7] + (F[b + 8] - F[b + 7]) * fx; out[j] = x0 + (x1 - x0) * fz; } };
+    const vol = new Uint16Array(LAYER * PH);
+    vol.fill(S.bedrock, 0, LAYER);
+    let maxY = MINY;
+    for (let pz = 0; pz < P; pz++) { const gz = (pz + 3) >> 2, fz = ((pz + 3) & 3) * 0.25;
+        for (let px = 0; px < P; px++) { const gx = (px + 3) >> 2, fx = ((px + 3) & 3) * 0.25;
+            const k = (pz + 1) * 20 + (px + 1), h = HS[k], amp = 0.35 + 1.6 * MS[k], shallow = h < SEA + 3, col = px + P * pz;
+            const wx = bx + px - 1, wz = bz + pz - 1, deep = Math.floor(hash2(seed, wx, wz) * 8);   // stone turns to deepslate between Y 0 and 8
+            colLerp(G, cG, gx, gz, fx, fz); colLerp(CA, cA, gx, gz, fx, fz); colLerp(CB, cB, gx, gz, fx, fz); colLerp(CC, cC, gx, gz, fx, fz);
+            for (let y = MINY; y <= yTop; y++) {
+                const i = col + LAYER * (y - MINY + 1);
+                if (y < MINY + 5 && hash3(seed ^ 3, wx, y, wz) * 5 < MINY + 5 - y) { vol[i] = S.bedrock; continue; }   // bedrock floor, ragged like the game's
+                const gy = (y - MINY) >> 3, fy = ((y - MINY) & 7) * 0.125;
+                let d = (h - y) / 9;
+                if (d < amp && d > -amp) d += (cG[gy] + (cG[gy + 1] - cG[gy]) * fy) * amp;
+                if (d <= 0) continue;
+                if (!(shallow && y > h - 8)) {
+                    const a = cA[gy] + (cA[gy + 1] - cA[gy]) * fy, c = cB[gy] + (cB[gy + 1] - cB[gy]) * fy;
+                    const cheese = y < h - 20 && y < 50 ? cC[gy] + (cC[gy + 1] - cC[gy]) * fy : 0;
+                    if (a * a + c * c < 0.0032 || cheese > 0.32) { if (y <= -55) vol[i] = S.lava; continue; }   // lava fills caves below Y -55, as in the game
+                }
+                let s = y < deep ? S.deepslate : S.stone;
+                const o = hash3(seed ^ 77, wx >> 1, y >> 1, wz >> 1), o2 = hash3(seed ^ 91, wx, y, wz);
+                if (o < 0.035 && o2 < 0.55) {
+                    if (y < deep) s = o < 0.006 ? S.diamondOre : o < 0.016 ? S.redstoneOre : o < 0.024 ? S.goldOre : S.deepIronOre;
+                    else if (y < 72 && o < 0.012) s = S.ironOre;
+                    else if (y > 40 && y < 100 && o < 0.02) s = S.copperOre;
+                    else if (y > 0) s = S.coalOre;
+                }
+                vol[i] = s; if (y > maxY) maxY = y;
+            }
+        } }
+    // water + surface rules; tops = surface height per column (for structures & plants)
+    const tops = new Int16Array(LAYER), topIds = new Uint16Array(LAYER);
+    for (let pz = 0; pz < P; pz++) for (let px = 0; px < P; px++) {
+        const col = px + P * pz, k = (pz + 1) * 20 + (px + 1), h = HS[k], b = BS[k];
+        let top = MINY;
+        for (let y = maxY; y >= MINY; y--) { const v = vol[col + LAYER * (y - MINY + 1)]; if (v && v !== S.lava) { top = y; break; } }
+        for (let y = top + 1; y < SEA; y++) if (!vol[col + LAYER * (y - MINY + 1)]) vol[col + LAYER * (y - MINY + 1)] = S.water;
+        tops[col] = top; topIds[col] = 0;
+        const steep = Math.max(Math.abs(HS[k + 1] - HS[k - 1]), Math.abs(HS[k + 20] - HS[k - 20])) > 3.2;
+        let depth = -1, sub = S.dirt;
+        for (let y = top; y > MINY && y >= h - 12; y--) {
+            const i = col + LAYER * (y - MINY + 1), id = vol[i];
+            if (!id || id === S.water || id === S.lava) { depth = -1; continue; }
+            depth++;
+            if (depth === 0) { const s = surfaceFor(b, y, vol[i + LAYER] === S.water, steep); vol[i] = s[0]; sub = s[1]; if (!topIds[col]) topIds[col] = s[0]; }
+            else if (depth <= 3) vol[i] = depth === 3 && sub === S.sand ? S.sandstone : sub;
+        }
+    }
+    if (SEA - 1 > maxY) maxY = SEA - 1;
+    // structures that touch this chunk: keep trees and plants out of their footprint
+    const pieces = piecesIn(world, bx - 1, bz - 1, bx + 16, bz + 16);
+    const covered = new Uint8Array(LAYER);
+    for (const pc of pieces) if (pc.y > (tops[0] ?? 0) - 20)
+        for (let wz = pc.z - 2; wz < pc.z + pc.d + 2; wz++) for (let wx = pc.x - 2; wx < pc.x + pc.w + 2; wx++) {
+            const px = wx - bx + 1, pz = wz - bz + 1; if (px >= 0 && px < P && pz >= 0 && pz < P) covered[px + P * pz] = 1; }
+
+    const put = (px, y, pz, id) => { const i = px + P * (pz + P * (y - MINY + 1)); if (!vol[i]) { vol[i] = id; if (y > maxY) maxY = y; } };
+    // trees (rooted 3+ blocks inside the chunk so leaves never cross its edge)
+    for (let pz = 4; pz <= 13; pz++) for (let px = 4; px <= 13; px++) {
+        const col = px + P * pz, b = BS[(pz + 1) * 20 + px + 1], dens = BIOMES[b].trees, wx = bx + px - 1, wz = bz + pz - 1;
+        if (!dens || covered[col] || hash2(seed, wx, wz) >= dens) continue;
+        const y = tops[col], ground = vol[col + LAYER * (y - MINY + 1)];
+        if ((ground !== S.grass && ground !== S.grassSnowy) || y < SEA - 1 || y > MINY + HEIGHT - 14) continue;
+        const spruce = b === TAIGA || b === SNOWY_PLAINS, birch = !spruce && b === FOREST && hash2(seed + 5, wx, wz) < 0.3;
+        const th = 4 + Math.floor(hash2(seed + 1, wx, wz) * 3) + (spruce ? 2 : birch ? 1 : 0);
+        const log = spruce ? S.spruceLog : birch ? S.birchLog : S.oakLog, leaf = spruce ? S.spruceLeaves : birch ? S.birchLeaves : S.oakLeaves;
+        vol[col + LAYER * (y - MINY + 1)] = S.dirt;
+        for (let t = 1; t <= th; t++) vol[col + LAYER * (y + t - MINY + 1)] = log;
+        if (y + th > maxY) maxY = y + th;
+        if (spruce) {
+            for (let ly = y + 2; ly <= y + th + 1; ly++) { const rad = ly >= y + th ? (ly === y + th + 1 ? 0 : 1) : ((y + th - ly) % 2 === 0 ? 1 : 2);
+                for (let dz = -rad; dz <= rad; dz++) for (let dx = -rad; dx <= rad; dx++) {
+                    if (rad === 2 && Math.abs(dx) === 2 && Math.abs(dz) === 2) continue;
+                    if (rad === 1 && dx && dz && ly >= y + th) continue;
+                    put(px + dx, ly, pz + dz, leaf); } }
+        } else {
+            for (let ly = y + th - 2; ly <= y + th + 1; ly++) { const rad = ly >= y + th ? 1 : 2;
+                for (let dz = -rad; dz <= rad; dz++) for (let dx = -rad; dx <= rad; dx++) {
+                    if (Math.abs(dx) === rad && Math.abs(dz) === rad && (rad === 1 || hash2(seed + ly, wx + dx, wz + dz) < 0.5)) continue;
+                    put(px + dx, ly, pz + dz, leaf); } }
+        }
+    }
+    // plants: grass, ferns, flowers, dead bushes, cacti, sugar cane, seagrass, kelp
+    const FLOWERS = [S.dandelion, S.poppy, S.cornflower, S.oxeye, S.bluet];
+    for (let pz = 1; pz <= 16; pz++) for (let px = 1; px <= 16; px++) {
+        const col = px + P * pz; if (covered[col]) continue;
+        const b = BS[(pz + 1) * 20 + px + 1], wx = bx + px - 1, wz = bz + pz - 1, y = tops[col];
+        const at = yy => col + LAYER * (yy - MINY + 1), ground = vol[at(y)], above = vol[at(y + 1)];
+        const r = hash2(seed + 7, wx, wz), r2 = hash2(seed + 8, wx, wz);
+        if (above === S.water && (ground === S.sand || ground === S.gravel || ground === S.clay)) {
+            const depth = SEA - 1 - y;
+            if ((b === OCEAN || b === DEEP_OCEAN) && r < 0.09 && depth >= 4) {
+                const len = 1 + Math.floor(r2 * Math.min(14, depth - 2));
+                for (let t = 1; t < len; t++) vol[at(y + t)] = S.kelpPlant;
+                vol[at(y + len)] = S.kelp;
+            } else if (r < 0.3 && depth >= 2) vol[at(y + 1)] = S.seagrass;
+            continue;
+        }
+        if (above) continue;
+        if (ground === S.grass) {
+            const nearWater = [1, -1, P, -P].some(o => vol[at(y) + o] === S.water);
+            if (nearWater && r < 0.18) { const hgt = 1 + Math.floor(r2 * 3); for (let t = 1; t <= hgt; t++) if (!vol[at(y + t)]) vol[at(y + t)] = S.sugarCane; continue; }
+            const [g, tall, fl] = b === PLAINS ? [0.24, 0.29, 0.34] : b === FOREST ? [0.12, 0.14, 0.17] : b === TAIGA ? [0.16, 0.18, 0.19] : [0.08, 0.09, 0.1];
+            if (r < g) vol[at(y + 1)] = b === TAIGA && r2 < 0.5 ? S.fern : S.shortGrass;
+            else if (r < tall && !vol[at(y + 2)]) { vol[at(y + 1)] = S.tallGrassLo; vol[at(y + 2)] = S.tallGrassHi; }
+            else if (r < fl) vol[at(y + 1)] = FLOWERS[Math.floor(r2 * FLOWERS.length)];
+        } else if (ground === S.sand && b === DESERT) {
+            if (r < 0.006) vol[at(y + 1)] = S.deadBush;
+            else if (r < 0.011 && [1, -1, P, -P].every(o => !vol[at(y + 1) + o])) { const hgt = 1 + Math.floor(r2 * 3); for (let t = 1; t <= hgt; t++) vol[at(y + t)] = S.cactus; }
+        }
+    }
+    if (pieces.length) {
+        stampPieces(vol, pieces, bx, bz, P, LAYER, (px, pz) => tops[px + P * pz], seed, (px, pz) => { const t = topIds[px + P * pz]; return t && t !== S.stone ? t : S.grass; });
+        for (const pc of pieces) maxY = Math.max(maxY, Math.min(MINY + HEIGHT - 1, pc.y + pc.h + 2));
+    }
+    return {vol, maxY, biomes: BS, structures: pieces.length};
+}
+
+// ---- light -------------------------------------------------------------------------------------
+// Sky light pours down each column (dimmed by leaves and water) and spreads sideways, losing a level
+// per block; block light spreads out from torches, lava, lanterns… Both are solved inside the padded
+// volume. Light that crosses a chunk edge is handled by a second pass: every chunk reports the light
+// on its outer ring of cells (and what it assumed in its 1-block padding); when a neighbour's ring
+// is brighter than what this chunk assumed there, the main thread asks for this chunk again, its
+// padding seeded with the neighbour's values (relightSeeds). Values only ever rise, so it settles.
+let lightBuf = null;
+const ringOf = (inner) => { const r = []; const lo = inner ? 1 : 0, hi = inner ? 16 : 17;
+    for (let pz = lo; pz <= hi; pz++) for (let px = lo; px <= hi; px++) if (px === lo || px === hi || pz === lo || pz === hi) r.push(px + P * pz); return Int32Array.from(r); };
+export const PAD_RING = ringOf(false), INNER_RING = ringOf(true);   // 68 and 60 columns
+/** seeds: light (sky | blk << 4) for the padding ring, layer-major ((l - 1) * 68 + k), for layers 1..seedL. */
+export function computeLight(vol, maxY, seeds = null, seedL = 0) {
+    // one set of buffers per worker, reused for every chunk
+    const N = LAYER * PH;
+    if (!lightBuf) lightBuf = {sky: new Uint8Array(N), blk: new Uint8Array(N), q: new Int32Array(N * 2)};
+    const {sky, blk, q} = lightBuf; sky.fill(0); blk.fill(0);
+    const top = Math.min(PH - 1, maxY - MINY + 3);
+    let qh = 0, qt = 0;
+    // 1. straight down each column; note the highest layer where any column's light is cut or dimmed
+    const stopAt = new Int16Array(LAYER); let hi = 0;
+    for (let c = 0; c < LAYER; c++) {
+        let L = 15, l = PH - 1, dim = 0;
+        for (; l >= 1; l--) {
+            const i = c + LAYER * l, f = SF[vol[i]];
+            if (f & 1) break;
+            if (f & 26) { L = Math.max(0, L - 1); if (!dim) dim = l; }   // leaves and water dim the light under them
+            sky[i] = L;
+            if (!L) break;
+        }
+        stopAt[c] = l; if (l > hi) hi = l; if (dim > hi) hi = dim;
+    }
+    // 2. only cells at or below that height can light anything new sideways; the open sky above is all 15 already
+    for (let c = 0; c < LAYER; c++) for (let l = Math.min(hi + 1, PH - 1); l > stopAt[c]; l--) { const i = c + LAYER * l; if (sky[i] > 1) q[qt++] = i; }
+    const seed = (arr, shift) => {
+        if (!seeds) return;
+        for (let l = 1, le = Math.min(seedL, top); l <= le; l++) for (let k = 0; k < PAD_RING.length; k++) {
+            const v = (seeds[(l - 1) * PAD_RING.length + k] >> shift) & 15, i = PAD_RING[k] + LAYER * l;
+            if (v > arr[i] && !(SF[vol[i]] & 1)) { arr[i] = v; q[qt++] = i; }
+        }
+    };
+    const spread = (arr) => {
+        while (qh < qt) {
+            const i = q[qh++], L = arr[i] - 1;
+            if (L <= 0) continue;
+            const l = (i / LAYER) | 0, c = i - l * LAYER, z = (c / P) | 0, x = c - z * P;
+            for (let d = 0; d < 6; d++) {
+                const j = d === 0 ? (x > 0 ? i - 1 : -1) : d === 1 ? (x < P - 1 ? i + 1 : -1) : d === 2 ? (z > 0 ? i - P : -1) : d === 3 ? (z < P - 1 ? i + P : -1) : d === 4 ? (l > 1 ? i - LAYER : -1) : (l < PH - 1 ? i + LAYER : -1);
+                if (j < 0) continue;
+                const f = SF[vol[j]];
+                if (f & 1) continue;
+                const v = L - ((f & 26) ? 1 : 0);
+                if (v > arr[j]) { arr[j] = v; q[qt++] = j; }
+            }
+        }
+    };
+    seed(sky, 0);
+    spread(sky);
+    qh = qt = 0;
+    for (let l = 1; l <= top; l++) for (let c = 0; c < LAYER; c++) { const i = c + LAYER * l, e = EM[vol[i]]; if (e) { blk[i] = e; q[qt++] = i; } }
+    seed(blk, 4);
+    spread(blk);
+    return {sky, blk, top};
+}
+/** Light (sky | blk << 4) on a ring of columns, layers 1..L, layer-major. */
+function ringLight(sky, blk, ring, L) {
+    const out = new Uint8Array(ring.length * L);
+    for (let l = 1; l <= L; l++) for (let k = 0; k < ring.length; k++) { const i = ring[k] + LAYER * l; out[(l - 1) * ring.length + k] = sky[i] | blk[i] << 4; }
+    return out;
+}
+// For the main thread: where each padding-ring cell of a chunk lives in its neighbour (dcx, dcz, inner-ring index)
+const innerIndex = new Map(); INNER_RING.forEach((c, k) => innerIndex.set(c, k));
+export const PAD_SOURCE = Array.from(PAD_RING, c => {
+    const px = c % P, pz = (c / P) | 0, dx = px === 0 ? -1 : px === 17 ? 1 : 0, dz = pz === 0 ? -1 : pz === 17 ? 1 : 0;
+    return [dx, dz, innerIndex.get((px - 16 * dx) + P * (pz - 16 * dz))];
+});
+/** Main thread: the seeds a chunk needs from its loaded neighbours, or null if its own solve already had them.
+ *  get(cx, cz) -> {ring: {L, inner, pad}} | undefined */
+export function relightSeeds(cx, cz, get) {
+    const me = get(cx, cz); if (!me?.ring) return null;
+    const {L, pad} = me.ring, R = PAD_RING.length, IR = INNER_RING.length, seeds = new Uint8Array(R * L);
+    let brighter = false;
+    // every padding cell gets its owner's light (a rebuild starts from scratch, so it needs all of it, not just what changed)
+    for (let k = 0; k < R; k++) {
+        const [dx, dz, ik] = PAD_SOURCE[k], nb = get(cx + dx, cz + dz)?.ring;
+        if (!nb) continue;
+        for (let l = 1; l <= L; l++) {
+            const v = l <= nb.L ? nb.inner[(l - 1) * IR + ik] : 15, a = pad[(l - 1) * R + k];
+            if ((v & 15) > (a & 15) || (v >> 4) > (a >> 4)) brighter = true;
+            seeds[(l - 1) * R + k] = v;
+        }
+    }
+    return brighter ? {seeds, seedL: L} : null;
+}
+
+// ---- Minecraft's per-block randomness ---------------------------------------------------------------
+// The game picks a block's weighted model variant (grass/stone/sand/dirt… rotated or mirrored) with
+//   random = new LegacyRandomSource(Mth.getSeed(x, y, z));  variant = weighted[random.nextInt(totalWeight)]
+// and nudges plants by bits of Mth.getSeed(x, 0, z). Both are 64-bit integer maths; here in 16-bit limbs,
+// because BigInt is far too slow to run for every block.
+const R = new Float64Array(4), Ta = new Float64Array(4), Tb = new Float64Array(4), Tc = new Float64Array(4), Td = new Float64Array(4);
+const K1 = [116129781 & 0xffff, 116129781 >>> 16, 0, 0], K2 = [42317861 & 0xffff, 42317861 >>> 16, 0, 0], K11 = [11, 0, 0, 0];
+function setI32(o, v) { o[0] = v & 0xffff; o[1] = (v >>> 16) & 0xffff; o[2] = o[3] = v < 0 ? 0xffff : 0; }
+function mul64(a, b, o) {
+    let c = a[0] * b[0]; const r0 = c % 65536; c = Math.floor(c / 65536) + a[0] * b[1] + a[1] * b[0];
+    const r1 = c % 65536; c = Math.floor(c / 65536) + a[0] * b[2] + a[1] * b[1] + a[2] * b[0];
+    const r2 = c % 65536; c = Math.floor(c / 65536) + a[0] * b[3] + a[1] * b[2] + a[2] * b[1] + a[3] * b[0];
+    o[0] = r0; o[1] = r1; o[2] = r2; o[3] = c % 65536;
+}
+/** Mth.getSeed(x, y, z) -> R (64-bit, 4 x 16-bit limbs). */
+export function mcSeed(x, y, z) {
+    setI32(Ta, Math.imul(x, 3129871)); setI32(Tb, z); mul64(Tb, K1, Tc); setI32(Tb, y);
+    for (let i = 0; i < 4; i++) Td[i] = Ta[i] ^ Tc[i] ^ Tb[i];                  // l = (long)(x*3129871) ^ (long)z*116129781L ^ (long)y
+    mul64(Td, Td, Ta); mul64(Ta, K2, Tb); mul64(Td, K11, Tc);                    // l*l*42317861L + l*11L
+    let c = 0; for (let i = 0; i < 4; i++) { c += Tb[i] + Tc[i]; R[i] = c % 65536; c = Math.floor(c / 65536); }
+    return R;                                                                     // getSeed = l >> 16: limbs 1..3 (+ sign)
+}
+// java.util.Random (LegacyRandomSource): 48-bit LCG, seeded with (seed ^ 0x5DEECE66D)
+let s0 = 0, s1 = 0, s2 = 0;
+function seedRandom() { s0 = R[1] ^ 0xE66D; s1 = R[2] ^ 0xDEEC; s2 = R[3] ^ 0x0005; }
+function next31() {
+    let c = s0 * 0xE66D + 0xB; const n0 = c % 65536;
+    c = Math.floor(c / 65536) + s0 * 0xDEEC + s1 * 0xE66D; const n1 = c % 65536;
+    c = Math.floor(c / 65536) + s0 * 0x0005 + s1 * 0xDEEC + s2 * 0xE66D;
+    s0 = n0; s1 = n1; s2 = c % 65536;
+    return s2 * 32768 + (s1 >> 1);                                                // seed >>> 17
+}
+export function nextInt(bound) {
+    let r = next31(); const m = bound - 1;
+    if ((bound & m) === 0) return Math.floor(bound * r / 2147483648);
+    for (let u = r; ((u - (r = u % bound) + m) | 0) < 0; u = next31());
+    return r;
+}
+export function mcRandom(x, y, z) { mcSeed(x, y, z); seedRandom(); }
+
+// ---- meshing -------------------------------------------------------------------------------------
+// One 12-byte instance per visible quad of each block's model:
+//   word 0: x(4) z(4) y(8) | AO: 4 corners x 2 bits | block light bits 3-4 of each corner (4 x 2 bits)
+//   word 1: quad index (15 bits) | y bit 8 | biome (4 bits) | plant offset (3 x 4 bits)
+//   word 2: sky light per corner (4 x 5 bits) | block light bits 0-2 per corner (4 x 3 bits)
+// Light is Minecraft's smooth lighting: each corner averages the 4 cells around it in front of the face
+// (sky and block light separately, opaque cells standing in with the centre value), kept to half a level.
+// Fluid quads reuse the AO byte and the offset bits: 4 corner heights (4 bits each) and a flow angle (4 bits).
+const DIR_OFF = [1, -1, LAYER, -LAYER, P, -P];
+const AXIS_OFF = [[P, LAYER], [1, P], [1, LAYER]];   // per face axis (X, Y, Z): its two in-plane axes (z,y) (x,z) (x,y)
+class Grow {
+    constructor(n = 12288) { this.a = new Uint32Array(n); this.n = 0; }
+    push3(x, y, z) { if (this.n + 3 > this.a.length) { const b = new Uint32Array(this.a.length * 2); b.set(this.a); this.a = b; } this.a[this.n++] = x; this.a[this.n++] = y; this.a[this.n++] = z; }
+    done() { return this.a.slice(0, this.n); }
+}
+// fluids (LiquidBlockRenderer): own height = amount / 9, or 1 under the same fluid; corners average their neighbours
+let FT = 0;
+function fh(vol, j) { const v = vol[j]; if (SFL[v] === FT) return SFL[vol[j + LAYER]] === FT ? 1 : (SAM[v] & 15) / 9; return SF[v] & 1 ? -1 : 0; }
+function fcorner(vol, h0, ha, hb, dj) {
+    if (ha >= 1 || hb >= 1) return 1;
+    let sum = 0, n = 0;
+    if (ha > 0 || hb > 0) { const hd = fh(vol, dj); if (hd >= 1) return 1; if (hd >= 0.8) { sum += hd * 10; n += 10; } else if (hd >= 0) { sum += hd; n++; } }
+    for (let k = 0; k < 3; k++) { const h = k === 0 ? h0 : k === 1 ? ha : hb; if (h >= 0.8) { sum += h * 10; n += 10; } else if (h >= 0) { sum += h; n++; } }
+    return n ? sum / n : 0;
+}
+const q15 = h => Math.round(Math.min(1, h) * 15);
+function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out) {
+    FT = ft;
+    const own = (SAM[s] & 15) / 9, up = SFL[vol[i + LAYER]] === ft;
+    let hb = 0xffff;   // corner heights (x0,z0) (x1,z0) (x0,z1) (x1,z1), 4 bits each
+    if (!up) {
+        const hN = fh(vol, i - P), hS = fh(vol, i + P), hE = fh(vol, i + 1), hW = fh(vol, i - 1);
+        hb = q15(fcorner(vol, own, hN, hW, i - P - 1)) | q15(fcorner(vol, own, hN, hE, i - P + 1)) << 4 | q15(fcorner(vol, own, hS, hW, i + P - 1)) << 8 | q15(fcorner(vol, own, hS, hE, i + P + 1)) << 12;
+    }
+    const L = Math.max(sky[i], sky[i + LAYER]) * 2, B = Math.max(blk[i], blk[i + LAYER]) * 2;   // fluids: flat light, the brighter of the cell and the one above
+    const lw2 = (L * 0x8421 | (B & 7) * 0x249 << 20) >>> 0, lw0 = (B >> 3) * 0x55 << 24, q0 = FQ0[ft];
+    for (let d = 0; d < 6; d++) {
+        if (!(faces & 1 << d)) continue;
+        let q = q0 + d, ang = 0;
+        if (d === 2) {   // flowing? (FlowingFluid.getFlow, horizontally)
+            let fx = 0, fz = 0;
+            for (let e = 0; e < 4; e++) {
+                const ej = i + DIR_OFF[e < 2 ? e : e + 2], ev = vol[ej], dx = e === 0 ? 1 : e === 1 ? -1 : 0, dz = e === 2 ? 1 : e === 3 ? -1 : 0;
+                if (SFL[ev] && SFL[ev] !== ft) continue;
+                let f = SFL[ev] === ft ? (SAM[ev] & 15) / 9 : 0, d1 = 0;
+                if (f === 0) { if (!(SF[ev] & 1)) { const bv = vol[ej - LAYER]; if (SFL[bv] === ft) { f = (SAM[bv] & 15) / 9; if (f > 0) d1 = own - (f - 0.8888889); } } }
+                else d1 = own - f;
+                fx += dx * d1; fz += dz * d1;
+            }
+            if (Math.abs(fx) > 1e-6 || Math.abs(fz) > 1e-6) { q = q0 + 6; ang = Math.round(((Math.atan2(fz, fx) - Math.PI / 2) / (2 * Math.PI)) * 16) & 15; }
+        }
+        out.push3((pos | (hb & 255) << 16 | lw0) >>> 0, (q | w1 | (hb >> 8) << 20 | ang << 28) >>> 0, lw2);
+    }
+}
+export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0) {
+    const bx = cx * 16, bz = cz * 16;
+    const {sky, blk, top} = computeLight(vol, maxY, seeds, seedL);
+    const opaque = new Grow(), trans = new Grow();
+    let solids = 0, quads = 0;
+    const yMax = Math.min(MINY + HEIGHT - 1, maxY);
+    let lw0 = 0, lw2 = 0;   // the light words of the quad being emitted
+    // smooth light for the 4 corners of a face whose light cell is j and in-plane axes (ua, va), corner sides from bits
+    const smooth = (j, ua, va, bits) => {
+        const cs = sky[j], cb = blk[j]; lw0 = 0; lw2 = 0;
+        for (let c = 0; c < 4; c++) {
+            const a = j + (bits >> (c * 2) & 1 ? ua : -ua), b = j + (bits >> (c * 2) & 2 ? va : -va), d = a + b - j;
+            let sa = sky[a], ba = blk[a], sb = sky[b], bb = blk[b], sd, bd;
+            if (!(sa | ba)) { sa = cs; ba = cb; }
+            if (!(sb | bb)) { sb = cs; bb = cb; }
+            if ((SF[vol[a]] & SF[vol[b]] & 1) || !(sky[d] | blk[d])) { sd = cs; bd = cb; } else { sd = sky[d]; bd = blk[d]; }
+            const s5 = (sa + sb + sd + cs + 1) >> 1, b5 = (ba + bb + bd + cb + 1) >> 1;
+            lw2 |= s5 << (c * 5) | (b5 & 7) << (20 + c * 3); lw0 |= (b5 >> 3) << (24 + c * 2);
+        }
+    };
+    const flat = (s, b) => { const s5 = s * 2, b5 = b * 2; lw2 = s5 * 0x8421 | (b5 & 7) * 0x249 << 20; lw0 = (b5 >> 3) * 0x55 << 24; };
+    for (let y = MINY; y <= yMax; y++) for (let pz = 1; pz <= 16; pz++) for (let px = 1; px <= 16; px++) {
+        const i = px + P * (pz + P * (y - MINY + 1)), s = vol[i];
+        if (!s) continue;
+        const f = SF[s], biome = biomes[(pz + 1) * 20 + px + 1];
+        const yi = y - MINY, pos = (px - 1) | (pz - 1) << 4 | (yi & 255) << 8, wx = bx + px - 1, wz = bz + pz - 1;
+        let w1 = biome << 16 | (yi >> 8) << 15;
+        const ft = SFL[s];
+        if (ft) {   // the fluid in this cell (water, lava, or a waterlogged block's water)
+            let faces = 0;
+            for (let d = 0; d < 6; d++) { const nv = vol[i + DIR_OFF[d]]; if (SFL[nv] !== ft && (d === 2 || !(SF[nv] & 1)) && !(d === 3 && y === MINY)) faces |= 1 << d; }
+            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque);
+            for (let f2 = faces; f2; f2 &= f2 - 1) quads++;
+        }
+        const ns = SSN[s]; if (!ns) continue;
+        if (!(f & 6)) solids++;
+        if ((f & 1) && SF[vol[i + 1]] & SF[vol[i - 1]] & SF[vol[i + P]] & SF[vol[i - P]] & SF[vol[i + LAYER]] & SF[vol[i - LAYER]] & 1) continue;
+        let seeded = false;
+        if (SOFF[s]) {   // plant offset: bits of getSeed(x, 0, z) >> 16
+            const i = mcSeed(wx, 0, wz)[1];
+            w1 |= (i & 15) << 20 | (SOFF[s] === 2 ? (i >> 4) & 15 : 15) << 24 | ((i >> 8) & 15) << 28;
+        }
+        for (let sl = SS0[s], se = sl + ns; sl < se; sl++) {
+          let o = SO0[sl];
+          if (SON[sl] > 1) {   // weighted variant, exactly as the game picks it
+              if (!seeded) { mcRandom(wx, f & 32 ? y - 1 : y, wz); seeded = true; }
+              let r = nextInt(ST[sl]); while (r >= OW[o]) { r -= OW[o]; o++; }
+          }
+          for (let q = OQ0[o], qe = q + OQN[o]; q < qe; q++) {
+            const cull = QC[q], info = QI[q], dir = QD[q];
+            if (cull >= 0) {
+                const ns = vol[i + DIR_OFF[cull]], nf = SF[ns];
+                if (cull === 3 && y === MINY) continue;
+                if (nf & 1) continue;                                    // neighbour is a full opaque cube
+                if ((f & 16) && ns === s) continue;                      // leaves/glass against themselves
+            }
+            let ao = 0xff;
+            if (info & 8) { lw0 = 0xff000000; lw2 = 0xffffffff; }        // emissive: full bright
+            else if (dir >= 0) {
+                // the cell whose light the face shows: in front of it if it lies on the block's side, else the block's own
+                const j = info & 16 ? i + DIR_OFF[dir] : i, [ua, va] = AXIS_OFF[dir >> 1], bits = QA[q];
+                smooth(j, ua, va, bits);
+                if (info & 4) {
+                    ao = 0;
+                    for (let c = 0; c < 4; c++) {
+                        // each corner samples its two edge neighbours and the diagonal, in the plane in front of the face
+                        const du = bits >> (c * 2) & 1 ? ua : -ua, dv = bits >> (c * 2) & 2 ? va : -va;
+                        const s1 = SF[vol[j + du]] & 1, s2 = SF[vol[j + dv]] & 1, cn = SF[vol[j + du + dv]] & 1;
+                        ao |= (s1 && s2 ? 0 : 3 - s1 - s2 - cn) << (c * 2);
+                    }
+                }
+            } else { const li = cull >= 0 ? i + DIR_OFF[cull] : i; flat(sky[li], blk[li]); }
+            (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
+            quads++;
+          }
+        }
+    }
+    const ring = {L: top, inner: ringLight(sky, blk, INNER_RING, top), pad: ringLight(sky, blk, PAD_RING, top)};
+    // what this chunk was told about its padding counts as seen, even where its own view of a cell differs (so the second pass always settles)
+    if (seeds) for (let k = 0, n = Math.min(seeds.length, ring.pad.length); k < n; k++) { const a = ring.pad[k], b = seeds[k];
+        ring.pad[k] = Math.max(a & 15, b & 15) | Math.max(a >> 4, b >> 4) << 4; }
+    return {opaque: opaque.done(), water: trans.done(), solids, quads, ring};
+}
+
+// ---- far LOD: a sampled heightfield tile ------------------------------------------------------------
+function colorOf(state, biome) {
+    const c = [A.stateTopColor[state * 3], A.stateTopColor[state * 3 + 1], A.stateTopColor[state * 3 + 2]], t = A.stateTopTint[state];
+    if (t) { const o = (t * (A.tintW ?? 16) + biome) * 4; c[0] *= A.tintTable[o] / 255; c[1] *= A.tintTable[o + 1] / 255; c[2] *= A.tintTable[o + 2] / 255; }
+    return c;
+}
+export function surfaceTile(world, tx, tz, size, stride) {
+    const n = size / stride + 1, g = n + 2, x0 = tx * size, z0 = tz * size;
+    const H = new Float32Array(g * g), B = new Uint8Array(g * g);
+    for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) { H[j * g + i] = world.sample(x0 + (i - 1) * stride, z0 + (j - 1) * stride); B[j * g + i] = world.b; }
+    const grid = n * n, vcount = grid + 4 * n;
+    const pos = new Float32Array(vcount * 3), col = new Uint8Array(vcount * 4), nrm = new Int8Array(vcount * 4);
+    const water = colorOf(S.water, OCEAN);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const k = (j + 1) * g + i + 1, v = j * n + i, h = H[k], b = B[k], wet = h < SEA - 1;
+        pos[v * 3] = i * stride; pos[v * 3 + 1] = wet ? SEA - 0.12 : Math.ceil(h); pos[v * 3 + 2] = j * stride;
+        let c;
+        if (wet) { const t = Math.min(1, (SEA - h) / 28); c = water.map(x => x * (1 - 0.55 * t)); nrm.set([0, 127, 0, 0], v * 4); }
+        else {
+            const dx = H[k - 1] - H[k + 1], dz = H[k - g] - H[k + g], ny = 2 * stride, L = Math.hypot(dx, ny, dz);
+            nrm.set([dx / L * 127, ny / L * 127, dz / L * 127, 0], v * 4);
+            c = colorOf(surfaceFor(b, Math.ceil(h) - 1, false, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride) > 1.6)[0], b);
+            if (BIOMES[b].trees > 0.02) c = c.map(x => x * 0.7);
+        }
+        col.set([c[0], c[1], c[2], 255], v * 4);
+    }
+    return {pos, col, nrm, idx: tileSkirts(pos, col, nrm, n, stride)};
+}
+/** Skirts round a LOD tile (vertices n*n .. n*n + 4n of pos/col/nrm, hanging below its edges) and the triangle indices. */
+function tileSkirts(pos, col, nrm, n, stride) {
+    const grid = n * n, edges = [];
+    for (let i = 0; i < n; i++) edges.push(i, (n - 1) * n + i, i * n, i * n + n - 1);
+    edges.forEach((src, e) => { const v = grid + e;
+        pos[v * 3] = pos[src * 3]; pos[v * 3 + 1] = pos[src * 3 + 1] - (8 + stride * 3); pos[v * 3 + 2] = pos[src * 3 + 2];
+        col.set(col.subarray(src * 4, src * 4 + 4), v * 4); nrm.set(nrm.subarray(src * 4, src * 4 + 4), v * 4); });
+    const idx = new Uint16Array((n - 1) * (n - 1) * 6 + 4 * (n - 1) * 6);
+    let q = 0;
+    for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const a = j * n + i, b = a + 1, c = a + n, d = c + 1; idx[q++] = a; idx[q++] = c; idx[q++] = b; idx[q++] = b; idx[q++] = c; idx[q++] = d; }
+    for (let side = 0; side < 4; side++) for (let i = 0; i < n - 1; i++) {
+        const t0 = edges[i * 4 + side], t1 = edges[(i + 1) * 4 + side], s0 = grid + i * 4 + side, s1 = grid + (i + 1) * 4 + side;
+        idx[q++] = t0; idx[q++] = s0; idx[q++] = t1; idx[q++] = t1; idx[q++] = s0; idx[q++] = s1; }
+    return idx;
+}
+
+// ---- 2D map tile ----------------------------------------------------------------------------------
+export const MAP_TILE = 64;
+export function biomeTile(world, tx, tz, bpp) {
+    const Sz = MAP_TILE, x0 = tx * Sz * bpp, z0 = tz * Sz * bpp, H = new Float32Array((Sz + 1) * (Sz + 1)), Bm = new Uint8Array((Sz + 1) * (Sz + 1));
+    for (let j = 0; j <= Sz; j++) for (let i = 0; i <= Sz; i++) { const k = j * (Sz + 1) + i; H[k] = world.sample(x0 + (i - 1) * bpp, z0 + (j - 1) * bpp); Bm[k] = world.b; }
+    const px = new Uint8ClampedArray(Sz * Sz * 4);
+    for (let j = 0; j < Sz; j++) for (let i = 0; i < Sz; i++) {
+        const k = (j + 1) * (Sz + 1) + i + 1, b = Bm[k], h = H[k], c = BIOMES[b].color, o = (j * Sz + i) * 4;
+        const s = h < SEA - 1 ? 0.55 + 0.45 * Math.min(1, Math.max(0, (h - 30) / 32)) : 1 + Math.max(-0.3, Math.min(0.3, (h - H[k - Sz - 2]) / bpp * 0.5));
+        px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
+    }
+    return px;
+}
+
+// ---- one job, in a worker or (fallback) on the main thread -----------------------------------------
+// the last few generated volumes, trimmed to the layers in use (about 100 KB each)
+const volCache = new Map(), VOL_CACHE = 32;
+export function flushCaches() { volCache.clear(); }
+function volCachePut(key, g) {
+    const used = LAYER * Math.min(PH, g.maxY - MINY + 4);
+    volCache.delete(key); volCache.set(key, {vol: g.vol.slice(0, used), maxY: g.maxY, biomes: g.biomes, pal: g.pal, structures: g.structures});
+    while (volCache.size > VOL_CACHE) volCache.delete(volCache.keys().next().value);
+}
+function volCacheGet(key) {
+    const c = volCache.get(key); if (!c) return null;
+    const vol = new Uint16Array(LAYER * PH); vol.set(c.vol);
+    return {vol, maxY: c.maxY, biomes: c.biomes, pal: c.pal, structures: c.structures};
+}
+export async function runJob(world, m) {
+    const tj = performance.now();
+    // the exact generator couldn't be built (or its feature stage couldn't be set up) in this worker: fail loudly, never
+    // answer with something else (the page switches the whole world instead of mixing generators)
+    if (world.unavailable) return {msg: {id: m.id, failed: true, exactUnavailable: world.unavailable, gen: world.genId}, transfer: []};
+    try {
+        const out = await runJob0(world, m);
+        out.msg.gen = world.genId;   // which generator made this (the page drops answers from any other one)
+        return out;
+    }
+    catch (e) {
+        if (world.setupError) return {msg: {id: m.id, failed: true, exactUnavailable: world.setupError, gen: world.genId}, transfer: []};
+        throw e;
+    }
+    finally { if (world.counters) { const c = world.counters.jobMs ??= {}; c[m.type] = Math.round((c[m.type] ?? 0) + performance.now() - tj); } }
+}
+async function runJob0(world, m) {
+    // exact: finished chunks this job needs may be in the IndexedDB chunk cache (async; generation itself is sync). The feature
+    // stage's set-up (world.ready: decorator, structures) is only awaited when something has to be generated.
+    let need = true;
+    if (world.prefetch && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) {
+        const keys = [[m.cx, m.cz]];
+        if (m.type === 'chunk') NB_OFFSETS_W.forEach(([dx, dz], k) => { if (!m.nb?.[k]) keys.push([m.cx + dx, m.cz + dz]); });
+        await world.prefetch(keys.slice(0, 1), m.type === 'chunk');   // a mesh / relight job's own chunk exists (its edges reached the main thread)
+        if (keys.length > 1) await world.prefetch(keys.slice(1));
+        need = !world.have(keys);
+    }
+    if (world.ready) { const r = world.ready(); if (need) await r; }
+    const t0 = performance.now();
+    if (m.type === 'chunk') {
+        // a relight (second light pass) usually lands on the worker that built the chunk: reuse its volume
+        const key = (world.exact ? 'x' : '') + world.seedKey + ':' + m.cx + ',' + m.cz;
+        let g = m.seeds ? volCacheGet(key) : null;
+        const cached = !!g;
+        if (!g) { g = world.exact ? world.padded(m.cx, m.cz, m.nb) : generateChunk(world, m.cx, m.cz); volCachePut(key, g); }
+        if (m.showcase) for (const [x, y, z, id] of m.showcase) {   // #showcase test bench (debugging aid)
+            const px = x - m.cx * 16 + 1, pz = z - m.cz * 16 + 1;
+            if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
+        }
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL), t2 = performance.now();
+        // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
+        const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
+        const transfer = [r.opaque.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer];
+        if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
+        return {msg: {id: m.id, opaque: r.opaque, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
+            counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
+    }
+    if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
+        const f = world.chunk(m.cx, m.cz), edges = world.takeEdges();
+        if (!edges.some(e => e.cx === m.cx && e.cz === m.cz)) edges.push({cx: m.cx, cz: m.cz, L: f.L, sides: f.sides});
+        const out = edges.map(e => ({...e, sides: e.sides.map(a => a.slice())}));
+        return {msg: {id: m.id, edges: out, counters: {...world.counters}, genMs: performance.now() - t0}, transfer: out.flatMap(e => e.sides.map(a => a.buffer))};
+    }
+    if (m.type === 'starts') {   // exact: structure starts for the map (one set, n x n grid cells)
+        const starts = world.exact ? await world.startsIn(m.set, m.gx, m.gz, m.n) : [];
+        return {msg: {id: m.id, starts}, transfer: []};
+    }
+    if (m.type === 'column') {   // test hook: one column's block states, as this worker generates them
+        const lx = m.x - m.cx * 16, lz = m.z - m.cz * 16, keys = [];
+        if (world.exact) { const c = world.chunk(m.cx, m.cz); world.takeEdges(); for (let y = m.y0; y <= m.y1; y++) keys.push(A.keys[y - MINY < c.L ? c.ids[((y - MINY) * 16 + lz) * 16 + lx] : 0]); }
+        else { const g = generateChunk(world, m.cx, m.cz); for (let y = m.y0; y <= m.y1; y++) keys.push(A.keys[g.vol[lx + 1 + P * (lz + 1 + P * (y - MINY + 1))]]); }
+        return {msg: {id: m.id, keys}, transfer: []};
+    }
+    if (m.type === 'surface') {
+        if (world.exact) {
+            const r = world.surfaceTile(m.tx, m.tz, m.size, m.stride, colorOf, b => colorOf(S.water, b)), idx = tileSkirts(r.pos, r.col, r.nrm, r.n, m.stride);
+            return {msg: {id: m.id, pos: r.pos, col: r.col, nrm: r.nrm, idx, hgrid: r.hgrid, bgrid: r.bgrid, n: r.n, ms: performance.now() - t0},
+                transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, idx.buffer, r.hgrid.buffer, r.bgrid.buffer]};
+        }
+        const r = surfaceTile(world, m.tx, m.tz, m.size, m.stride);
+        return {msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, r.idx.buffer]};
+    }
+    if (world.exact) {
+        const r = world.biomeTile(m.tx, m.tz, m.bpp, MAP_TILE), bitmap = await createImageBitmap(new ImageData(r.px, MAP_TILE, MAP_TILE));
+        return {msg: {id: m.id, bitmap, ids: r.ids, heights: r.heights, hg: r.hg, ms: performance.now() - t0}, transfer: [bitmap, r.ids.buffer, r.heights.buffer]};
+    }
+    const bitmap = await createImageBitmap(new ImageData(biomeTile(world, m.tx, m.tz, m.bpp), MAP_TILE, MAP_TILE));
+    return {msg: {id: m.id, bitmap, ms: performance.now() - t0}, transfer: [bitmap]};
+}

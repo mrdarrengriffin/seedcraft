@@ -1,0 +1,9 @@
+// brand.js — the tool's name in one place. It must not contain "Minecraft" (an unofficial tool can't use Mojang's
+// brand in its name). Rename here; also update the <title> in index.html, demo/index.html and the README heading.
+export const NAME = 'Seedcraft Explorer';
+export const LOGO = 'SEEDCRAFT';           // the big title-screen word
+export const EDITION = 'EXPLORER';         // the small banner under it
+export const VERSION = '0.1.0';
+export const REPO = '';                    // e.g. 'https://github.com/<you>/<repo>' once published; shown on the About screen when set
+export const SPLASHES = ['Open source!', 'Seed-perfect terrain!', 'Now in 3D!', 'Reads your own jar!', 'Nothing to install!', 'Fly into caves!',
+    'Find the nearest village!', 'Made with WebGL 2!', 'Zero dependencies!', 'Try seed 0!', 'Press F3!', 'Also try the 2D map!'];

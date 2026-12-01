@@ -1,0 +1,213 @@
+// jar.js — read the files we need out of the game's client jar: straight from Mojang's CDN with
+// HTTP Range requests (only the bytes we need), or from the visitor's own copy of the jar.
+// Nothing of Mojang's is shipped with this project; the browser fetches it from Mojang (or reads
+// the visitor's file) and keeps the extracted files in IndexedDB for the next visit.
+
+import {ENTITY_TEXTURE_RE} from './entities.js';
+
+const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
+const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
+
+/** The parts of the jar the demo reads. Everything else (sounds, code, languages…) is never downloaded. */
+export const WANTED = [
+    /^assets\/minecraft\/textures\/block\/[^/]+\.png(\.mcmeta)?$/,
+    /^assets\/minecraft\/textures\/colormap\/(grass|foliage|dry_foliage)\.png$/,
+    ENTITY_TEXTURE_RE,   // block entities drawn by Java code in the game (chests, banners, skulls…)
+    /^assets\/minecraft\/blockstates\/[^/]+\.json$/,
+    /^assets\/minecraft\/models\/block\/[^/]+\.json$/,
+    // every structure template: structure pieces (demo/vanilla/structures) and template features (fossils, wells…) of the exact world
+    /^data\/minecraft\/structure\/.+\.nbt$/,
+    /^data\/minecraft\/worldgen\/(template_pool|processor_list)\/.+\.json$/,
+    // the exact 26.x world generator (demo/vanilla): noise settings, density functions, noises, biomes, material rules,
+    // carvers — and the feature / structure definitions and tags the later stages read
+    /^data\/minecraft\/worldgen\/[^/]+\/.+\.json$/,
+    /^data\/minecraft\/tags\/(block|fluid|worldgen\/[^/]+)\/.+\.json$/,
+    // the interface (ui.js / gui-assets.js) dresses itself in the game's own GUI: widget sprites with their nine-slice
+    // .mcmeta, the hotbar and XP bar, slots, tooltips, menu backgrounds, a few item icons, and the bitmap font
+    /^assets\/minecraft\/textures\/gui\/sprites\/(widget|tooltip|popup)\/[^/]+\.png(\.mcmeta)?$/,
+    /^assets\/minecraft\/textures\/gui\/sprites\/hud\/(hotbar|hotbar_selection|experience_bar_background|experience_bar_progress)\.png$/,
+    /^assets\/minecraft\/textures\/gui\/sprites\/container\/slot(_highlight_back|_highlight_front)?\.png(\.mcmeta)?$/,
+    /^assets\/minecraft\/textures\/gui\/(menu_background|menu_list_background|inworld_menu_background|header_separator|footer_separator|tab_header_background)\.png$/,
+    /^assets\/minecraft\/textures\/gui\/container\/generic_54\.png$/,
+    new RegExp('^assets/minecraft/textures/item/(' + ['map', 'filled_map', 'spyglass', 'elytra', 'feather', 'compass_16', 'recovery_compass_16', 'name_tag', 'painting', 'chest_minecart',
+        'comparator', 'writable_book', 'written_book', 'knowledge_book', 'book', 'bell', 'crossbow_standby', 'brush', 'flint_and_steel', 'snowball', 'oak_boat', 'heart_of_the_sea',
+        'bone', 'cauldron', 'totem_of_undying', 'ender_eye', 'echo_shard', 'emerald', 'clock_00', 'bundle', 'sniffer_egg', 'trial_key', 'nautilus_shell', 'prismarine_shard'].join('|') + ')\\.png$'),
+    /^assets\/minecraft\/font\/(default|include\/default|include\/space)\.json$/,
+    /^assets\/minecraft\/textures\/font\/(ascii|accented|nonlatin_european)\.png$/,
+];
+
+// ---- IndexedDB -------------------------------------------------------------------------------
+function db() {
+    return new Promise((res, rej) => {
+        const r = indexedDB.open(DB, 1);
+        r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+}
+async function cacheGet(key) {
+    try { const d = await db(); return await new Promise(res => { const r = d.transaction(STORE).objectStore(STORE).get(key); r.onsuccess = () => res(r.result ?? null); r.onerror = () => res(null); }); }
+    catch { return null; }
+}
+async function cachePut(key, value) {
+    try { const d = await db(); await new Promise(res => { const t = d.transaction(STORE, 'readwrite'); t.objectStore(STORE).put(value, key); t.oncomplete = t.onerror = res; }); }
+    catch { /* storage full or blocked: works, just slower next time */ }
+}
+async function cacheDelete(key) {
+    try { const d = await db(); await new Promise(res => { const t = d.transaction(STORE, 'readwrite'); t.objectStore(STORE).delete(key); t.oncomplete = t.onerror = res; }); }
+    catch { /* nothing to free */ }
+}
+export async function cachedVersions() {
+    try { const d = await db(); return await new Promise(res => { const r = d.transaction(STORE).objectStore(STORE).getAllKeys(); r.onsuccess = () => res(r.result); r.onerror = () => res([]); }); }
+    catch { return []; }
+}
+
+// ---- zip reading ----------------------------------------------------------------------------
+async function inflateRaw(bytes) {
+    const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+}
+
+/** Find the central directory (the zip's table of contents, at the end of the file) and list it. */
+async function listZip(readRange, size) {
+    const tailLen = Math.min(size, 65557), tail = await readRange(size - tailLen, size), dv = new DataView(tail.buffer, tail.byteOffset);
+    let e = -1;
+    for (let i = tail.length - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('Not a zip/jar file');
+    let cdSize = dv.getUint32(e + 12, true), cdOff = dv.getUint32(e + 16, true);
+    if (cdOff === 0xffffffff && e >= 20 && dv.getUint32(e - 20, true) === 0x07064b50) {    // zip64
+        const z64 = Number(dv.getBigUint64(e - 20 + 8, true)), rec = await readRange(z64, z64 + 56), rv = new DataView(rec.buffer, rec.byteOffset);
+        cdSize = Number(rv.getBigUint64(40, true)); cdOff = Number(rv.getBigUint64(48, true));
+    }
+    const cd = await readRange(cdOff, cdOff + cdSize), cv = new DataView(cd.buffer, cd.byteOffset), dec = new TextDecoder(), out = [];
+    for (let p = 0; p + 46 <= cd.length && cv.getUint32(p, true) === 0x02014b50;) {
+        const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
+        out.push({name: dec.decode(cd.subarray(p + 46, p + 46 + nl)), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
+            size: cv.getUint32(p + 24, true), off: cv.getUint32(p + 42, true)});
+        p += 46 + nl + xl + cl;
+    }
+    return {entries: out, cdBytes: cdSize};
+}
+
+/** Read many entries with as few requests as possible: entries close together in the file are
+ *  fetched as one range (the textures, models and structures each sit in contiguous runs). */
+async function readEntries(readRange, entries, onProgress) {
+    entries = [...entries].sort((a, b) => a.off - b.off);
+    const groups = [];
+    for (const e of entries) {
+        const end = e.off + 30 + e.name.length + 256 + e.csize;   // local header + name + slack for its extra field
+        const g = groups[groups.length - 1];
+        if (g && e.off - g.end < 48 * 1024 && end - g.start < 4 * 1024 * 1024) { g.items.push(e); g.end = Math.max(g.end, end); }
+        else groups.push({start: e.off, end, items: [e]});
+    }
+    const files = new Map(), total = groups.reduce((s, g) => s + g.end - g.start, 0);
+    let loaded = 0, next = 0;
+    const one = async g => {
+        const buf = await readRange(g.start, g.end), dv = new DataView(buf.buffer, buf.byteOffset);
+        loaded += buf.length; onProgress?.(loaded, total);
+        for (const e of g.items) {
+            const at = e.off - g.start;
+            if (dv.getUint32(at, true) !== 0x04034b50) throw new Error('Bad local header for ' + e.name);
+            const start = at + 30 + dv.getUint16(at + 26, true) + dv.getUint16(at + 28, true);
+            let data = buf.subarray(start, start + e.csize);
+            if (data.length < e.csize) data = (await readRange(e.off, e.off + start - at + e.csize)).subarray(start - at);
+            files.set(e.name, e.method === 8 ? await inflateRaw(data) : data.slice());
+        }
+    };
+    const workers = Array.from({length: 6}, async () => { while (next < groups.length) await one(groups[next++]); });
+    await Promise.all(workers);
+    return {files, requests: groups.length, bytes: total};
+}
+
+/** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
+ *  Returns {files: Map(name -> Uint8Array), version, source, stats}. */
+export async function loadGameFiles({file = null, onProgress = () => {}, wantVersion = 'release'} = {}) {
+    let readRange, size, key, version;
+    if (file) {
+        size = file.size; version = file.name.replace(/\.jar$/i, ''); key = `file:${file.name}:${file.size}:v${CACHE_VERSION}`;
+        readRange = async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer());
+    } else {
+        onProgress('Asking Mojang for the latest release…');
+        const manifest = await (await fetch(MANIFEST, {cache: 'no-store'})).json();
+        version = wantVersion === 'snapshot' ? manifest.latest.snapshot : wantVersion === 'release' ? manifest.latest.release : String(wantVersion);
+        const entry = manifest.versions.find(v => v.id === version);
+        if (!entry) throw new Error(`Mojang lists no version ${version}`);
+        const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads.client;
+        size = client.size; key = `mojang:${client.sha1}:v${CACHE_VERSION}`;
+        // cache:'no-store': Chrome's HTTP cache mishandles repeated range reads of one URL.
+        // Only a Range header is sent, which needs no CORS preflight.
+        readRange = async (a, b) => {
+            const r = await fetch(client.url, {headers: {Range: `bytes=${a}-${b - 1}`}, cache: 'no-store'});
+            if (r.status !== 206) throw new Error(`Mojang range read failed (HTTP ${r.status})`);
+            return new Uint8Array(await r.arrayBuffer());
+        };
+    }
+    let cached = await cacheGet(key);
+    if (!cached) {   // saved by an older version of this page (another CACHE_VERSION): top it up rather than start over
+        for (let v = CACHE_VERSION - 1; v >= 1 && !cached; v--) {
+            const old = key.replace(/:v\d+$/, ':v' + v);
+            cached = await cacheGet(old);
+            if (cached) cacheDelete(old);
+        }
+    }
+    if (cached && isComplete(cached.files)) { onProgress(`Read ${version} from this browser's cache`); return {files: cached.files, version, source: 'cache', stats: cached.stats}; }
+    onProgress(`Reading the ${version} jar's table of contents…`);
+    const t0 = performance.now();
+    const {entries, cdBytes} = await listZip(readRange, size);
+    // a cache from an older version of this page: fetch only what it lacks
+    const want = entries.filter(e => WANTED.some(re => re.test(e.name)) && !cached?.files.has(e.name));
+    if (cached) {
+        const {files} = await readEntries(readRange, want, (l, t) => onProgress(`Adding ${want.length} files to the cached ${version} data… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
+        for (const [n, b] of files) cached.files.set(n, b);
+        cachePut(key, cached);
+        return {files: cached.files, version, source: 'cache', stats: cached.stats};
+    }
+    const {files, requests, bytes} = await readEntries(readRange, want, (l, t) => onProgress(`Reading ${want.length} files from the ${version} jar… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
+    const stats = {jarBytes: size, readBytes: bytes + cdBytes + 65557, requests: requests + 2, files: files.size, ms: Math.round(performance.now() - t0)};
+    cachePut(key, {files, stats});
+    return {files, version, source: file ? 'file' : 'mojang', stats};
+}
+const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'data/minecraft/worldgen/noise_settings/overworld.json', 'data/minecraft/tags/worldgen/biome/is_overworld.json',
+    'data/minecraft/structure/ancient_city/city_center/city_center_1.nbt', 'assets/minecraft/font/include/default.json'];
+/** Whether cached game files include everything this version of the page reads (older caches lack the entity textures,
+ *  the worldgen data of the exact generator, or the GUI sprites and font). */
+export function isComplete(files) { return COMPLETE_MARKS.every(m => files?.has(m)); }
+/** Whether the files hold what the exact (vanilla 26.x) world generator needs. */
+export function hasWorldgen(files) { return !!files?.has('data/minecraft/worldgen/noise_settings/overworld.json') && !!files?.has('data/minecraft/worldgen/density_function/overworld/final_density.json'); }
+
+/** Game files saved by an earlier visit (no network at all). */
+export async function loadCachedFiles(key) { const c = await cacheGet(key); return c ? {files: c.files, stats: c.stats} : null; }
+
+// ---- a game-data bundle attached to the page (the artifact's asset store) ----------------------
+// The files the demo extracts (~5 MB raw, ~1.4 MB gzipped), packed as one JSON text asset:
+// {format, version, gzipBase64}, where the gzip holds a 4-byte header length, a JSON list of
+// [name, length] pairs, then the files back to back.
+const pipeBytes = (bytes, t) => new Response(new Blob([bytes]).stream().pipeThrough(t)).arrayBuffer().then(b => new Uint8Array(b));
+export async function packBundle(files, meta = {}) {
+    const names = [...files.keys()].filter(n => WANTED.some(re => re.test(n)));
+    const header = new TextEncoder().encode(JSON.stringify(names.map(n => [n, files.get(n).length])));
+    const total = 4 + header.length + names.reduce((s, n) => s + files.get(n).length, 0), buf = new Uint8Array(total);
+    new DataView(buf.buffer).setUint32(0, header.length); buf.set(header, 4);
+    let at = 4 + header.length; for (const n of names) { buf.set(files.get(n), at); at += files.get(n).length; }
+    const gz = await pipeBytes(buf, new CompressionStream('gzip'));
+    let b64 = ''; for (let i = 0; i < gz.length; i += 0x8000) b64 += String.fromCharCode.apply(null, gz.subarray(i, i + 0x8000));
+    return new Blob([JSON.stringify({format: 'voxel-demo-gamedata', v: 1, version: String(meta.version ?? ''), files: names.length, gzipBase64: btoa(b64)})], {type: 'application/json'});
+}
+/** Load a bundle by its asset id (served at /_blob/<id>); cached in IndexedDB like a jar. */
+export async function loadBundle(id, onProgress = () => {}) {
+    if (!/^[0-9a-f]{32}$/.test(id)) throw new Error('Not an asset id');
+    const key = `bundle:${id}:v${CACHE_VERSION}`, cached = await cacheGet(key);
+    if (cached) return {files: cached.files, version: cached.version, source: 'cache'};
+    onProgress('Downloading the game data attached to this page…');
+    const r = await fetch('/_blob/' + id);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const j = await r.json();
+    if (j?.format !== 'voxel-demo-gamedata' || typeof j.gzipBase64 !== 'string') throw new Error('That asset is not a game-data bundle');
+    const bin = atob(j.gzipBase64), gz = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) gz[i] = bin.charCodeAt(i);
+    const buf = await pipeBytes(gz, new DecompressionStream('gzip')), hl = new DataView(buf.buffer).getUint32(0);
+    const list = JSON.parse(new TextDecoder().decode(buf.subarray(4, 4 + hl))), files = new Map();
+    let at = 4 + hl;
+    for (const [name, len] of list) { if (typeof name === 'string' && WANTED.some(re => re.test(name))) files.set(name, buf.slice(at, at + len)); at += len; }
+    const version = String(j.version ?? '').slice(0, 40);
+    cachePut(key, {files, version});
+    return {files, version, source: 'bundle'};
+}

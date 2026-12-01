@@ -1,0 +1,210 @@
+// Minecraft 26.3 structure generation: placement, starts/pieces, references, beardifier, block placement.
+//
+//   import { createStructureGenerator } from './structures/index.js';
+//   const sg = createStructureGenerator({ seed, loader, generator, biomeSource, templates });
+//     loader.json(path)       -> worldgen JSON (same loader as terrain.js, rooted at data/)
+//     templates(id)           -> parsed structure-template NBT object ("minecraft:village/plains/houses/x") - sync
+//     generator               -> terrain.js createGenerator(...) (baseColumn for heightmaps)
+//     biomeSource             -> { getNoiseBiome(qx, qy, qz) -> "minecraft:..." } (biomes.js createBiomeSource)
+//   sg.startsInChunk(cx, cz)  -> [{ structure, set, cx, cz, pieces: [Piece...], bb, def }]   (ChunkGenerator.createStructures)
+//   sg.startTag(start)        -> plain object comparable with the chunk NBT "starts" entry
+//   sg.referencesForChunk(cx, cz) -> Map structure -> [start...] (createReferences, 8-chunk radius; start.cx/cz = the reference)
+//   sg.beardifier(cx, cz)     -> sampler for terrain.fillChunk(cx, cz, { beardifier }) / chunkgen, or null
+//   sg.placeInChunk(cx, cz, world) -> place structure blocks (place.js)
+import { StructurePlacement, generateRingPositions } from './placement.js';
+import { largeFeatureRandom, quart, BB } from './util.js';
+import { createTags } from './tags.js';
+import { STRUCTURE_TYPES } from './types.js';
+import { forChunk } from './beardifier.js';
+
+export const OVERWORLD_SETS = ['abandoned_camp', 'ancient_cities', 'buried_treasures', 'desert_pyramids', 'igloos', 'jungle_temples', 'mineshafts',
+  'ocean_monuments', 'ocean_ruins', 'pillager_outposts', 'ruined_portals', 'shipwrecks', 'strongholds', 'swamp_huts', 'trail_ruins', 'trial_chambers',
+  'villages', 'woodland_mansions'].map(n => 'minecraft:' + n);
+
+const path = (id, kind) => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id]; return `${ns}/${kind}/${p}.json`; };
+
+export function createStructureGenerator({ seed, loader, generator, biomeSource, templates, sets: setIds = OVERWORLD_SETS, ringPositions: ringOverride }) {
+  seed = BigInt(seed);
+  // StructureTemplateManager.getOrCreate: a missing template is an empty one (size 0, no palettes) - vanilla pools reference a few
+  const rawTemplates = templates, EMPTY_TEMPLATE = { size: [0, 0, 0], palette: [], blocks: [] }, tcache = new Map();
+  templates = id => {
+    let t = tcache.get(id);
+    if (t === undefined) {
+      try { t = rawTemplates(id) ?? EMPTY_TEMPLATE; } catch (e) { if (!/ENOENT|not found/i.test(String(e))) throw e; t = EMPTY_TEMPLATE; }
+      tcache.set(id, t);
+    }
+    return t;
+  };
+  const tags = createTags(loader);
+  const sets = new Map();
+  const structures = new Map();
+  const getStructure = id => {
+    let s = structures.get(id);
+    if (!s) {
+      const def = loader.json(path(id, 'worldgen/structure'));
+      s = { id, def, biomes: tags.biomeSet(def.biomes), type: def.type.replace('minecraft:', '') };
+      structures.set(id, s);
+    }
+    return s;
+  };
+  for (const id of setIds) {
+    const json = loader.json(path(id, 'worldgen/structure_set'));
+    sets.set(id, { id, json, structures: json.structures.map(e => ({ id: e.structure, weight: e.weight })) });
+  }
+  for (const s of sets.values()) s.placement = new StructurePlacement(s.json.placement, sets);
+
+  const minY = generator.minY, height = generator.height, seaLevel = generator.seaLevel;
+  // ---- heightmaps from the noise column (NoiseBasedChunkGenerator.getBaseHeight / getBaseColumn)
+  const colCache = new Map();
+  const column = (x, z) => {
+    const k = x * 67108864 + z; let c = colCache.get(k);
+    if (!c) { if (colCache.size > 50000) colCache.clear(); c = generator.baseColumn(x, z); colCache.set(k, c); }
+    return c;
+  };
+  const baseHeight = (x, z, type) => {
+    const c = column(x, z), solidOnly = type === 'OCEAN_FLOOR_WG';
+    for (let y = c.length - 1; y >= 0; y--) if (solidOnly ? c[y] === 1 : c[y] !== 0) return minY + y + 1;
+    return minY;
+  };
+  // point-path biome lookups (BiomeResolver over the climate sampler), memoised: several sets probe the same chunk-centre columns
+  const biomeCache = new Map();
+  const biomeAt = (qx, qy, qz) => {
+    const k = (qx * 2048 + qy) * 2097152 + qz;
+    let b = biomeCache.get(k);
+    if (b === undefined) { if (biomeCache.size > 1 << 20) biomeCache.clear(); b = biomeSource.getNoiseBiome(qx, qy, qz); biomeCache.set(k, b); }
+    return b;
+  };
+
+  // ---- ChunkGeneratorStructureState
+  const ringCache = new Map();
+  const state = {
+    seed,
+    ringPositions(p) {
+      let s = ringCache.get(p);
+      if (!s) {
+        s = ringOverride ? ringOverride.map(([x, z]) => ({ ix: x, iz: z, resolve: () => [x, z] }))
+          : generateRingPositions(seed, p, { getNoiseBiome: biomeAt }, tags.biomeSet(p.preferredBiomes));
+        ringCache.set(p, s);
+      }
+      return s;
+    },
+  };
+
+  const poolCache = new Map();
+  function makeContext(structure, cx, cz) {
+    const ctx = {
+      poolCache,
+      seed, cx, cz, minX: cx << 4, minZ: cz << 4, random: largeFeatureRandom(seed, cx, cz), seaLevel, minY, height, maxY: minY + height,
+      loader, templates, tags, structure, biomeAt,
+      baseHeight, column,
+      firstOccupied: (x, z, type) => baseHeight(x, z, type) - 1,
+      firstFree: (x, z, type) => baseHeight(x, z, type),
+      validBiome: id => structure.biomes.has(id),
+      // GenerationContext.couldStructureExistInColumn
+      couldExistInColumn(x, z, y0, y1) {
+        const qx = quart(x), qz = quart(z);
+        for (let qy = quart(y0); qy <= quart(y1); qy++) if (structure.biomes.has(biomeAt(qx, qy, qz))) return true;
+        return false;
+      },
+      couldExistInTerrainColumn(x, z) { return this.couldExistInColumn(x, z, minY - 1, minY + height); },
+      couldExistOnTopOfChunkCenter() { return this.couldExistInTerrainColumn((cx << 4) + 8, (cz << 4) + 8); },
+      // Structure.getLowestY / getMeanFirstOccupiedHeight corner heights
+      cornerHeights(x0, sx, z0, sz) { return [[x0, z0], [x0, z0 + sz], [x0 + sx, z0], [x0 + sx, z0 + sz]].map(([x, z]) => baseHeight(x, z, 'WORLD_SURFACE_WG') - 1); },
+      lowestY(x0, z0, sx, sz) { const h = this.cornerHeights(x0, sx, z0, sz); return Math.min(Math.min(h[0], h[1]), Math.min(h[2], h[3])); },
+      meanFirstOccupied(x0, sx, z0, sz) { const h = this.cornerHeights(x0, sx, z0, sz); return (h[0] + h[1] + h[2] + h[3]) / 4 | 0; },
+    };
+    return ctx;
+  }
+
+  // Structure.generate -> stub {pos, pieces} | null, then the biome check at the stub position
+  function generate(structureId, cx, cz) {
+    const s = getStructure(structureId);
+    const gen = STRUCTURE_TYPES[s.type];
+    if (!gen) return null;
+    const ctx = makeContext(s, cx, cz);
+    const stub = gen(ctx, s.def);
+    if (!stub) return null;
+    const [x, y, z] = stub.pos;
+    if (!s.biomes.has(biomeAt(quart(x), quart(y), quart(z)))) return null;
+    const pieces = typeof stub.pieces === 'function' ? stub.pieces() : stub.pieces;
+    if (!pieces.length) return null;
+    return { structure: structureId, cx, cz, pieces, bb: BB.encapsulating(pieces.map(p => p.bb)), def: s.def, extra: stub.extra };
+  }
+
+  // ChunkGenerator.createStructures for one chunk (no previously stored starts)
+  const startCache = new Map();
+  function startsInChunk(cx, cz) {
+    const key = cx + ',' + cz;
+    let res = startCache.get(key);
+    if (res) return res;
+    res = [];
+    for (const set of sets.values()) {
+      if (!set.placement.isStructureChunk(state, cx, cz)) continue;
+      const opts = set.structures.slice();
+      if (opts.length === 1) { const st = generate(opts[0].id, cx, cz); if (st) res.push({ ...st, set: set.id }); continue; }
+      const r = largeFeatureRandom(seed, cx, cz);
+      let total = opts.reduce((a, o) => a + o.weight, 0);
+      while (opts.length) {
+        let choice = r.nextIntBound(total), idx = 0;
+        for (const o of opts) { choice -= o.weight; if (choice < 0) break; idx++; }
+        const sel = opts[idx];
+        const st = generate(sel.id, cx, cz);
+        if (st) { res.push({ ...st, set: set.id }); break; }
+        opts.splice(idx, 1); total -= sel.weight;
+      }
+    }
+    if (startCache.size > 20000) startCache.clear();
+    startCache.set(key, res);
+    return res;
+  }
+
+  function startTag(st) {
+    return { id: st.structure, ChunkX: st.cx, ChunkZ: st.cz, references: 0, Children: st.pieces.map(p => p.tag()) };
+  }
+
+  // StructureStart.getBoundingBox: piece box, inflated by 12 when the structure adapts terrain (Structure.adjustBoundingBox)
+  const adapts = st => !!st.def.terrain_adaptation && st.def.terrain_adaptation !== 'none';
+  const startBox = st => st.adjustedBB ??= (adapts(st) ? st.bb.inflated(12) : st.bb);
+  // ChunkGenerator.createReferences: starts within 8 chunks whose bounding box intersects this chunk
+  function referencesForChunk(cx, cz) {
+    const out = new Map(), x0 = cx << 4, z0 = cz << 4;
+    for (let sx = cx - 8; sx <= cx + 8; sx++) for (let sz = cz - 8; sz <= cz + 8; sz++) {
+      for (const st of startsInChunk(sx, sz)) {
+        if (startBox(st).intersectsXZ(x0, z0, x0 + 15, z0 + 15)) {
+          if (!out.has(st.structure)) out.set(st.structure, []);
+          out.get(st.structure).push(st);
+        }
+      }
+    }
+    for (const [k, list] of out) if (list.length > 1) out.set(k, longSetOrder(list));
+    return out;
+  }
+  // The chunk keeps references in a fastutil LongOpenHashSet (ChunkPos.pack keys) and StructureManager iterates it when placing,
+  // so several starts of one structure are placed (sharing the decoration random) in that set's iteration order.
+  function longSetOrder(list) {
+    let n = 32;   // default capacity (16 expected / 0.75 load), doubled when size reaches 3/4
+    while (list.length >= n * 0.75) n *= 2;
+    const mask = BigInt(n - 1), table = new Array(n).fill(null);
+    let zero = null;
+    for (const st of list) {
+      const key = BigInt.asIntN(64, (BigInt(st.cx) & 0xffffffffn) | ((BigInt(st.cz) & 0xffffffffn) << 32n));
+      if (key === 0n) { zero = st; continue; }
+      let h = BigInt.asUintN(64, key * -7046029254386353131n); h ^= h >> 32n; h ^= h >> 16n;   // HashCommon.mix
+      let pos = Number(h & mask);
+      while (table[pos]) pos = (pos + 1) & (n - 1);
+      table[pos] = st;
+    }
+    const res = zero ? [zero] : [];
+    for (let i = n - 1; i >= 0; i--) if (table[i]) res.push(table[i]);
+    return res;
+  }
+  // Beardifier.forStructuresInChunk -> sampler for terrain.fillChunk / chunkgen (null when no structure adapts terrain here)
+  function beardifier(cx, cz) {
+    const starts = [];
+    for (const list of referencesForChunk(cx, cz).values()) for (const st of list) if (adapts(st)) starts.push(st);
+    return starts.length ? forChunk(starts, cx, cz) : null;
+  }
+
+  return { seed, sets, state, tags, templates, getStructure, generate, startsInChunk, startTag, referencesForChunk, beardifier, startBox,
+    baseHeight, column, biomeAt, makeContext, minY, height, seaLevel, loader, generator };
+}

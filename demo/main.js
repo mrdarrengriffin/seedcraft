@@ -1,0 +1,1135 @@
+// main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds} from './world.js';
+import {compileAssets, jarSource, canonical} from './assets.js';
+import {fallbackSource} from './fallback.js';
+import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId} from './exact.js';
+import {DEFS, findNearest, startOf} from './structures.js';
+import {canonicalSeed, parseSeed} from './seed.js';
+
+// ---- constants ---------------------------------------------------------------------------------
+// The 2D map and every distance <-> zoom conversion use the fixed 45° reference ("the renderer's vertical
+// field of view is 45°"); the FOV slider changes only the 3D projection (orbit and fly) and its ray picking.
+const FOV = Math.PI / 4, TAN = Math.tan(FOV / 2);
+const BORDER = 29999984;                                       // the world border, ±X and ±Z
+const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, FADE_MS = 200;
+const MIN_DIST = 12, MAX_DIST = Math.ceil(BORDER * 1.12 / TAN), MAX_3D = 1250;   // zoomed right out, the whole world fits the screen height
+const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * MAX_DIST * TAN / 240));             // the map's coarsest level (blocks per pixel), down to a 240 px tall view
+const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
+const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
+const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
+
+const $ = id => document.getElementById(id);
+const glCanvas = $('gl'), mapCanvas = $('map'), ctx = mapCanvas.getContext('2d');
+const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, powerPreference: 'high-performance'});
+if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
+
+// ---- state -------------------------------------------------------------------------------------
+const params = new URLSearchParams(location.hash.slice(1));
+const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
+let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
+// the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
+let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
+let world = new World(seed);
+const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
+const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
+let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
+const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false};
+let staleMap = new Map();   // map tiles of replaced game data, drawn until new tiles cover the view
+let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, startedAtVillage = false;
+// exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
+// data (genPack) and workers (the main thread never generates). #approx keeps the approximate generator.
+let genPack = null, exact = false;
+const IDENT_PAL = Int32Array.from({length: 16}, (_, i) => i);
+// exact-mode map icons: structure sets placed by demo/vanilla/structures (random_spread sets seen from the surface)
+const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_portals: '#9b59b6', igloos: '#d6eaf8', shipwrecks: '#a0522d', ocean_ruins: '#48c9b0',
+    desert_pyramids: '#e6c07b', jungle_temples: '#3fbf5f', swamp_huts: '#7d8a4a', woodland_mansions: '#8e5b3a', ocean_monuments: '#1abc9c', trail_ruins: '#c0874f'};
+let exactSets = [];
+const exactStarts = new Map(), pendingStarts = new Set(), STARTS_BLOCK = 8;   // one job = 8x8 grid cells of one set
+function updateExact() {
+    exact = !!genPack && !!pool && !pool.inline;
+    document.body.classList.toggle('exact', exact);
+    const el = $('genStatus');
+    if (el) el.textContent = exact ? `Exact Minecraft 26.3 world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
+        : genPack ? 'Approximate generator (workers unavailable here)' : 'Approximate generator (load the game data for the real world)';
+}
+
+// ---- one generator per world, never a mix ------------------------------------------------------------
+// Every worker answer names the generator that made it (world.js runJob: the exact world's chunk-cache key prefix, or
+// 'approx|seed'). An answer from any other generator than the page's current one is dropped (treated as failed); a worker
+// that can't build the exact generator answers `exactUnavailable`, and then the whole page switches to the approximate
+// world, says so, and never paints approximate chunks among exact ones.
+function checkGenerator(data) {
+    if (data.exactUnavailable) { if (exact) exactUnavailable(data.exactUnavailable, data.worker); data.failed = true; return; }
+    if (data.failed || !data.gen) return;
+    const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES) : 'approx|' + seed;
+    if (data.gen === want) return;
+    data.failed = true;
+    // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
+    // mode from a worker running other generator code would be a real mix
+    const w = want.split('|'), g = data.gen.split('|');
+    if (exact && g.length === w.length && g[2] === w[2] && g[3] === w[3] && g[4] === w[4]) console.error('exact: worker', data.worker, 'runs generator', data.gen, 'but the page expects', want);
+}
+function exactUnavailable(reason, worker) {
+    console.error(`exact generator unavailable in worker ${worker}:`, reason);
+    genPack = null; exactSets = [];
+    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
+    updateExact(); clearAll();
+    const el = $('dataStatus');
+    if (el) el.textContent = `The exact Minecraft 26.3 generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
+}
+
+// ---- worker pool ---------------------------------------------------------------------------------
+class Pool {
+    constructor(n) {
+        this.cbs = new Map(); this.next = 1; this.inline = false; this.answered = false;
+        this.respawns = 0;
+        try { this.workers = Array.from({length: n}, (_, idx) => this.spawn(idx)); }
+        catch (e) { console.warn('workers unavailable', e); this.goInline(); }
+        if (assets) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+    }
+    spawn(idx) {
+        const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
+        w.busy = 0; w.jobs = new Set();
+        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
+            checkGenerator(data);
+            const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
+        w.onerror = e => {
+            console.error('worker error', e.message, e.filename, e.lineno);
+            if (!this.answered) { this.goInline(); return; }
+            // one worker lost (e.g. a module fetch failed while 12 start at once): replace it, hand its jobs back as failed
+            if (this.workers[idx] !== w || this.inline || ++this.respawns > 8) return;
+            w.terminate();
+            const nw = this.workers[idx] = this.spawn(idx);
+            if (assets) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); cb?.({id, failed: true, worker: idx}); }
+            pump();
+        };
+        return w;
+    }
+    /** Fallback when this page can't start module workers (some sandboxes): the same jobs, on the main thread. */
+    goInline() {
+        if (this.inline) return;
+        this.workers?.forEach(w => w.terminate?.());
+        this.inline = true; this.cbs.clear(); this.workers = [{busy: 0}];
+        try { clearAll(); updateExact(); } catch { /* start-up */ }
+    }
+    broadcast(msg) { if (this.inline) { if (msg.type === 'setup') setAssets(msg.payload); } else this.workers.forEach(w => w.postMessage(msg)); }
+    get size() { return this.workers.length; }
+    get inflight() { return this.workers.reduce((s, w) => s + w.busy, 0); }
+    run(msg, cb) {
+        if (this.inline) {
+            const w = this.workers[0];
+            if (w.busy >= 1) return false;
+            w.busy++;
+            const m = {...msg, id: this.next++, seed};
+            setTimeout(async () => {
+                if (!inlineWorld || inlineWorld.seedKey !== m.seed) inlineWorld = new World(m.seed);
+                const {msg: out} = await runJob(inlineWorld, m);
+                w.busy--; cb(out); pump();
+            }, 0);
+            return true;
+        }
+        let w = this.workers[0];
+        for (const x of this.workers) if (x.busy < w.busy) w = x;
+        const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
+        if (pref && pref.busy < 2) w = pref;
+        if (w.busy >= 2) return false;
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST});
+        return true;
+    }
+    terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
+}
+let inlineWorld = null;
+
+// ---- #showcase: a debugging aid — a floating test bench of block entities, rotated (uvlock) blocks and fluids ----
+const showcase = params.has('showcase') ? (params.get('showcase').split(',').map(Number).length === 3 ? params.get('showcase').split(',').map(Number) : [136, 100, 96]) : null;
+const SHOWCASE = [], showcaseAt = [];
+if (showcase) {
+    const put = (x, y, z, key) => { SHOWCASE.push(key); showcaseAt.push([showcase[0] + x, showcase[1] + y, showcase[2] + z, key]); };
+    for (let x = -1; x <= 26; x++) for (let z = -2; z <= 13; z++) put(x, -1, z, 'minecraft:stone');
+    const row = (z, keys) => keys.forEach((k, i) => k && put(i * 2, 0, z, k));
+    const W = ',waterlogged=false';
+    row(0, ['chest[facing=south,type=single' + W + ']', 'chest[facing=north,type=single' + W + ']', 'chest[facing=east,type=single' + W + ']', 'trapped_chest[facing=south,type=single' + W + ']',
+        'ender_chest[facing=south' + W + ']', 'copper_chest[facing=south,type=single' + W + ']', 'weathered_copper_chest[facing=south,type=single' + W + ']', 'oxidized_copper_chest[facing=west,type=single' + W + ']',
+        'shulker_box[facing=up]', 'red_shulker_box[facing=north]', 'decorated_pot[cracked=false,facing=south' + W + ']', 'conduit[waterlogged=false]', 'bell[attachment=floor,facing=north,powered=false]']);
+    put(20, 0, 2, 'chest[facing=south,type=right' + W + ']'); put(21, 0, 2, 'chest[facing=south,type=left' + W + ']');
+    row(4, ['skeleton_skull[powered=false,rotation=0]', 'wither_skeleton_skull[powered=false,rotation=8]', 'zombie_head[powered=false,rotation=2]', 'creeper_head[powered=false,rotation=0]',
+        'player_head[powered=false,rotation=0]', 'piglin_head[powered=false,rotation=0]', 'white_banner[rotation=0]', 'red_banner[rotation=4]', 'black_banner[rotation=8]', 'lime_banner[rotation=0]']);
+    put(22, 1, 3, 'minecraft:stone'); put(22, 1, 4, 'skeleton_wall_skull[facing=south,powered=false]'); put(24, 1, 3, 'minecraft:stone'); put(24, 1, 4, 'blue_wall_banner[facing=south]');
+    row(7, ['oak_stairs[facing=east,half=bottom,shape=straight' + W + ']', 'oak_stairs[facing=north,half=bottom,shape=straight' + W + ']', 'oak_stairs[facing=south,half=top,shape=straight' + W + ']',
+        'oak_stairs[facing=west,half=bottom,shape=outer_left' + W + ']', 'red_bed[facing=south,occupied=false,part=head]', 'oak_sign[rotation=0' + W + ']', 'torch']);
+    put(8, 0, 6, 'red_bed[facing=south,occupied=false,part=foot]');
+    for (let i = 0; i < 8; i++) put(i, 0, 10, `water[level=${i}]`);        // a slope of flowing water: source, then levels 1..7
+    put(9, 0, 10, 'water[level=0]'); put(9, 1, 10, 'water[level=8]'); put(9, 2, 10, 'water[level=8]'); put(10, 0, 10, 'water[level=0]');   // a little waterfall
+    for (let i = 0; i < 4; i++) put(12 + i, 0, 10, `lava[level=${i * 2}]`);
+    put(17, 0, 10, 'oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]'); put(18, 0, 10, 'oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]');
+}
+let showcaseIds = null;
+const showcaseMsg = () => showcaseIds ? {showcase: showcaseIds} : {};
+const hc = navigator.hardwareConcurrency || 4;
+const EXACT_SHA1 = 'e877b6a07acd633fb3bb475002175cec036e7b87';   // Minecraft 26.3 client jar (the version demo/vanilla ports)
+// exact world pipeline: features (decorate.js) and structure pieces are on unless #nofeatures / #nostructures
+const FEATURES = !params.has('nofeatures'), STRUCTURES = !params.has('nostructures');
+const PERSIST = !params.has('nochunkcache');   // finished exact chunks kept in IndexedDB (chunk-cache.js)
+let pool = null;
+
+// ---- WebGL --------------------------------------------------------------------------------------
+function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+        const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, name); }
+    return {p, u};
+}
+// Each instance is one quad of a block model. The vertex shader looks the quad up in a float
+// texture (corners, UVs, texture, tint, shade, flags), picks the animation frame, shapes fluids
+// (corner heights, flow direction) and passes the corner's smooth light on; the fragment shader
+// applies Minecraft's light curve per pixel, as the game's lightmap lookup does.
+const FACE_VS = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+layout(location=0) in uvec3 aFace;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp;
+uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
+const int TRI[6] = int[6](0, 1, 2, 0, 2, 3);
+const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; flat out int vHi;
+void main() {
+  uint a = aFace.x, b = aFace.y, l2 = aFace.z;
+  int q = int(b & 0x7FFFu), biome = uPal[int((b >> 16u) & 15u)], c = TRI[gl_VertexID];
+  ivec2 qb = ivec2((q & 255) * 5, q >> 8);
+  vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
+  int fl = int(info.w + 0.5);
+  vec3 cp = k.xyz;
+  float u = floor(k.w / 1024.0), v = k.w - u * 1024.0;   // 1/32 texture units (16 units = the whole layer)
+  bool fluid = (fl & 16) != 0;
+  if (fluid) {
+    // corner heights: 4 bits each, for the block's (x0,z0) (x1,z0) (x0,z1) (x1,z1) corners
+    uint hb = ((a >> 16u) & 255u) | (((b >> 20u) & 255u) << 8u);
+    int hi = (cp.x > 0.5 ? 1 : 0) + (cp.z > 0.5 ? 2 : 0);
+    float h = float((hb >> uint(hi * 4)) & 15u) / 15.0;
+    if (cp.y > 0.5) {
+      if ((fl & 32) != 0) { v += (1.0 - h) * 4.0 * 32.0; cp.y = h; }   // side: the flow sprite slides with the height
+      else cp.y = h - 0.001;
+    }
+    if ((fl & 64) != 0) {   // sloped top: the flow sprite, turned to the flow (LiquidBlockRenderer)
+      float ang = float((b >> 28u) & 15u) * (6.2831853 / 16.0), s = sin(ang) * 0.25, co = cos(ang) * 0.25;
+      vec2 d = cp.x < 0.5 ? (cp.z < 0.5 ? vec2(-co - s, -co + s) : vec2(-co + s, co + s)) : (cp.z > 0.5 ? vec2(co + s, co - s) : vec2(co - s, -co - s));
+      u = (4.0 + 8.0 * d.x) * 32.0; v = (4.0 + 8.0 * d.y) * 32.0;
+    }
+  }
+  vec3 pos = uOrigin + vec3(float(a & 15u), float(((a >> 8u) & 255u) | ((b >> 15u) & 1u) << 8u), float((a >> 4u) & 15u)) + cp;
+  int offType = (fl >> 1) & 3;
+  if (offType > 0) pos += vec3((float((b >> 20u) & 15u) / 15.0 - 0.5) * 0.5, (float((b >> 24u) & 15u) / 15.0 - 1.0) * 0.2, (float((b >> 28u) & 15u) / 15.0 - 0.5) * 0.5);
+  vec4 ti = texelFetch(uTexInfo, ivec2(int(info.x + 0.5), 0), 0);
+  float layer = ti.x;
+  if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
+  vUV = vec3(u / 512.0, v / 512.0, layer);
+  vHi = (fl & 8) != 0 ? 1 : 0;
+  int tint = int(info.y + 0.5);
+  vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
+  // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
+  uint sky = (l2 >> uint(c * 5)) & 31u, blk = ((l2 >> uint(20 + c * 3)) & 7u) | (((a >> uint(24 + c * 2)) & 3u) << 3u);
+  vSL = (fl & 1) != 0 ? vec2(-1.0) : min(vec2(float(sky), float(blk)) * 0.5, vec2(15.0));
+  float dl = length(pos) / 26.0;
+  vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
+  vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
+  vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
+  gl_Position = uVP * vec4(pos, 1.0);
+}`;
+const FACE_FS = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2DArray;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass; uniform float uDay, uLamp;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; flat in int vHi; out vec4 o;
+float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
+  float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
+  return mix(b, 1.0 - g * g * g * g, 0.5);
+}
+void main() {
+  vec4 t = vHi == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
+  if (uPass == 0 ? t.a < 0.5 : t.a < 0.02) discard;
+  vec3 light;
+  if (vSL.x < 0.0) light = vec3(1.0);   // emissive
+  else {
+    vec3 sky = vec3(curve(vSL.x)) * mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay);
+    vec3 blk = vec3(curve(vSL.y)) * vec3(1.0, 0.85, 0.62);
+    light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
+  }
+  vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
+  o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
+}`;
+const SURF_VS = `#version 300 es
+precision highp float; precision highp int;
+layout(location=0) in vec3 aPos; layout(location=1) in vec4 aColor; layout(location=2) in vec4 aNormal;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uDay;
+out vec3 vColor; out float vFog; out vec2 vLocal;
+void main() {
+  vec3 pos = uOrigin + aPos, n = normalize(aNormal.xyz);
+  vColor = aColor.rgb * (n.x * n.x * 0.6 + n.z * n.z * 0.8 + n.y * n.y * (n.y > 0.0 ? 1.0 : 0.5)) * mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay);
+  vLocal = aPos.xz;
+  vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
+  gl_Position = uVP * vec4(pos, 1.0);
+}`;
+const SURF_FS = `#version 300 es
+precision highp float; precision highp int;
+uniform sampler2D uCov; uniform ivec2 uTileChunk; uniform int uCover; uniform vec3 uFogColor; uniform vec4 uTint;
+in vec3 vColor; in float vFog; in vec2 vLocal; out vec4 o;
+void main() {
+  if (uCover == 1) { ivec2 ch = uTileChunk + ivec2(floor(vLocal / 16.0)); if (texelFetch(uCov, ch & ${COV - 1}, 0).r > 0.5) discard; }
+  o = vec4(mix(mix(vColor, uTint.rgb, uTint.a), uFogColor, vFog), 1.0);
+}`;
+const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS);
+const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+const tex = {array: gl.createTexture(), hi: gl.createTexture(), quads: gl.createTexture(), info: gl.createTexture(), tint: gl.createTexture(), cov: gl.createTexture()};
+function nearest(target) { gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
+gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.cov);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, COV, COV, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(COV * COV)); nearest(gl.TEXTURE_2D);
+const covByte = new Uint8Array(1);
+function setCoverage(cx, cz, on) {
+    covByte[0] = on ? 255 : 0; gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.cov);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, cx & (COV - 1), cz & (COV - 1), 1, 1, gl.RED, gl.UNSIGNED_BYTE, covByte);
+}
+/** Nearest-neighbour magnification always; minification is nearest too unless 'Smooth distant textures' is on (mipmaps). */
+function applyFiltering() {
+    for (const [unit, t] of [[gl.TEXTURE0, tex.array], [gl.TEXTURE5, tex.hi]]) {
+        gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, opts.mips ? gl.NEAREST_MIPMAP_LINEAR : gl.NEAREST);
+        // no anisotropic filtering: many drivers (ANGLE/D3D11 among them) then filter magnified texels linearly, blurring the pixels
+        if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 1);
+    }
+}
+/** One texture array with hand-built mips, colour weighted by alpha, so cutout textures (leaves, grass) keep their colour at a distance. */
+function uploadArray(unit, t, size, count, data) {
+    gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, size, size, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    let w = size, src = data, lvl = 0;
+    while (w > 1 && lvl < 4) {
+        const nw = w >> 1, out = new Uint8Array(nw * nw * 4 * count); lvl++;
+        for (let l = 0; l < count; l++) for (let y = 0; y < nw; y++) for (let x = 0; x < nw; x++) {
+            let r = 0, gg = 0, b = 0, a = 0;
+            for (let k = 0; k < 4; k++) { const i = ((l * w + y * 2 + (k >> 1)) * w + x * 2 + (k & 1)) * 4, al = src[i + 3]; r += src[i] * al; gg += src[i + 1] * al; b += src[i + 2] * al; a += al; }
+            const o = ((l * nw + y) * nw + x) * 4;
+            if (a) { out[o] = r / a; out[o + 1] = gg / a; out[o + 2] = b / a; }
+            out[o + 3] = a / 4;
+        }
+        gl.texImage3D(gl.TEXTURE_2D_ARRAY, lvl, gl.RGBA8, nw, nw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        src = out; w = nw;
+    }
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, lvl);
+}
+/** Upload compiled assets: texture array (every frame of every animation), quad table, animation table, biome tints. */
+function uploadAssets(g) {
+    uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData);
+    uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
+    applyFiltering();
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.quads);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256 * 5, g.quadTex.length / (256 * 5 * 4), 0, gl.RGBA, gl.FLOAT, g.quadTex); nearest(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tex.info);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, g.animW, g.animRows, 0, gl.RGBA, gl.FLOAT, g.texInfo); nearest(gl.TEXTURE_2D);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tex.tint);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, g.tintW ?? 16, g.tintRows, 0, gl.RGBA, gl.UNSIGNED_BYTE, g.tintTable); nearest(gl.TEXTURE_2D);
+}
+
+// ---- game data: procedural first, then the real jar (cache, Mojang or the visitor's file) -----------
+async function decodePng(bytes) {
+    const bmp = await createImageBitmap(new Blob([bytes], {type: 'image/png'}), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
+    const c = new OffscreenCanvas(bmp.width, bmp.height), x = c.getContext('2d', {willReadFrequently: true});
+    x.drawImage(bmp, 0, 0);
+    return {w: bmp.width, h: bmp.height, data: new Uint8Array(x.getImageData(0, 0, bmp.width, bmp.height).data.buffer)};
+}
+async function install(src, label) {
+    // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
+    // the exact generator is a 26.3 port: other versions' data (e.g. 26.4 snapshots' minecraft:upscale) get the approximate one
+    const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
+    if (unsupported) console.info('exact generator: unsupported density function', unsupported, '- approximate world for', label);
+    const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
+    const compiled = await compileAssets(src, {maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), extraKeys: showcase ? SHOWCASE : [],
+        worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
+    // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
+    genPack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint()} : null;
+    exactSets = !wg ? [] : Object.entries(EXACT_SETS).map(([n, color]) => {
+        const p = src.json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
+        return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
+    }).filter(Boolean);
+    uploadAssets(compiled.gpu);
+    assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
+    if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
+    setAssets(compiled.payload);
+    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack});
+    updateExact();
+    clearAll(); mapStarts.clear();
+    $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
+        (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
+    if (unsupported) $('dataStatus').textContent = `Exact world generation is available for Minecraft 26.3; showing the stand-in world for ${label.replace(/^Minecraft /, '')}. ` + $('dataStatus').textContent;
+    document.body.classList.toggle('has-structures', structuresOn);
+    // the UI (ui.js) takes its GUI sprites and font from the same files, and redraws its structure list
+    dispatchEvent(new CustomEvent('app-gamedata', {detail: {files: src.files ?? null, label, exact, structures: structuresOn}}));
+    // no position in the link: open on the nearest village, so there is something built to look at
+    if (structuresOn && !exact && !params.has('x') && !params.has('fly') && !startedAtVillage) {
+        startedAtVillage = true; const v = findNearest(world, 'village', cam.x, cam.z, 20);
+        if (v) { cam.x = v.x; cam.z = v.z; say(`Starting at the nearest village (${v.x}, ${v.z}). Fly in to see it.`); }
+    }
+}
+/** A message for the player: ui.js shows it in the chat area. */
+function say(text) { dispatchEvent(new CustomEvent('app-say', {detail: text})); }
+async function loadJar(file, want = $('gameVersion').value) {
+    const btns = [$('loadMojang'), $('jarFile')]; btns.forEach(b => b.disabled = true);
+    try {
+        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }});
+        const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
+        $('dataStatus').textContent = 'Compiling block models, textures and structures…';
+        await install(jarSource(r.files, decodePng), label);
+    } catch (e) {
+        console.error(e);
+        $('dataStatus').textContent = (file ? 'Couldn\'t read that file: ' : 'This page can\'t reach Mojang (' + e.message + '), so it\'s showing stand-in textures. Pick or drop your own Minecraft .jar to use the real ones: ') + (file ? e.message : '.minecraft/versions/<version>/<version>.jar');
+        if (!file) document.body.classList.add('needs-jar');
+    } finally { btns.forEach(b => b.disabled = false); }
+}
+
+// ---- caches ------------------------------------------------------------------------------------
+const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // exact: chunks' edge strips for their neighbours' jobs; map tiles' biome ids + heights
+const chunks = new Map(), chunkAt = (cx, cz) => chunks.get(cx + ',' + cz), pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
+let gpuBytes = 0;
+const stats = {exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
+function faceBuffer(data) {
+    if (!data.length) return null;
+    const vao = gl.createVertexArray(), buf = gl.createBuffer();
+    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_INT, 12, 0); gl.vertexAttribDivisor(0, 1);
+    gl.bindVertexArray(null); gpuBytes += data.byteLength;
+    return {vao, buf, count: data.length / 3, bytes: data.byteLength};
+}
+function freeFaces(m) { if (!m) return; gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.buf); gpuBytes -= m.bytes; }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
+function clearAll() {
+    epoch++;
+    [...chunks.keys()].forEach(dropChunk); [...tiles.keys()].forEach(dropTile);
+    // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
+    staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); edgeStore.clear(); exactStarts.clear(); pendingStarts.clear();
+    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingMap.clear(); uploads.length = 0;
+}
+function upload(job) {
+    if (job.kind === 'chunk') {
+        const {cx, cz, d} = job, key = cx + ',' + cz;
+        if (job.relit) { pendingRelight.delete(key); if (!chunks.has(key)) return; stats.relit++; }
+        else pendingChunks.delete(key);   // pending until it is on the GPU, so it's never requested twice
+        const born = job.relit ? chunks.get(key).born : performance.now();
+        dropChunk(key);
+        const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal});
+        setCoverage(cx, cz, true);
+        // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+            const k = (cx + dx) + ',' + (cz + dz);
+            if (chunks.has(k) && !relightWanted.has(k) && !params.has('norelight') && relightSeeds(cx + dx, cz + dz, chunkAt)) relightWanted.add(k);
+        }
+    } else {
+        const {tx, tz, stride, d} = job, key = tx + ',' + tz;
+        pendingTiles.delete(job.pkey);
+        const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+        const bufs = [[d.pos, 0, 3, gl.FLOAT, false], [d.col, 1, 4, gl.UNSIGNED_BYTE, true], [d.nrm, 2, 4, gl.BYTE, true]].map(([arr, loc, size, type, norm]) => {
+            const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, arr, gl.STATIC_DRAW);
+            gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, norm, 0, 0); return b; });
+        const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d.idx, gl.STATIC_DRAW);
+        gl.bindVertexArray(null); bufs.push(ib);
+        dropTile(key);
+        const bytes = d.pos.byteLength + d.col.byteLength + d.nrm.byteLength + d.idx.byteLength; gpuBytes += bytes;
+        tiles.set(key, {tx, tz, stride, vao, bufs, bytes, count: d.idx.length, tris: d.idx.length / 3, hgrid: d.hgrid, bgrid: d.bgrid, n: d.n});
+    }
+}
+
+// ---- cameras: the map-matched orbit, and a free fly camera ---------------------------------------
+function mat(pos, r, u, d, aspect, near, far, tan) {
+    const P = new Float32Array(16), t = 1 / tan;
+    P[0] = t / aspect; P[5] = t; P[10] = (far + near) / (near - far); P[11] = -1; P[14] = 2 * far * near / (near - far);
+    const V = [r[0], u[0], -d[0], 0, r[1], u[1], -d[1], 0, r[2], u[2], -d[2], 0, 0, 0, 0, 1], VP = new Float32Array(16);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0; for (let k = 0; k < 4; k++) s += P[k * 4 + j] * V[i * 4 + k]; VP[i * 4 + j] = s; }
+    return VP;
+}
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+function camera(w, h) {
+    const aspect = w / h;
+    if (fly) {
+        const cp = Math.cos(fly.pitch), d = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], r = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)], u = cross3(r, d);
+        const radius = 1000, pos = [fly.x, fly.y, fly.z];
+        return {pos, r, u, d, tilt: 1, aspect, radius, tan: TAN3, VP: mat(pos, r, u, d, aspect, 0.05, radius * 1.6, TAN3), fly: true};
+    }
+    const auto = cam.dist >= TILT_START ? 0 : cam.dist <= TILT_FULL ? MAX_TILT : MAX_TILT * (TILT_START - cam.dist) / (TILT_START - TILT_FULL);
+    const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
+    const f = [sy, 0, -cy], r = [cy, 0, sy], back = [-f[0] * st, ct, -f[2] * st];
+    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist, cam.z + back[2] * cam.dist], d = back.map(v => -v), u = cross3(r, d);
+    const tan = mode === '3d' ? TAN3 : TAN;   // the 2D map (and the orbit camera that pans it) stays on the 45° reference
+    const halfDiag = cam.dist * Math.max(TAN, tan) * Math.hypot(1, aspect);
+    const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
+    return {pos, r, u, d, tilt, aspect, radius, tan, VP: mat(pos, r, u, d, aspect, Math.max(0.1, cam.dist * 0.02), cam.dist + radius * 1.6 + 400, tan)};
+}
+function groundAt(c, px, py, w, h) {
+    const nx = (px / w) * 2 - 1, ny = 1 - (py / h) * 2;
+    const dir = [0, 1, 2].map(i => c.d[i] + c.r[i] * nx * c.tan * c.aspect + c.u[i] * ny * c.tan);
+    if (dir[1] > -1e-4) return null;
+    const t = (ground - c.pos[1]) / dir[1];
+    return [c.pos[0] + dir[0] * t, c.pos[2] + dir[2] * t];
+}
+function frustumPlanes(m) { const pl = []; for (const [s, k] of [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, 2], [-1, 2]]) pl.push([m[3] + s * m[k], m[7] + s * m[4 + k], m[11] + s * m[8 + k], m[15] + s * m[12 + k]]); return pl; }
+const boxVisible = (pl, x0, y0, z0, x1, y1, z1) => pl.every(p => p[0] * (p[0] > 0 ? x1 : x0) + p[1] * (p[1] > 0 ? y1 : y0) + p[2] * (p[2] > 0 ? z1 : z0) + p[3] >= 0);
+function enterFly() {
+    const [W, H] = sizeOf(), c = camera(W, H);
+    fly = {x: c.pos[0], y: c.pos[1], z: c.pos[2], yaw: cam.yaw, pitch: Math.asin(Math.max(-1, Math.min(1, c.d[1]))), speed: 14};
+    if (fly.y > ground + 120) { fly.y = ground + 40; fly.pitch = -0.5; }
+    mode = '3d'; document.body.classList.add('flying');
+}
+function exitFly() {
+    if (!fly) return;
+    cam.x = fly.x; cam.z = fly.z; cam.yaw = fly.yaw; cam.dist = Math.max(40, Math.min(400, fly.y - ground + 60)); cam.tiltBias = 0;
+    fly = null; document.body.classList.remove('flying');
+    if (document.pointerLockElement) document.exitPointerLock?.();
+}
+
+// ---- scheduling --------------------------------------------------------------------------------
+const strideFor = d => d < 260 ? 2 : d < 640 ? 4 : d < 1400 ? 8 : 16;
+let desiredChunkKeys = [], desiredTileCount = 0, nearTilesReady = false, jobQueue = [], jobEpoch = 0;
+function schedule(c, W, H) {
+    const jobs = [];
+    if (fade < 1 && !fly) {
+        // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
+        // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
+        const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 4), fine])];
+        for (const bpp of levels) for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
+            const key = bpp + ',' + tx + ',' + tz;
+            if (mapTiles.has(key) || pendingMap.has(key)) continue;
+            const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
+            jobs.push({pri: -1e7 * (1 + levels.length - 1 - levels.indexOf(bpp)) + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
+                done: (d, e) => { pendingMap.delete(key); if (e !== epoch) return d.bitmap.close(); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
+                    if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
+                    while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
+        }
+    }
+    if (fade < 1 && !fly && exact) {   // structure starts for the map icons, a block of grid cells per job
+        const zc = zoomOf(H), R = Math.hypot(W, H) / 2 / zc;
+        for (const st of exactSets) {
+            const span = st.spacing * 16, bs = span * STARTS_BLOCK;
+            if (span * zc < 46) continue;
+            for (let bz = Math.floor((cam.z - R) / bs); bz <= Math.floor((cam.z + R) / bs); bz++) for (let bx = Math.floor((cam.x - R) / bs); bx <= Math.floor((cam.x + R) / bs); bx++) {
+                const key = st.id + ',' + bx + ',' + bz;
+                if (exactStarts.has(key) || pendingStarts.has(key)) continue;
+                jobs.push({pri: -0.9e7 + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc, key, set: pendingStarts,
+                    msg: {type: 'starts', set: st.id, gx: bx * STARTS_BLOCK, gz: bz * STARTS_BLOCK, n: STARTS_BLOCK},
+                    done: (d, e) => { pendingStarts.delete(key); if (e !== epoch) return; exactStarts.set(key, d.starts);
+                        while (exactStarts.size > 4000) exactStarts.delete(exactStarts.keys().next().value); }});
+            }
+        }
+    }
+    nearTilesReady = true; desiredTileCount = 0;
+    if ((cam.dist < ARM || fly) && opts.surface) {
+        const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
+        const nearR = fly ? 200 : cam.dist * c.tan * c.aspect, want = new Set();
+        for (let tz = t0z; tz <= t1z; tz++) for (let tx = t0x; tx <= t1x; tx++) {
+            const mx = (tx + 0.5) * SURF_TILE, mz = (tz + 0.5) * SURF_TILE, d = Math.max(0, Math.hypot(mx - cam.x, mz - cam.z) - SURF_TILE * 0.7);
+            if (d > R) continue;
+            const key = tx + ',' + tz, stride = strideFor(d), have = tiles.get(key);
+            want.add(key); desiredTileCount++;
+            if (d < nearR && !have) nearTilesReady = false;
+            if (have?.stride === stride) continue;
+            const pkey = key + '@' + stride;
+            if (pendingTiles.has(pkey)) continue;
+            jobs.push({pri: d * 0.35, key: pkey, set: pendingTiles, msg: {type: 'surface', tx, tz, size: SURF_TILE, stride},
+                done: (dd, e) => { stats.tilesBuilt++; if (e !== epoch) return pendingTiles.delete(pkey); uploads.push({kind: 'tile', tx, tz, stride, pkey, d: dd, pri: d * 0.35}); }});
+        }
+        for (const key of tiles.keys()) if (!want.has(key)) { const t = tiles.get(key); if (Math.hypot((t.tx + 0.5) * SURF_TILE - cam.x, (t.tz + 0.5) * SURF_TILE - cam.z) > R * 1.4 + SURF_TILE) dropTile(key); }
+    }
+    desiredChunkKeys = [];
+    if (mode === '3d' && opts.exact && (cam.dist < EXACT_DIST || fly)) {
+        const R = opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
+        for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
+            if (dx * dx + dz * dz > R * R) continue;
+            const cx = ccx + dx, cz = ccz + dz, key = cx + ',' + cz;
+            desiredChunkKeys.push(key);
+            if (chunks.has(key) || pendingChunks.has(key)) continue;
+            // nearest first; in fly mode, what's in front of the camera before what's behind it
+            let d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
+            if (fly) { const ahead = ((cx * 16 + 8 - fly.x) * c.d[0] + (cz * 16 + 8 - fly.z) * c.d[2]) / Math.max(1, d); d *= ahead < -0.2 ? 1.6 : 1; }
+            // exact, two phases: 'gen' jobs make chunks (each once, by region owner) and report their edge strips; the
+            // mesh job waits until the chunk and its 8 neighbours are made, then runs on the worker holding the chunk
+            if (exact) {
+                let ready = edgeStore.has(key);
+                if (!ready) wantGen(jobs, cx, cz, d);
+                for (const [dx, dz] of NB_OFFSETS) if (!edgeStore.has((cx + dx) + ',' + (cz + dz))) { ready = false; wantGen(jobs, cx + dx, cz + dz, d + 8); }
+                if (!ready) continue;
+            }
+            const owner = exact ? edgeStore.get(key).worker : -1;
+            jobs.push({pri: d, key, set: pendingChunks, prefer: exact ? () => owner : null, msg: {type: 'chunk', cx, cz, prefer: owner, ...showcaseMsg()},
+                done: (dd, e) => { if (e !== epoch) return pendingChunks.delete(key);
+                    storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
+                    stats.chunksBuilt++; stats.recent.push([dd.genMs, dd.meshMs]); if (stats.recent.length > 60) stats.recent.shift(); stats.done.push(performance.now());
+                    uploads.push({kind: 'chunk', cx, cz, d: dd, pri: d}); }});
+        }
+        // second light pass: chunks whose edges see brighter light from a neighbour, rebuilt with that light seeded in
+        const desiredSet = new Set(desiredChunkKeys);
+        for (const key of relightWanted) {
+            if (!chunks.has(key)) { relightWanted.delete(key); continue; }
+            if (pendingRelight.has(key)) continue;
+            // coalesce: wait until every wanted neighbour is on the GPU, then relight once with all their edge light
+            { const [kx, kz] = key.split(',').map(Number); let waiting = false;
+              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz); if (!chunks.has(nk) && desiredSet.has(nk)) { waiting = true; break; } }
+              if (waiting) continue; }
+            const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
+            jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
+                relightWanted.delete(key);
+                const sd = relightSeeds(cx, cz, chunkAt);
+                return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ...sd, ...showcaseMsg()};
+            }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
+        }
+        const ccx2 = cam.x / 16, ccz2 = cam.z / 16, keep = (R + 3) * (R + 3);
+        for (const [key, ch] of chunks) if ((ch.cx + 0.5 - ccx2) ** 2 + (ch.cz + 0.5 - ccz2) ** 2 > keep) dropChunk(key);
+        if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) edgeStore.delete(key);
+    }
+    if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
+    else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
+    stats.queued = jobs.length; jobQueue = jobs; jobEpoch = epoch;
+    pump();
+}
+// exact: 'gen' jobs go to the worker owning their 4x4-chunk region; mesh jobs to the worker that made the chunk (its
+// cache holds it) and carry the neighbours' edge strips, so every chunk is generated once (the border costs no extra).
+function wantGen(jobs, cx, cz, pri) {
+    const key = cx + ',' + cz;
+    if (pendingGen.has(key) || jobs.genSeen?.has(key)) return;
+    (jobs.genSeen ??= new Set()).add(key);
+    const owner = ownerOf(cx, cz);
+    jobs.push({pri, key, set: pendingGen, prefer: () => owner, msg: {type: 'gen', cx, cz, prefer: owner},
+        done: (dd, e) => { pendingGen.delete(key); if (e !== epoch) return; storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
+            stats.genMs.push(dd.genMs); if (stats.genMs.length > 60) stats.genMs.shift(); }});
+}
+// regions of 4x4 chunks (8x8 with features: a decorated chunk needs its 5x5 neighbourhood of proto chunks, so bigger
+// regions share more of them on one worker — 2.25 instead of 4 proto chunks generated per final chunk)
+const REGION_SHIFT = FEATURES ? 3 : 2;
+function ownerOf(cx, cz) { return ((Math.imul(cx >> REGION_SHIFT, 73856093) ^ Math.imul(cz >> REGION_SHIFT, 19349663)) >>> 0) % pool.size; }
+function storeEdges(dd) { if (dd.edges) for (const e of dd.edges) { e.worker = dd.worker; edgeStore.set(e.cx + ',' + e.cz, e); } }
+function neighbourEdges(cx, cz) {
+    return NB_OFFSETS.map(([dx, dz], k) => { const e = edgeStore.get((cx + dx) + ',' + (cz + dz)); return e ? {L: e.L, s: e.sides[NB_SIDE[k]]} : null; });
+}
+/** Exact mode, main thread: biome id and surface height at a block column, from tiles the workers already made
+ *  (LOD heightfield tiles first, then the finest 2D map tile). null if none covers it. */
+function exactInfo(x, z) {
+    const t = tiles.get(Math.floor(x / SURF_TILE) + ',' + Math.floor(z / SURF_TILE));
+    if (t?.hgrid) {
+        const i = Math.min(t.n - 1, Math.max(0, Math.round((x - t.tx * SURF_TILE) / t.stride))), j = Math.min(t.n - 1, Math.max(0, Math.round((z - t.tz * SURF_TILE) / t.stride)));
+        return {b: t.bgrid[j * t.n + i], h: t.hgrid[j * t.n + i]};
+    }
+    for (let bpp = 2; bpp <= MAX_BPP; bpp *= 2) {
+        const span = MAP_TILE * bpp, tx = Math.floor(x / span), tz = Math.floor(z / span), m = mapInfo.get(bpp + ',' + tx + ',' + tz);
+        if (!m) continue;
+        const i = Math.min(MAP_TILE - 1, Math.floor((x - tx * span) / bpp)), j = Math.min(MAP_TILE - 1, Math.floor((z - tz * span) / bpp));
+        const fx = Math.min(m.hg - 1.001, i / 8), fz = Math.min(m.hg - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b, H = m.heights, g = m.hg;
+        return {b: m.ids[j * MAP_TILE + i], h: (H[b * g + a] * (1 - u) + H[b * g + a + 1] * u) * (1 - w) + (H[(b + 1) * g + a] * (1 - u) + H[(b + 1) * g + a + 1] * u) * w};
+    }
+    return null;
+}
+/** Refill the pool from this frame's ranked list; also called the moment any worker finishes. */
+function pump() {
+    const e = jobEpoch;
+    for (let k = 0; k < jobQueue.length;) {
+        if (pool.inflight >= pool.size * 2) break;
+        const job = jobQueue[k];
+        if (e !== epoch || job.set.has(job.key)) { jobQueue.splice(k, 1); continue; }
+        // a relight waits for the worker that has the chunk's volume cached (it skips regenerating it), unless nothing else is left
+        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && w.busy >= 2 && k < jobQueue.length - 1) { k++; continue; } }
+        let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
+        if (!msg) { jobQueue.splice(k, 1); continue; }
+        if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+        if (!pool.run(msg, d => d.failed ? job.set.delete(job.key) : job.done(d, e))) { if (typeof job.msg === 'function') relightWanted.add(job.key); break; }
+        job.set.add(job.key); jobQueue.splice(k, 1);
+    }
+}
+
+// ---- 2D map (with structure icons) -----------------------------------------------------------------
+const zoomOf = H => H / (2 * cam.dist * TAN);
+function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
+function visibleMapTiles(W, H, bpp) {
+    const R = Math.hypot(W, H) / 2 / zoomOf(H), span = MAP_TILE * bpp, out = [];
+    for (let tz = Math.floor((cam.z - R) / span); tz <= Math.floor((cam.z + R) / span); tz++)
+        for (let tx = Math.floor((cam.x - R) / span); tx <= Math.floor((cam.x + R) / span); tx++) out.push([tx, tz]);
+    return out;
+}
+const mapStarts = new Map();
+/** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
+const mapLayers = {structures: true, labels: true, hidden: new Set()};
+function drawMap(W, H, dpr) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+    const zc = zoomOf(H), z = zc * dpr, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), cxp = mapCanvas.width / 2, cyp = mapCanvas.height / 2;
+    ctx.setTransform(c * z, -s * z, s * z, c * z, cxp, cyp); ctx.imageSmoothingEnabled = false;
+    const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
+    let fallback = 0, mapHave = 0, mapWant = 0;
+    for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
+        const x = tx * span - cam.x, y = tz * span - cam.z;
+        let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
+        mapWant++;
+        if (bmp) { mapHave++; ctx.drawImage(bmp, x, y, span + pad, span + pad); continue; }
+        const old = staleMap.get(bpp + ',' + tx + ',' + tz);
+        if (old) { ctx.drawImage(old, x, y, span + pad, span + pad); continue; }
+        for (let pb = bpp * 2; pb <= MAX_BPP * 4; pb *= 2) {   // finest ready ancestor stands in
+            const pspan = MAP_TILE * pb, ptx = Math.floor(tx * span / pspan), ptz = Math.floor(tz * span / pspan);
+            bmp = mapTiles.get(pb + ',' + ptx + ',' + ptz); if (!bmp) continue;
+            ctx.drawImage(bmp, (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
+            if (opts.tint) { ctx.strokeStyle = 'rgba(255,80,80,.8)'; ctx.lineWidth = 2 / z; ctx.strokeRect(x, y, span, span); }
+            fallback++; break;
+        }
+    }
+    stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
+    if (staleMap.size && mapHave === mapWant) { staleMap.forEach(b => b.close()); staleMap.clear(); }
+    // the world border: nothing beyond it (dimmed), and its line
+    const R = Math.hypot(W, H) / 2 / zc + span, x0 = Math.max(-BORDER, cam.x - R), x1 = Math.min(BORDER, cam.x + R), z0 = Math.max(-BORDER, cam.z - R), z1 = Math.min(BORDER, cam.z + R);
+    ctx.fillStyle = 'rgba(8,10,14,0.88)';
+    const box = (ax, az, bx, bz) => { if (bx > ax && bz > az) ctx.fillRect(ax - cam.x, az - cam.z, bx - ax, bz - az); };
+    box(cam.x - R, cam.z - R, cam.x + R, Math.min(cam.z + R, -BORDER)); box(cam.x - R, Math.max(cam.z - R, BORDER), cam.x + R, cam.z + R);
+    box(cam.x - R, z0, Math.min(cam.x + R, -BORDER), z1); box(Math.max(cam.x - R, BORDER), z0, cam.x + R, z1);
+    ctx.strokeStyle = '#ff5a4f'; ctx.lineWidth = 2 / z; ctx.beginPath();
+    for (const bx of [-BORDER, BORDER]) if (Math.abs(bx - cam.x) < R && z1 > z0) { ctx.moveTo(bx - cam.x, z0 - cam.z); ctx.lineTo(bx - cam.x, z1 - cam.z); }
+    for (const bz of [-BORDER, BORDER]) if (Math.abs(bz - cam.z) < R && x1 > x0) { ctx.moveTo(x0 - cam.x, bz - cam.z); ctx.lineTo(x1 - cam.x, bz - cam.z); }
+    ctx.stroke();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // structure icons: starts are pure functions of the seed, computed a few hundred per frame and cached
+    if (structuresOn && !exact && mapLayers.structures) {   // the approximate generator's structures; hidden over the exact world (not placed there yet)
+        const R = Math.hypot(W, H) / 2 / zc;
+        let budget = 300; const labels = [];
+        for (const def of DEFS) {
+            const span2 = def.spacing * 16;
+            if (span2 * zc < 46 || def.underground || mapLayers.hidden.has(def.id)) continue;
+            for (let rz = Math.floor((cam.z - R) / span2); rz <= Math.floor((cam.z + R) / span2); rz++) for (let rx = Math.floor((cam.x - R) / span2); rx <= Math.floor((cam.x + R) / span2); rx++) {
+                const k = def.id + rx + ',' + rz;
+                if (!mapStarts.has(k)) { if (budget-- <= 0) continue; mapStarts.set(k, startOf(def, world, rx, rz)); }
+                const st = mapStarts.get(k); if (!st || Math.abs(st.x) > BORDER || Math.abs(st.z) > BORDER) continue;
+                const dx = st.x - cam.x, dz = st.z - cam.z, sx = cxp + (c * dx + s * dz) * z, sy = cyp + (-s * dx + c * dz) * z;
+                if (sx < -20 || sy < -20 || sx > mapCanvas.width + 20 || sy > mapCanvas.height + 20) continue;
+                ctx.beginPath(); ctx.arc(sx, sy, 5.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = ICON[def.id]; ctx.fill();
+                ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke();
+                if (zc > 0.5 && mapLayers.labels) labels.push([def.label, sx, sy]);
+            }
+        }
+        ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle';
+        const placed = [];
+        for (const [t, sx, sy] of labels) {
+            if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue; placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy); }
+    }
+    if (exact && exactSets.length && mapLayers.structures) {   // the exact world's structure starts (placement + biome checks by demo/vanilla/structures)
+        const R = Math.hypot(W, H) / 2 / zc, labels = [], s_ = s;
+        for (const st of exactSets) {
+            const span = st.spacing * 16, bs = span * STARTS_BLOCK;
+            if (span * zc < 46 || mapLayers.hidden.has(st.id)) continue;
+            for (let bz = Math.floor((cam.z - R) / bs); bz <= Math.floor((cam.z + R) / bs); bz++) for (let bx = Math.floor((cam.x - R) / bs); bx <= Math.floor((cam.x + R) / bs); bx++) {
+                for (const s of exactStarts.get(st.id + ',' + bx + ',' + bz) ?? []) {
+                    const dx = s.x - cam.x, dz = s.z - cam.z, sx = cxp + (c * dx + s_ * dz) * z, sy = cyp + (-s_ * dx + c * dz) * z;
+                    if (sx < -20 || sy < -20 || sx > mapCanvas.width + 20 || sy > mapCanvas.height + 20) continue;
+                    ctx.beginPath(); ctx.arc(sx, sy, 5.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = st.color; ctx.fill();
+                    ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke();
+                    if (zc > 0.25 && mapLayers.labels) labels.push([biomeLabel(s.id), sx, sy]);
+                }
+            }
+        }
+        ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle';
+        const placed = [];
+        for (const [t, sx, sy] of labels) {
+            if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue; placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy); }
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 1.5 * dpr;
+    const k = 8 * dpr; ctx.beginPath(); ctx.moveTo(cxp - k, cyp); ctx.lineTo(cxp + k, cyp); ctx.moveTo(cxp, cyp - k); ctx.lineTo(cxp, cyp + k); ctx.stroke();
+}
+
+// ---- 3D frame -------------------------------------------------------------------------------------
+function draw3D(c) {
+    const day = opts.sun, skyCol = underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    const pl = frustumPlanes(c.VP), fog = underwater ? [6, 64] : underground ? [60, 180] : [c.radius * 0.72, c.radius * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
+    let calls = 0, faces = 0, tris = 0, solids = 0;
+    const visible = [];
+    if (opts.exact) for (const ch of chunks.values()) {
+        const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
+        if (boxVisible(pl, ox, MINY - c.pos[1], oz, ox + 16, ch.maxY + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
+    }
+    const U = faceProg.u;
+    gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
+    gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
+    gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0);
+    for (const [ch, ox, oz] of visible) {
+        if (!ch.opaque) continue;
+        const age = (now - ch.born) / 700;
+        gl.uniform4f(U.uTint, 0.2, 1, 0.35, opts.tint ? Math.max(0.18, 0.75 * (1 - age)) : 0);
+        gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+        gl.bindVertexArray(ch.opaque.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, ch.opaque.count);
+        calls++; faces += ch.opaque.count; solids += ch.solids;
+    }
+    gl.disable(gl.CULL_FACE);
+    if (opts.surface && tiles.size && !underground) {
+        gl.useProgram(surfProg.p); const S = surfProg.u;
+        gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
+        gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
+        const tint = {2: [1, 0.55, 0.1], 4: [0.95, 0.3, 0.6], 8: [0.55, 0.35, 1], 16: [0.2, 0.6, 1]};
+        for (const t of tiles.values()) {
+            const ox = t.tx * SURF_TILE - c.pos[0], oz = t.tz * SURF_TILE - c.pos[2];
+            if (!boxVisible(pl, ox, -40 - c.pos[1], oz, ox + SURF_TILE, 240 - c.pos[1], oz + SURF_TILE)) continue;
+            gl.uniform3f(S.uOrigin, ox, -c.pos[1], oz); gl.uniform2i(S.uTileChunk, t.tx * SURF_TILE / 16, t.tz * SURF_TILE / 16);
+            gl.uniform4f(S.uTint, ...(tint[t.stride] || [1, 1, 1]), opts.tint ? 0.45 : 0);
+            gl.bindVertexArray(t.vao); gl.drawElements(gl.TRIANGLES, t.count, gl.UNSIGNED_SHORT, 0);
+            calls++; tris += t.tris;
+        }
+    }
+    if (visible.length) {   // translucent: water, stained glass, ice — blended, no depth writes
+        gl.useProgram(faceProg.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+        gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.water) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindVertexArray(ch.water.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, ch.water.count);
+            calls++; faces += ch.water.count;
+        }
+        gl.depthMask(true); gl.disable(gl.BLEND);
+    }
+    gl.bindVertexArray(null);
+    Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length});
+}
+
+// ---- input ----------------------------------------------------------------------------------------
+const view = $('view');
+let drag = null, keys = new Set(), lastCam = null, flight = null;
+const sizeOf = () => [view.clientWidth, view.clientHeight];
+view.addEventListener('contextmenu', e => e.preventDefault());
+view.addEventListener('pointerdown', e => {
+    flight = null;
+    if (fly) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } drag = {x: e.offsetX, y: e.offsetY, look: true}; return; }
+    view.setPointerCapture(e.pointerId);
+    const [W, H] = sizeOf();
+    drag = {x: e.offsetX, y: e.offsetY, rotate: e.button === 2 || e.shiftKey, anchor: groundAt(lastCam, e.offsetX, e.offsetY, W, H)};
+});
+view.addEventListener('pointermove', e => {
+    const [W, H] = sizeOf();
+    if (fly) {
+        const locked = document.pointerLockElement === view;
+        if (locked || drag?.look) {
+            const dx = locked ? e.movementX : e.offsetX - drag.x, dy = locked ? e.movementY : e.offsetY - drag.y;
+            fly.yaw += dx * 0.003; fly.pitch = Math.max(-1.55, Math.min(1.55, fly.pitch - dy * 0.003));
+            if (drag) { drag.x = e.offsetX; drag.y = e.offsetY; }
+        }
+        return;
+    }
+    hover(e.offsetX, e.offsetY, W, H);
+    if (!drag) return;
+    if (drag.rotate) { cam.yaw += (e.offsetX - drag.x) * 0.006; cam.tiltBias = Math.max(0, Math.min(0.9, cam.tiltBias - (e.offsetY - drag.y) * 0.004)); }
+    else if (drag.anchor) { const p = groundAt(camera(W, H), e.offsetX, e.offsetY, W, H); if (p) { cam.x += drag.anchor[0] - p[0]; cam.z += drag.anchor[1] - p[1]; } }
+    drag.x = e.offsetX; drag.y = e.offsetY;
+});
+view.addEventListener('pointerup', () => { drag = null; });
+view.addEventListener('wheel', e => {
+    e.preventDefault(); flight = null;
+    if (fly) { fly.speed = Math.max(2, Math.min(200, fly.speed * Math.exp(-e.deltaY * 0.002))); return; }
+    zoomAt(Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0016)), e.offsetX, e.offsetY);
+}, {passive: false});
+function zoomAt(factor, px, py) {
+    const [W, H] = sizeOf(), before = groundAt(camera(W, H), px, py, W, H);
+    cam.dist = Math.max(MIN_DIST, Math.min(MAX_DIST, cam.dist * factor));
+    const after = groundAt(camera(W, H), px, py, W, H);
+    if (before && after) { cam.x += before[0] - after[0]; cam.z += before[1] - after[1]; }
+}
+addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    const k = e.key.toLowerCase();
+    if (k === 'f') { fly ? exitFly() : enterFly(); return; }
+    if (k === 'escape' && fly) { exitFly(); return; }
+    if (fly && (k === ' ' || k.startsWith('arrow'))) e.preventDefault();
+    keys.add(k);
+});
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+function hover(px, py, W, H) {
+    if (!lastCam || lastCam.fly) return;
+    const p = groundAt(lastCam, px, py, W, H); if (!p) return;
+    if (exact) {
+        const info = exactInfo(p[0], p[1]);
+        $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
+        return;
+    }
+    const h = world.sample(p[0], p[1]);
+    $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])} · ${BIOMES[world.b].name} · surface Y≈${Math.ceil(h)}`;
+}
+
+// ---- UI --------------------------------------------------------------------------------------------
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed); } catch { /* sandbox */ } };
+$('seed').value = seed;
+$('seed').onchange = () => setSeed($('seed').value);
+$('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
+for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
+$('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
+$('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
+$('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
+const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
+setFov(fovDeg);
+$('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
+$('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
+$('ssaa').checked = opts.ssaa; $('ssaa').onchange = () => { opts.ssaa = $('ssaa').checked; };
+$('flyin').onclick = () => { exitFly(); flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
+$('flyout').onclick = () => { exitFly(); flight = {from: cam.dist, to: 4000, t0: performance.now(), ms: 2500}; cam.tiltBias = 0; };
+$('flyMode').onclick = () => { fly ? exitFly() : enterFly(); };
+$('bench').onclick = () => {
+    if (mode !== '3d' || (!fly && cam.dist > EXACT_DIST)) { stats.benchResult = 'Zoom into 3D first (Fly in), then run the benchmark.'; return; }
+    [...chunks.keys()].forEach(dropChunk); pendingChunks.clear(); uploads.length = 0; epoch++;
+    if (exact) { edgeStore.clear(); stats.exactCounters = []; pool.broadcast({type: 'flush'}); }   // cold: workers forget their chunks too
+    stats.bench = {t0: performance.now(), workers: pool.size}; stats.benchResult = 'running…';
+};
+$('loadMojang').onclick = () => loadJar(null);
+if (/^(release|snapshot|[w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
+$('gameVersion').onchange = () => loadJar(null);
+$('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
+// or drop the jar anywhere on the page
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dropping'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('dropping'); const f = [...(e.dataTransfer?.files ?? [])].find(f => /.jar$/i.test(f.name)); if (f) loadJar(f); });
+// ---- structure finder: the approximate generator's DEFS, or the exact world's random_spread structure sets -------------
+/** The structures the finder can locate in the current world: [{id, label, color, spacing}]. */
+function structureList() {
+    if (exact) return exactSets.map(s => ({id: s.id, label: s.id.replace('minecraft:', ''), color: s.color, spacing: s.spacing}));
+    return DEFS.map(d => ({id: d.id, label: d.label, color: ICON[d.id] ?? '#fff', spacing: d.spacing}));
+}
+/** One block of grid cells of a structure set's starts (cached like the map's), computed in a worker. */
+function exactStartsBlock(st, bx, bz) {
+    const key = st.id + ',' + bx + ',' + bz;
+    if (exactStarts.has(key)) return Promise.resolve(exactStarts.get(key));
+    const e = epoch;
+    return new Promise(res => {
+        let tries = 0;
+        const go = () => {
+            if (e !== epoch || ++tries > 600) return res([]);
+            if (!pool.run({type: 'starts', set: st.id, gx: bx * STARTS_BLOCK, gz: bz * STARTS_BLOCK, n: STARTS_BLOCK}, d => {
+                const s = d.failed ? [] : d.starts ?? [];
+                if (!d.failed && e === epoch) exactStarts.set(key, s);
+                res(s);
+            })) setTimeout(go, 25);
+        };
+        go();
+    });
+}
+/** Find the nearest structure of one kind and move the camera there. Resolves to {x, z, d, id} or null. */
+async function locate(id) {
+    const at = fly ? [fly.x, fly.z] : [cam.x, cam.z];
+    let f = null;
+    if (exact) {
+        const st = exactSets.find(s => s.id === id); if (!st) return null;
+        const bs = st.spacing * 16 * STARTS_BLOCK, bx0 = Math.floor(at[0] / bs), bz0 = Math.floor(at[1] / bs);
+        for (let ring = 0, extra = 1; ring <= 3; ring++) {   // ring by ring, and one more ring after the first hit (a nearer one can sit there)
+            const blocks = [];
+            for (let dz = -ring; dz <= ring; dz++) for (let dx = -ring; dx <= ring; dx++) if (Math.max(Math.abs(dx), Math.abs(dz)) === ring) blocks.push([bx0 + dx, bz0 + dz]);
+            for (const list of await Promise.all(blocks.map(([bx, bz]) => exactStartsBlock(st, bx, bz))))
+                for (const s of list) { const d = Math.hypot(s.x - at[0], s.z - at[1]); if (!f || d < f.d) f = {x: s.x, z: s.z, y: s.y ?? SEA, d, id: s.id}; }
+            if (f && extra-- <= 0) break;
+        }
+    } else {
+        const n = findNearest(world, id, at[0], at[1], 20);
+        if (n) f = {...n, id};
+    }
+    if (!f) return null;
+    if (fly) { fly.x = f.x - 30; fly.z = f.z + 30; fly.y = (f.y ?? SEA) + 26; fly.yaw = Math.atan2(30, 30) - Math.PI / 2 + Math.PI / 4; fly.pitch = -0.5; }
+    else { cam.x = f.x; cam.z = f.z; flight = {from: Math.max(cam.dist, 600), to: 110, t0: performance.now(), ms: 2200}; cam.tiltBias = 0.25; }
+    return f;
+}
+/** Draw-ready copy of the current frame (3D view and 2D map, cross-faded as on screen), taken right after a frame is drawn. */
+function screenshot() {
+    return new Promise(res => requestAnimationFrame(() => {
+        const out = document.createElement('canvas'); out.width = mapCanvas.width; out.height = mapCanvas.height;
+        const x = out.getContext('2d');
+        if (fade > 0) x.drawImage(glCanvas, 0, 0, out.width, out.height);
+        if (fade < 1) { x.globalAlpha = 1 - fade; x.drawImage(mapCanvas, 0, 0); }
+        out.toBlob(res, 'image/png');
+    }));
+}
+/** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
+globalThis.__app = {
+    cam, opts, params,
+    get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
+    get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; },
+    get ground() { return ground; }, get fovDeg() { return fovDeg; },
+    setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
+    goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
+    flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },
+    structureList, locate, screenshot, mapLayers,
+    /** Zoom about the middle of the view (factor < 1 zooms in). */
+    zoomBy(f) { flight = null; if (fly) return; const [W, H] = sizeOf(); zoomAt(f, W / 2, H / 2); },
+    /** CSS pixels per block on the 2D map (and the orbit camera's ground plane at the centre). */
+    get pxPerBlock() { return zoomOf(sizeOf()[1]); },
+    /** 2D map tiles in view: drawn at the view's detail, covered by a coarser stand-in, wanted. */
+    get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
+    biomeAt(x, z) { if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
+};
+function buildWorkerSelect() {
+    const sel = $('workers'); sel.innerHTML = '';
+    for (const n of [...new Set([1, 2, 4, 6, 8, 12, 16, 24, 32].filter(n => n <= hc).concat([hc, pool.size]))].sort((a, b) => a - b)) sel.add(new Option(n + (n === pool.size ? ' (default)' : ''), n));
+    sel.value = pool.size;
+    sel.onchange = () => { pool.terminate(); pool = new Pool(Number(sel.value)); stats.exactCounters = []; updateExact(); clearAll(); };
+}
+
+// ---- main loop --------------------------------------------------------------------------------------
+let lastT = performance.now(), fpsAcc = [], statTimer = 0;
+function resize() {
+    const dpr = Math.min(2, devicePixelRatio || 1), [W, H] = sizeOf();
+    for (const cv of [glCanvas, mapCanvas]) {
+        const k = cv === glCanvas && opts.ssaa ? Math.min(2, 4096 / (W * dpr), 4096 / (H * dpr)) : 1;
+        const w = Math.round(W * dpr * k), h = Math.round(H * dpr * k);
+        if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    }
+    return dpr;
+}
+function frame(now) {
+    const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
+    const dpr = resize(), [W, H] = sizeOf();
+    if (!assets) {   // game data still loading: a neutral screen (no stand-in world that would be swapped out)
+        mapCanvas.style.opacity = '1';
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+        ctx.fillStyle = '#c9d1d9'; ctx.font = `${Math.round(15 * dpr)}px system-ui, sans-serif`; ctx.textAlign = 'center';
+        ctx.fillText('Loading Minecraft 26.3 data…', mapCanvas.width / 2, mapCanvas.height / 2 - 12 * dpr);
+        ctx.fillStyle = '#8b949e'; ctx.font = `${Math.round(12 * dpr)}px system-ui, sans-serif`;
+        ctx.fillText($('dataStatus').textContent.slice(0, 120), mapCanvas.width / 2, mapCanvas.height / 2 + 14 * dpr);
+        ctx.textAlign = 'start';
+        requestAnimationFrame(frame); return;
+    }
+    if (fly) {
+        const sp = fly.speed * (keys.has('r') ? 5 : 1) * dt / 1000, cp = Math.cos(fly.pitch);
+        const fwd = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], right = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)];
+        const mv = (v, s) => { fly.x += v[0] * s; fly.y += v[1] * s; fly.z += v[2] * s; };
+        if (keys.has('w') || keys.has('arrowup')) mv(fwd, sp);
+        if (keys.has('s') || keys.has('arrowdown')) mv(fwd, -sp);
+        if (keys.has('a') || keys.has('arrowleft')) mv(right, -sp);
+        if (keys.has('d') || keys.has('arrowright')) mv(right, sp);
+        if (keys.has(' ')) fly.y += sp;
+        if (keys.has('shift') || keys.has('c')) fly.y -= sp;
+        fly.y = Math.max(MINY + 1.5, Math.min(400, fly.y));
+        fly.x = clampB(fly.x); fly.z = clampB(fly.z);
+        cam.x = fly.x; cam.z = fly.z; cam.dist = 60; mode = '3d';
+        const surf = exact ? exactInfo(fly.x, fly.z)?.h ?? -1e9 : world.sample(fly.x, fly.z);
+        underground = fly.y < surf - 3; underwater = !underground && fly.y < SEA - 0.1 && surf < fly.y;
+    } else {
+        underground = false; underwater = false;
+        const pan = cam.dist * 0.0012 * dt, fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
+        if (keys.has('w') || keys.has('arrowup')) { cam.x += fx * pan; cam.z += fz * pan; }
+        if (keys.has('s') || keys.has('arrowdown')) { cam.x -= fx * pan; cam.z -= fz * pan; }
+        if (keys.has('a') || keys.has('arrowleft')) { cam.x += fz * pan; cam.z -= fx * pan; }
+        if (keys.has('d') || keys.has('arrowright')) { cam.x -= fz * pan; cam.z += fx * pan; }
+        if (keys.has('q')) cam.yaw -= 0.0015 * dt;
+        if (keys.has('e')) cam.yaw += 0.0015 * dt;
+        if (keys.has('=') || keys.has('+')) cam.dist = Math.max(MIN_DIST, cam.dist * (1 - 0.0015 * dt));
+        if (keys.has('-')) cam.dist = Math.min(MAX_DIST, cam.dist * (1 + 0.0015 * dt));
+        if (flight) { const t = Math.min(1, (now - flight.t0) / flight.ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; cam.dist = flight.from * (flight.to / flight.from) ** e; if (t >= 1) flight = null; }
+        cam.x = clampB(cam.x); cam.z = clampB(cam.z);
+        const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
+        ground += (gh - ground) * Math.min(1, dt / 250);
+        if (mode === '2d' && cam.dist < ENTER) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
+        else enterAskedAt = 0;
+        if (mode === '3d' && cam.dist > Math.min(EXIT, MAX_3D)) mode = '2d';
+    }
+    fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));
+    mapCanvas.style.opacity = String(1 - fade);
+    document.body.dataset.mode = fly ? 'fly' : mode;
+    const c = camera(W, H); lastCam = c;
+    schedule(c, W, H);
+    uploads.sort((a, b) => a.pri - b.pri);
+    const t0 = performance.now(); let up = 0;
+    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }
+    stats.uploadMs = performance.now() - t0;
+    if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
+    if (fade < 1) drawMap(W, H, dpr);
+    if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(k => chunks.has(k))) {
+        const ms = now - stats.bench.t0;
+        stats.benchResult = `${desiredChunkKeys.length} chunks in ${ms.toFixed(0)} ms with ${stats.bench.workers} worker${stats.bench.workers > 1 ? 's' : ''} → ${(desiredChunkKeys.length / ms * 1000).toFixed(0)} chunks/s`;
+        stats.bench = null;
+    }
+    if (now - statTimer > 250) { statTimer = now; renderStats(); }
+    requestAnimationFrame(frame);
+}
+function exactSummary() {
+    let gen = 0, nb = 0, main = 0, cache = 0;
+    for (const c of stats.exactCounters) if (c) { gen += c.generated; nb += c.neighbourGen; main += c.fromMain; cache += c.fromCache; }
+    const borders = nb + main + cache;
+    const gm = stats.genMs.length ? stats.genMs.reduce((a, b) => a + b, 0) / stats.genMs.length : 0;
+    return gen ? ` · ${gen} chunks generated (${gm.toFixed(0)} ms each, per worker) · borders: ${(100 * main / borders).toFixed(0)}% handed over, ${(100 * cache / borders).toFixed(0)}% cached, ${(100 * nb / borders).toFixed(0)}% generated` : '';
+}
+const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));
+function renderStats() {
+    const now = performance.now(); stats.done = stats.done.filter(t => now - t < 2000);
+    const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(k => chunks.has(k)).length, naive = stats.solids * 12;
+    const rows = [
+        ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
+        ['Generator', exact ? 'Minecraft 26.3 (exact)' + exactSummary() : 'approximate'],
+        ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted`],
+        ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` : `${chunks.size} cached`],
+        ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
+        ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],
+        ['Surface LOD tiles', `${tiles.size}/${desiredTileCount}`],
+        ['Draw calls', fmt(stats.calls)],
+        ['Quad instances', fmt(stats.faces) + ` (${fmt(stats.faces * 12 / 1024)} KB)`],
+        ['As naive cubes', stats.solids ? `${fmt(naive)} tris → ${(naive / Math.max(1, stats.faces * 2)).toFixed(1)}× more` : '–'],
+        ['GPU buffers', (gpuBytes / 1048576).toFixed(1) + ' MB'],
+        ['FPS', fps.toFixed(0)],
+    ];
+    $('stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+    $('benchOut').textContent = stats.benchResult || '';
+    $('distBar').style.width = Math.max(0, Math.min(100, 100 * Math.log(MAX_DIST / cam.dist) / Math.log(MAX_DIST / MIN_DIST))) + '%';
+}
+
+// debugging/profiling hook (read-only use from the console)
+globalThis.__demo = {get assets() { return assets; }, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; },
+    exactInfo: (x, z) => exactInfo(x, z),
+    /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
+    column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
+        const go = () => { if (!pool.run({type: 'column', cx: Math.floor(x / 16), cz: Math.floor(z / 16), x, z, y0, y1}, d => res(d.keys))) setTimeout(go, 20); }; go(); })};
+
+// ---- start: the real game data (this browser's cache, the page's bundle or Mojang); until it is installed the map shows a
+// neutral loading screen — the procedural stand-in world (a different world) only if that fails, or with #procedural ----
+async function standIn() {
+    if (assets) return;
+    await install(fallbackSource(), 'Procedural stand-in world');
+    $('badge').dataset.standin = '1'; $('badge').title = 'procedural stand-in world (the game data could not be loaded)';
+    $('dataStatus').textContent = 'Procedural stand-in world — ' + $('dataStatus').textContent;
+}
+(async () => {
+    // workers: half the logical CPUs, at most 8 (#workers=N overrides). The exact pipeline's throughput stops growing at ~6-8
+    // workers here (memory bandwidth; decoration is allocation-heavy) while more workers starve the main thread / GPU process
+    // and cost memory (~25-40 MB each with features).
+    pool = new Pool(Math.max(1, Math.min(Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1)), 32)));
+    buildWorkerSelect(); updateExact();
+    if (params.has('procedural')) await standIn();
+    if (params.get('fly')) {   // #fly=x,y,z,yaw,pitch: start in the fly camera (shareable cave views)
+        const [x, y, z, yaw = 0, pitch = 0] = params.get('fly').split(',').map(Number);
+        fly = {x, y, z, yaw, pitch, speed: 14}; cam.x = x; cam.z = z; mode = '3d'; fade = 1; document.body.classList.add('flying');
+    }
+    requestAnimationFrame(frame);
+    // prefer cached 26.3 data (the version the exact generator ports), then any other cached version
+    const versions = (await cachedVersions()).filter(k => String(k).startsWith('mojang:') || String(k).startsWith('file:'));
+    const cached = versions.find(k => String(k).startsWith('mojang:' + EXACT_SHA1)) ?? versions[0];
+    // game data attached to the page (the artifact passes its asset id as #data=<id>) comes first
+    const dataId = /^[0-9a-f]{32}$/.test(params.get('data') ?? '') ? params.get('data') : null;
+    if (dataId) {
+        try {
+            const b = await loadBundle(dataId, m => { $('dataStatus').textContent = m; });
+            $('dataStatus').textContent = 'Compiling block models, textures and structures…';
+            await install(jarSource(b.files, decodePng), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
+            return;
+        } catch (e) { console.warn('attached game data', e); }
+    }
+    if (params.has('version')) { await loadJar(null); await standIn(); return; }   // a specific version asked for in the link
+    const r = cached ? await loadCachedFiles(cached) : null;
+    // saved by an older version of this page (no entity textures): top it up from Mojang (only the missing files)
+    if (r && !isComplete(r.files) && String(cached).startsWith('mojang:') && !params.has('procedural')) { try { await loadJar(null); if (assets?.stats.hiLayers) return; } catch { /* use what's cached */ } }
+    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await install(jarSource(r.files, decodePng), `Minecraft (from this browser's cache)`); }
+    else if (!params.has('procedural')) await loadJar(null);
+    await standIn();   // nothing could be loaded
+})();
