@@ -1,5 +1,5 @@
 // node tools/vtest/browser/load-timing.mjs <label> [scenario...]   — load-time and frame-time measurements in headless Chrome (GPU)
-// env: BASE (default http://127.0.0.1:8767/demo/), PROFILE (Chrome profile dir: a fresh one = cold load from Mojang), PORT (devtools,
+// env: EXTRA (appended to every link, e.g. '&gputime' for GPU pass times), BASE (default http://127.0.0.1:8767/demo/), PROFILE (Chrome profile dir: a fresh one = cold load from Mojang), PORT (devtools,
 //      default 9341), W/H (default 1400x850), SHOTS (directory for screenshots)
 // scenarios: map (2D map at the default zoom), 3d (the README's hero view, then orbiting), fly (a cave fly view)
 // Every time is in ms since navigation start, measured in the page (performance.now()):
@@ -58,13 +58,13 @@ const summarise = fr => { const js = fr.map(f => f[1]).sort((a, b) => a - b), dt
 const SC = {
     map: {hash: 'seed=20261130', until: 'mapDone', max: 120000},
     '3d': {hash: 'seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7', until: 'done', max: 240000, orbit: true},
-    fly: {hash: 'seed=20261130&fly=40,20,-12,0.6,-0.2', until: 'done', max: 240000},
+    fly: {hash: 'seed=20261130&fly=-36,-2,0,0.6,-0.1', until: 'done', max: 240000},
 };
 const results = {label};
 for (const name of scenarios) {
     const s = SC[name];
     await send('Page.navigate', {url: 'about:blank'}); await sleep(300);
-    await send('Page.navigate', {url: BASE + '#' + s.hash});
+    await send('Page.navigate', {url: BASE + '#' + s.hash + (process.env.EXTRA ?? '')});
     const t0 = Date.now(); let marks = {};
     while (Date.now() - t0 < s.max) { await sleep(250); marks = await ev('globalThis.__timing?.marks') ?? {}; if (marks[s.until] !== undefined) break; }
     await sleep(1500);
@@ -75,6 +75,7 @@ for (const name of scenarios) {
         const o = await ev(`new Promise(res => { const T = __timing, n0 = T.jsFrames.length, t0 = performance.now(), y0 = __app.cam.yaw;
             const f = now => { __app.cam.yaw = y0 + (now - t0) / 1600; if (now - t0 < 5000) requestAnimationFrame(f); else res(T.jsFrames.slice(n0)); }; requestAnimationFrame(f); })`);
         r.orbit = summarise(o ?? []);
+        r.gpuMs = await ev(`Object.fromEntries(Object.entries(__demo.gpuMs ?? {}).map(([k, l]) => { const a = l.slice(-60).sort((x, y) => x - y); return [k, +(a[a.length >> 1] ?? 0).toFixed(2)]; }))`);
         r.orbitStats = await ev(`document.getElementById('stats')?.innerText.replace(/\\n/g, ' | ')`);
     }
     results[name] = r;

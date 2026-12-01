@@ -1,5 +1,5 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
@@ -190,21 +190,25 @@ function program(vs, fs) {
     for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, name); }
     return {p, u};
 }
-// Each instance is one quad of a block model. The vertex shader looks the quad up in a float
-// texture (corners, UVs, texture, tint, shade, flags), picks the animation frame, shapes fluids
-// (corner heights, flow direction) and passes the corner's smooth light on; the fragment shader
-// applies Minecraft's light curve per pixel, as the game's lightmap lookup does.
+// Each face is one quad of a block model: 12 bytes in the chunk's face texture (RGB32UI, FACE_W texels a row), drawn as 4
+// indexed vertices (vertex id = face * 4 + corner, from a shared index buffer). The vertex shader looks the quad up in a float
+// texture (corners, UVs, texture, tint, shade, flags), picks the animation frame, shapes fluids (corner heights, flow
+// direction) and passes the corner's smooth light on; the fragment shader applies Minecraft's light curve per pixel, as the
+// game's lightmap lookup does. A chunk's faces are sorted by group and section (world.js), so a few ranges of one index
+// buffer draw just the visible sections' faces that can face the camera (one multi-draw per chunk).
+const FACE_W = 1024;
 const FACE_VS = `#version 300 es
-precision highp float; precision highp int; precision highp sampler2D;
-layout(location=0) in uvec3 aFace;
+precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
+uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
-const int TRI[6] = int[6](0, 1, 2, 0, 2, 3);
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; flat out int vHi;
 void main() {
-  uint a = aFace.x, b = aFace.y, l2 = aFace.z;
-  int q = int(b & 0x7FFFu), biome = uPal[int((b >> 16u) & 15u)], c = TRI[gl_VertexID];
+  int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
+  uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
+  uint a = face.x, b = face.y, l2 = face.z;
+  int q = int(b & 0x7FFFu), biome = uPal[int((b >> 16u) & 15u)];
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);
@@ -417,15 +421,30 @@ const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // e
 const chunks = new Map(), chunkAt = (cx, cz) => chunks.get(cx + ',' + cz), pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
-function faceBuffer(data) {
-    if (!data.length) return null;
-    const vao = gl.createVertexArray(), buf = gl.createBuffer();
-    gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_INT, 12, 0); gl.vertexAttribDivisor(0, 1);
-    gl.bindVertexArray(null); gpuBytes += data.byteLength;
-    return {vao, buf, count: data.length / 3, bytes: data.byteLength};
+// one vertex array for every chunk: no attributes, only the shared index buffer (faces come from each chunk's texture)
+const faceVao = gl.createVertexArray(), faceIdx = gl.createBuffer(), multiDraw = gl.getExtension('WEBGL_multi_draw');
+let faceIdxCap = 0;
+function ensureFaceIndices(n) {
+    if (n <= faceIdxCap) return;
+    faceIdxCap = Math.max(n, faceIdxCap * 2, 32768);
+    const idx = new Uint32Array(faceIdxCap * 6);
+    for (let k = 0, o = 0; k < faceIdxCap; k++) { const v = k * 4; idx[o++] = v; idx[o++] = v + 1; idx[o++] = v + 2; idx[o++] = v; idx[o++] = v + 2; idx[o++] = v + 3; }
+    gl.bindVertexArray(faceVao); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, faceIdx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW); gl.bindVertexArray(null);
 }
-function freeFaces(m) { if (!m) return; gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.buf); gpuBytes -= m.bytes; }
+/** A chunk's faces (3 x u32 each) as an RGB32UI texture, FACE_W faces a row. */
+function faceBuffer(data) {
+    const n = data.length / 3;
+    if (!n) return null;
+    const rows = Math.ceil(n / FACE_W), t = gl.createTexture(), full = Math.floor(n / FACE_W), rest = n - full * FACE_W;
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB32UI, FACE_W, rows); nearest(gl.TEXTURE_2D);
+    if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FACE_W, full, gl.RGB_INTEGER, gl.UNSIGNED_INT, data, 0);
+    if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RGB_INTEGER, gl.UNSIGNED_INT, data, full * FACE_W * 3);
+    ensureFaceIndices(n);
+    const bytes = rows * FACE_W * 12; gpuBytes += bytes;
+    return {tex: t, count: n, bytes};
+}
+function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
 function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
@@ -448,7 +467,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now();
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal});
         setCoverage(cx, cz, true);
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
         for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
@@ -766,8 +785,110 @@ function drawMap(W, H, dpr) {
     }
 }
 
+// ---- section visibility (as the game's section occlusion graph) -----------------------------------------
+// A breadth-first walk over 16-block sections from the camera's: into a neighbouring section through a face, out of it only
+// through faces its cells connect to the face it was entered by (world.js sectionConnectivity), never back towards the camera,
+// and only through sections in the view frustum. Sections it never reaches are hidden behind solid ground (caves under an
+// orbit camera, the surface seen from inside a cave) and aren't drawn. Chunks not made yet count as open.
+const OPEN_CONN = new Uint16Array(SECTIONS).fill(ALL_PAIRS);
+let vg = null;
+function sectionVisibility(c, pl) {
+    const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
+    if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 3)};
+    const {conn, ch, entry, dirs, state, queue} = vg, rr = opts.radius * opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
+    state.fill(0);
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+        const k = (gx0 + i) + ',' + (gz0 + j), h = chunks.get(k), cell = j * G + i;
+        ch[cell] = h ?? null;
+        if (h) h.vis = 0;
+        conn[cell] = h ? h.conn ?? OPEN_CONN : (gx0 + i - ccx) ** 2 + (gz0 + j - ccz) ** 2 <= rr ? OPEN_CONN : null;
+    }
+    let qt = 0;
+    const inView = (cell, sy) => {
+        const ox = (gx0 + cell % G) * 16 - c.pos[0], oz = (gz0 + Math.floor(cell / G)) * 16 - c.pos[2], oy = MINY + sy * 16 - c.pos[1];
+        return boxVisible(pl, ox, oy, oz, ox + 16, oy + 16, oz + 16);
+    };
+    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
+    const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
+    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS && conn[ez * G + ex]) {
+        if (!conn[ez * G + ex][ey]) return false;   // the camera's section is solid (or sealed): it is inside rock
+        const n = (ez * G + ex) * SECTIONS + ey; state[n] = 1; entry[n] = 64; dirs[n] = 0; queue[qt++] = n;   // entry 64: the start, any way out
+    } else {   // camera outside the walkable box (high above the world, or beyond the loaded area): enter from every side it can see
+        for (let cell = 0; cell < G * G; cell++) {
+            if (ey >= SECTIONS) seed(cell, SECTIONS - 1, 4, 8);
+            const i = cell % G, j = Math.floor(cell / G);
+            if (i === 0 || j === 0 || i === G - 1 || j === G - 1) for (let sy = 0; sy < SECTIONS; sy++) seed(cell, sy, 64, 0);
+        }
+    }
+    for (let qh = 0; qh < qt; qh++) {
+        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
+        const h = ch[cell]; if (h) h.vis |= 1 << sy;
+        const i = cell % G, j = (cell - i) / G;
+        for (let d = 0; d < 6; d++) {
+            if (dd & 1 << (d ^ 1)) continue;   // never back towards the camera
+            if (!(e & 64)) {   // out only through a face connected to one it was entered by
+                let ok = false;
+                for (let f = 0; f < 6 && !ok; f++) if (e & 1 << f && f !== d && m >> PAIR[f * 6 + d] & 1) ok = true;
+                if (!ok) continue;
+            }
+            let ni = i, nj = j, ns = sy;
+            if (d === 0) ni++; else if (d === 1) ni--; else if (d === 2) ns++; else if (d === 3) ns--; else if (d === 4) nj++; else nj--;
+            if (ni < 0 || nj < 0 || ni >= G || nj >= G || ns < 0 || ns >= SECTIONS) continue;
+            const nc = nj * G + ni, nn = nc * SECTIONS + ns, ef = 1 << (d ^ 1);
+            if (state[nn]) {   // reached again from another side: one more way in (looked at again if it is new)
+                if (!(entry[nn] & ef) && !(entry[nn] & 64)) { entry[nn] |= ef; dirs[nn] &= dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; }
+                continue;
+            }
+            if (!conn[nc] || !inView(nc, ns)) continue;
+            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; queue[qt++] = nn;
+        }
+    }
+    stats.sections = qt;
+    return true;
+}
+const runCounts = new Int32Array(GROUPS * SECTIONS), runOffsets = new Int32Array(GROUPS * SECTIONS);
+const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+/** The index ranges of a chunk's visible faces (visible sections; groups that can face the camera; edge faces where the
+ *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count. */
+function chunkRuns(ch, ox, oz, cy) {
+    const off = ch.groups, vis = ch.vis;
+    let n = 0, a0 = -1, a1 = -1, faces = 0;
+    for (let g = 0; g < GROUPS; g++) {
+        if ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0)) continue;   // all facing away
+        if (g >= EDGE_GROUP) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
+        const base = g * SECTIONS;
+        for (let sy = 0; sy < SECTIONS; sy++) {
+            if (!(vis >> sy & 1)) continue;
+            const s0 = off[base + sy], s1 = off[base + sy + 1];
+            if (s1 <= s0) continue;
+            const y0 = MINY + sy * 16 - cy;
+            if ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0)) continue;
+            if (s0 === a1) { a1 = s1; continue; }
+            if (a1 > a0) { runCounts[n] = (a1 - a0) * 6; runOffsets[n] = a0 * 24; faces += a1 - a0; n++; }
+            a0 = s0; a1 = s1;
+        }
+    }
+    if (a1 > a0) { runCounts[n] = (a1 - a0) * 6; runOffsets[n] = a0 * 24; faces += a1 - a0; n++; }
+    runCounts.faces = faces;
+    return n;
+}
+
+// ---- GPU time per pass (#gputime: EXT_disjoint_timer_query_webgl2, read back a few frames later; __demo.gpuMs) -----------
+const timerExt = params.has('gputime') ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null, gpuQ = [], gpuMs = {};
+function gpuBegin(name) { if (!timerExt) return; const q = gl.createQuery(); gl.beginQuery(timerExt.TIME_ELAPSED_EXT, q); gpuQ.push([name, q]); }
+function gpuEnd() { if (timerExt) gl.endQuery(timerExt.TIME_ELAPSED_EXT); }
+function gpuPoll() {
+    while (gpuQ.length && gl.getQueryParameter(gpuQ[0][1], gl.QUERY_RESULT_AVAILABLE)) {
+        const [n, q] = gpuQ.shift();
+        if (!gl.getParameter(timerExt.GPU_DISJOINT_EXT)) { const l = gpuMs[n] ??= []; l.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6); if (l.length > 120) l.shift(); }
+        gl.deleteQuery(q);
+    }
+}
+
 // ---- 3D frame -------------------------------------------------------------------------------------
 function draw3D(c) {
+    if (timerExt) gpuPoll();
+    gpuBegin('clear');
     const day = opts.sun, skyCol = underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -780,20 +901,30 @@ function draw3D(c) {
         const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
         if (boxVisible(pl, ox, MINY - c.pos[1], oz, ox + 16, ch.maxY + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
     }
+    gpuEnd(); gpuBegin('opaque');
     const U = faceProg.u;
-    gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE);
+    if (visible.length) {
+        // no culling with #nocull, or when the camera sits in solid ground (fly camera in rock: it sees out through it)
+        if (params.has('nocull') || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
+    }
+    gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0);
     for (const [ch, ox, oz] of visible) {
-        if (!ch.opaque) continue;
+        if (!ch.opaque || !ch.vis) continue;
+        const runs = chunkRuns(ch, ox, oz, c.pos[1]);
+        if (!runs) continue;
         const age = (now - ch.born) / 700;
         gl.uniform4f(U.uTint, 0.2, 1, 0.35, opts.tint ? Math.max(0.18, 0.75 * (1 - age)) : 0);
         gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
-        gl.bindVertexArray(ch.opaque.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, ch.opaque.count);
-        calls++; faces += ch.opaque.count; solids += ch.solids;
+        gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+        if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
+        else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
+        calls++; faces += runCounts.faces; solids += ch.solids;
     }
     gl.disable(gl.CULL_FACE);
+    gpuEnd(); gpuBegin('surface');
     if (opts.surface && tiles.size && !underground) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
@@ -808,19 +939,22 @@ function draw3D(c) {
             calls++; tris += t.tris;
         }
     }
+    gpuEnd(); gpuBegin('translucent');
     if (visible.length) {   // translucent: water, stained glass, ice — blended, no depth writes
         gl.useProgram(faceProg.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
         gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
         visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
         for (const [ch, ox, oz] of visible) {
-            if (!ch.water) continue;
+            if (!ch.water || !ch.vis) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
-            gl.bindVertexArray(ch.water.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, ch.water.count);
+            gl.bindTexture(gl.TEXTURE_2D, ch.water.tex); gl.drawElements(gl.TRIANGLES, ch.water.count * 6, gl.UNSIGNED_INT, 0);
             calls++; faces += ch.water.count;
         }
         gl.depthMask(true); gl.disable(gl.BLEND);
     }
     gl.bindVertexArray(null);
+    gpuEnd();
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length});
 }
 
@@ -1161,7 +1295,7 @@ function renderStats() {
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
         ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],
         ['Surface LOD tiles', `${tiles.size}/${desiredTileCount}`],
-        ['Draw calls', fmt(stats.calls)],
+        ['Draw calls', fmt(stats.calls) + (stats.sections ? ` · ${fmt(stats.sections)} sections reached` : '')],
         ['Quad instances', fmt(stats.faces) + ` (${fmt(stats.faces * 12 / 1024)} KB)`],
         ['As naive cubes', stats.solids ? `${fmt(naive)} tris → ${(naive / Math.max(1, stats.faces * 2)).toFixed(1)}× more` : '–'],
         ['GPU buffers', (gpuBytes / 1048576).toFixed(1) + ' MB'],
@@ -1173,7 +1307,7 @@ function renderStats() {
 }
 
 // debugging/profiling hook (read-only use from the console)
-globalThis.__demo = {get assets() { return assets; }, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {get assets() { return assets; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */

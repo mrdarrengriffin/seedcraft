@@ -453,9 +453,65 @@ export function mcRandom(x, y, z) { mcSeed(x, y, z); seedRandom(); }
 const DIR_OFF = [1, -1, LAYER, -LAYER, P, -P];
 const AXIS_OFF = [[P, LAYER], [1, P], [1, LAYER]];   // per face axis (X, Y, Z): its two in-plane axes (z,y) (x,z) (x,y)
 class Grow {
-    constructor(n = 12288) { this.a = new Uint32Array(n); this.n = 0; }
-    push3(x, y, z) { if (this.n + 3 > this.a.length) { const b = new Uint32Array(this.a.length * 2); b.set(this.a); this.a = b; } this.a[this.n++] = x; this.a[this.n++] = y; this.a[this.n++] = z; }
+    constructor(n = 12288, keyed = false) { this.a = new Uint32Array(n); this.n = 0; this.k = keyed ? new Uint16Array(n / 3) : null; this.key = 0; }
+    push3(x, y, z) {
+        if (this.n + 3 > this.a.length) { const b = new Uint32Array(this.a.length * 2); b.set(this.a); this.a = b; if (this.k) { const k = new Uint16Array(b.length / 3); k.set(this.k); this.k = k; } }
+        if (this.k) this.k[this.n / 3] = this.key;
+        this.a[this.n++] = x; this.a[this.n++] = y; this.a[this.n++] = z;
+    }
     done() { return this.a.slice(0, this.n); }
+    /** Faces sorted by key (counting sort) and where each key's run starts: off[k] .. off[k + 1] (in faces). */
+    sorted(nkeys) {
+        const n = this.n / 3, off = new Uint32Array(nkeys + 1), out = new Uint32Array(this.n), k = this.k;
+        for (let i = 0; i < n; i++) off[k[i] + 1]++;
+        for (let i = 0; i < nkeys; i++) off[i + 1] += off[i];
+        const at = off.slice(0, nkeys), a = this.a;
+        for (let i = 0; i < n; i++) { const o = at[k[i]]++ * 3, j = i * 3; out[o] = a[j]; out[o + 1] = a[j + 1]; out[o + 2] = a[j + 2]; }
+        return {faces: out, off};
+    }
+}
+// Opaque faces are drawn in groups (main.js draw3D): key = group * SECTIONS + section (16-block slice of the chunk's height).
+// Groups 0-5: faces whose normal is +X -X +Y -Y +Z -Z (skipped when the camera is behind all of them); 6: other faces;
+// 7-10: "edge" faces on the chunk's +X -X +Z -Z border that a neighbour hides (drawn only while that neighbour isn't).
+export const SECTIONS = 24, GROUPS = 11, EDGE_GROUP = 7;
+const EDGE_SIDE = [0, 1, -1, -1, 2, 3];   // cull direction -> edge side (+X -X +Z -Z)
+// Section visibility (main.js): which pairs of a section's 6 faces are connected through cells that aren't full opaque cubes
+// (as the game's VisGraph): bit PAIR[a * 6 + b] of a section's mask.
+export const PAIR = new Int8Array(36).fill(-1);
+{ let k = 0; for (let a = 0; a < 6; a++) for (let b = a + 1; b < 6; b++) { PAIR[a * 6 + b] = PAIR[b * 6 + a] = k++; } }
+export const ALL_PAIRS = 0x7fff;
+let connBuf = null;
+function sectionConnectivity(vol) {
+    const out = new Uint16Array(SECTIONS);
+    connBuf ??= {seen: new Uint8Array(4096), stack: new Int16Array(4096)};
+    const {seen, stack} = connBuf;
+    for (let sy = 0; sy < SECTIONS; sy++) {
+        const l0 = 1 + sy * 16;
+        let opaque = 0;
+        for (let y = 0; y < 16; y++) for (let z = 0; z < 16; z++) { const o = 1 + P * (z + 1 + P * (l0 + y)); for (let x = 0; x < 16; x++) opaque += SF[vol[o + x]] & 1; }
+        if (opaque === 0) { out[sy] = ALL_PAIRS; continue; }
+        if (opaque === 4096) continue;
+        for (let i = 0; i < 4096; i++) seen[i] = SF[vol[1 + (i & 15) + P * (((i >> 4) & 15) + 1 + P * (l0 + (i >> 8)))]] & 1;   // opaque cells count as seen
+        let mask = 0;
+        for (let s0 = 0; s0 < 4096; s0++) {
+            if (seen[s0]) continue;
+            seen[s0] = 1; let sp = 0, faces = 0; stack[sp++] = s0;
+            while (sp) {
+                const i = stack[--sp], x = i & 15, z = (i >> 4) & 15, y = i >> 8;
+                if (x === 15) faces |= 1; if (x === 0) faces |= 2; if (y === 15) faces |= 4; if (y === 0) faces |= 8; if (z === 15) faces |= 16; if (z === 0) faces |= 32;
+                if (x < 15 && !seen[i + 1]) { seen[i + 1] = 1; stack[sp++] = i + 1; }
+                if (x > 0 && !seen[i - 1]) { seen[i - 1] = 1; stack[sp++] = i - 1; }
+                if (z < 15 && !seen[i + 16]) { seen[i + 16] = 1; stack[sp++] = i + 16; }
+                if (z > 0 && !seen[i - 16]) { seen[i - 16] = 1; stack[sp++] = i - 16; }
+                if (y < 15 && !seen[i + 256]) { seen[i + 256] = 1; stack[sp++] = i + 256; }
+                if (y > 0 && !seen[i - 256]) { seen[i - 256] = 1; stack[sp++] = i - 256; }
+            }
+            for (let a = 0; a < 6; a++) if (faces & 1 << a) for (let b = a + 1; b < 6; b++) if (faces & 1 << b) mask |= 1 << PAIR[a * 6 + b];
+            if (mask === ALL_PAIRS) break;
+        }
+        out[sy] = mask;
+    }
+    return out;
 }
 // fluids (LiquidBlockRenderer): own height = amount / 9, or 1 under the same fluid; corners average their neighbours
 let FT = 0;
@@ -468,7 +524,7 @@ function fcorner(vol, h0, ha, hb, dj) {
     return n ? sum / n : 0;
 }
 const q15 = h => Math.round(Math.min(1, h) * 15);
-function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out) {
+function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec) {
     FT = ft;
     const own = (SAM[s] & 15) / 9, up = SFL[vol[i + LAYER]] === ft;
     let hb = 0xffff;   // corner heights (x0,z0) (x1,z0) (x0,z1) (x1,z1), 4 bits each
@@ -493,15 +549,20 @@ function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out) {
             }
             if (Math.abs(fx) > 1e-6 || Math.abs(fz) > 1e-6) { q = q0 + 6; ang = Math.round(((Math.atan2(fz, fx) - Math.PI / 2) / (2 * Math.PI)) * 16) & 15; }
         }
+        out.key = d * SECTIONS + sec;
         out.push3((pos | (hb & 255) << 16 | lw0) >>> 0, (q | w1 | (hb >> 8) << 20 | ang << 28) >>> 0, lw2);
     }
 }
 export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0) {
     const bx = cx * 16, bz = cz * 16;
     const {sky, blk, top} = computeLight(vol, maxY, seeds, seedL);
-    const opaque = new Grow(), trans = new Grow();
+    const opaque = new Grow(12288, true), trans = new Grow();
     let solids = 0, quads = 0;
     const yMax = Math.min(MINY + HEIGHT - 1, maxY);
+    // the top full opaque cube of every column (padding included): edge faces are kept from 16 blocks under the lower of a border
+    // column and its neighbour up to the column's top (the part a coarser far-terrain tile beside it can leave open)
+    const colTop = new Int16Array(LAYER).fill(MINY - 1);
+    for (let c = 0; c < LAYER; c++) for (let l = Math.min(PH - 1, yMax - MINY + 2); l >= 1; l--) if (SF[vol[c + LAYER * l]] & 1) { colTop[c] = l - 1 + MINY; break; }
     let lw0 = 0, lw2 = 0;   // the light words of the quad being emitted
     // smooth light for the 4 corners of a face whose light cell is j and in-plane axes (ua, va), corner sides from bits
     const smooth = (j, ua, va, bits) => {
@@ -521,13 +582,13 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
         const i = px + P * (pz + P * (y - MINY + 1)), s = vol[i];
         if (!s) continue;
         const f = SF[s], biome = biomes[(pz + 1) * 20 + px + 1];
-        const yi = y - MINY, pos = (px - 1) | (pz - 1) << 4 | (yi & 255) << 8, wx = bx + px - 1, wz = bz + pz - 1;
+        const yi = y - MINY, pos = (px - 1) | (pz - 1) << 4 | (yi & 255) << 8, wx = bx + px - 1, wz = bz + pz - 1, sec = yi >> 4;
         let w1 = biome << 16 | (yi >> 8) << 15;
         const ft = SFL[s];
         if (ft) {   // the fluid in this cell (water, lava, or a waterlogged block's water)
             let faces = 0;
             for (let d = 0; d < 6; d++) { const nv = vol[i + DIR_OFF[d]]; if (SFL[nv] !== ft && (d === 2 || !(SF[nv] & 1)) && !(d === 3 && y === MINY)) faces |= 1 << d; }
-            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque);
+            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque, sec);
             for (let f2 = faces; f2; f2 &= f2 - 1) quads++;
         }
         const ns = SSN[s]; if (!ns) continue;
@@ -549,7 +610,17 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
             if (cull >= 0) {
                 const ns = vol[i + DIR_OFF[cull]], nf = SF[ns];
                 if (cull === 3 && y === MINY) continue;
-                if (nf & 1) continue;                                    // neighbour is a full opaque cube
+                if (nf & 1) {                                            // neighbour is a full opaque cube: hidden
+                    // ...unless it is the padding (a neighbour chunk) and that chunk isn't drawn yet: an edge face
+                    const side = EDGE_SIDE[cull];
+                    if (side < 0 || !(f & 1) || !(side === 0 ? px === 16 : side === 1 ? px === 1 : side === 2 ? pz === 16 : pz === 1)) continue;
+                    const c = px + P * pz, nc = c + DIR_OFF[cull];
+                    if (y > colTop[c] || y < Math.min(colTop[c], colTop[nc]) - 16) continue;
+                    lw0 = 0; lw2 = 30 * 0x8421;   // lit as open sky
+                    opaque.key = (EDGE_GROUP + side) * SECTIONS + sec;
+                    opaque.push3((pos | 0xff << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
+                    continue;
+                }
                 if ((f & 16) && ns === s) continue;                      // leaves/glass against themselves
             }
             let ao = 0xff;
@@ -568,6 +639,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
                     }
                 }
             } else { const li = cull >= 0 ? i + DIR_OFF[cull] : i; flat(sky[li], blk[li]); }
+            opaque.key = (dir >= 0 ? dir : 6) * SECTIONS + sec;
             (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
             quads++;
           }
@@ -577,7 +649,8 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     // what this chunk was told about its padding counts as seen, even where its own view of a cell differs (so the second pass always settles)
     if (seeds) for (let k = 0, n = Math.min(seeds.length, ring.pad.length); k < n; k++) { const a = ring.pad[k], b = seeds[k];
         ring.pad[k] = Math.max(a & 15, b & 15) | Math.max(a >> 4, b >> 4) << 4; }
-    return {opaque: opaque.done(), water: trans.done(), solids, quads, ring};
+    const {faces, off} = opaque.sorted(GROUPS * SECTIONS);
+    return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
 }
 
 // ---- far LOD: a sampled heightfield tile ------------------------------------------------------------
@@ -696,9 +769,9 @@ async function runJob0(world, m) {
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
-        const transfer = [r.opaque.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer];
+        const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer];
         if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
-        return {msg: {id: m.id, opaque: r.opaque, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips

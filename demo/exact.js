@@ -421,7 +421,7 @@ export class ExactWorld {
         if (h < SEA - 1) return /warm|lukewarm|beach/.test(n) ? I.sand : /deep/.test(n) ? I.gravel : I.sand;
         if (/badlands/.test(n)) return slope > 1.2 ? I.orange : h > 96 && n !== 'eroded_badlands' ? I.terracotta : I.redSand;
         if (/desert|beach$/.test(n) && n !== 'snowy_beach') return I.sand;
-        if (/snowy|frozen|ice_spikes|grove|jagged/.test(n)) return n === 'snowy_taiga' || n === 'snowy_plains' ? I.snowyGrass : I.snow;
+        if (/snowy|frozen|ice_spikes|^grove$|jagged/.test(n)) return n === 'snowy_taiga' || n === 'snowy_plains' ? I.snowyGrass : I.snow;
         if (/stony|windswept_gravelly/.test(n)) return n === 'windswept_gravelly_hills' && slope < 1 ? I.gravel : I.stone;
         if (n === 'mushroom_fields') return I.mycelium;
         if (/old_growth_(pine|spruce)/.test(n)) return I.podzol;
