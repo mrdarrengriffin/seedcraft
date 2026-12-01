@@ -87,6 +87,11 @@ export function createStructureShapes(B, tags, fallback = null) {
       p.shape = shape;
       return STATES.id(stateString(name, p));
     }
+    if (name.endsWith('_wall_banner') && d >= 2) {   // WallBannerBlock: pops when the block behind it (towards -facing) isn't solid
+      const f = parseState(s).props.facing, back = OPP[DIR.indexOf(f)];
+      if (d === back && !B.solid(nid)) return STATES.id('minecraft:air');
+      return id;
+    }
     if ((name === 'minecraft:chest' || name === 'minecraft:trapped_chest') && d >= 2) {
       const p = parseState(s).props, connected = st => (st.type === 'left' ? CW[st.facing] : CCW[st.facing]);
       if (nn === name) {

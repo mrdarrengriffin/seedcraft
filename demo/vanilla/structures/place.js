@@ -362,6 +362,20 @@ export function createPlacer(sg, B) {
       return true;
     },
     'minecraft:rupo': (w, p, chunkBB, ref, random) => placeRuinedPortal(w, p, chunkBB, ref, random),
+    // EndCityPiece: template (OW: keep air) + data markers; 'Chest…' rolls the chest below's loot seed (shulkers / elytra frames are entities)
+    'minecraft:ecp': (w, p, chunkBB, ref, random) => placeTemplatePiece(w, p, chunkBB, ref, [p.overwrite ? IGNORE_STRUCTURE_BLOCK : IGNORE_STRUCTURE_AND_AIR], true, p.tpos,
+      (m, q) => { if (m.startsWith('Chest') && chunkBB.isInside(q[0], q[1] - 1, q[2])) random?.nextLong(); }),
+    // NetherFossilPiece: the whole fossil (chunk box grown to the template box), then maybe a dried ghast on its floor
+    'minecraft:nefos': (w, p, chunkBB, ref) => {
+      const fbb = templateBB(p.tpos, p.rot, p.pivot, p.mirrorT, p.size), bb = chunkBB.copy().encapsulate(fbb);
+      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_AND_AIR], true);
+      const c = fbb.center(), r = Legacy.fromSeed(sg.seed).forkPositional().at(c[0], c[1], c[2]);
+      if (r.nextFloat() < 0.5) {
+        const x = fbb.minX + r.nextIntBound(fbb.xSpan), y = fbb.minY, z = fbb.minZ + r.nextIntBound(fbb.zSpan);
+        if (isAirS(w.get(x, y, z)) && bb.isInside(x, y, z)) w.set(x, y, z, canonical('minecraft:dried_ghast[facing=' + ['north', 'east', 'south', 'west'][r.nextIntBound(4)] + ']'));
+      }
+      return true;
+    },
     'minecraft:wmp': (w, p, bb, ref, random) => {   // WoodlandMansionPiece: chests / mob markers
       const DIRS = ['north', 'east', 'south', 'west'], rotd = d => DIRS[(DIRS.indexOf(d) + p.rot) & 3];
       placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_BLOCK], true, p.tpos, (m, q) => {

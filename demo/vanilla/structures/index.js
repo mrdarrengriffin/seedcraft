@@ -101,6 +101,7 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     const ctx = {
       poolCache,
       seed, cx, cz, minX: cx << 4, minZ: cz << 4, random: largeFeatureRandom(seed, cx, cz), seaLevel, minY, height, maxY: minY + height,
+      genMinY: generator.settings?.noise.min_y ?? minY, genDepth: generator.genDepth ?? height,
       loader, templates, tags, structure, biomeAt,
       baseHeight, column,
       firstOccupied: (x, z, type) => baseHeight(x, z, type) - 1,
