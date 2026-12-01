@@ -92,8 +92,9 @@ const AUDIT = String(() => {
             if (s.fontFamily !== uiFont) fails.push(`font-family ${s.fontFamily}: ${name(el)}`);
         }
         const check = (what, v) => {
-            const legend = el.matches('.list .dot') && what === 'background-color';
-            colours.set(v, tokens.get(v) ?? (legend ? '(+ structure legend dots: map data colours, exempt)' : '(not a token)'));
+            // map data colours: structure legend dots (fill, or ring for underground ones) and biome swatches (finder.js)
+            const legend = (el.matches('.list .dot') && /background-color|border-/.test(what)) || (el.matches('.fl-sw') && what === 'background-color');
+            colours.set(v, tokens.get(v) ?? (legend ? '(+ legend dots and biome swatches: map data colours, exempt)' : '(not a token)'));
             if (!tokens.has(v) && !legend) fails.push(`${what} ${v}: ${name(el)}`);
         };
         if (hasText || el.matches('input, select, button')) check('color', s.color);

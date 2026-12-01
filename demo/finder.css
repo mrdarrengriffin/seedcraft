@@ -1,0 +1,64 @@
+/* finder.css — the Structures and Biomes sections (finder.js). Uses ui.css's tokens only: 12/13/15 px type, the 4 px
+   spacing scale, --h tall controls and rows (results: two lines, 40 px), one radius, one border width. */
+.finder { display: flex; flex-direction: column; gap: var(--s2); }
+
+/* set and biome rows: the .list row (checkbox · icon · name · dot · go); the name is a button that opens the results */
+.fl-name, .fl-bname { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0; border: 0; background: none;
+  color: var(--text); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-name:hover, .fl-bname:hover { color: var(--text-strong); }
+.list li.on { background: var(--surface-raised); }
+.list li.on .fl-name, .list li.on .fl-bname { color: var(--text-strong); font-weight: 600; }
+.fl-tag { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); padding: 0 var(--s1); color: var(--text-muted);
+  border: 1px solid var(--border); border-radius: var(--radius); font-weight: 400; }
+.list .dot.under { background: var(--sunken); border: 3px solid var(--dot); }
+.fl-biomes { max-height: calc(8 * var(--h)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.fl-biomes li { padding-right: var(--s2); }
+.fl-sw { flex: none; width: 12px; height: 12px; border: 1px solid var(--sunken); border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border); }
+.fl-sw.big { width: 16px; height: 16px; }
+
+/* the open set / biome */
+.fl-panel { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2) var(--s3) var(--s3); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+.fl-head { display: flex; align-items: center; gap: var(--s2); height: var(--h); margin-right: calc(-1 * var(--s2)); }
+.fl-head b { font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-panel .sel select { width: 160px; }
+.fl-locate { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); flex-wrap: wrap; }
+.fl-k { flex: none; font-size: var(--fs-meta); line-height: var(--lh-meta); padding: 0 var(--s1); color: var(--text-muted); background: var(--surface-raised);
+  border: 1px solid var(--border); border-radius: var(--radius); font-family: ui-monospace, monospace; }
+.fl-v { display: inline-flex; align-items: center; gap: var(--s1); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.fl-v.muted { font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.fl-link { padding: 0; border: 0; background: none; color: var(--focus); cursor: pointer; font-variant-numeric: tabular-nums; text-decoration: underline; text-underline-offset: 2px; }
+.fl-link:hover { color: var(--text-strong); }
+.fl-copy { color: var(--text-muted); font-size: var(--fs-meta); }
+.fl-copy:hover { color: var(--text); }
+
+/* nearest list: number · name / coordinates · distance and direction · copy buttons */
+.fl-results { list-style: none; margin: 0 calc(-1 * var(--s2)); padding: 0; display: flex; flex-direction: column; }
+.fl-results:empty { display: none; }
+.fl-results li { display: flex; align-items: center; gap: 0; border-radius: var(--radius); }
+.fl-results li:hover { background: var(--surface-hover); }
+.fl-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); min-height: 40px; padding: var(--s1) var(--s2); border: 0; background: none;
+  color: var(--text); text-align: left; cursor: pointer; }
+.fl-n { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--text); color: var(--sunken);
+  font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.fl-name2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-sub { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fl-dist { display: flex; align-items: center; gap: var(--s1); min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.fl-dist .fl-sub { overflow: hidden; text-overflow: ellipsis; }
+.fl-arrow { display: block; width: 12px; height: 12px; flex: none; color: var(--focus); transform-origin: 50% 50%; transform-box: border-box; }
+.fl-results .btn.square { width: var(--h); min-width: var(--h); padding: 0; }
+
+/* progress */
+.fl-status { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); }
+.fl-status[hidden] { display: none; }
+.fl-bar { flex: none; width: 64px; height: 4px; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.fl-bar > span { display: block; height: 100%; width: 0; background: var(--focus); transition: width .2s; }
+.fl-st { flex: 1; min-width: 0; }
+.fl-status .btn { height: var(--h); }
+@media (prefers-reduced-motion: reduce) { .fl-bar > span { transition: none; } }
+
+/* the → button while it searches: a spinner (click again to cancel); the results' indeterminate bar */
+.fl-spin { width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
+.fl-bar.indet > span { width: 40% !important; animation: fl-indet 1.2s ease-in-out infinite; }
+@keyframes fl-indet { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .fl-spin, .fl-bar.indet > span { animation: none; } }

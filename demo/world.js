@@ -753,6 +753,7 @@ async function runJob0(world, m) {
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(keys);
     }
+    if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
     if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed
     if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) { const r = world.ready(); if (need) await r; }

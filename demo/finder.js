@@ -1,0 +1,667 @@
+// finder.js — finding things in the exact world: every overworld structure on the map (exact starts, bounding boxes when
+// zoomed in), a structure finder (nearest N with distance and direction, the game's own /locate answer, variants), and a
+// biome finder (/locate biome, and the biome highlighted on the map).
+//
+// Placement and search logic live in demo/vanilla/structures/locate.js and demo/vanilla/biome-locate.js; they run in the
+// workers (finder-job.js, 'find' jobs). This module is the page side, attached through three small hooks:
+//   main.js  schedule():  globalThis.__finder.jobs(list, view)    adds the finder's wanted worker jobs to the ranked list
+//   main.js  drawMap():   globalThis.__finder.drawMap(ctx, v, 'world' | 'screen')   biome highlight; structures and results
+//   ui.js    panel:       #finderStructs and #finderBiomes (the Structures and Biomes sections) are filled here
+// and reads the explorer through globalThis.__app (camera, seed, epoch, goto, mapLayers) and globalThis.__ui (say, icons).
+import {VBIOMES, BIOME_COLORS, biomeLabel} from './exact.js';
+import {spiralLength, LOCATE_BIOME, locateBiomeDist} from './vanilla/biome-locate.js';
+
+const app = () => globalThis.__app, ui = () => globalThis.__ui;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
+const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('./finder.css', import.meta.url).href; document.head.append(css);
+
+// ---- the overworld's structure sets (26.3) ------------------------------------------------------------------------------
+// [set, label, icon, colour, underground, [[structure, variant label]…]]; spacing etc. come from the game data (defaults: 26.3)
+const S = (set, label, icon, color, under, structures, place) => ({id: 'minecraft:' + set, key: set, label, icon, color, under,
+    structures: structures.map(([id, v]) => ({id: 'minecraft:' + id, label: v})), ...place});
+const CAMPS = 'bamboo_jungle birch_forest cherry_grove dappled_forest flower_forest forest meadow old_growth_pine_taiga old_growth_birch_forest old_growth_spruce_taiga pale_garden savanna snowy_taiga sparse_jungle swamp taiga windswept_forest wooded_badlands'.split(' ');
+const SETS = [
+    S('villages', 'Village', 'bell', '#f5c542', false, [['village_plains', 'Plains'], ['village_desert', 'Desert'], ['village_savanna', 'Savanna'], ['village_snowy', 'Snowy'], ['village_taiga', 'Taiga']], {type: 'random_spread', spacing: 34}),
+    S('pillager_outposts', 'Pillager Outpost', 'crossbow', '#e74c3c', false, [['pillager_outpost', '']], {type: 'random_spread', spacing: 32, frequency: 0.2}),
+    S('woodland_mansions', 'Woodland Mansion', 'totem', '#b0703c', false, [['mansion', '']], {type: 'random_spread', spacing: 80}),
+    S('ocean_monuments', 'Ocean Monument', 'prismarine', '#1abc9c', false, [['monument', '']], {type: 'random_spread', spacing: 32}),
+    S('strongholds', 'Stronghold', 'ender_eye', '#b388ff', true, [['stronghold', '']], {type: 'concentric_rings', spacing: 64}),
+    S('ancient_cities', 'Ancient City', 'echo_shard', '#2bb5c4', true, [['ancient_city', '']], {type: 'random_spread', spacing: 24}),
+    S('trial_chambers', 'Trial Chambers', 'trial_key', '#e08a3c', true, [['trial_chambers', '']], {type: 'random_spread', spacing: 34}),
+    S('desert_pyramids', 'Desert Pyramid', 'sandstone', '#e6c07b', false, [['desert_pyramid', '']], {type: 'random_spread', spacing: 32}),
+    S('jungle_temples', 'Jungle Temple', 'mossy_cobblestone', '#3fbf5f', false, [['jungle_pyramid', '']], {type: 'random_spread', spacing: 32}),
+    S('swamp_huts', 'Swamp Hut', 'cauldron', '#8fa05a', false, [['swamp_hut', '']], {type: 'random_spread', spacing: 32}),
+    S('igloos', 'Igloo', 'snowball', '#d6eaf8', false, [['igloo', '']], {type: 'random_spread', spacing: 32}),
+    S('trail_ruins', 'Trail Ruins', 'brush', '#c0874f', false, [['trail_ruins', '']], {type: 'random_spread', spacing: 34}),
+    S('abandoned_camp', 'Abandoned Camp', 'campfire', '#7cb342', false, CAMPS.map(b => ['abandoned_camp_' + b, b.split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ')]), {type: 'random_spread', spacing: 37}),
+    S('ruined_portals', 'Ruined Portal', 'flint_and_steel', '#9b59b6', false, [['ruined_portal', ''], ['ruined_portal_desert', 'Desert'], ['ruined_portal_jungle', 'Jungle'], ['ruined_portal_swamp', 'Swamp'], ['ruined_portal_mountain', 'Mountain'], ['ruined_portal_ocean', 'Ocean'], ['ruined_portal_nether', 'Nether']], {type: 'random_spread', spacing: 40}),
+    S('shipwrecks', 'Shipwreck', 'oak_boat', '#a0522d', false, [['shipwreck', 'Ocean'], ['shipwreck_beached', 'Beached']], {type: 'random_spread', spacing: 24}),
+    S('ocean_ruins', 'Ocean Ruin', 'heart_of_the_sea', '#48c9b0', false, [['ocean_ruin_cold', 'Cold'], ['ocean_ruin_warm', 'Warm']], {type: 'random_spread', spacing: 20}),
+    S('buried_treasures', 'Buried Treasure', 'filled_map', '#ffd54f', true, [['buried_treasure', '']], {type: 'random_spread', spacing: 1, frequency: 0.01}),
+    S('mineshafts', 'Mineshaft', 'rail', '#a1887f', true, [['mineshaft', ''], ['mineshaft_mesa', 'Badlands']], {type: 'random_spread', spacing: 1, frequency: 0.004}),
+];
+// the /locate argument for "any variant": a structure tag when the game has one, else none (a set of several structures)
+const LOCATE_TAG = {abandoned_camp: '#minecraft:abandoned_camp', villages: '#minecraft:village', ruined_portals: '#minecraft:ruined_portal', shipwrecks: '#minecraft:shipwreck', ocean_ruins: '#minecraft:ocean_ruin', mineshafts: '#minecraft:mineshaft'};
+// extra variants that only the start's pieces tell apart
+const EXTRA = {villages: [{key: 'zombie', label: 'Zombie (abandoned)', field: 'start', re: '/zombie/'}],
+    ruined_portals: [{key: 'giant', label: 'Giant portal', field: 'template', re: 'giant_portal'}]};
+for (const l of Object.values(EXTRA)) for (const e of l) { const re = new RegExp(e.re); e.test = st => re.test(st.info?.[e.field] ?? ''); }
+const setById = new Map(SETS.map(s => [s.id, s]));
+const structById = new Map(SETS.flatMap(s => s.structures.map(t => [t.id, {set: s, ...t}])));
+/** Cells per worker job (n×n): ~8 for sparse sets, more for the one-chunk grids (mineshafts, buried treasure). */
+const blockN = s => s.spacing >= 16 ? 8 : s.spacing >= 4 ? 16 : 32;
+const blockSpan = s => blockN(s) * s.spacing * 16;
+/** Typical distance between starts, for deciding at which zoom a set's icons are worth drawing. */
+const typical = s => s.type === 'concentric_rings' ? 6400 : s.spacing * 16 / Math.sqrt(s.frequency ?? 1);
+const label = st => { const t = structById.get(st.id), s = t?.set; if (!s) return st.id; const v = t.label, z = EXTRA[s.key]?.find(e => e.test(st)); return (z ? (s.key === 'villages' ? 'Zombie ' : 'Giant ') : '') + (v && s.key !== 'abandoned_camp' ? v + ' ' : '') + s.label; };
+const fdiv = (a, b) => Math.floor(a / b);
+
+// ---- state: worker results per seed/epoch ---------------------------------------------------------------------------------
+let F = fresh();
+function fresh() {
+    return {epoch: -1, seed: null, cells: new Map(), byCell: new Map(), rings: new Map(), details: new Map(), grids: new Map(), masks: new Map(),
+        wants: new Map(), pending: new Set(), fails: new Map()};
+}
+/** Ask the workers for something once (key), at a priority; cb gets the answer (or null after repeated failures). */
+function want(key, pri, msg, cb, sticky = !!cb) {
+    const w = F.wants.get(key);
+    if (w) { w.pri = Math.min(w.pri, pri); w.seen = performance.now(); if (cb) { w.cbs.push(cb); w.sticky = true; } return; }
+    F.wants.set(key, {pri, msg, cbs: cb ? [cb] : [], sticky, seen: performance.now()});
+}
+function unwant(prefix) { for (const k of F.wants.keys()) if (k.startsWith(prefix) && !F.pending.has(k)) F.wants.delete(k); }
+function finish(key, d, e) {
+    F.pending.delete(key);
+    if (e !== F.epoch) return;
+    const w = F.wants.get(key); F.wants.delete(key);
+    store_(key, d);
+    for (const cb of w?.cbs ?? []) cb(d);
+}
+function store_(key, d) {
+    const [kind] = key.split('|');
+    if (kind === 'cells') {
+        F.cells.set(key, d.starts);
+        const set = setById.get(key.split('|')[1]);
+        for (const s of d.starts) F.byCell.set(s.set + '|' + fdiv(s.cx, set.spacing) + '|' + fdiv(s.cz, set.spacing), s);
+        if (F.cells.size > 6000) { const k = F.cells.keys().next().value; F.cells.delete(k); }
+    } else if (kind === 'rings') {
+        const r = F.rings.get(key.split('|')[1]) ?? {list: [], count: 0};
+        for (const e of d.rings) r.list[e.ring] = e;
+        r.count = d.count; F.rings.set(key.split('|')[1], r);
+    } else if (kind === 'detail') {
+        F.details.set(key, d.detail);
+        if (F.details.size > 3000) F.details.delete(F.details.keys().next().value);
+    } else if (kind === 'grid') {
+        F.grids.set(key, d.ids);
+        if (F.grids.size > 3000) F.grids.delete(F.grids.keys().next().value);
+    }
+}
+function checkEpoch() {
+    const a = app();
+    if (!a) return false;
+    if (a.epoch !== F.epoch || a.seed !== F.seed) {
+        const was = F.seed;
+        F = fresh(); F.epoch = a.epoch; F.seed = a.seed;
+        if (was === null) { try { for (const id of JSON.parse(store.get('seedx-hidden') ?? '[]')) a.mapLayers.hidden.add(id); } catch { /* none saved */ } }
+        searchToken++;
+        if (was !== null) { structUI.refresh(); biomeUI.refresh(); }
+    }
+    return true;
+}
+/** main.js schedule(): the finder's wanted jobs, added to the frame's ranked list. */
+function jobs(list, view) {
+    if (!checkEpoch()) return;
+    const now = performance.now();
+    for (const [key, w] of F.wants) {
+        if (F.pending.has(key)) continue;
+        if (!w.sticky && now - w.seen > 1500) { F.wants.delete(key); continue; }   // the map moved on
+        list.push({pri: w.pri, key, set: F.pending, msg: {type: 'find', ...w.msg}, done: (d, e) => finish(key, d, e)});
+    }
+}
+
+// ---- requests ---------------------------------------------------------------------------------------------------------------
+const cellsKey = (s, bx, bz) => `cells|${s.id}|${bx}|${bz}`;
+function cellsBlock(s, bx, bz, pri, cb) {
+    const key = cellsKey(s, bx, bz), have = F.cells.get(key);
+    if (have) { cb?.(have); return have; }
+    const n = blockN(s);
+    want(key, pri, {op: 'cells', set: s.id, gx: bx * n, gz: bz * n, n}, cb ? d => cb(d.starts) : null);
+    return null;
+}
+const cellsAsync = (s, bx, bz, pri) => new Promise(res => cellsBlock(s, bx, bz, pri, l => res(l ?? [])));
+const RING_JOB = 16;
+/** Concentric rings (strongholds): all positions, in RING_JOB-sized worker jobs. Returns the list when complete, else null. */
+function ringsOf(s, pri, cb) {
+    const r = F.rings.get(s.id);
+    if (r && r.count && r.list.filter(Boolean).length >= r.count) { cb?.(r.list); return r.list; }
+    let left = 0;
+    for (let i0 = 0; i0 < 128; i0 += RING_JOB) {
+        if (r && r.list[i0]) continue;
+        left++;
+        want(`rings|${s.id}|${i0}`, pri, {op: 'rings', set: s.id, i0, i1: i0 + RING_JOB}, cb ? () => { if (--left === 0) cb(F.rings.get(s.id)?.list ?? []); } : null);
+    }
+    return null;
+}
+const ringsAsync = (s, pri) => new Promise(res => { const l = ringsOf(s, pri, res); if (l) res(l); });
+const detailKey = st => `detail|${st.set}|${st.cx}|${st.cz}`;
+function detailOf(st, pri, cb) {
+    const key = detailKey(st);
+    if (F.details.has(key)) { cb?.(F.details.get(key)); return F.details.get(key); }
+    want(key, pri, {op: 'detail', set: st.set, cx: st.cx, cz: st.cz}, cb ? d => cb(d.detail) : null);
+    return undefined;
+}
+
+// ---- filters (per set: which structures / variants are shown and searched) ----------------------------------------------------
+let filters = {};
+try { filters = JSON.parse(store.get('seedx-finder-filter') ?? '{}') ?? {}; } catch { filters = {}; }
+const filterOf = s => filters[s.key] ?? 'any';
+function matches(s, st, f = filterOf(s)) {
+    if (f === 'any') return true;
+    const ex = EXTRA[s.key]?.find(e => e.key === f);
+    return ex ? ex.test(st) : st.id === f;
+}
+/** The /locate argument the filter stands for, or null (variants /locate can't ask for). */
+function locateArg(s, f = filterOf(s)) {
+    if (f === 'any') return s.structures.length === 1 ? s.structures[0].id : LOCATE_TAG[s.key] ?? null;
+    return structById.has(f) ? f : null;
+}
+/** The filter as the workers take it (finder-job.js 'nearest'). */
+function workerFilter(s, f = filterOf(s)) {
+    if (f === 'any') return null;
+    const ex = EXTRA[s.key]?.find(e => e.key === f);
+    return ex ? {field: ex.field, re: ex.re} : {ids: [f]};
+}
+const hidden = () => app()?.mapLayers?.hidden ?? new Set();
+
+// ---- searches ---------------------------------------------------------------------------------------------------------------
+let searchToken = 0;
+const SEARCH_PRI = -3e7;
+/** The N nearest starts of a set (matching its filter) to x, z: block rings outwards until no unseen block can be nearer. */
+async function nearest(s, x, z, N, token, onProgress, maxDist = 60000) {
+    const out = [];
+    const keep = st => { if (matches(s, st) && !out.some(o => o.cx === st.cx && o.cz === st.cz)) out.push({...st, d: Math.hypot(st.x - x, st.z - z)}); };
+    if (s.type === 'concentric_rings') {
+        for (const r of await ringsAsync(s, SEARCH_PRI)) if (r?.start) keep(r.start);
+    } else {
+        const bs = blockSpan(s), bx0 = fdiv(x, bs), bz0 = fdiv(z, bs);
+        const edge = Math.min(x - bx0 * bs, (bx0 + 1) * bs - x, z - bz0 * bs, (bz0 + 1) * bs - z);
+        for (let r = 0; ; r++) {
+            if (token !== searchToken) return null;
+            const blocks = [];
+            for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if (Math.max(Math.abs(dx), Math.abs(dz)) === r) blocks.push([bx0 + dx, bz0 + dz]);
+            const lists = await Promise.all(blocks.map(([bx, bz], i) => cellsAsync(s, bx, bz, SEARCH_PRI + r * 100 + i)));
+            if (token !== searchToken) return null;
+            for (const l of lists) for (const st of l) keep(st);
+            out.sort((a, b) => a.d - b.d);
+            const reach = r * bs + edge - 160;   // nothing unseen is nearer (a start sits within its cell, give or take a piece)
+            onProgress?.(Math.min(reach, maxDist), maxDist);
+            if (out.length >= N && out[N - 1].d <= reach) break;
+            if (reach >= maxDist) break;
+        }
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.slice(0, N);
+}
+/** The N nearest in one worker job (locate.js nearest: placement candidates nearest first, generated only while they can
+ *  still be nearer than the finds). Resolves to {starts, reach} or null when cancelled. */
+let nearSeq = 0;
+function nearestFast(s, x, z, N, token, maxDist = 60000) {
+    return new Promise(res => {
+        const key = `near|${++nearSeq}`;
+        want(key, SEARCH_PRI - 1, {op: 'nearest', set: s.id, x, z, n: N, filter: workerFilter(s), maxDist, timeLimit: 30000}, d => res(token === searchToken ? d : null));
+        const poll = setInterval(() => { if (token !== searchToken) { clearInterval(poll); F.wants.delete(key); res(null); } else if (!F.wants.has(key)) clearInterval(poll); }, 100);
+    });
+}
+/** What /locate structure answers from x, y, z (ChunkGenerator.findNearestMapStructure; locate.js has the same in the workers). */
+async function gameLocate(s, wantIds, x, y, z, token) {
+    const ok = st => st && (!wantIds || wantIds.has(st.id));
+    if (s.type === 'concentric_rings') {
+        let found = null, best = Infinity;
+        for (const r of await ringsAsync(s, SEARCH_PRI)) {
+            if (!r) continue;
+            const d = ((r.cx << 4) + 8 - x) ** 2 + (32 - y) ** 2 + ((r.cz << 4) + 8 - z) ** 2;
+            if (found && d >= best) continue;
+            if (ok(r.start)) { found = r.start; best = d; }
+        }
+        return found && {start: found, dist: locateDist(x, z, found.lx, found.lz)};
+    }
+    const n = blockN(s), gx0 = fdiv(x >> 4, s.spacing), gz0 = fdiv(z >> 4, s.spacing);
+    for (let r = 0; r <= 100; r++) {
+        if (token !== searchToken) return null;
+        const need = new Set();
+        for (const gx of [gx0 - r, gx0 + r]) for (let gz = gz0 - r; gz <= gz0 + r; gz++) need.add(fdiv(gx, n) + ',' + fdiv(gz, n));
+        for (const gz of [gz0 - r, gz0 + r]) for (let gx = gx0 - r; gx <= gx0 + r; gx++) need.add(fdiv(gx, n) + ',' + fdiv(gz, n));
+        await Promise.all([...need].map(k => { const [bx, bz] = k.split(',').map(Number); return cellsAsync(s, bx, bz, SEARCH_PRI + r); }));
+        if (token !== searchToken) return null;
+        for (let i = -r; i <= r; i++) {
+            const xEdge = i === -r || i === r;
+            for (let k = -r; k <= r; k++) {
+                if (!xEdge && k !== -r && k !== r) continue;
+                const st = F.byCell.get(s.id + '|' + (gx0 + i) + '|' + (gz0 + k));
+                if (ok(st)) return {start: st, dist: locateDist(x, z, st.lx, st.lz)};
+            }
+        }
+    }
+    return null;
+}
+/** LocateCommand's structure distance (Java int / float arithmetic; locate.js has the same). */
+function locateDist(x0, z0, x1, z1) {
+    const dx = (x1 - x0) | 0, dz = (z1 - z0) | 0, q = (Math.imul(dx, dx) + Math.imul(dz, dz)) | 0, f = Math.fround(Math.sqrt(Math.fround(q)));
+    return Number.isNaN(f) ? 0 : Math.floor(f);
+}
+/** /locate biome from x, y, z: spiral ranges in parallel; the answer is the first hit along the spiral. */
+function locateBiome(ids, x, y, z, token, onProgress) {
+    const total = spiralLength(Math.floor(LOCATE_BIOME.radius / LOCATE_BIOME.step)), bounds = [0, 1024, 4096];
+    while (bounds.at(-1) < total) bounds.push(Math.min(total, bounds.at(-1) + 6144));
+    const n = bounds.length - 1, res = new Array(n).fill(undefined), prefix = `bfind|${token}|`;
+    return new Promise(resolve => {
+        const settle = () => {
+            if (token !== searchToken) { unwant(prefix); return resolve(null); }
+            let doneTo = 0;
+            for (let i = 0; i < n; i++) {
+                if (res[i] === undefined) break;
+                if (res[i]) { unwant(prefix); return resolve(res[i]); }
+                doneTo = bounds[i + 1];
+            }
+            onProgress?.(doneTo / total);
+            if (doneTo >= total) resolve(null);
+        };
+        for (let i = 0; i < n; i++) want(prefix + i, SEARCH_PRI + i, {op: 'biome', ids, x, y, z, i0: bounds[i], i1: bounds[i + 1]}, d => { res[i] = d.hit ?? null; settle(); });
+    });
+}
+
+// ---- formatting, clipboard ------------------------------------------------------------------------------------------------------
+const nf = new Intl.NumberFormat('en');
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+/** Bearing from (x, z) to (tx, tz): degrees clockwise from north (−Z), and the 8-point compass word. */
+function bearing(x, z, tx, tz) { const a = (Math.atan2(tx - x, -(tz - z)) * 180 / Math.PI + 360) % 360; return {deg: a, word: COMPASS[Math.round(a / 45) % 8]}; }
+const arrow = deg => `<svg class="fl-arrow" viewBox="0 0 12 12" aria-hidden="true" style="transform: rotate(${deg.toFixed(0)}deg)"><path d="M6 1 L10 10 L6 8 L2 10 Z" fill="currentColor"/></svg>`;
+async function copy(text, what) {
+    try { await navigator.clipboard.writeText(text); ui()?.say(`Copied ${what}: ${text}`); }
+    catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); try { document.execCommand('copy'); ui()?.say(`Copied ${what}: ${text}`); } catch { ui()?.say(text); } t.remove(); }
+}
+const origin = () => { const a = app(), p = a.fly ?? a.cam; return {x: Math.round(p.x), z: Math.round(p.z), y: Math.round(a.fly ? a.fly.y : Math.max(63, a.ground))}; };
+function go(x, z, dist) {
+    const a = app(); if (!a) return;
+    a.goto(x, z);
+    if (dist && !a.fly && a.cam.dist > dist) a.cam.dist = dist;
+    if (document.documentElement.classList.contains('narrow')) ui()?.setPanel(false);
+}
+const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
+
+// ---- the Structures section ---------------------------------------------------------------------------------------------------
+let flash = null;      // {x, z, color, t0}: the structure just jumped to, ringed on the map for a moment
+const flashAt = (st, color) => { flash = {x: st.x, z: st.z, color, t0: performance.now()}; };
+let selected = null;   // the set whose results are open
+let results = [];      // the open set's nearest starts, drawn numbered on the map
+const structUI = {
+    root: null,
+    mount() {
+        const root = this.root = $('finderStructs'); if (!root) return;
+        root.innerHTML = `
+            <div class="field"><input id="flStructQ" type="search" spellcheck="false" placeholder="Filter structures…" aria-label="Filter structures"></div>
+            <ul class="list fl-sets" id="flSets" aria-label="Structures"></ul>
+            <div class="fl-panel" id="flStructPanel" hidden></div>
+            <p class="note" id="flStructNote"></p>`;
+        $('flStructQ').addEventListener('input', () => this.list());
+        this.list();
+    },
+    refresh() { this.list(); if (selected) this.open(selected); },
+    list() {
+        if (!this.root) return;
+        const a = app(), q = $('flStructQ').value.trim().toLowerCase(), exact = !!a?.exact;
+        const ul = $('flSets'), note = $('flStructNote');
+        if (!exact) {   // the approximate world: its own structure list and nearest-structure jump (main.js)
+            const list = a?.structureList?.() ?? [];
+            ul.replaceChildren(...list.filter(s => !q || String(s.label).toLowerCase().includes(q)).map(s => {
+                const li = document.createElement('li');
+                li.innerHTML = `<img alt="" class="icon"><span class="name">${esc(String(s.label).replace(/_/g, ' '))}</span><button class="btn ghost square go" type="button" aria-label="Go to the nearest" data-tip="Go to the nearest">→</button>`;
+                li.querySelector('img').src = iconFor('', s.color);
+                li.querySelector('.go').onclick = async () => { const f = await a.locate(s.id); ui()?.say(f ? `${s.label} at ${Math.round(f.x)}, ${Math.round(f.z)}` : `No ${s.label} found nearby.`); };
+                return li;
+            }));
+            $('flStructPanel').hidden = true;
+            note.textContent = list.length ? 'Approximate placement (stand-in generator). Load the game data (Minecraft 26.3) for exact structures, /locate and biomes.' : 'Structures appear once the world has loaded.';
+            return;
+        }
+        note.textContent = 'Exact placement for this seed: the game\'s structure sets, biome checks included. Checked against the official server.';
+        const H = hidden();
+        ul.replaceChildren(...SETS.filter(s => !q || s.label.toLowerCase().includes(q) || s.structures.some(t => t.label.toLowerCase().includes(q))).map(s => {
+            const li = document.createElement('li'), f = filterOf(s), fl = f === 'any' ? '' : (structById.get(f)?.label || EXTRA[s.key]?.find(e => e.key === f)?.label || '');
+            li.className = 'fl-set' + (selected === s ? ' on' : '');
+            li.innerHTML = `<label class="check"><input type="checkbox"${H.has(s.id) ? '' : ' checked'} aria-label="Show ${esc(s.label)} on the map"><span class="box" aria-hidden="true"></span></label>
+                <img alt="" class="icon"><button class="fl-name" type="button" aria-expanded="${selected === s}" data-tip="${esc(s.label)}${s.under ? '\nUnderground' : ''}\nShow the nearest, /locate and variants">${esc(s.label)}${fl ? `<span class="fl-tag">${esc(fl)}</span>` : ''}</button>
+                <span class="dot${s.under ? ' under' : ''}" aria-hidden="true"></span>
+                <button class="btn ghost square go" type="button" aria-label="Go to the nearest ${esc(s.label)}" data-tip="Go to the nearest">→</button>`;
+            li.querySelector('img').src = iconFor(s.icon, s.color);
+            li.style.setProperty('--dot', s.color);
+            li.querySelector('input').addEventListener('change', e => {
+                const h = hidden(); if (e.target.checked) h.delete(s.id); else h.add(s.id);
+                store.set('seedx-hidden', JSON.stringify([...h]));
+            });
+            li.querySelector('.fl-name').addEventListener('click', () => { if (selected === s) this.close(); else this.open(s); });
+            li.querySelector('.go').addEventListener('click', e => this.goNearest(s, e.currentTarget));
+            return li;
+        }));
+    },
+    close() { selected = null; results = []; searchToken++; $('flStructPanel').hidden = true; this.list(); },
+    /** → on a row: the nearest one, fast (one worker job). A spinner while it searches; click again to cancel. */
+    async goNearest(s, btn) {
+        if (btn.classList.contains('busy')) { searchToken++; return; }   // the second click cancels
+        btn.classList.add('busy'); btn.innerHTML = '<span class="fl-spin" aria-hidden="true"></span>'; btn.setAttribute('aria-label', 'Searching… click to cancel'); btn.dataset.tip = 'Searching… click to cancel';
+        const token = ++searchToken, o = origin();
+        try {
+            const r = await nearestFast(s, o.x, o.z, 1, token);
+            if (!r) return;
+            if (!r.starts.length) { ui()?.say(`No ${s.label} within ${nf.format(Math.round(r.reach))} blocks.`, 'warn'); return; }
+            const st = r.starts[0];
+            go(st.x, st.z, s.under ? 1400 : 700);
+            flashAt(st, s.color);
+            ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.x, st.z).word}`);
+        } finally { btn.classList.remove('busy'); btn.textContent = '→'; btn.setAttribute('aria-label', `Go to the nearest ${s.label}`); btn.dataset.tip = 'Go to the nearest'; }
+    },
+    /** The results panel for one set: variant filter, the game's /locate answer, the nearest N. */
+    async open(s, o = origin(), N = 10) {
+        selected = s; this.list();
+        const p = $('flStructPanel'); p.hidden = false;
+        const f = filterOf(s), variants = [...(s.structures.length > 1 ? s.structures : []), ...(EXTRA[s.key] ?? [])];
+        p.innerHTML = `
+            <div class="fl-head"><img alt="" class="icon" src="${iconFor(s.icon, s.color)}"><b>${esc(s.label)}</b><span class="grow"></span>
+              <button class="btn ghost square" type="button" data-act="refresh" aria-label="Search again from the view's centre" data-tip="Search again from here">↻</button>
+              <button class="btn ghost square" type="button" data-act="close" aria-label="Close" data-tip="Close">×</button></div>
+            ${variants.length ? `<label class="sel"><span>Type</span><select data-act="filter"><option value="any">Any</option>${variants.map(v => `<option value="${esc(v.id ?? v.key)}"${(v.id ?? v.key) === f ? ' selected' : ''}>${esc(v.label || ({'minecraft:mineshaft': 'Normal', 'minecraft:ruined_portal': 'Standard'})[v.id] || v.id)}</option>`).join('')}</select></label>` : ''}
+            <p class="note">From X ${o.x}, Z ${o.z}${s.type === 'concentric_rings' ? ' · all 128 strongholds of this seed' : ''}</p>
+            <div class="fl-locate" data-part="locate"><span class="fl-k">/locate</span><span class="fl-v muted">…</span></div>
+            <ol class="fl-results" data-part="list"></ol>
+            <div class="fl-status note" data-part="status"><span class="fl-bar"><span></span></span><span class="fl-st">Searching…</span></div>
+            <button class="btn wide" type="button" data-act="more" hidden>Show 10 more</button>`;
+        p.querySelector('[data-act=close]').onclick = () => this.close();
+        p.querySelector('[data-act=refresh]').onclick = () => this.open(s, origin(), N);
+        p.querySelector('[data-act=more]').onclick = () => this.open(s, o, N + 10);
+        p.querySelector('[data-act=filter]')?.addEventListener('change', e => {
+            filters[s.key] = e.target.value; store.set('seedx-finder-filter', JSON.stringify(filters)); this.open(s, o, N);
+        });
+        const token = ++searchToken, status = p.querySelector('[data-part=status]'), bar = status.querySelector('.fl-bar > span'), stt = status.querySelector('.fl-st');
+        // the game's own answer, when the filter is something /locate can ask for
+        const arg = locateArg(s), loc = p.querySelector('[data-part=locate] .fl-v');
+        if (!arg) loc.textContent = 'not a /locate option (a variant only the pieces show)';
+        else gameLocate(s, arg.startsWith('#') ? new Set(s.structures.map(t => t.id)) : new Set([arg]), o.x, o.y, o.z, token).then(r => {
+            if (token !== searchToken) return;
+            if (!r) { loc.textContent = `${arg}: none within 100 grid cells`; return; }
+            const cmd = `/tp @s ${r.start.lx} ~ ${r.start.lz}`;
+            loc.innerHTML = `<button class="fl-link" type="button" data-tip="Go there">[${r.start.lx}, ~, ${r.start.lz}]</button> ${nf.format(r.dist)} blocks
+                <button class="btn ghost square fl-copy" type="button" aria-label="Copy the /locate command" data-tip="Copy: /locate structure ${esc(arg)}">⧉</button>`;
+            loc.classList.remove('muted');
+            loc.title = `What /locate structure ${arg} answers from here in the game (the chunk corner it reports; ${cmd})`;
+            loc.querySelector('.fl-link').onclick = () => go(r.start.x, r.start.z, s.under ? 1400 : 700);
+            loc.querySelector('.fl-copy').onclick = () => copy(`/locate structure ${arg}`, 'command');
+        });
+        bar.parentElement.classList.add('indet');
+        const nr = await nearestFast(s, o.x, o.z, N, token);
+        if (token !== searchToken || !nr) return;
+        const r = nr.starts;
+        results = r;
+        status.hidden = true;
+        const ol = p.querySelector('[data-part=list]');
+        if (!r.length) { ol.innerHTML = `<li class="note">None within ${nf.format(Math.round(nr.reach))} blocks.</li>`; return; }
+        ol.replaceChildren(...r.map((st, i) => {
+            const b = bearing(o.x, o.z, st.x, st.z), li = document.createElement('li'), tp = `/tp @s ${st.x} ~ ${st.z}`;
+            li.innerHTML = `<button class="fl-go" type="button" data-tip="Go there"><span class="fl-n">${i + 1}</span><span class="fl-main"><span class="fl-name2">${esc(label(st))}</span>
+                <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(st.d))} ${b.word}<span class="fl-sub">· ${st.x}, ${st.z}${s.under && s.key !== 'strongholds' ? ` · Y ${st.y}` : ''}</span></span></span></button>
+                <button class="btn ghost square fl-copy" type="button" data-copy="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button>
+                <button class="btn ghost square fl-copy" type="button" data-copy="tp" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button>`;
+            li.querySelector('.fl-go').onclick = () => { go(st.x, st.z, s.under ? 1400 : 700); flashAt(st, s.color); };
+            li.querySelector('[data-copy=xyz]').onclick = () => copy(`${st.x} ${st.y} ${st.z}`, 'coordinates');
+            li.querySelector('[data-copy=tp]').onclick = () => copy(tp, 'command');
+            if (s.key === 'strongholds' && i < 10) detailOf(st, SEARCH_PRI + 50, d => {   // the portal room, from the pieces
+                if (!d?.portal || token !== searchToken) return;
+                const sub = li.querySelector('.fl-sub'); sub.textContent += ` · portal ${d.portal.join(', ')}`; li.querySelector('.fl-go').dataset.tip = `Go there
+Portal room at ${d.portal.join(', ')}`;
+                li.querySelector('[data-copy=xyz]').onclick = () => copy(d.portal.join(' '), 'portal room coordinates');
+                li.querySelector('[data-copy=xyz]').dataset.tip = 'Copy the portal room\'s coordinates';
+            });
+            return li;
+        }));
+        p.querySelector('[data-act=more]').hidden = r.length < N;
+    },
+};
+
+// ---- the Biomes section -------------------------------------------------------------------------------------------------------
+const CAVE = new Set(['minecraft:lush_caves', 'minecraft:dripstone_caves', 'minecraft:deep_dark', 'minecraft:sulfur_caves']);
+const LAYER_Y = {'minecraft:deep_dark': -40};
+let biome = null, biomeLayer = 'surface', biomeOn = true, biomeHit = null, coverage = null;
+const swatch = b => { const c = BIOME_COLORS[b]; return `rgb(${c[0]},${c[1]},${c[2]})`; };
+const biomeUI = {
+    root: null,
+    mount() {
+        const root = this.root = $('finderBiomes'); if (!root) return;
+        root.innerHTML = `
+            <div class="field"><input id="flBiomeQ" type="search" spellcheck="false" placeholder="Find a biome…" aria-label="Find a biome"></div>
+            <ul class="list fl-biomes" id="flBiomes" aria-label="Biomes"></ul>
+            <div class="fl-panel" id="flBiomePanel" hidden></div>
+            <p class="note" id="flBiomeNote"></p>`;
+        $('flBiomeQ').addEventListener('input', () => this.list());
+        this.list();
+    },
+    refresh() { this.list(); if (biome !== null) this.open(biome); },
+    list() {
+        if (!this.root) return;
+        const q = $('flBiomeQ').value.trim().toLowerCase(), exact = !!app()?.exact;
+        $('flBiomeNote').textContent = exact ? '' : 'The biome finder needs the game data (Minecraft 26.3).';
+        const ids = VBIOMES.map((n, i) => i).filter(i => !q || biomeLabel(VBIOMES[i]).toLowerCase().includes(q) || VBIOMES[i].includes(q))
+            .sort((a, b) => biomeLabel(VBIOMES[a]).localeCompare(biomeLabel(VBIOMES[b])));
+        $('flBiomes').replaceChildren(...(exact ? ids : []).map(b => {
+            const li = document.createElement('li');
+            li.className = 'fl-biome' + (biome === b ? ' on' : '');
+            li.innerHTML = `<button type="button" class="fl-bname" aria-pressed="${biome === b}"><span class="fl-sw" style="background:${swatch(b)}"></span>${esc(biomeLabel(VBIOMES[b]))}${CAVE.has(VBIOMES[b]) ? '<span class="fl-tag">cave</span>' : ''}</button>`;
+            li.querySelector('button').onclick = () => { if (biome === b) this.close(); else this.open(b); };
+            return li;
+        }));
+    },
+    close() { biome = null; biomeHit = null; searchToken++; F.masks.clear(); $('flBiomePanel').hidden = true; this.list(); },
+    open(b, o = origin()) {
+        if (biome !== b) { biomeLayer = CAVE.has(VBIOMES[b]) ? String(LAYER_Y[VBIOMES[b]] ?? 0) : 'surface'; F.masks.clear(); }
+        biome = b; biomeHit = null; this.list();
+        const p = $('flBiomePanel'), name = VBIOMES[b]; p.hidden = false;
+        const ys = ['surface', '128', '64', '0', '-40'];
+        p.innerHTML = `
+            <div class="fl-head"><span class="fl-sw big" style="background:${swatch(b)}"></span><b>${esc(biomeLabel(name))}</b><span class="grow"></span>
+              <button class="btn ghost square" type="button" data-act="refresh" aria-label="Search again from the view's centre" data-tip="Search again from here">↻</button>
+              <button class="btn ghost square" type="button" data-act="close" aria-label="Close" data-tip="Close">×</button></div>
+            <label class="check"><input type="checkbox" data-act="hl"${biomeOn ? ' checked' : ''}><span class="box" aria-hidden="true"></span><span class="txt">Highlight on the map</span></label>
+            <label class="sel"><span>Layer</span><select data-act="layer">${ys.map(y => `<option value="${y}"${y === biomeLayer ? ' selected' : ''}>${y === 'surface' ? 'Surface (as the map)' : 'Y ' + y}</option>`).join('')}</select></label>
+            <p class="note" data-part="cov"></p>
+            <div class="fl-locate"><span class="fl-k">/locate</span><span class="fl-v muted" data-part="res">…</span></div>
+            <div class="fl-status note" data-part="status"><span class="fl-bar"><span></span></span><span class="fl-st">Searching…</span><button class="btn ghost" type="button" data-act="cancel">Cancel</button></div>
+            <p class="note">From X ${o.x}, Y ${o.y}, Z ${o.z}: the game's search (every 32 blocks out to 6400, every 64 blocks up and down).</p>`;
+        p.querySelector('[data-act=close]').onclick = () => this.close();
+        p.querySelector('[data-act=refresh]').onclick = () => this.open(b, origin());
+        p.querySelector('[data-act=hl]').onchange = e => { biomeOn = e.target.checked; };
+        p.querySelector('[data-act=layer]').onchange = e => { biomeLayer = e.target.value; F.masks.clear(); };
+        const token = ++searchToken, status = p.querySelector('[data-part=status]'), bar = status.querySelector('.fl-bar > span'), res = p.querySelector('[data-part=res]');
+        p.querySelector('[data-act=cancel]').onclick = () => { searchToken++; status.hidden = true; res.textContent = 'cancelled'; };
+        locateBiome([b], o.x, o.y, o.z, token, f => { bar.style.width = (100 * f).toFixed(0) + '%'; }).then(hit => {
+            if (token !== searchToken) return;
+            status.hidden = true;
+            if (!hit) { res.textContent = `none within 6400 blocks`; return; }
+            biomeHit = hit;
+            const d = locateBiomeDist(hit.x, hit.y, hit.z, o.x, o.y, o.z), bw = bearing(o.x, o.z, hit.x, hit.z);
+            res.classList.remove('muted');
+            res.innerHTML = `<button class="fl-link" type="button" data-tip="Go there">[${hit.x}, ${hit.y}, ${hit.z}]</button> ${nf.format(d)} blocks ${arrow(bw.deg)}<span class="muted">${bw.word}</span>
+                <button class="btn ghost square fl-copy" type="button" aria-label="Copy a /tp command" data-tip="Copy: /tp @s ${hit.x} ${hit.y} ${hit.z}">tp</button>`;
+            res.title = `What /locate biome ${name} answers from here in the game`;
+            res.querySelector('.fl-link').onclick = () => go(hit.x, hit.z);
+            res.querySelector('.fl-copy').onclick = () => copy(`/tp @s ${hit.x} ${hit.y} ${hit.z}`, 'command');
+            go(hit.x, hit.z);
+            ui()?.say(`${biomeLabel(name)} at ${hit.x}, ${hit.y}, ${hit.z} · ${nf.format(d)} blocks`);
+        });
+    },
+};
+
+// ---- map drawing --------------------------------------------------------------------------------------------------------------
+const DIM = [6, 8, 11], VEIL_ALPHA = 0.8;   // the highlight's veil over other biomes (drawn opaque into one layer, then blended once: no seams)
+/** A 64x64 (S×S) veil canvas for one tile's biome ids: transparent where the biome is, dark elsewhere. */
+function maskFor(key, ids, S, b, tint = false) {
+    let m = F.masks.get(key);
+    if (m) return m;
+    m = new OffscreenCanvas(S, S);
+    const x = m.getContext('2d'), img = x.createImageData(S, S), d = img.data, c = BIOME_COLORS[b].map(v => v * 0.6 + 255 * 0.4);
+    for (let i = 0; i < S * S; i++) {
+        if (ids[i] !== b) { d[i * 4] = DIM[0]; d[i * 4 + 1] = DIM[1]; d[i * 4 + 2] = DIM[2]; d[i * 4 + 3] = 255; }
+        else if (tint) { d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 150; }   // a Y layer below the surface: the biome's colour
+    }
+    x.putImageData(img, 0, 0);
+    if (F.masks.size > 2500) F.masks.delete(F.masks.keys().next().value);
+    F.masks.set(key, m);
+    return m;
+}
+let veil = null;
+function drawHighlight(main, v) {
+    if (biome === null || !biomeOn) return;
+    const W = main.canvas.width, H = main.canvas.height;
+    if (!veil || veil.width !== W || veil.height !== H) veil = new OffscreenCanvas(W, H);
+    const ctx = veil.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.setTransform(main.getTransform()); ctx.imageSmoothingEnabled = false;
+    drawVeil(ctx, v);
+    main.save(); main.setTransform(1, 0, 0, 1, 0, 0); main.globalAlpha = VEIL_ALPHA; main.drawImage(veil, 0, 0); main.restore();
+}
+function drawVeil(ctx, v) {
+    const {cam, MAP_TILE: S, bpp, span} = v, pad = 0.6 / v.z;
+    let hit = 0, all = 0;
+    if (biomeLayer === 'surface') {   // the map's own biome ids (main.js mapInfo): no extra sampling
+        for (const [tx, tz] of v.tiles) {
+            const x = tx * span - cam.x, y = tz * span - cam.z;
+            let drawn = false;
+            for (let pb = bpp; pb <= v.MAX_BPP * 4 && !drawn; pb *= 2) {
+                const pspan = S * pb, ptx = fdiv(tx * span, pspan), ptz = fdiv(tz * span, pspan), key = pb + ',' + ptx + ',' + ptz, info = v.mapInfo.get(key);
+                if (!info) continue;
+                const m = maskFor('s|' + key, info.ids, S, biome);
+                if (pb === bpp) { ctx.drawImage(m, x, y, span + pad, span + pad); for (let i = 0; i < info.ids.length; i += 7) { all++; if (info.ids[i] === biome) hit++; } }
+                else ctx.drawImage(m, (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
+                drawn = true;
+            }
+            if (!drawn) { ctx.fillStyle = 'rgb(6,8,11)'; ctx.fillRect(x, y, span + pad, span + pad); }
+        }
+    } else {   // a Y level: the workers sample biome grids (point path, as /locate) — 32×32 per tile, at ≥ 4× the map's blocks per pixel
+        const y = Number(biomeLayer), G = 32, gb = Math.max(16, bpp * 4), gspan = G * gb, R = Math.hypot(v.W, v.H) / 2 / v.zc;
+        for (let tz = fdiv(cam.z - R, gspan); tz <= fdiv(cam.z + R, gspan); tz++) for (let tx = fdiv(cam.x - R, gspan); tx <= fdiv(cam.x + R, gspan); tx++) {
+            const key = `grid|${y}|${gb}|${tx}|${tz}`, ids = F.grids.get(key), x = tx * gspan - cam.x, zz = tz * gspan - cam.z;
+            if (!ids) {
+                want(key, -0.95e7 + Math.hypot(x + gspan / 2, zz + gspan / 2) * v.zc, {op: 'grid', tx, tz, bpp: gb, S: G, y});
+                // a coarser grid stands in while this one is made
+                let done = false;
+                for (let pb = gb * 2; pb <= gb * 16 && !done; pb *= 2) {
+                    const ps = G * pb, ptx = fdiv(tx * gspan, ps), ptz = fdiv(tz * gspan, ps), pk = `grid|${y}|${pb}|${ptx}|${ptz}`, pid = F.grids.get(pk);
+                    if (!pid) continue;
+                    ctx.drawImage(maskFor('g|' + pk, pid, G, biome, true), (tx * gspan - ptx * ps) / pb, (tz * gspan - ptz * ps) / pb, gspan / pb, gspan / pb, x, zz, gspan + pad, gspan + pad);
+                    done = true;
+                }
+                if (!done) { ctx.fillStyle = 'rgb(6,8,11)'; ctx.fillRect(x, zz, gspan + pad, gspan + pad); }
+                continue;
+            }
+            ctx.drawImage(maskFor('g|' + key, ids, G, biome, true), x, zz, gspan + pad, gspan + pad);
+            for (let i = 0; i < ids.length; i += 3) { all++; if (ids[i] === biome) hit++; }
+        }
+    }
+    coverage = all ? hit / all : null;
+}
+function drawStructures(ctx, v) {
+    const a = app(), layers = a.mapLayers, {cam, zc, dpr, c, s: sn, cxp, cyp, z} = v;
+    const R = Math.hypot(v.W, v.H) / 2 / zc, W = ctx.canvas.width, H = ctx.canvas.height;
+    const scr = (x, y) => { const dx = x - cam.x, dz = y - cam.z; return [cxp + (c * dx + sn * dz) * z, cyp + (-sn * dx + c * dz) * z]; };
+    const inView = ([sx, sy], m = 20) => sx > -m && sy > -m && sx < W + m && sy < H + m;
+    const labels = [], boxes = zc >= 0.3, pieces = zc >= 1.2;
+    let detailBudget = 40;
+    ctx.globalAlpha = biome !== null && biomeOn ? 0.45 : 1;   // under a biome highlight the icons step back
+    if (layers.structures) for (const s of SETS) {
+        if (layers.hidden.has(s.id) || typical(s) * zc < 64) continue;
+        let starts = [];
+        if (s.type === 'concentric_rings') { const l = ringsOf(s, -0.9e7); starts = (l ?? F.rings.get(s.id)?.list ?? []).filter(r => r?.start).map(r => r.start); }
+        else {
+            const bs = blockSpan(s), n0x = fdiv(cam.x - R, bs), n1x = fdiv(cam.x + R, bs), n0z = fdiv(cam.z - R, bs), n1z = fdiv(cam.z + R, bs);
+            if ((n1x - n0x + 1) * (n1z - n0z + 1) > 600) continue;
+            for (let bz = n0z; bz <= n1z; bz++) for (let bx = n0x; bx <= n1x; bx++) {
+                const l = cellsBlock(s, bx, bz, -0.9e7 + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc);
+                if (l) for (const st of l) starts.push(st);
+            }
+        }
+        for (const st of starts) {
+            if (!matches(s, st)) continue;
+            const p = scr(st.x, st.z);
+            if (!inView(p, boxes ? 400 * dpr : 20)) continue;
+            if (boxes && detailBudget > 0) {
+                const d = detailOf(st, -0.9e7 + Math.hypot(p[0] - W / 2, p[1] - H / 2) / dpr);
+                if (d === undefined) detailBudget--;
+                else if (d) drawBox(ctx, scr, d, s.color, dpr, pieces);
+            }
+            if (!inView(p)) continue;
+            marker(ctx, p, s, dpr);
+            if (zc > 0.25 && layers.labels) labels.push([label(st), p[0], p[1]]);
+        }
+    }
+    ctx.globalAlpha = 1;
+    // the open results: numbered pins (drawn even when that set's icons are hidden)
+    results.forEach((st, i) => {
+        const p = scr(st.x, st.z); if (!inView(p)) return;
+        ctx.beginPath(); ctx.arc(p[0], p[1], 9 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
+        ctx.lineWidth = 2 * dpr; ctx.strokeStyle = selected?.color ?? '#11161b'; ctx.stroke();
+        ctx.fillStyle = '#11161b'; ctx.font = `600 ${11 * dpr}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(i + 1), p[0], p[1] + 0.5 * dpr); ctx.textAlign = 'start';
+    });
+    if (flash) {   // a just-found structure: an expanding ring for a few seconds
+        const t = (performance.now() - flash.t0) / 1000;
+        if (t > 5) flash = null;
+        else { const p = scr(flash.x, flash.z), k = (t % 1) / 1;
+            for (const [w, c] of [[5, '#11161b'], [3, flash.color]]) {   // a dark edge keeps the ring visible on snow and sand
+                ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.globalAlpha = 1 - k;
+                ctx.beginPath(); ctx.arc(p[0], p[1], (12 + 36 * k) * dpr, 0, Math.PI * 2); ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+            ctx.beginPath(); ctx.arc(p[0], p[1], 7 * dpr, 0, Math.PI * 2); ctx.fillStyle = flash.color; ctx.fill(); ctx.lineWidth = 2.5 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke(); }
+    }
+    if (biomeHit && biome !== null) {   // the biome search's answer
+        const p = scr(biomeHit.x, biomeHit.z);
+        if (inView(p)) { ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(p[0], p[1], 10 * dpr, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.arc(p[0], p[1], 3 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); }
+    }
+    ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle';
+    const placed = [];
+    for (const [t, sx, sy] of labels) {
+        if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue;
+        placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy);
+    }
+}
+function marker(ctx, [sx, sy], s, dpr) {
+    ctx.beginPath(); ctx.arc(sx, sy, 5.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = s.color; ctx.fill();
+    ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke();
+    if (s.under) { ctx.beginPath(); ctx.arc(sx, sy, 2 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#11161b'; ctx.fill(); }   // underground: a hollow dot
+}
+function drawBox(ctx, scr, d, color, dpr, pieces) {
+    const quad = b => { const p = [scr(b[0], b[2]), scr(b[3] + 1, b[2]), scr(b[3] + 1, b[5] + 1), scr(b[0], b[5] + 1)]; ctx.moveTo(...p[0]); for (let i = 1; i < 4; i++) ctx.lineTo(...p[i]); ctx.closePath(); };
+    if (pieces && d.boxes.length > 1) {
+        ctx.beginPath(); for (const b of d.boxes) quad(b);
+        ctx.fillStyle = color + '22'; ctx.fill(); ctx.lineWidth = 1 * dpr; ctx.strokeStyle = color + 'aa'; ctx.stroke();
+    }
+    ctx.beginPath(); quad(d.bb); ctx.setLineDash([4 * dpr, 3 * dpr]); ctx.lineWidth = 1.5 * dpr; ctx.strokeStyle = color; ctx.stroke(); ctx.setLineDash([]);
+    if (d.portal) { const p = scr(d.portal[0], d.portal[2]); ctx.fillStyle = '#7cf'; ctx.fillRect(p[0] - 3 * dpr, p[1] - 3 * dpr, 6 * dpr, 6 * dpr); }
+}
+function drawMap(ctx, v, phase) {
+    if (!checkEpoch()) return;
+    if (phase === 'world') drawHighlight(ctx, v); else drawStructures(ctx, v);
+}
+
+// ---- wiring -------------------------------------------------------------------------------------------------------------------
+globalThis.__finder = {jobs, drawMap, get state() { return F; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
+    locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },
+    locateBiome: (name, x, y, z) => locateBiome([VBIOMES.indexOf(name)], x, y, z, searchToken)};
+function mountAll() { structUI.mount(); biomeUI.mount(); }
+if (document.readyState === 'loading') addEventListener('DOMContentLoaded', mountAll); else mountAll();
+addEventListener('app-gamedata', () => { checkEpoch(); structUI.list(); biomeUI.list(); });
+addEventListener('ui-icons', () => { structUI.list(); if (selected) { const img = $('flStructPanel')?.querySelector('.fl-head img'); if (img) img.src = iconFor(selected.icon, selected.color); } });
+// the coverage line under an open biome, a few times a second
+setInterval(() => {
+    const el = biome !== null && document.querySelector('#flBiomePanel [data-part=cov]');
+    if (el) el.textContent = !biomeOn ? '' : coverage == null ? 'Drawing the highlight…' : `${(coverage * 100).toFixed(coverage < 0.01 ? 2 : 1)}% of the map in view`;
+}, 400);

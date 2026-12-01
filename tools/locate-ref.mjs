@@ -1,0 +1,52 @@
+// node tools/locate-ref.mjs <seed> <out.txt> [queries.txt]
+// Ask the official dedicated server what /locate answers: starts the server for <seed> (a fresh world under
+// $TOOLS/server-locate-<seed>), runs each query line as `execute positioned <x> <y> <z> run locate <what>` from the console,
+// and writes one line per query: "<x> <y> <z> <what> => <the server's answer>". Default queries: every overworld structure set
+// and a set of biomes from three origins. TOOLS = the folder with server-26.3.jar and jdk-25* (default: this folder).
+// You supply the server jar and accept Mojang's EULA yourself; nothing it writes is committed (tools/server*/ is ignored).
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+
+const [seed, outFile, qFile] = process.argv.slice(2);
+if (!seed || !outFile) { console.log('usage: node locate-ref.mjs <seed> <out.txt> [queries.txt]'); process.exit(2); }
+const TOOLS = path.resolve(process.env.TOOLS ?? path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')));
+const ORIGINS = [[0, 64, 0], [5000, 70, -3000], [-21000, 64, 12500]];
+const WHAT = ['structure #minecraft:village', 'structure minecraft:village_plains', 'structure minecraft:village_snowy', 'structure minecraft:pillager_outpost',
+  'structure minecraft:mansion', 'structure minecraft:monument', 'structure minecraft:stronghold', 'structure minecraft:ancient_city', 'structure minecraft:trial_chambers',
+  'structure minecraft:buried_treasure', 'structure #minecraft:mineshaft', 'structure minecraft:mineshaft_mesa', 'structure minecraft:desert_pyramid', 'structure minecraft:jungle_pyramid',
+  'structure minecraft:swamp_hut', 'structure minecraft:igloo', 'structure #minecraft:shipwreck', 'structure minecraft:shipwreck_beached', 'structure minecraft:ocean_ruin_warm',
+  'structure #minecraft:ruined_portal', 'structure minecraft:ruined_portal_mountain', 'structure minecraft:trail_ruins', 'structure minecraft:abandoned_camp_forest',
+  'biome minecraft:plains', 'biome minecraft:mushroom_fields', 'biome minecraft:ice_spikes', 'biome minecraft:deep_dark', 'biome minecraft:lush_caves', 'biome minecraft:cherry_grove',
+  'biome minecraft:badlands', 'biome minecraft:pale_garden', 'biome minecraft:dripstone_caves', 'biome minecraft:jungle'];
+const queries = qFile ? fs.readFileSync(qFile, 'utf8').split('\n').map(l => l.trim()).filter(Boolean)
+  : ORIGINS.flatMap(([x, y, z]) => WHAT.map(w => `${x} ${y} ${z} ${w}`));
+
+const dir = path.join(TOOLS, `server-locate-${seed}`);
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25598', 'enable-rcon=false', 'view-distance=2', 'simulation-distance=2',
+  'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
+const jdk = fs.readdirSync(TOOLS).find(n => n.startsWith('jdk-25'));
+const p = spawn(path.join(TOOLS, jdk, 'bin/java.exe'), ['-Xmx2G', '-jar', path.join(TOOLS, 'server-26.3.jar'), '--nogui'], { cwd: dir });
+const out = [], t0 = Date.now();
+let buf = '', qi = -1, waiting = false, timer = null;
+const send = c => p.stdin.write(c + '\n');
+function next() {
+  clearTimeout(timer);
+  if (++qi >= queries.length) { fs.writeFileSync(outFile, out.join('\n') + '\n'); console.log(`${out.length} answers in ${((Date.now() - t0) / 1000).toFixed(0)} s → ${outFile}`); send('stop'); return; }
+  const [x, y, z, ...w] = queries[qi].split(' ');
+  waiting = true; send(`execute positioned ${x} ${y} ${z} run locate ${w.join(' ')}`);
+  timer = setTimeout(() => { out.push(`${queries[qi]} => TIMEOUT`); next(); }, 300000);
+}
+p.stdout.on('data', d => {
+  buf += d;
+  let nl;
+  while ((nl = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+    if (qi < 0 && /Done \(/.test(line)) { console.log('server up after', ((Date.now() - t0) / 1000).toFixed(0), 's'); next(); continue; }
+    if (!waiting) continue;
+    const m = line.match(/\]: (?:System chat: )?(The nearest .*|Could not find .*|Unknown .*|Incorrect .*)$/);
+    if (m && !/^Locating element/.test(m[1])) { waiting = false; out.push(`${queries[qi]} => ${m[1]}`); console.log(out.at(-1)); next(); }
+  }
+});
+p.stderr.on('data', d => process.stdout.write(d.toString()));
+p.on('exit', c => { clearTimeout(timer); console.log('server exited', c); });

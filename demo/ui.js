@@ -51,10 +51,8 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
-  ${section('structs', 'Structures', `
-    <div class="field"><input id="structQ" type="search" spellcheck="false" placeholder="Find a structure…" aria-label="Find a structure"></div>
-    <ul id="structList" class="list" aria-label="Structures"></ul>
-    <p class="note" id="structNote"></p>`)}
+  ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
+  ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
   ${section('data', 'Game data', `
     <p class="note strong" id="dataStatus" aria-live="polite">Starting…</p>
     ${select('gameVersion', 'Version', '<option value="release">Latest release</option><option value="snapshot">Latest snapshot</option>')}
@@ -287,47 +285,7 @@ function applyLayers() {
 layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 
-// ---- structures: a searchable list with icons, show-on-map toggles, "go to nearest" ----------------------------------
-const STRUCT = {
-    villages: ['Village', 'bell'], village: ['Village', 'bell'], pillager_outposts: ['Pillager Outpost', 'crossbow'], outpost: ['Pillager Outpost', 'crossbow'],
-    ruined_portals: ['Ruined Portal', 'flint_and_steel'], portal: ['Ruined Portal', 'flint_and_steel'], igloos: ['Igloo', 'snowball'], igloo: ['Igloo', 'snowball'],
-    shipwrecks: ['Shipwreck', 'oak_boat'], shipwreck: ['Shipwreck', 'oak_boat'], ocean_ruins: ['Ocean Ruin', 'heart_of_the_sea'], ocean_ruin: ['Ocean Ruin', 'heart_of_the_sea'],
-    desert_pyramids: ['Desert Pyramid', 'sandstone'], jungle_temples: ['Jungle Temple', 'mossy_cobblestone'], swamp_huts: ['Swamp Hut', 'cauldron'],
-    woodland_mansions: ['Woodland Mansion', 'totem'], ocean_monuments: ['Ocean Monument', 'prismarine'], trail_ruins: ['Trail Ruins', 'brush'],
-    well: ['Desert Well', 'sand'], fossil: ['Fossil', 'bone'],
-};
-const pretty = id => String(id).replace('minecraft:', '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-const structInfo = s => { const k = String(s.id).replace('minecraft:', ''), m = STRUCT[k]; return {label: m?.[0] ?? pretty(s.label ?? k), icon: m?.[1] ?? k}; };
-let hiddenSaved = new Set(JSON.parse(store.get('seedx-hidden') ?? '[]'));
-function renderStructures() {
-    const a = app(), list = a?.structureList() ?? [], q = $('structQ').value.trim().toLowerCase();
-    if (a) { a.mapLayers.hidden.clear(); for (const id of hiddenSaved) a.mapLayers.hidden.add(id); }
-    const ul = $('structList');
-    ul.replaceChildren(...list.filter(s => !q || structInfo(s).label.toLowerCase().includes(q) || String(s.id).includes(q)).map(s => {
-        const {label, icon} = structInfo(s), li = document.createElement('li');
-        li.innerHTML = `<label class="check"><input type="checkbox"${hiddenSaved.has(s.id) ? '' : ' checked'} aria-label="Show ${esc(label)} on the map"><span class="box" aria-hidden="true"></span></label>
-            <img alt="" class="icon"><span class="name"${s.spacing ? ` data-tip="${esc(label)}\nAt most one per ${s.spacing}×${s.spacing} chunks"` : ''}>${esc(label)}</span><span class="dot" aria-hidden="true"></span>
-            <button class="btn ghost square go" type="button" aria-label="Go to the nearest ${esc(label)}" data-tip="Go to the nearest">→</button>`;
-        li.querySelector('img').src = iconFor(icon, s.color);
-        li.style.setProperty('--dot', s.color);
-        li.querySelector('input').addEventListener('change', e => {
-            if (e.target.checked) hiddenSaved.delete(s.id); else hiddenSaved.add(s.id);
-            store.set('seedx-hidden', JSON.stringify([...hiddenSaved])); renderStructures();
-        });
-        const go = li.querySelector('.go');
-        go.addEventListener('click', async () => {
-            go.disabled = true; go.textContent = '…';
-            try {
-                const f = await app()?.locate(s.id);
-                if (!f) say(`No ${label} found within reach.`, 'warn');
-                else { say(`${f.id && f.id !== s.id ? pretty(f.id) : label} at ${Math.round(f.x)}, ${Math.round(f.z)} · ${Math.round(f.d)} blocks away`); if (isMobile()) setPanel(false); }
-            } finally { go.disabled = false; go.textContent = '→'; }
-        });
-        return li;
-    }));
-    $('structNote').textContent = !list.length ? 'Structures appear once the world has loaded.' : a.exact ? 'Exact placement for this seed (biome checks included).' : 'Approximate placement (stand-in generator).';
-}
-$('structQ').addEventListener('input', renderStructures);
+// ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------
 
 // ---- keyboard extras: 1-3 views, P panel, F1 F2 F3, Esc --------------------------------------------------------------------
 async function takeShot() {
@@ -357,7 +315,7 @@ addEventListener('keydown', e => {
 addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
-    paintIcons(); drawWordmark(); applyLayers(); renderStructures();
+    paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
     const stand = /procedural/i.test(label);
     $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
@@ -416,4 +374,4 @@ function tick(now) {
 }
 requestAnimationFrame(tick);
 // sliders: let the thumb's position show in the label colour on keyboard use, nothing else to sync; main.js fills values
-globalThis.__ui = {say, setPanel, showSection};
+globalThis.__ui = {say, setPanel, showSection, iconFor};

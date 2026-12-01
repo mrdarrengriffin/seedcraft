@@ -1,5 +1,6 @@
 // app.js — the entry point: build the interface (ui.js), then start the explorer (main.js), which looks its controls up by id.
 import './ui.js';
+import './finder.js';   // structure and biome finder (its sections in the panel, map overlays: main.js hooks)
 import {attachedDataId} from './attach.js';
 
 // Game data attached to this page (claude.ai artifact with db + assets): handed to main.js as #data=<asset id>, as a link would.
