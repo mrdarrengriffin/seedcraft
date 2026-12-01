@@ -247,7 +247,7 @@ export class ExactWorld {
         catch (e) {
             // never fall back to undecorated chunks (they would be cached and shown as final): retry with the next jobs (a
             // dynamic import can fail transiently while 8 workers start), then report the exact pipeline unavailable
-            this.deco = null; this.setupFails = (this.setupFails ?? 0) + 1;
+            this.deco = null; this.setupFails = (this.setupFails ?? 0) + 1; this.setupLast = String(e?.message ?? e);
             console.warn('exact: feature stage set-up failed', this.setupFails, e);
             if (this.setupFails >= 3) this.setupError = 'feature stage unavailable: ' + String(e?.message ?? e);
             else this.readyP = null;
@@ -317,7 +317,7 @@ export class ExactWorld {
         // chunks share it). Structures then come in through createDecorator's placeStructuresForStep hook and the
         // beardifier (generateChunkNoFeatures(cx, cz, {beardifier})) — both inside demo/vanilla, no change needed here.
         this.counters.generated++;
-        if (this.features && !this.deco) throw new Error('exact: feature stage not set up');   // never cache an undecorated chunk as final
+        if (this.features && !this.deco) throw new Error('exact: feature stage not set up' + (this.setupLast ? ` (set-up failed ${this.setupFails}x: ${this.setupLast})` : ''));   // never cache an undecorated chunk as final
         if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
         return this.toFinal(this.proto(cx, cz), cx, cz);
     }
