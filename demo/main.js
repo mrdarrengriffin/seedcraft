@@ -308,7 +308,7 @@ void main() {
 }`;
 const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS);
 // far terrain: the voxel LOD (lod-view.js: quadtree, jobs, draw; lod-voxel.js in the workers); its cache keys carry its code's fingerprint
-const lod = createLodView(gl, program, 1);
+const lod = createLodView(gl, program, 1, {split: phoneLike ? 2 : 2.6});   // phones: ~40 % fewer nodes
 let lodFp; lodFingerprint().then(f => { lodFp = f ?? 'nofp'; });
 /** Whether the far terrain is the voxel LOD (exact world, game data in, workers): else the heightfield tiles (approximate world). */
 const lodOn = () => exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;

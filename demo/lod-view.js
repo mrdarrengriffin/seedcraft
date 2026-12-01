@@ -2,14 +2,13 @@
 // their worker jobs, their GPU buffers and the draw. The nodes themselves are made in the workers (lod-voxel.js).
 //
 // Selection: the coarsest level's nodes (2048 blocks) within the far view radius, each split into its 4 children while the
-// camera is closer than SPLIT x its size: every level covers a ring about 4x the area of the one below, and a voxel of s
-// blocks is never seen from nearer than ~SPLIT x 16 s blocks. Drawing: a wanted node that isn't made yet is stood in for by
+// camera is closer than `split` x its size (2.6; phones 2.0): every level covers a ring about 4x the area of the one below
+// (~3 pi split^2 nodes), and a voxel of s blocks is never seen from nearer than ~split x 32 s blocks. Drawing: a wanted node that isn't made yet is stood in for by
 // its parent (zooming in) or its children (zooming out) when those are on the GPU; nodes are never drawn on top of each other.
 // Chunks of the exact world switch the LOD off beneath them (the coverage texture main.js keeps for the chunks on the GPU),
 // so the seam has neither gaps nor z-fighting; nodes entirely under exact chunks are neither drawn nor made.
 import {LOD_N, LOD_LEVELS, lodSize, lodVoxel} from './lod-voxel.js';
 
-const SPLIT = 2.6;            // split a node when the camera is closer than SPLIT x its size
 const COV_RANGE = 60;         // the coverage texture wraps every 128 chunks: only look it up this near the camera (chunks)
 const TINT = [[1, 0.55, 0.1], [0.95, 0.3, 0.6], [0.55, 0.35, 1], [0.2, 0.6, 1], [0.2, 0.9, 0.9], [0.9, 0.9, 0.2]];
 
@@ -56,9 +55,9 @@ void main() {
   o = vec4(mix(mix(vColor, uTint.rgb, uTint.a), uFogColor, vFog), 1.0);
 }`;
 
-/** gl: the page's WebGL 2 context; program(vs, fs) → {p, u}; covUnit: the texture unit of the chunk coverage texture.
- *  dim: {yBase (block y of voxel layer 0), fluidY (the default fluid's surface, or null)}. */
-export function createLodView(gl, program, covUnit) {
+/** gl: the page's WebGL 2 context; program(vs, fs) → {p, u}; covUnit: the texture unit of the chunk coverage texture;
+ *  split: a node splits while the eye is nearer than split x its size. */
+export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
     const prog = program(LOD_VS, LOD_FS), U = prog.u;
     const nodes = new Map(), pending = new Set();
     let bytes = 0, frameNo = 0, drawList = [], want = 0, have = 0, wantAll = 0, haveAll = 0, gaps = 0, nearGap = false, quads = 0, made = 0, cached = 0, genMs = [], meshMs = [];
@@ -127,7 +126,7 @@ export function createLodView(gl, program, covUnit) {
                 const n = nodes.get(keyOf(L, nx, nz)), y1 = n ? n.y1 : 200, y0 = n ? n.y0 : 0;
                 const d = Math.hypot(dxz, Math.max(0, ey - y1, y0 - ey));
                 const vis = o.visible(x0 - ex, (n ? y0 : -64) - ey, z0 - ez, x0 + S - ex, (n ? y1 : 320) - ey, z0 + S - ez);
-                if (L > 0 && d < SPLIT * S) {   // wants its children
+                if (L > 0 && d < split * S) {   // wants its children
                     const parts = [], ready_ = !!n;
                     let all = true;
                     for (let c = 0; c < 4; c++) { const p = visit(L - 1, nx * 2 + (c & 1), nz * 2 + (c >> 1), hasParent || ready_); if (p) parts.push(...p); else all = false; }
