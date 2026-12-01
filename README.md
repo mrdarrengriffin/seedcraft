@@ -74,10 +74,10 @@ Every view has its own link: seed, position, zoom, angle, even a fly camera.
 <table>
 <tr>
 <td width="62%"><img src="docs/map.webp" alt="The 2D biome map with structure labels"></td>
-<td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="Flying on a phone with the on-screen pad" width="260"></td>
+<td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="A village in the 3D view on a phone" width="260"></td>
 </tr>
 <tr>
-<td><img src="docs/caves.webp" alt="Flying through a cave"></td>
+<td><img src="docs/caves.webp" alt="A lush cave, seen from the fly camera"></td>
 </tr>
 </table>
 
@@ -96,7 +96,7 @@ python serve.py          # → http://localhost:8765/
 > [!TIP]
 > The site is fully static, so GitHub Pages or any static host serves it as is. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
 
-## 🎮 Controls
+## ⌨️ Controls
 
 | | Mouse / keyboard | Touch |
 |---|---|---|
