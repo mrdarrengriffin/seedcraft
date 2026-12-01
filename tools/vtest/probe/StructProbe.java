@@ -34,6 +34,7 @@ import net.minecraft.world.level.storage.LevelStorageSource;
  *   height <seed> x z [x z ...]               HEIGHT x z worldSurfaceWG oceanFloorWG (getBaseHeight)
  *   biome <seed> qx qy qz [...]               BIOME qx qy qz id
  *   rings <seed>                              stronghold ring chunk positions
+ * DIM=nether|end (environment): the nether / end generator (noise settings, biome source, 0..255 height) instead of the overworld.
  */
 public class StructProbe {
    static PrintStream out;
@@ -46,6 +47,7 @@ public class StructProbe {
    }
 
    static RegistryAccess.Frozen access;
+   static ResourceKey<Level> levelKey;   // set in realMain (Level must not initialise before Bootstrap)
    static CloseableResourceManager resources;
 
    static void load() throws Exception {
@@ -71,13 +73,16 @@ public class StructProbe {
       String mode = args[0];
       long seed = Long.parseLong(args[1]);
       HolderLookup.RegistryLookup<NoiseGeneratorSettings> ns = access.lookupOrThrow(Registries.NOISE_SETTINGS);
-      Holder<NoiseGeneratorSettings> settings = ns.getOrThrow(NoiseGeneratorSettings.OVERWORLD);
-      Holder<MultiNoiseBiomeSourceParameterList> preset = access.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
-         .getOrThrow(MultiNoiseBiomeSourceParameterLists.OVERWORLD);
-      MultiNoiseBiomeSource biomeSource = MultiNoiseBiomeSource.createFromPreset(preset);
+      String dim = System.getenv("DIM") == null ? "overworld" : System.getenv("DIM");
+      Holder<NoiseGeneratorSettings> settings = ns.getOrThrow(dim.equals("nether") ? NoiseGeneratorSettings.NETHER : dim.equals("end") ? NoiseGeneratorSettings.END : NoiseGeneratorSettings.OVERWORLD);
+      BiomeSource biomeSource;
+      if (dim.equals("end")) biomeSource = TheEndBiomeSource.create(access.lookupOrThrow(Registries.BIOME));
+      else biomeSource = MultiNoiseBiomeSource.createFromPreset(access.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+         .getOrThrow(dim.equals("nether") ? MultiNoiseBiomeSourceParameterLists.NETHER : MultiNoiseBiomeSourceParameterLists.OVERWORLD));
+      levelKey = dim.equals("nether") ? Level.NETHER : dim.equals("end") ? Level.END : Level.OVERWORLD;
       NoiseBasedChunkGenerator gen = new NoiseBasedChunkGenerator(biomeSource, settings);
       RandomState rs = RandomState.create(access.lookupOrThrow(Registries.NOISE), seed, settings.value());
-      LevelHeightAccessor height = LevelHeightAccessor.create(-64, 384);
+      LevelHeightAccessor height = dim.equals("overworld") ? LevelHeightAccessor.create(-64, 384) : LevelHeightAccessor.create(0, 256);
       switch (mode) {
          case "starts" -> starts(seed, gen, rs, height, Integer.parseInt(args[2]), Integer.parseInt(args[3]), Integer.parseInt(args[4]), Integer.parseInt(args[5]));
          case "height" -> {
@@ -181,7 +186,7 @@ public class StructProbe {
                if (options.size() > 1) { int choice = random.nextInt(total); for (var o : options) { choice -= o.weight(); if (choice < 0) break; index++; } }
                var sel = options.get(index);
                Structure s = sel.structure().value();
-               StructureStart start = s.generate(sel.structure(), Level.OVERWORLD, access, gen, gen.getBiomeSource(), climate, rs, templates, seed, cp, 0, height, s.biomes()::contains);
+               StructureStart start = s.generate(sel.structure(), levelKey, access, gen, gen.getBiomeSource(), climate, rs, templates, seed, cp, 0, height, s.biomes()::contains);
                if (start.isValid()) { out.add(start); break; }
                options.remove(index);
                total -= sel.weight();
@@ -243,7 +248,7 @@ public class StructProbe {
    static boolean emit(String setId, StructureSet.StructureSelectionEntry sel, NoiseBasedChunkGenerator gen, RandomState rs, StructureTemplateManager templates, long seed,
                        ChunkPos cp, LevelHeightAccessor height, Climate.Sampler climate, StructurePieceSerializationContext sctx) {
       Structure s = sel.structure().value();
-      StructureStart start = s.generate(sel.structure(), Level.OVERWORLD, access, gen, gen.getBiomeSource(), climate, rs, templates, seed, cp, 0, height, s.biomes()::contains);
+      StructureStart start = s.generate(sel.structure(), levelKey, access, gen, gen.getBiomeSource(), climate, rs, templates, seed, cp, 0, height, s.biomes()::contains);
       String id = sel.structure().unwrapKey().get().identifier().toString();
       if (!start.isValid()) { out.println("TRY " + cp.x() + " " + cp.z() + " " + setId + " " + id); return false; }
       CompoundTag tag = start.createTag(sctx, cp);

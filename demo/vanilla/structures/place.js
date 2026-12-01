@@ -13,6 +13,7 @@ import './mineshaft-place.js';
 import './scattered-place.js';
 import './stronghold-place.js';
 import './monument-place.js';
+import './fortress-place.js';
 import { desertPyramidAfterPlace } from './scattered-place.js';
 import { canonical, transformState, blockOf, parseState, stateString } from './blockstate.js';
 import { JigsawPiece } from './jigsaw.js';
@@ -22,6 +23,24 @@ import { STATES, getBlock, setBlock } from '../surface.js';
 const f32 = Math.fround;
 export const STEPS = ['raw_generation', 'lakes', 'local_modifications', 'underground_structures', 'surface_structures', 'strongholds',
   'underground_ores', 'underground_decoration', 'fluid_springs', 'vegetal_decoration', 'top_layer_modification'];
+
+// BlackstoneReplaceProcessor (nether ruined portals): stone family → blackstone family, keeping facing / half / slab type
+const BLACKSTONE_MAP = Object.fromEntries([
+  ['cobblestone', 'blackstone'], ['mossy_cobblestone', 'blackstone'], ['stone', 'polished_blackstone'], ['stone_bricks', 'polished_blackstone_bricks'],
+  ['mossy_stone_bricks', 'polished_blackstone_bricks'], ['cobblestone_stairs', 'blackstone_stairs'], ['mossy_cobblestone_stairs', 'blackstone_stairs'],
+  ['stone_stairs', 'polished_blackstone_stairs'], ['stone_brick_stairs', 'polished_blackstone_brick_stairs'], ['mossy_stone_brick_stairs', 'polished_blackstone_brick_stairs'],
+  ['cobblestone_slab', 'blackstone_slab'], ['mossy_cobblestone_slab', 'blackstone_slab'], ['smooth_stone_slab', 'polished_blackstone_slab'], ['stone_slab', 'polished_blackstone_slab'],
+  ['stone_brick_slab', 'polished_blackstone_brick_slab'], ['mossy_stone_brick_slab', 'polished_blackstone_brick_slab'], ['stone_brick_wall', 'polished_blackstone_brick_wall'],
+  ['mossy_stone_brick_wall', 'polished_blackstone_brick_wall'], ['cobblestone_wall', 'blackstone_wall'], ['mossy_cobblestone_wall', 'blackstone_wall'],
+  ['chiseled_stone_bricks', 'chiseled_polished_blackstone'], ['cracked_stone_bricks', 'cracked_polished_blackstone_bricks'], ['iron_bars', 'iron_chain'],
+].map(([a, b]) => ['minecraft:' + a, 'minecraft:' + b]));
+const BLACKSTONE_REPLACE = { process(world, info) {
+  const to = BLACKSTONE_MAP[blockOf(info.state)];
+  if (!to) return info;
+  const { props } = parseState(info.state), keep = {};
+  for (const k of ['facing', 'half', 'type']) if (props[k] !== undefined) keep[k] = props[k];
+  return { pos: info.pos, state: canonical(stateString(to, keep)), nbt: info.nbt };
+} };
 
 // ---------------------------------------------------------------- world adapters over surface.js chunks
 // makeRegionWorld: a WorldGenRegion-like view centred on chunk (cx, cz): reads/writes go to lookup(cx', cz') chunks within
@@ -198,6 +217,7 @@ export function createPlacer(sg, B) {
       }
       case 'jigsaw_replacement': return JIGSAW_REPLACEMENT;
       case 'nop': return { process: (w, i) => i };
+      case 'blackstone_replace': return BLACKSTONE_REPLACE;
       default: return { unsupported: type, process: (w, i) => i };
     }
   }
@@ -436,6 +456,7 @@ export function createPlacer(sg, B) {
     const procs = [props.airPocket ? IGNORE_STRUCTURE_BLOCK : IGNORE_STRUCTURE_AND_AIR, compileProcessor({ processor_type: 'minecraft:rule', rules }), blockAge(props.mossiness),
       { process: (world, info) => (FEATURES_CANNOT_REPLACE(world.get(info.pos[0], info.pos[1], info.pos[2])) ? null : info) },
       { process: (world, info) => (blockOf(world.get(info.pos[0], info.pos[1], info.pos[2])) === 'minecraft:lava' && !B.fullCollision(STATES.id(info.state)) ? { pos: info.pos, state: 'minecraft:lava[level=0]', nbt: info.nbt } : info) }];
+    if (props.replaceWithBlackstone) procs.push(BLACKSTONE_REPLACE);
     placeTemplate(w, template(p.templateId), p.tpos, ref, { rotation: p.rot, mirror: p.mirrorT, pivot: p.pivot, bb, processors: procs, waterlog: true, knownShape: false, random });
     if (!random) return true;
     const pb = p.bb;
