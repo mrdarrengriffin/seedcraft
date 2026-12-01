@@ -802,12 +802,8 @@ async function runJob0(world, m) {
         else { const g = generateChunk(world, m.cx, m.cz); for (let y = m.y0; y <= m.y1; y++) keys.push(A.keys[g.vol[lx + 1 + P * (lz + 1 + P * (y - MINY + 1))]]); }
         return {msg: {id: m.id, keys}, transfer: []};
     }
-    if (m.type === 'surface') {
-        if (world.exact) {
-            const r = world.surfaceTile(m.tx, m.tz, m.size, m.stride, colorOf, b => colorOf(S.water, b)), idx = tileSkirts(r.pos, r.col, r.nrm, r.n, m.stride);
-            return {msg: {id: m.id, pos: r.pos, col: r.col, nrm: r.nrm, idx, hgrid: r.hgrid, bgrid: r.bgrid, n: r.n, ms: performance.now() - t0},
-                transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, idx.buffer, r.hgrid.buffer, r.bgrid.buffer]};
-        }
+    if (m.type === 'surface') {   // the approximate world's far terrain (the exact world's: 'lod')
+        if (world.exact) return {msg: {id: m.id, failed: true, error: 'surface: approximate world only'}, transfer: []};
         const r = surfaceTile(world, m.tx, m.tz, m.size, m.stride);
         return {msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, r.idx.buffer]};
     }

@@ -4,7 +4,8 @@ import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, switchDimension} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId, mapKeyOf, dimKey} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, dimKey} from './exact.js';
+import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 
@@ -14,10 +15,15 @@ import {canonicalSeed, parseSeed} from './seed.js';
 const BORDER = 29999984;                                       // the world border, ±X and ±Z
 const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, FADE_MS = 200;
 const MIN_DIST = 12, MAX_3D = 1250;
+// the orbit camera's 3D view hands over to the 2D map beyond exitDist (further out with the far view: the LOD fills the view)
+const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9)) : Math.min(EXIT, MAX_3D);
+const enterDist = () => lodOn() ? exitDist() - 300 : ENTER;
 const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);                           // zoomed right out, the whole world fits the screen height
 const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
+const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
+const LOD_FRAME = {overworld: [-64, 62.9], nether: [0, 31.9], end: [0, -1000]};   // voxel layer 0's block y; the default fluid's surface (LOD)
 const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
 
 const $ = id => document.getElementById(id);
@@ -40,6 +46,11 @@ const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, d
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
 const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
+// Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
+// small devices (fewer workers and less memory there)
+const FAR_STEPS = [0, 32, 64, 128, 256, 512];
+const phoneLike = (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820) || (navigator.deviceMemory ?? 8) <= 4;
+opts.far = (v => FAR_STEPS.includes(v) ? v : phoneLike ? 128 : 256)(params.has('far') ? Number(params.get('far')) : store.get('seedx-far') !== null ? Number(store.get('seedx-far')) : NaN);
 let staleMap = new Map();   // map tiles of replaced game data, drawn until new tiles cover the view
 let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, startedAtVillage = false;
 // exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
@@ -296,6 +307,12 @@ void main() {
   o = vec4(mix(mix(vColor, uTint.rgb, uTint.a), uFogColor, vFog), 1.0);
 }`;
 const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS);
+// far terrain: the voxel LOD (lod-view.js: quadtree, jobs, draw; lod-voxel.js in the workers); its cache keys carry its code's fingerprint
+const lod = createLodView(gl, program, 1);
+let lodFp; lodFingerprint().then(f => { lodFp = f ?? 'nofp'; });
+/** Whether the far terrain is the voxel LOD (exact world, game data in, workers): else the heightfield tiles (approximate world). */
+const lodOn = () => exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
+const farBlocks = () => opts.far * 16;
 const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
 const tex = {array: gl.createTexture(), hi: gl.createTexture(), quads: gl.createTexture(), info: gl.createTexture(), tint: gl.createTexture(), cov: gl.createTexture()};
 function nearest(target) { gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
@@ -460,7 +477,7 @@ function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVert
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
     epoch++;
-    [...chunks.keys()].forEach(dropChunk); [...tiles.keys()].forEach(dropTile);
+    [...chunks.keys()].forEach(dropChunk); [...tiles.keys()].forEach(dropTile); lod.clear();
     if (!keepMap) {
         mapEpoch++;
         // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
@@ -470,6 +487,7 @@ function clearAll(keepMap = false) {
     pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); uploads.length = 0;
 }
 function upload(job) {
+    if (job.kind === 'lod') { if (job.epoch === epoch) lod.upload(job.L, job.nx, job.nz, job.d); return; }
     if (job.kind === 'chunk') {
         const {cx, cz, d} = job, key = cx + ',' + cz;
         if (job.terrain) { if (chunks.has(key)) return; }   // a terrain stand-in never replaces anything
@@ -514,8 +532,8 @@ function camera(w, h) {
     const aspect = w / h;
     if (fly) {
         const cp = Math.cos(fly.pitch), d = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], r = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)], u = cross3(r, d);
-        const radius = 1000, pos = [fly.x, fly.y, fly.z];
-        return {pos, r, u, d, tilt: 1, aspect, radius, tan: TAN3, VP: mat(pos, r, u, d, aspect, 0.05, radius * 1.6, TAN3), fly: true};
+        const radius = 1000, pos = [fly.x, fly.y, fly.z], far = lodOn() ? Math.max(radius, farBlocks()) : radius, zfar = lodOn() ? far * 1.15 + 300 : radius * 1.6;
+        return {pos, r, u, d, tilt: 1, aspect, radius, far, tan: TAN3, near: 0.05, zfar, VP: mat(pos, r, u, d, aspect, 0.05, zfar, TAN3), fly: true};
     }
     const auto = cam.dist >= TILT_START ? 0 : cam.dist <= TILT_FULL ? MAX_TILT : MAX_TILT * (TILT_START - cam.dist) / (TILT_START - TILT_FULL);
     const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
@@ -524,7 +542,9 @@ function camera(w, h) {
     const tan = TAN3;   // the 2D map uses the 3D view's field of view too: the same framing in both, no jump at the hand-off
     const halfDiag = cam.dist * tan * Math.hypot(1, aspect);
     const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
-    return {pos, r, u, d, tilt, aspect, radius, tan, VP: mat(pos, r, u, d, aspect, Math.max(0.1, cam.dist * 0.02), cam.dist + radius * 1.6 + 400, tan)};
+    // with the far view the fog and the far plane move out to its radius (the LOD fills everything up to there)
+    const far = lodOn() ? Math.max(radius, farBlocks()) : radius, near = Math.max(0.1, cam.dist * 0.02), zfar = cam.dist + (lodOn() ? far * 1.15 : radius * 1.6) + 400;
+    return {pos, r, u, d, tilt, aspect, radius, far, tan, near, zfar, VP: mat(pos, r, u, d, aspect, near, zfar, tan)};
 }
 function groundAt(c, px, py, w, h) {
     const nx = (px / w) * 2 - 1, ny = 1 - (py / h) * 2;
@@ -587,7 +607,16 @@ function schedule(c, W, H) {
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
     if (exact) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
     nearTilesReady = true; desiredTileCount = 0;
-    if ((cam.dist < ARM || fly) && opts.surface && assets) {
+    if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
+        if (cam.dist < exitDist() * 1.25 || fly) {
+            const pl = frustumPlanes(c.VP), me = epoch, t0 = performance.now();
+            lod.schedule(jobs, {c, far: c.far, target: fly ? [fly.x, fly.z] : [cam.x, cam.z], viewR: fly ? 200 : cam.dist * c.tan * c.aspect, coverR: (opts.radius + 4) * 16, fp: lodFp, epoch: () => epoch,
+                covered: (cx, cz) => opts.cover && chunks.has(cx + ',' + cz), visible: (...b) => boxVisible(pl, ...b),
+                onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }});
+            nearTilesReady = lod.nearReady;
+            stats.lodPickMs = (stats.lodPickMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
+        }
+    } else if (!exact && (cam.dist < ARM || fly) && opts.surface && assets) {   // the approximate world's heightfield tiles
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
         const nearR = fly ? 200 : cam.dist * c.tan * c.aspect, want = new Set();
         for (let tz = t0z; tz <= t1z; tz++) for (let tx = t0x; tx <= t1x; tx++) {
@@ -686,9 +715,11 @@ function storeEdges(dd) { if (dd.edges) for (const e of dd.edges) { e.worker = d
 function neighbourEdges(cx, cz) {
     return NB_OFFSETS.map(([dx, dz], k) => { const e = edgeStore.get((cx + dx) + ',' + (cz + dz)); return e ? {L: e.L, s: e.sides[NB_SIDE[k]]} : null; });
 }
-/** Exact mode, main thread: biome id and surface height at a block column, from tiles the workers already made
- *  (LOD heightfield tiles first, then the finest 2D map tile). null if none covers it. */
+/** Exact mode, main thread: biome id and surface height at a block column, from what the workers already made (the finest
+ *  far-terrain node there, then the finest 2D map tile). null if none covers it. */
 function exactInfo(x, z) {
+    const li = lod.info(x, z);
+    if (li) return li;
     const t = tiles.get(Math.floor(x / SURF_TILE) + ',' + Math.floor(z / SURF_TILE));
     if (t?.hgrid) {
         const i = Math.min(t.n - 1, Math.max(0, Math.round((x - t.tx * SURF_TILE) / t.stride))), j = Math.min(t.n - 1, Math.max(0, Math.round((z - t.tz * SURF_TILE) / t.stride)));
@@ -1046,9 +1077,21 @@ function draw3D(c) {
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    const pl = frustumPlanes(c.VP), fog = underwater ? [6, 64] : underground ? [60, 180] : [c.radius * 0.72, c.radius * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * 0.72, c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
+    // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
+    // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
+    const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    const lodArgs = (cc, range) => { const p = frustumPlanes(cc.VP); return {c: cc, range, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, visible: (...b) => boxVisible(p, ...b)}; };
+    if (lodDraw && c.zfar / c.near > 4000 && c.zfar > SPLIT_D * 1.3) {
+        gpuEnd(); gpuBegin('lodFar');
+        const r = lod.draw(lodArgs({...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, SPLIT_D, c.zfar, c.tan)}, [SPLIT_D, Infinity]));
+        calls += r.calls; tris += r.tris;
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        c = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, c.near, SPLIT_D, c.tan), zfar: SPLIT_D, split: true};
+    }
+    const pl = frustumPlanes(c.VP);
     const visible = [];
     if (opts.exact) for (const ch of chunks.values()) {
         const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
@@ -1079,7 +1122,8 @@ function draw3D(c) {
     }
     gl.disable(gl.CULL_FACE);
     gpuEnd(); gpuBegin('surface');
-    if (opts.surface && tiles.size && !underground) {
+    if (lodDraw) { const t0 = performance.now(), r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null)); calls += r.calls; tris += r.tris; stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05; }
+    else if (opts.surface && tiles.size && !underground) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
         gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
@@ -1250,6 +1294,9 @@ $('clouds').checked = opts.clouds; if (DIMENSION !== 'overworld') $('clouds').cl
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
+for (const v of FAR_STEPS) $('farView').add(new Option(v ? `${v} chunks` : 'Off', String(v)));
+$('farView').value = String(opts.far);
+$('farView').onchange = () => { opts.far = Number($('farView').value); store.set('seedx-far', String(opts.far)); if (!opts.far) lod.clear(); };
 const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
 setFov(fovDeg);
 $('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
@@ -1359,7 +1406,8 @@ globalThis.__app = {
     get loadProgress() {
         const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
         for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
-        return {chunks: want, terrain, detail, far: {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount},
+        const far = lodOn() ? lod.progress : {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount};
+        return {chunks: want, terrain, detail, far,
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
     get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
@@ -1426,9 +1474,9 @@ function frame(now) {
         cam.x = clampB(cam.x); cam.z = clampB(cam.z);
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
-        if (mode === '2d' && cam.dist < ENTER && assets) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
+        if (mode === '2d' && cam.dist < enterDist() && assets) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
         else enterAskedAt = 0;
-        if (mode === '3d' && cam.dist > Math.min(EXIT, MAX_3D)) mode = '2d';
+        if (mode === '3d' && cam.dist > exitDist()) mode = '2d';
     }
     fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));
     mapCanvas.style.opacity = String(1 - fade);
@@ -1467,11 +1515,12 @@ function renderStats() {
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
         ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],
-        ['Surface LOD tiles', `${tiles.size}/${desiredTileCount}`],
+        lodOn() ? ['Far view (voxel LOD)', (l => `${opts.far} chunks · ${l.have}/${l.want} in view · ${l.haveAll}/${l.wantAll} nodes · ${l.drawn} drawn · ${fmt(l.quads)} quads · ${l.MB.toFixed(1)} MB · ${l.made} made (${l.cached} cached) · gen ${l.genMs.toFixed(0)} ms · mesh ${l.meshMs.toFixed(0)} ms`)(lod.stats())]
+            : ['Surface LOD tiles', `${tiles.size}/${desiredTileCount}`],
         ['Draw calls', fmt(stats.calls) + (stats.sections ? ` · ${fmt(stats.sections)} sections reached` : '')],
         ['Quad instances', fmt(stats.faces) + ` (${fmt(stats.faces * 12 / 1024)} KB)`],
         ['As naive cubes', stats.solids ? `${fmt(naive)} tris → ${(naive / Math.max(1, stats.faces * 2)).toFixed(1)}× more` : '–'],
-        ['GPU buffers', (gpuBytes / 1048576).toFixed(1) + ' MB'],
+        ['GPU buffers', ((gpuBytes + lod.bytes) / 1048576).toFixed(1) + ' MB'],
         ['FPS', fps.toFixed(0)],
     ];
     $('stats').innerHTML = rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
@@ -1481,7 +1530,7 @@ function renderStats() {
 
 // debugging/profiling hook (read-only use from the console)
 globalThis.__demo = {get assets() { return assets; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
-    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; },
+    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {

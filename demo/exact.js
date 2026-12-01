@@ -5,7 +5,7 @@
 //                                     worldgenStateKeys(json, blockNames) → every state the asset compiler must know;
 //                                     VBIOMES / biomeColor / biomeLabel for the map legend and hover readout.
 // Worker:                             new ExactWorld(seed, pack, payload) → padded(cx, cz, nb) (18x18 volume for the
-//                                     mesher), surfaceTile(…), biomeTile(…).
+//                                     mesher), biomeTile(…); far terrain: lod-voxel.js (heights(), biomeAt(), topState()).
 //
 // Chunk pipeline per worker (ExactWorld.chunk): proto chunk (biomes → noise → material rules → carvers, chunkgen.js)
 // → [structures: hook] → [features: hook, needs the 3x3 neighbourhood of proto chunks] → final chunk, converted to
@@ -56,7 +56,6 @@ export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
 /** 2D map: flat colours; water darker in three depth steps below the sea level (none in the Nether or End). */
 export const mapShade = (h, sea = SEA) => h >= sea - 1 ? 1 : h >= sea - 15 ? 0.94 : h >= sea - 27 ? 0.86 : 0.78;
 const END_VOID = [16, 12, 22];
-const FORESTED = /forest|taiga|jungle|grove|dark|garden|swamp|wooded/;
 
 // ---- main thread ---------------------------------------------------------------------------------------
 /** Whether the game data's overworld generator only uses density function types this 26.3 port implements (other versions,
@@ -490,7 +489,7 @@ export class ExactWorld {
     /** Surface biome (point path, as /locate) at block x, z for a surface height h. */
     biomeAt(x, z, h) { return this.gid[this.bs.getNoiseBiomeId(x >> 2, Math.floor(Math.max(h, this.sea)) >> 2, z >> 2)]; }
 
-    /** The top block a LOD sample shows (material rules aren't run for LOD samples: a per-biome stand-in). */
+    /** The top block a far-terrain voxel shows (lod-voxel.js; material rules aren't run there: a per-biome stand-in). */
     topState(b, h, slope) {
         const n = VB[b].slice(10), I = this.top ??= {
             grass: this.idOf('minecraft:grass_block'), snowyGrass: this.resolveName('minecraft:grass_block[snowy=true]'), sand: this.idOf('minecraft:sand'),
@@ -514,43 +513,6 @@ export class ExactWorld {
         if (n === 'mangrove_swamp') return I.mud;
         if (slope > 1.6) return I.stone;
         return I.grass;
-    }
-
-    /** Far LOD heightfield tile — same output as world.js surfaceTile, from exact heights and biomes. */
-    surfaceTile(tx, tz, size, stride, colorOf, waterColor) {
-        const n = size / stride + 1, g = n + 2, x0 = tx * size, z0 = tz * size;
-        // sample grid: every G = max(8, stride) blocks (on the noise-cell grid), one ring beyond the tile; finer strides
-        // interpolate (G 4 would be ~4x the cost for detail the exact chunks cover anyway)
-        const G = Math.max(8, stride), gn = (size + 2 * G) / G + 1, gx0 = x0 - G, gz0 = z0 - G;
-        const SH = this.heights(gx0, gz0, gn, gn, G);
-        const SB = new Uint8Array(gn * gn);
-        for (let j = 0; j < gn; j++) for (let i = 0; i < gn; i++) SB[j * gn + i] = this.biomeAt(gx0 + i * G, gz0 + j * G, SH[j * gn + i]);
-        const H = new Float32Array(g * g), B = new Uint8Array(g * g);
-        for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) {
-            const fx = (x0 + (i - 1) * stride - gx0) / G, fz = (z0 + (j - 1) * stride - gz0) / G;
-            const ix = Math.min(gn - 2, Math.max(0, Math.floor(fx))), iz = Math.min(gn - 2, Math.max(0, Math.floor(fz))), ax = fx - ix, az = fz - iz;
-            const h00 = SH[iz * gn + ix], h10 = SH[iz * gn + ix + 1], h01 = SH[(iz + 1) * gn + ix], h11 = SH[(iz + 1) * gn + ix + 1];
-            H[j * g + i] = (h00 * (1 - ax) + h10 * ax) * (1 - az) + (h01 * (1 - ax) + h11 * ax) * az;
-            B[j * g + i] = SB[Math.min(gn - 1, Math.round(fz)) * gn + Math.min(gn - 1, Math.round(fx))];
-        }
-        const grid = n * n, vcount = grid + 4 * n;
-        const pos = new Float32Array(vcount * 3), col = new Uint8Array(vcount * 4), nrm = new Int8Array(vcount * 4), hgrid = new Float32Array(grid), bgrid = new Uint8Array(grid);
-        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-            const k = (j + 1) * g + i + 1, v = j * n + i, h = H[k], b = B[k], wet = h < this.sea - 1;
-            hgrid[v] = Math.max(h, wet ? this.sea - 1 : h); bgrid[v] = b;
-            pos[v * 3] = i * stride; pos[v * 3 + 1] = wet ? this.sea - 0.12 : Math.ceil(h); pos[v * 3 + 2] = j * stride;
-            let c;
-            if (wet) { const t = Math.min(1, (this.sea - h) / 28); c = waterColor(16 + b).map(x => x * (1 - 0.55 * t)); nrm.set([0, 127, 0, 0], v * 4); }
-            else {
-                const dx = H[k - 1] - H[k + 1], dz = H[k - g] - H[k + g], ny = 2 * stride, L = Math.hypot(dx, ny, dz);
-                nrm.set([dx / L * 127, ny / L * 127, dz / L * 127, 0], v * 4);
-                c = colorOf(this.topState(b, h, Math.max(Math.abs(dx), Math.abs(dz)) / (2 * stride)), 16 + b);
-                if (FORESTED.test(VB[b])) c = c.map(x => x * 0.7);
-                if (this.dim === 'end' && h <= MINY + 1) c = [12, 9, 16];   // the End's void (no terrain in the column)
-            }
-            col.set([c[0], c[1], c[2], 255], v * 4);
-        }
-        return {pos, col, nrm, n, hgrid, bgrid};
     }
 
     /** Structure starts on the map, from demo/vanilla/structures (loaded on first use; null if it can't load): for each

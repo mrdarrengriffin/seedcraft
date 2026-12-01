@@ -52,6 +52,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
+    <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
     <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
@@ -75,11 +76,11 @@ document.body.insertAdjacentHTML('afterbegin', `
       ${check('ssaa', 'Supersampling', 'Smoother block edges at 2× resolution; costs GPU time')}
       ${check('f3on', 'Debug overlay (F3)')}
       ${check('exact', 'Exact chunks', 'Block-exact chunks, generated and meshed in workers')}
-      ${check('surface', 'Surface LOD', 'A cheap sampled heightfield that appears first and fills the distance')}
+      ${check('surface', 'Distant terrain', 'Far terrain: voxels straight from the world generator (the stand-in world: a sampled heightfield). It appears first and fills the distance')}
       ${check('cover', 'Hide LOD under chunks', 'Each exact chunk switches off the overview beneath it')}
       ${check('nearest', 'Nearest first', 'Off = random order: the view stays patchy for longer')}
       ${check('budget', 'Upload budget', '4 ms of GPU uploads per frame; off = everything at once (frame spikes)')}
-      ${check('tint', 'Tint LOD levels', 'Green = exact · orange/pink/purple/blue = 2/4/8/16-block heightfield · red box = 2D fallback tile')}
+      ${check('tint', 'Tint LOD levels', 'Green = exact · orange/pink/purple/blue/cyan/yellow = 2/4/8/16/32/64-block voxels · red box = 2D fallback tile')}
     </div>
     ${select('workers', 'Workers')}
     <button class="btn wide" id="bench" type="button" data-tip="Clears every exact chunk and times a rebuild of the visible radius">Cold-load benchmark</button>
@@ -382,7 +383,7 @@ function tick(now) {
             } else {
                 if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain & caves ${pct(lp.terrain, lp.chunks)}`);
                 if (lp.chunks && lp.detail < lp.chunks) segs.push(`Trees, plants & buildings ${pct(lp.detail, lp.chunks)}`);
-                if (lp.far.want && lp.far.have < lp.far.want && lp.terrain >= lp.chunks) segs.push(`Far terrain ${pct(lp.far.have, lp.far.want)}`);
+                if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant terrain ${pct(lp.far.have, lp.far.want)}`);
             }
         } else segs.push('Loading game data…');
         $('maploading').hidden = !segs.length;
