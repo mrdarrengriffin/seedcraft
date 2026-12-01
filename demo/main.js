@@ -724,13 +724,19 @@ function visibleMapTiles(W, H, bpp) {
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, grid: true, hidden: new Set()};
+/** 1, 2 or 5 times a power of ten, at least v. */
+const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
+const fmtCoord = v => Math.abs(v) >= 1e6 ? `${v / 1e6}M`.replace('-', '−') : v.toLocaleString('en-US').replace('-', '−');
 function drawMap(W, H, dpr) {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
     const zc = zoomOf(H), z = zc * dpr, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), cxp = mapCanvas.width / 2, cyp = mapCanvas.height / 2;
     ctx.setTransform(c * z, -s * z, s * z, c * z, cxp, cyp); ctx.imageSmoothingEnabled = false;
     const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
     let fallback = 0, mapHave = 0, mapWant = 0;
+    // zoomed far out a pixel stands for kilometres and the biomes turn to noise: the map steps back so the grid, the border and
+    // the size of the world read first
+    ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
     for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
         const x = tx * span - cam.x, y = tz * span - cam.z;
         let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
@@ -747,9 +753,21 @@ function drawMap(W, H, dpr) {
         }
     }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
+    ctx.globalAlpha = 1;
     if (staleMap.size && mapHave === mapWant) { staleMap.forEach(b => b.close()); staleMap.clear(); }
     // the world border: nothing beyond it (dimmed), and its line
     const R = Math.hypot(W, H) / 2 / zc + span, x0 = Math.max(-BORDER, cam.x - R), x1 = Math.min(BORDER, cam.x + R), z0 = Math.max(-BORDER, cam.z - R), z1 = Math.min(BORDER, cam.z + R);
+    // coordinate grid (1-2-5 steps about 160 px apart; the 0 lines a little stronger), inside the border
+    const gstep = niceStep(160 / zc), grid = mapLayers.grid && gstep >= 50 && x1 > x0 && z1 > z0;
+    if (grid) {
+        for (const axis of [false, true]) {
+            ctx.beginPath();
+            for (let gx = Math.ceil(x0 / gstep) * gstep; gx <= x1; gx += gstep) if ((gx === 0) === axis) { ctx.moveTo(gx - cam.x, z0 - cam.z); ctx.lineTo(gx - cam.x, z1 - cam.z); }
+            for (let gz = Math.ceil(z0 / gstep) * gstep; gz <= z1; gz += gstep) if ((gz === 0) === axis) { ctx.moveTo(x0 - cam.x, gz - cam.z); ctx.lineTo(x1 - cam.x, gz - cam.z); }
+            ctx.lineWidth = 3 * dpr / z; ctx.strokeStyle = 'rgba(13,17,23,0.35)'; ctx.stroke();   // a dark edge: legible over any biome
+            ctx.lineWidth = dpr / z; ctx.strokeStyle = axis ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.32)'; ctx.stroke();
+        }
+    }
     ctx.fillStyle = 'rgba(8,10,14,0.88)';
     const box = (ax, az, bx, bz) => { if (bx > ax && bz > az) ctx.fillRect(ax - cam.x, az - cam.z, bx - ax, bz - az); };
     box(cam.x - R, cam.z - R, cam.x + R, Math.min(cam.z + R, -BORDER)); box(cam.x - R, Math.max(cam.z - R, BORDER), cam.x + R, cam.z + R);
@@ -759,6 +777,24 @@ function drawMap(W, H, dpr) {
     for (const bz of [-BORDER, BORDER]) if (Math.abs(bz - cam.z) < R && x1 > x0) { ctx.moveTo(x0 - cam.x, bz - cam.z); ctx.lineTo(x1 - cam.x, bz - cam.z); }
     ctx.stroke();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // labels: the grid's coordinates where its lines pass nearest the top (X) and the right (Z) of the view (clear of the
+    // panel and the bars), and the border's
+    const toScreen = (x, zz) => { const dx = x - cam.x, dz = zz - cam.z; return [cxp + (c * dx + s * dz) * z, cyp + (-s * dx + c * dz) * z]; };
+    const toWorld = (sx, sy) => { const u = (sx - cxp) / z, v = (sy - cyp) / z; return [cam.x + c * u - s * v, cam.z + s * u + c * v]; };
+    const label = (t, sx, sy, color) => { ctx.strokeText(t, sx, sy); ctx.fillStyle = color; ctx.fillText(t, sx, sy); };
+    const inside = (sx, sy, m) => sx > m && sy > m && sx < mapCanvas.width - m && sy < mapCanvas.height - m;
+    ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(13,17,23,0.85)';
+    if (grid) {
+        const top = toWorld(cxp, 72 * dpr), right = toWorld(mapCanvas.width - 72 * dpr, cyp);
+        for (let gx = Math.ceil(x0 / gstep) * gstep; gx <= x1; gx += gstep) { const [sx, sy] = toScreen(gx, Math.max(z0, Math.min(z1, top[1]))); if (inside(sx, sy, 24 * dpr)) label('X ' + fmtCoord(gx), sx, sy, 'rgba(240,246,252,0.92)'); }
+        for (let gz = Math.ceil(z0 / gstep) * gstep; gz <= z1; gz += gstep) { const [sx, sy] = toScreen(Math.max(x0, Math.min(x1, right[0])), gz); if (inside(sx, sy, 24 * dpr)) label('Z ' + fmtCoord(gz), sx, sy, 'rgba(240,246,252,0.92)'); }
+    }
+    for (const [bx, bz] of [[-BORDER, null], [BORDER, null], [null, -BORDER], [null, BORDER]]) {
+        const p = bx !== null ? [bx, Math.max(-BORDER, Math.min(BORDER, cam.z))] : [Math.max(-BORDER, Math.min(BORDER, cam.x)), bz];
+        const [sx, sy] = toScreen(...p);
+        if (inside(sx, sy, 40 * dpr)) label(`World border · ${bx !== null ? 'X' : 'Z'} ${(bx ?? bz).toLocaleString('en-US').replace('-', '−')}`, sx, sy - 14 * dpr, '#ff8a80');
+    }
+    ctx.textAlign = 'start';
     // structure icons: starts are pure functions of the seed, computed a few hundred per frame and cached
     if (structuresOn && !exact && mapLayers.structures) {   // the approximate generator's structures; hidden over the exact world (not placed there yet)
         const R = Math.hypot(W, H) / 2 / zc;

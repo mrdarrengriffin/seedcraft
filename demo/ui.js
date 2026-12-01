@@ -50,7 +50,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
   ${section('structs', 'Structures', `
     <div class="field"><input id="structQ" type="search" spellcheck="false" placeholder="Find a structure…" aria-label="Find a structure"></div>
     <ul id="structList" class="list" aria-label="Structures"></ul>
@@ -277,14 +277,14 @@ document.addEventListener('click', e => { if (e.detail > 0 && e.target.closest('
 $('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
-const layerStructs = $('layerStructs'), layerLabels = $('layerLabels');
-layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0';
+const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerGrid = $('layerGrid');
+layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerGrid.checked = store.get('seedx-grid') !== '0';
 function applyLayers() {
     const L = app()?.mapLayers; if (!L) return;
-    L.structures = layerStructs.checked; L.labels = layerLabels.checked;
-    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0');
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.grid = layerGrid.checked;
+    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
 }
-layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers);
+layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 
 // ---- structures: a searchable list with icons, show-on-map toggles, "go to nearest" ----------------------------------
@@ -375,7 +375,8 @@ view.addEventListener('pointermove', () => { mouseIn = true; });
 view.addEventListener('pointerleave', () => { mouseIn = false; });
 const FACING = ['north', 'east', 'south', 'west'];
 const niceLen = b => { const p = 10 ** Math.floor(Math.log10(b)), m = b / p; return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p; };
-const fmtLen = b => b >= 1000 ? `${b / 1000}k blocks` : `${b} block${b === 1 ? '' : 's'}`;
+// a block is a metre: past 1,000 the scale bar reads in km
+const fmtLen = b => b >= 1000 ? `${(b / 1000).toLocaleString('en-US')} km` : `${b} block${b === 1 ? '' : 's'}`;
 let slow = 0, lastMode = '';
 function tick(now) {
     const a = app();
@@ -397,7 +398,7 @@ function tick(now) {
         const mp = (a.ready || a.mapReady) && mode === '2d' ? a.mapProgress : null, loading = !!mp && mp.want > 0 && mp.covered < mp.want;
         $('maploading').hidden = !loading;
         if (loading) $('maploadingTxt').textContent = mp.covered ? `Drawing the map · ${Math.round(100 * mp.covered / mp.want)}%` : 'Starting the world generator…';
-        if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len); $('readout').classList.remove('noscale'); }
+        if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len) + (ppb * 6e7 < innerWidth * 3 ? ' · world 60,000 km' : ''); $('readout').classList.remove('noscale'); }
         else $('readout').classList.add('noscale');
         for (const [id, v] of [['pos', `${Math.round(p.x)}, ${Math.round(p.z)}`], ['seed', String(a.seed)]]) if (document.activeElement !== $(id) && $(id).value !== v) $(id).value = v;
         $('sunOut').textContent = $('sun').value + '%';
