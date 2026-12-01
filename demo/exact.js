@@ -383,13 +383,13 @@ export class ExactWorld {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
         const c = this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
-        const src = c.blocks, n = src.length;
+        const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
         let top = 0;
         for (let i = 0; i < n; i++) { let r = map[src[i]]; if (r < 0) r = this.rid(src[i]); ids[i] = r; if (r) top = i; }
         const L = (top >> 8) + 1, bx = cx * 16, bz = cz * 16, colBiome = new Uint8Array(256), hm = c.heightmap;
-        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.bs.biomeIdAt(bx + x, Math.max(MINY, hm[z * 16 + x] - 1), bz + z);
+        for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) colBiome[z * 16 + x] = this.gid[this.bs.biomeIdAt(bx + x, Math.max(this.gen.minY, hm[z * 16 + x] - 1), bz + z)];
         const f = this.makeEntry(cx, cz, ids.slice(0, L * 256), L, colBiome);
         this.tcache.set(k, f);
         while (this.tcache.size > CACHE_CHUNKS) this.tcache.delete(this.tcache.keys().next().value);
