@@ -14,16 +14,21 @@ import { FEATURES as CAVE } from './cave.js';
 import { FEATURES as DRIP } from './dripstone.js';
 import { FEATURES as ICE } from './ice.js';
 import { FEATURES as TPL } from './templates.js';
+import { FEATURES as NETHER } from './nether.js';
+import { FEATURES as END } from './end.js';
 import { STATES } from '../surface.js';
 import { createShapes } from './shapes.js';
 
-const FEATURES = { ...BASIC, ...TREES, ...TERRAIN, ...VEG, ...CAVE, ...DRIP, ...ICE, ...TPL };
+const FEATURES = { ...BASIC, ...TREES, ...TERRAIN, ...VEG, ...CAVE, ...DRIP, ...ICE, ...TPL, ...NETHER, ...END };
 
-export function createFeatureContext(loader, biomeSource, { seaLevel = 63, worldSeed = 0n } = {}) {
+import { OVERWORLD_GEN } from './providers.js';
+
+// gen: WorldGenerationContext {minY, height, seaLevel} for vertical anchors (OVERWORLD_GEN by default)
+export function createFeatureContext(loader, biomeSource, { seaLevel = 63, worldSeed = 0n, gen = OVERWORLD_GEN, genDepth = 384 } = {}) {
   const B = createBlocks(loader);
   const memoMap = new Map();
   const K = {
-    B, loader,
+    B, loader, gen, genDepth,   // genDepth: ChunkGenerator.getGenDepth (noise settings height)
     memo(key, fn) { let v = memoMap.get(key); if (v === undefined) { v = fn(); memoMap.set(key, v); } return v; },
     missing: new Map(),
     worldSeed,

@@ -1,7 +1,7 @@
 // Placed features: placement modifiers, FeaturePlacer (depth-first modifier chain) and FeatureSorter (global per-step
 // feature order, which determines the feature seeds).
 
-import { intProvider, heightProvider, blockPredicate, MIN_Y } from './providers.js';
+import { intProvider, heightProvider, blockPredicate } from './providers.js';
 import { HM } from './world.js';
 import { SimplexNoise } from '../surface.js';
 import { Legacy } from '../random.js';
@@ -17,10 +17,10 @@ export function compileModifier(K, j) {
   switch (T(j)) {
     case 'count': { const c = intProvider(j.count); return (ctx, r, x, y, z, out) => { const n = c(r); for (let i = 0; i < n; i++) out(x, y, z); }; }
     case 'in_square': return (ctx, r, x, y, z, out) => { const nx = r.nextIntBound(16) + x; const nz = r.nextIntBound(16) + z; out(nx, y, nz); };
-    case 'height_range': { const h = heightProvider(j.height); return (ctx, r, x, y, z, out) => out(x, h(r), z); };
+    case 'height_range': { const h = heightProvider(j.height, K.gen); return (ctx, r, x, y, z, out) => out(x, h(r), z); };
     case 'heightmap': {
       const t = HM[j.heightmap];
-      return (ctx, r, x, y, z, out) => { const h = ctx.L.getHeight(t, x, z); if (h > MIN_Y) out(x, h, z); };
+      return (ctx, r, x, y, z, out) => { const h = ctx.L.getHeight(t, x, z); if (h > ctx.L.minY) out(x, h, z); };
     }
     case 'biome': return (ctx, r, x, y, z, out) => { if (K.biomeHasFeature(ctx.L.biomeId(x, y, z), ctx.topId)) out(x, y, z); };
     case 'rarity_filter': { const p = fr(1.0 / j.chance); return (ctx, r, x, y, z, out) => { if (r.nextFloat() < p) out(x, y, z); }; }

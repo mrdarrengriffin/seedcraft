@@ -10,8 +10,11 @@ const fr = Math.fround;
 const T = j => j.type.replace('minecraft:', '');
 
 export const MIN_Y = -64, GEN_HEIGHT = 384;
-export function anchor(a) {
-  return a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? MIN_Y + a.above_bottom : GEN_HEIGHT - 1 + MIN_Y - a.below_top;
+// WorldGenerationContext (min gen y, gen depth, sea level) the anchors resolve against: per dimension (K.gen); overworld default
+export const OVERWORLD_GEN = { minY: MIN_Y, height: GEN_HEIGHT, seaLevel: 63 };
+export function anchor(a, G = OVERWORLD_GEN) {
+  return a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? G.minY + a.above_bottom
+    : a.below_top !== undefined ? G.height - 1 + G.minY - a.below_top : G.seaLevel + a.relative_to_sea_level;
 }
 
 // WeightedList.getRandomOrThrow: nextInt(totalWeight) → cumulative scan
@@ -67,13 +70,14 @@ export function floatProvider(j) {
   }
 }
 
-export function heightProvider(j) {
-  if (j.absolute !== undefined || j.above_bottom !== undefined || j.below_top !== undefined) { const v = anchor(j); return () => v; }
+export function heightProvider(j, G = OVERWORLD_GEN) {
+  const A = a => anchor(a, G);
+  if (j.absolute !== undefined || j.above_bottom !== undefined || j.below_top !== undefined || j.relative_to_sea_level !== undefined) { const v = A(j); return () => v; }
   switch (T(j)) {
-    case 'constant': { const v = anchor(j.value); return () => v; }
-    case 'uniform': { const a = anchor(j.min_inclusive), b = anchor(j.max_inclusive); return r => (a > b ? a : r.nextIntBound(b - a + 1) + a); }
+    case 'constant': { const v = A(j.value); return () => v; }
+    case 'uniform': { const a = A(j.min_inclusive), b = A(j.max_inclusive); return r => (a > b ? a : r.nextIntBound(b - a + 1) + a); }
     case 'trapezoid': {
-      const a = anchor(j.min_inclusive), b = anchor(j.max_inclusive), plateau = j.plateau ?? 0;
+      const a = A(j.min_inclusive), b = A(j.max_inclusive), plateau = j.plateau ?? 0;
       return r => {
         if (a > b) return a;
         const range = b - a;
@@ -84,11 +88,11 @@ export function heightProvider(j) {
       };
     }
     case 'biased_to_bottom': {
-      const a = anchor(j.min_inclusive), b = anchor(j.max_inclusive), inner = j.inner ?? 1;
+      const a = A(j.min_inclusive), b = A(j.max_inclusive), inner = j.inner ?? 1;
       return r => { if (b - a - inner + 1 <= 0) return a; const lim = r.nextIntBound(b - a - inner + 1); return r.nextIntBound(lim + inner) + a; };
     }
     case 'very_biased_to_bottom': {
-      const a = anchor(j.min_inclusive), b = anchor(j.max_inclusive), inner = j.inner ?? 1;
+      const a = A(j.min_inclusive), b = A(j.max_inclusive), inner = j.inner ?? 1;
       const nextInt = (r, lo, hi) => (lo >= hi ? lo : r.nextIntBound(hi - lo + 1) + lo);
       return r => {
         if (b - a - inner + 1 <= 0) return a;
@@ -96,7 +100,7 @@ export function heightProvider(j) {
         return nextInt(r, a, bu - 1 + inner);
       };
     }
-    case 'weighted_list': { const w = weightedList(j.distribution, heightProvider); return r => w(r)(r); }
+    case 'weighted_list': { const w = weightedList(j.distribution, d => heightProvider(d, G)); return r => w(r)(r); }
     default: throw new Error('height provider ' + j.type);
   }
 }
@@ -242,13 +246,13 @@ export function blockPredicate(K, j) {
       const s = stateFromJson(j.state);
       return (L, x, y, z) => K.canSurvive(L, s, x + ox, y + oy, z + oz);
     }
-    case 'inside_world_bounds': return (L, x, y, z) => y + oy >= MIN_Y && y + oy < MIN_Y + GEN_HEIGHT;
+    case 'inside_world_bounds': return (L, x, y, z) => !L.isOutsideBuildHeight(y + oy);
     case 'unobstructed': return () => true;   // no entities during worldgen
     case 'matching_biomes': {
       const set = new Set([].concat(j.biomes));
       return (L, x, y, z) => set.has(L.biomeName(x, y, z));
     }
-    case 'height_range': { const a = anchor(j.min_inclusive), b = anchor(j.max_inclusive); return (L, x, y) => y >= a && y <= b; }
+    case 'height_range': { const a = anchor(j.min_inclusive, K.gen), b = anchor(j.max_inclusive, K.gen); return (L, x, y) => y >= a && y <= b; }
     case 'volume_match': {
       const [x0, y0, z0] = j.min, [x1, y1, z1] = j.max, p = blockPredicate(K, j.match);
       return (L, x, y, z) => {

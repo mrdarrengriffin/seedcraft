@@ -32,7 +32,8 @@ import { postProcessChunk } from './features/postprocess.js';
 export function createDecorator(cg, loader, { placeStructuresForStep = null, structures = null, templatePlacer = null, mode = 'shared', cacheChunks = 1024, order = 'xz',
   hot = 1 << 30, finalsCache = cacheChunks } = {}) {
   const biomes = cg.biomes;
-  const K = createFeatureContext(loader, biomes, { seaLevel: cg.gen.seaLevel, worldSeed: BigInt.asIntN(64, BigInt(cg.gen.seed)) });
+  const G = cg.gen, genCtx = { minY: Math.max(G.minY, G.settings.noise.min_y), height: Math.min(G.height, G.genDepth ?? G.height), seaLevel: G.seaLevel };
+  const K = createFeatureContext(loader, biomes, { seaLevel: G.seaLevel, worldSeed: BigInt.asIntN(64, BigInt(G.seed)), gen: genCtx, genDepth: G.genDepth ?? G.height });
   const B = K.B;
   K.templatePlacer = templatePlacer ?? structures?.placer ?? null;
   const worldSeed = BigInt.asIntN(64, BigInt(cg.gen.seed));
