@@ -39,7 +39,8 @@ export const assetsLoaded = () => !!A;
  *  `exactUnavailable` instead and the page switches the whole world (see main.js / Pool). */
 export function makeWorld(seed, exact, genPack, opts = {}) {
     if (exact) {
-        if (!genPack || !A) return new UnavailableWorld(seed, !A ? 'block assets not set up in this worker' : 'no worldgen data in this worker', opts);
+        // without the block assets (still loading) a world can still draw the 2D map: map jobs only (main.js asks for nothing else)
+        if (!genPack) return new UnavailableWorld(seed, 'no worldgen data in this worker', opts);
         let err;
         for (let attempt = 0; attempt < 2; attempt++) {   // one retry: a transient allocation failure while 8 workers start at once
             try { return new ExactWorld(seed, genPack, A, opts); }
@@ -679,7 +680,8 @@ async function runJob0(world, m) {
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(keys);
     }
-    if (world.ready) { const r = world.ready(); if (need) await r; }
+    // (map jobs never wait for it: the 2D map comes first and needs none of it)
+    if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) { const r = world.ready(); if (need) await r; }
     const t0 = performance.now();
     if (m.type === 'chunk') {
         // a relight (second light pass) usually lands on the worker that built the chunk: reuse its volume
@@ -725,7 +727,7 @@ async function runJob0(world, m) {
         return {msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, r.idx.buffer]};
     }
     if (world.exact) {
-        const r = world.biomeTile(m.tx, m.tz, m.bpp, MAP_TILE), bitmap = await createImageBitmap(new ImageData(r.px, MAP_TILE, MAP_TILE));
+        const r = await world.mapTile(m.tx, m.tz, m.bpp, MAP_TILE), bitmap = await createImageBitmap(new ImageData(r.px, MAP_TILE, MAP_TILE));
         return {msg: {id: m.id, bitmap, ids: r.ids, heights: r.heights, hg: r.hg, ms: performance.now() - t0}, transfer: [bitmap, r.ids.buffer, r.heights.buffer]};
     }
     const bitmap = await createImageBitmap(new ImageData(biomeTile(world, m.tx, m.tz, m.bpp), MAP_TILE, MAP_TILE));

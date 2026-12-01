@@ -3,7 +3,7 @@ import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds} fro
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, generatorId, mapKeyOf} from './exact.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 
@@ -39,7 +39,8 @@ let staleMap = new Map();   // map tiles of replaced game data, drawn until new 
 let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, startedAtVillage = false;
 // exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
 // data (genPack) and workers (the main thread never generates). #approx keeps the approximate generator.
-let genPack = null, exact = false;
+let genPack = null, exact = false, mapOnly = false;   // mapOnly: genPack holds only the world generator's data (2D map), the rest is loading
+generatorFingerprint();   // starts fetching the generator's sources now (part of every cache key), in parallel with the game data
 const IDENT_PAL = Int32Array.from({length: 16}, (_, i) => i);
 // exact-mode map icons: structure sets placed by demo/vanilla/structures (random_spread sets seen from the surface)
 const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_portals: '#9b59b6', igloos: '#d6eaf8', shipwrecks: '#a0522d', ocean_ruins: '#48c9b0',
@@ -87,6 +88,7 @@ class Pool {
         try { this.workers = Array.from({length: n}, (_, idx) => this.spawn(idx)); }
         catch (e) { console.warn('workers unavailable', e); this.goInline(); }
         if (assets) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+        else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
     }
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
@@ -345,6 +347,22 @@ async function decodePng(bytes) {
     x.drawImage(bmp, 0, 0);
     return {w: bmp.width, h: bmp.height, data: new Uint8Array(x.getImageData(0, 0, bmp.width, bmp.height).data.buffer)};
 }
+/** The world generator's data, ahead of the rest of the game data: the workers start drawing the exact 2D map right away
+ *  (the same tiles the full data gives: they stay when it arrives). files: Map name -> bytes (at least data/minecraft/worldgen). */
+async function installWorldgen(files) {
+    if (assets || genPack || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
+    const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
+    if (unsupportedWorldgen(files, json)) return;
+    const pack = {...packWorldgen(files), code: await generatorFingerprint()};
+    if (assets || genPack) return;   // the full data won the race
+    genPack = pack; mapOnly = true; exactSets = setsOf(json);
+    pool.broadcast({type: 'worldgen', gen: genPack});
+    updateExact();
+}
+const setsOf = json => Object.entries(EXACT_SETS).map(([n, color]) => {
+    const p = json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
+    return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
+}).filter(Boolean);
 async function install(src, label) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
     // the exact generator is a 26.3 port: other versions' data (e.g. 26.4 snapshots' minecraft:upscale) get the approximate one
@@ -354,18 +372,18 @@ async function install(src, label) {
     const compiled = await compileAssets(src, {maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), extraKeys: showcase ? SHOWCASE : [],
         worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    genPack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint()} : null;
-    exactSets = !wg ? [] : Object.entries(EXACT_SETS).map(([n, color]) => {
-        const p = src.json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
-        return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
-    }).filter(Boolean);
+    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint()} : null;
+    // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
+    const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
+    genPack = pack; mapOnly = false;
+    exactSets = !wg ? [] : setsOf(src.json);
     uploadAssets(compiled.gpu);
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
     pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack});
     updateExact();
-    clearAll(); mapStarts.clear();
+    clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
         (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
     if (unsupported) $('dataStatus').textContent = `Exact world generation is available for Minecraft 26.3; showing the stand-in world for ${label.replace(/^Minecraft /, '')}. ` + $('dataStatus').textContent;
@@ -383,7 +401,7 @@ function say(text) { dispatchEvent(new CustomEvent('app-say', {detail: text})); 
 async function loadJar(file, want = $('gameVersion').value) {
     const btns = [$('loadMojang'), $('jarFile')]; btns.forEach(b => b.disabled = true);
     try {
-        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }});
+        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: files => installWorldgen(files)});
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await install(jarSource(r.files, decodePng), label);
@@ -397,7 +415,7 @@ async function loadJar(file, want = $('gameVersion').value) {
 // ---- caches ------------------------------------------------------------------------------------
 const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // exact: chunks' edge strips for their neighbours' jobs; map tiles' biome ids + heights
 const chunks = new Map(), chunkAt = (cx, cz) => chunks.get(cx + ',' + cz), pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
-let gpuBytes = 0;
+let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
 function faceBuffer(data) {
     if (!data.length) return null;
@@ -410,12 +428,17 @@ function faceBuffer(data) {
 function freeFaces(m) { if (!m) return; gl.deleteVertexArray(m.vao); gl.deleteBuffer(m.buf); gpuBytes -= m.bytes; }
 function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
-function clearAll() {
+/** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
+function clearAll(keepMap = false) {
     epoch++;
     [...chunks.keys()].forEach(dropChunk); [...tiles.keys()].forEach(dropTile);
-    // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
-    staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); edgeStore.clear(); exactStarts.clear(); pendingStarts.clear();
-    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingMap.clear(); uploads.length = 0;
+    if (!keepMap) {
+        mapEpoch++;
+        // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
+        staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); exactStarts.clear(); pendingStarts.clear(); pendingMap.clear();
+    }
+    edgeStore.clear();
+    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); uploads.length = 0;
 }
 function upload(job) {
     if (job.kind === 'chunk') {
@@ -507,8 +530,9 @@ function schedule(c, W, H) {
             const key = bpp + ',' + tx + ',' + tz;
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
+            const me = mapEpoch;
             jobs.push({pri: -1e7 * (1 + levels.length - 1 - levels.indexOf(bpp)) + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
-                done: (d, e) => { pendingMap.delete(key); if (e !== epoch) return d.bitmap.close(); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
+                done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         }
@@ -521,15 +545,16 @@ function schedule(c, W, H) {
             for (let bz = Math.floor((cam.z - R) / bs); bz <= Math.floor((cam.z + R) / bs); bz++) for (let bx = Math.floor((cam.x - R) / bs); bx <= Math.floor((cam.x + R) / bs); bx++) {
                 const key = st.id + ',' + bx + ',' + bz;
                 if (exactStarts.has(key) || pendingStarts.has(key)) continue;
+                const me = mapEpoch;
                 jobs.push({pri: -0.9e7 + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc, key, set: pendingStarts,
                     msg: {type: 'starts', set: st.id, gx: bx * STARTS_BLOCK, gz: bz * STARTS_BLOCK, n: STARTS_BLOCK},
-                    done: (d, e) => { pendingStarts.delete(key); if (e !== epoch) return; exactStarts.set(key, d.starts);
+                    done: d => { if (me !== mapEpoch) return; pendingStarts.delete(key); exactStarts.set(key, d.starts);
                         while (exactStarts.size > 4000) exactStarts.delete(exactStarts.keys().next().value); }});
             }
         }
     }
     nearTilesReady = true; desiredTileCount = 0;
-    if ((cam.dist < ARM || fly) && opts.surface) {
+    if ((cam.dist < ARM || fly) && opts.surface && assets) {
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
         const nearR = fly ? 200 : cam.dist * c.tan * c.aspect, want = new Set();
         for (let tz = t0z; tz <= t1z; tz++) for (let tx = t0x; tx <= t1x; tx++) {
@@ -547,7 +572,7 @@ function schedule(c, W, H) {
         for (const key of tiles.keys()) if (!want.has(key)) { const t = tiles.get(key); if (Math.hypot((t.tx + 0.5) * SURF_TILE - cam.x, (t.tz + 0.5) * SURF_TILE - cam.z) > R * 1.4 + SURF_TILE) dropTile(key); }
     }
     desiredChunkKeys = [];
-    if (mode === '3d' && opts.exact && (cam.dist < EXACT_DIST || fly)) {
+    if (mode === '3d' && opts.exact && assets && (cam.dist < EXACT_DIST || fly)) {
         const R = opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
         for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
             if (dx * dx + dz * dz > R * R) continue;
@@ -966,14 +991,14 @@ function structureList() {
 function exactStartsBlock(st, bx, bz) {
     const key = st.id + ',' + bx + ',' + bz;
     if (exactStarts.has(key)) return Promise.resolve(exactStarts.get(key));
-    const e = epoch;
+    const e = mapEpoch;
     return new Promise(res => {
         let tries = 0;
         const go = () => {
-            if (e !== epoch || ++tries > 600) return res([]);
+            if (e !== mapEpoch || ++tries > 600) return res([]);
             if (!pool.run({type: 'starts', set: st.id, gx: bx * STARTS_BLOCK, gz: bz * STARTS_BLOCK, n: STARTS_BLOCK}, d => {
                 const s = d.failed ? [] : d.starts ?? [];
-                if (!d.failed && e === epoch) exactStarts.set(key, s);
+                if (!d.failed && e === mapEpoch) exactStarts.set(key, s);
                 res(s);
             })) setTimeout(go, 25);
         };
@@ -1017,7 +1042,7 @@ function screenshot() {
 globalThis.__app = {
     cam, opts, params,
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
-    get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; },
+    get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; },
     setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
     goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
@@ -1054,7 +1079,7 @@ function resize() {
 function frame(now) {
     const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
     const dpr = resize(), [W, H] = sizeOf();
-    if (!assets) {   // game data still loading: a neutral screen (no stand-in world that would be swapped out)
+    if (!assets && !genPack) {   // game data still loading: a neutral screen (no stand-in world that would be swapped out)
         mapCanvas.style.opacity = '1';
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
         ctx.fillStyle = '#c9d1d9'; ctx.font = `${Math.round(15 * dpr)}px system-ui, sans-serif`; ctx.textAlign = 'center';
@@ -1094,7 +1119,7 @@ function frame(now) {
         cam.x = clampB(cam.x); cam.z = clampB(cam.z);
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
-        if (mode === '2d' && cam.dist < ENTER) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
+        if (mode === '2d' && cam.dist < ENTER && assets) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
         else enterAskedAt = 0;
         if (mode === '3d' && cam.dist > Math.min(EXIT, MAX_3D)) mode = '2d';
     }
@@ -1183,6 +1208,7 @@ async function standIn() {
     if (dataId) {
         try {
             const b = await loadBundle(dataId, m => { $('dataStatus').textContent = m; });
+            await installWorldgen(b.files);
             $('dataStatus').textContent = 'Compiling block models, textures and structures…';
             await install(jarSource(b.files, decodePng), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
             return;
@@ -1190,6 +1216,7 @@ async function standIn() {
     }
     if (params.has('version')) { await loadJar(null); await standIn(); return; }   // a specific version asked for in the link
     const r = cached ? await loadCachedFiles(cached) : null;
+    if (r) installWorldgen(r.files);   // the 2D map starts now, from the saved world generator data
     // saved by an older version of this page (no entity textures): top it up from Mojang (only the missing files)
     if (r && !isComplete(r.files) && String(cached).startsWith('mojang:') && !params.has('procedural')) { try { await loadJar(null); if (assets?.stats.hiLayers) return; } catch { /* use what's cached */ } }
     if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await install(jarSource(r.files, decodePng), `Minecraft (from this browser's cache)`); }

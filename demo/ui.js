@@ -394,7 +394,7 @@ function tick(now) {
             $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome;
         } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = a.biomeAt(p.x, p.z) ?? ''; }
         // the 2D map fills in tile by tile: say so until every tile in view has something drawn
-        const mp = a.ready && mode === '2d' ? a.mapProgress : null, loading = !!mp && mp.want > 0 && mp.covered < mp.want;
+        const mp = (a.ready || a.mapReady) && mode === '2d' ? a.mapProgress : null, loading = !!mp && mp.want > 0 && mp.covered < mp.want;
         $('maploading').hidden = !loading;
         if (loading) $('maploadingTxt').textContent = mp.covered ? `Drawing the map · ${Math.round(100 * mp.covered / mp.want)}%` : 'Starting the world generator…';
         if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len); $('readout').classList.remove('noscale'); }

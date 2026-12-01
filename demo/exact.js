@@ -135,6 +135,28 @@ export function generatorId(pack, seed, features, structures) {
     return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|`;
 }
 
+/** The IndexedDB key prefix of a seed's 2D map tiles: generator version and code, a fingerprint of the world generator's data
+ *  only (data/minecraft/worldgen and tags: the same before and after the rest of the game data has arrived), seed. */
+export function mapKeyOf(pack, seed) {
+    if (pack.mapFp === undefined) {
+        const enc = new TextEncoder(); let h = 0x811c9dc5;
+        pack.names.forEach((n, i) => { if (/^data\/minecraft\/(worldgen|tags)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
+        pack.mapFp = h;
+    }
+    return `m|${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.mapFp}|${seed}|`;
+}
+/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). */
+export function mapPixels(ids, Hc, HG, S) {
+    const px = new Uint8ClampedArray(S * S * 4);
+    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+        const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
+        const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
+        const c = BIOME_COLORS[ids[j * S + i]], s = mapShade(h), o = (j * S + i) * 4;
+        px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
+    }
+    return px;
+}
+
 // ---- worker ----------------------------------------------------------------------------------------------
 /** A synchronous loader over packWorldgen's buffer: json("minecraft/worldgen/noise/x.json") (paths under data/). */
 export function packLoader(pack) {
@@ -171,14 +193,16 @@ export class ExactWorld {
         this.cg = createChunkGenerator(seed, this.loader);
         this.gen = this.cg.gen; this.bs = this.cg.biomes;
         this.initMs = performance.now() - t0;
-        this.index = new Map(A.keys.map((k, i) => [k, i]));
+        this.mapKey = mapKeyOf(pack, seed);
+        // A (the block assets) is null in a map-only world: the 2D map starts before the models and textures have arrived
+        this.index = new Map((A?.keys ?? []).map((k, i) => [k, i]));
         this.byBlock = new Map();
-        A.keys.forEach((k, i) => { const {name, props} = parseKey(k); let l = this.byBlock.get(name); if (!l) this.byBlock.set(name, l = []); l.push({id: i, props}); });
+        A?.keys.forEach((k, i) => { const {name, props} = parseKey(k); let l = this.byBlock.get(name); if (!l) this.byBlock.set(name, l = []); l.push({id: i, props}); });
         this.map = new Int32Array(0);
         this.cache = new Map();
         this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
         this.finished = [];    // chunks finalised during the current job (their edges go back to the main thread)
-        this.bedrock = this.idOf('minecraft:bedrock'); this.water = this.idOf('minecraft:water');
+        if (A) { this.bedrock = this.idOf('minecraft:bedrock'); this.water = this.idOf('minecraft:water'); }
         this.deco = null;         // demo/vanilla/decorate.js createDecorator(...) when features are on (#features)
     }
     /** Async set-up before the first job: the feature stage (demo/vanilla/decorate.js), opt-in with #features while it's
@@ -483,15 +507,27 @@ export class ExactWorld {
     biomeTile(tx, tz, bpp, S) {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
         const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
-        const hAt = (i, j) => { const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
-            return (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w; };
-        const px = new Uint8ClampedArray(S * S * 4), ids = new Uint8Array(S * S);
+        const ids = new Uint8Array(S * S);
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-            const h = hAt(i, j), b = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h), c = BIOME_COLORS[b], o = (j * S + i) * 4;
-            ids[j * S + i] = b;
-            const s = mapShade(h);
-            px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
+            const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
+            const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
+            ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h);
         }
+        const px = mapPixels(ids, Hc, HG, S);
         return {px, ids, heights: Hc, hg: HG};
+    }
+    /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
+    async mapTile(tx, tz, bpp, S) {
+        const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
+        if (key) {
+            const b = await cacheGet(key);
+            if (b && b.length === S * S + HG * HG * 4) {
+                const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
+                return {px: mapPixels(ids, heights, HG, S), ids, heights, hg: HG, cached: true};
+            }
+        }
+        const r = this.biomeTile(tx, tz, bpp, S);
+        if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
+        return r;
     }
 }

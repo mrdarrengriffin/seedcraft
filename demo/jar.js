@@ -12,6 +12,7 @@ const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
 export const WANTED = [
     /^assets\/minecraft\/textures\/block\/[^/]+\.png(\.mcmeta)?$/,
     /^assets\/minecraft\/textures\/colormap\/(grass|foliage|dry_foliage)\.png$/,
+    /^assets\/minecraft\/textures\/environment\/clouds\.png$/,   // the sky's cloud layer (main.js)
     ENTITY_TEXTURE_RE,   // block entities drawn by Java code in the game (chests, banners, skulls…)
     /^assets\/minecraft\/blockstates\/[^/]+\.json$/,
     /^assets\/minecraft\/models\/block\/[^/]+\.json$/,
@@ -37,11 +38,12 @@ export const WANTED = [
 ];
 
 // ---- IndexedDB -------------------------------------------------------------------------------
-function db() {
-    return new Promise((res, rej) => {
+let dbp = null;
+function db() {   // opened once per page
+    return dbp ??= new Promise((res, rej) => {
         const r = indexedDB.open(DB, 1);
         r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+        r.onsuccess = () => res(r.result); r.onerror = () => { dbp = null; rej(r.error); };
     });
 }
 async function cacheGet(key) {
@@ -118,9 +120,12 @@ async function readEntries(readRange, entries, onProgress) {
     return {files, requests: groups.length, bytes: total};
 }
 
+/** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
+export const EARLY = /^data\/minecraft\/(worldgen|tags)\//;
 /** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
- *  Returns {files: Map(name -> Uint8Array), version, source, stats}. */
-export async function loadGameFiles({file = null, onProgress = () => {}, wantVersion = 'release'} = {}) {
+ *  Returns {files: Map(name -> Uint8Array), version, source, stats}.
+ *  onEarly(files, version): the world generator's data (EARLY), as soon as it is read, before the rest. */
+export async function loadGameFiles({file = null, onProgress = () => {}, wantVersion = 'release', onEarly = null} = {}) {
     let readRange, size, key, version;
     if (file) {
         size = file.size; version = file.name.replace(/\.jar$/i, ''); key = `file:${file.name}:${file.size}:v${CACHE_VERSION}`;
@@ -141,18 +146,18 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
             return new Uint8Array(await r.arrayBuffer());
         };
     }
+    const t0 = performance.now();
+    // the table of contents is read while the cache is looked at (a few round trips sooner; this is only called without a full cache)
+    const tocP = listZip(readRange, size); tocP.catch(() => {});
     let cached = await cacheGet(key);
     if (!cached) {   // saved by an older version of this page (another CACHE_VERSION): top it up rather than start over
-        for (let v = CACHE_VERSION - 1; v >= 1 && !cached; v--) {
-            const old = key.replace(/:v\d+$/, ':v' + v);
-            cached = await cacheGet(old);
-            if (cached) cacheDelete(old);
-        }
+        const olds = Array.from({length: CACHE_VERSION - 1}, (_, i) => key.replace(/:v\d+$/, ':v' + (CACHE_VERSION - 1 - i)));
+        const got = await Promise.all(olds.map(cacheGet)), i = got.findIndex(Boolean);
+        if (i >= 0) { cached = got[i]; cacheDelete(olds[i]); }
     }
     if (cached && isComplete(cached.files)) { onProgress(`Read ${version} from this browser's cache`); return {files: cached.files, version, source: 'cache', stats: cached.stats}; }
     onProgress(`Reading the ${version} jar's table of contents…`);
-    const t0 = performance.now();
-    const {entries, cdBytes} = await listZip(readRange, size);
+    const {entries, cdBytes} = await tocP;
     // a cache from an older version of this page: fetch only what it lacks
     const want = entries.filter(e => WANTED.some(re => re.test(e.name)) && !cached?.files.has(e.name));
     if (cached) {
@@ -161,12 +166,19 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
         cachePut(key, cached);
         return {files: cached.files, version, source: 'cache', stats: cached.stats};
     }
-    const {files, requests, bytes} = await readEntries(readRange, want, (l, t) => onProgress(`Reading ${want.length} files from the ${version} jar… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
+    // the world generator's data first (~0.4 MB, one run of the jar), alone on the line: the 2D map starts drawing while the
+    // rest (models, textures, structure templates) downloads
+    const isEarly = e => EARLY.test(e.name), early = want.filter(isEarly), rest = want.filter(e => !isEarly(e));
+    onProgress(`Reading the world generator's data from the ${version} jar…`);
+    const r1 = await readEntries(readRange, early);
+    if (onEarly) try { onEarly(r1.files, version); } catch (e) { console.warn('early game data', e); }
+    const r2 = await readEntries(readRange, rest, (l, t) => onProgress(`Reading ${want.length} files from the ${version} jar… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
+    const files = new Map([...r1.files, ...r2.files]), requests = r1.requests + r2.requests, bytes = r1.bytes + r2.bytes;
     const stats = {jarBytes: size, readBytes: bytes + cdBytes + 65557, requests: requests + 2, files: files.size, ms: Math.round(performance.now() - t0)};
     cachePut(key, {files, stats});
     return {files, version, source: file ? 'file' : 'mojang', stats};
 }
-const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'data/minecraft/worldgen/noise_settings/overworld.json', 'data/minecraft/tags/worldgen/biome/is_overworld.json',
+const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'assets/minecraft/textures/environment/clouds.png', 'data/minecraft/worldgen/noise_settings/overworld.json', 'data/minecraft/tags/worldgen/biome/is_overworld.json',
     'data/minecraft/structure/ancient_city/city_center/city_center_1.nbt', 'assets/minecraft/font/include/default.json'];
 /** Whether cached game files include everything this version of the page reads (older caches lack the entity textures,
  *  the worldgen data of the exact generator, or the GUI sprites and font). */

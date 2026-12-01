@@ -12,6 +12,7 @@ let queue = Promise.resolve();
 self.onmessage = e => { queue = queue.then(() => handle(e)); };
 const handle = async ({data: m}) => {
     if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
+    if (m.type === 'worldgen') { genPack = m.gen; world = null; return; }   // the world generator's data before the block assets: 2D map jobs only
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures))
         world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false});
