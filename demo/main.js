@@ -907,6 +907,7 @@ function draw3D(c) {
         // no culling with #nocull, or when the camera sits in solid ground (fly camera in rock: it sees out through it)
         if (params.has('nocull') || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
     }
+    visible.sort((a, b) => (a[1] + 8) ** 2 + (a[2] + 8) ** 2 - (b[1] + 8) ** 2 - (b[2] + 8) ** 2);   // near first: hidden fragments fail the depth test early
     gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
