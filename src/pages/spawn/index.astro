@@ -1,0 +1,615 @@
+---
+// /spawn/ — world spawn, spawn chunks, stronghold rings, an eye of ender triangulator and the End's gateways for a seed.
+// The engine (demo/spawn.js, demo/spawn-worker.js, demo/spawn-api.js) runs the game's own spawn search on the exact 26.3 / 26.4
+// generator, in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'spawn';
+const url = `https://seedcraft.app/${slug}/`;
+const faq = [
+  ['How does Minecraft choose the world spawn?',
+    'It searches the climate noise around 0, 0 for land that is well inland and away from rivers and valleys, preferring spots near 0, 0. In the chunk it picks, it takes the first column a player can stand on that isn\'t under water. That block is the world spawn.'],
+  ['Are spawn chunks still loaded in 26.x?',
+    'No. Since Java Edition 1.21.9 the spawn chunks are gone, and so is the spawnChunkRadius game rule. Nothing stays loaded at spawn when no player is near. To keep chunks loaded, use /forceload or an ender pearl in flight.'],
+  ['Why don\'t I appear exactly on the world spawn?',
+    'Players appear at a random safe spot within the respawn_radius game rule (10 blocks by default) of the world spawn, so anywhere in a 21 by 21 block square around it.'],
+  ['How many strongholds are there?',
+    'There are 128 strongholds in 8 rings around 0, 0. The first ring has 3, then 6, 10, 15, 21, 28 and 36, and the last ring has 9.'],
+  ['How do I find a stronghold with eyes of ender?',
+    'Throw an eye, press F3 + C while you look where it flew, then walk a few hundred blocks to the side and do it again. Paste both lines here. The stronghold is where the two lines cross.'],
+];
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebApplication', name: 'Spawn and strongholds', url,
+      description: 'The exact world spawn of a Minecraft: Java Edition 26.x seed, all 128 strongholds, an eye of ender triangulator and the End gateways. Unofficial; not affiliated with Mojang or Microsoft.',
+      applicationCategory: 'GameApplication', operatingSystem: 'Any',
+      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+      isAccessibleForFree: true,
+    },
+    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
+  ],
+};
+---
+<Site
+  title="World spawn, strongholds and eye of ender calculator for Minecraft: Java Edition · Seedcraft"
+  description="The exact world spawn of any 26.x seed, all 128 strongholds ring by ring, an eye of ender triangulator and the End gateways. Free, open source, no ads."
+  ogTitle="Spawn and strongholds · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <div class="sp">
+  <div class="page-head">
+    <h1>Spawn and strongholds</h1>
+    <p class="lede">Where a seed's world spawn is, all 128 strongholds ring by ring, a triangulator for your eye of ender throws, and
+      the End's gateways. Worked out with the game's own 26.x world generation, in your browser.</p>
+  </div>
+
+  <section class="panel seedbar" aria-label="Seed">
+    <form class="row" id="seedForm">
+      <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" inputmode="text" placeholder="a number or any text"></label>
+      <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <button class="btn primary" type="submit">Show</button>
+    </form>
+    <p id="status" class="note" aria-live="polite">Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+  </section>
+
+  <nav class="jump row" aria-label="On this page">
+    <a href="#spawn-h">World spawn</a><a href="#rings-h">Strongholds</a><a href="#eye-h">Eye of ender</a><a href="#end-h">The End</a><a href="#faq-h">Questions</a>
+  </nav>
+
+  <!-- ===== world spawn ===== -->
+  <section class="panel" aria-labelledby="spawn-h">
+    <h2 id="spawn-h">World spawn</h2>
+    <div class="spawn-grid">
+      <div class="stack">
+        <div class="big" id="spawnPos" aria-live="polite"><span class="muted">—</span></div>
+        <dl class="facts" id="spawnFacts"></dl>
+        <div class="row">
+          <a class="btn" id="spawnExplorer" href="/explorer/">Open in Explorer</a>
+          <button class="btn" type="button" id="copyTp" disabled>Copy /tp</button>
+        </div>
+      </div>
+      <figure class="pic">
+        <svg id="spawnSvg" viewBox="0 0 176 176" role="img" aria-labelledby="spawnSvgCap"></svg>
+        <figcaption id="spawnSvgCap" class="note">The 11 × 11 chunks the server may try, from the spawn chunk outwards. Inset: the spawn chunk from above, the spawn block and the square players appear in.</figcaption>
+      </figure>
+    </div>
+    <details>
+      <summary>How the game picks the spawn</summary>
+      <ol class="explain">
+        <li><b>Climate search.</b> The game samples its climate noise around 0, 0: first every 512 blocks out to 2,048, then every 32 blocks out to 512 around the best spot so far. It wants land well inland (continentalness above −0.11) and away from the middle of the "weirdness" noise, where rivers and valleys run. Being near 0, 0 counts too, so ties go to the middle of the world.</li>
+        <li><b>The spawn chunk.</b> The chunk holding the best spot is the spawn chunk. The server tries it first, then the chunks around it in a square spiral, up to 5 chunks out.</li>
+        <li><b>A block to stand on.</b> In each chunk it checks the columns in order and takes the first one that isn't under water. It looks down from the top block (leaves and snow count) to the first block with a full, flat top. The world spawn is the block above that. If no chunk has one, the spawn is the spawn chunk's middle at y 64.</li>
+        <li><b>Where you appear.</b> Players then appear at a random safe spot within <code>respawn_radius</code> blocks (10 by default) of the world spawn.</li>
+      </ol>
+      <p class="note">Trees that cross a chunk border can grow slightly differently from run to run on a real server too (it depends on which chunk finishes first), so a spawn on a tree top can rarely be a block or two off.</p>
+    </details>
+    <div class="callout">
+      <h3>Spawn chunks</h3>
+      <p>In 26.x there are <b>no spawn chunks</b>. They were removed in Java Edition 1.21.9, together with the <code>spawnChunkRadius</code> game rule (it was 2 by default before that, keeping a small square of chunks around spawn loaded all the time). Now nothing at spawn stays loaded when no player is nearby: farms and redstone there stop like anywhere else.</p>
+      <p>To keep chunks running in 26.x, use <code>/forceload add</code>, or keep an ender pearl in flight (a thrown pearl keeps the chunks around it loaded).</p>
+    </div>
+  </section>
+
+  <!-- ===== strongholds ===== -->
+  <section class="panel" aria-labelledby="rings-h">
+    <h2 id="rings-h">Strongholds</h2>
+    <p class="note">All 128 strongholds, exactly where the game puts them: 8 rings around 0, 0, each stronghold moved up to 112 blocks to a suitable biome.</p>
+    <div class="rings-grid">
+      <figure class="pic">
+        <svg id="ringSvg" viewBox="-100 -100 200 200" role="img" aria-labelledby="ringCap"></svg>
+        <figcaption id="ringCap" class="note">North is up. The cross is the point you measure from.</figcaption>
+        <div class="row" role="group" aria-label="Zoom">
+          <button class="btn" type="button" data-zoom="3" aria-pressed="false">Rings 1–3</button>
+          <button class="btn" type="button" data-zoom="8" aria-pressed="false">All 8 rings</button>
+        </div>
+      </figure>
+      <div class="stack">
+        <div class="row">
+          <label class="field xz"><span class="label">X</span><input id="fromX" type="text" inputmode="numeric" autocomplete="off" value="0"></label>
+          <label class="field xz"><span class="label">Z</span><input id="fromZ" type="text" inputmode="numeric" autocomplete="off" value="0"></label>
+          <button class="btn" type="button" id="fromSpawn">From spawn</button>
+        </div>
+        <ol class="list" id="ringList" aria-live="polite"></ol>
+        <button class="btn" type="button" id="showAll" hidden>Show all 128</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== eye of ender ===== -->
+  <section class="panel" aria-labelledby="eye-h">
+    <h2 id="eye-h">Eye of ender triangulator</h2>
+    <div class="eye-grid">
+      <div class="stack">
+        <label class="stack tight" for="throws"><span>Throws: paste F3 + C lines, or type <code>x z angle</code>, one per line</span>
+          <textarea id="throws" rows="4" spellcheck="false" autocomplete="off" placeholder="/execute in minecraft:overworld run tp @s 220.5 70 -310.2 -128.4 -31.0&#10;-410 -95 -141.7"></textarea></label>
+        <div class="row">
+          <label class="field"><span class="label">Aim error</span><select id="sigma"><option value="0.1">±0.1° (pixel-perfect)</option><option value="0.3" selected>±0.3° (careful)</option><option value="1">±1° (quick)</option></select></label>
+          <button class="btn" type="button" id="clearThrows">Clear</button>
+        </div>
+        <div id="eyeOut" aria-live="polite"></div>
+      </div>
+      <figure class="pic">
+        <svg id="eyeSvg" viewBox="0 0 200 200" role="img" aria-labelledby="eyeCap"></svg>
+        <figcaption id="eyeCap" class="note">Your throws as lines; the ring is the area the stronghold should be in.</figcaption>
+      </figure>
+    </div>
+    <details>
+      <summary>How it works</summary>
+      <p>Each throw is a line: from where you stood, in the direction the eye flew. Two lines cross at one point, which is where the
+        eye was heading. With more throws the tool finds the point closest to all the lines at once, giving far throws less say,
+        because a small aiming error moves a line further the further away the stronghold is.</p>
+      <p>The ring around the answer comes from the aiming error you choose: the stronghold should be inside it 95 times in 100. For a
+        small ring, make your two throws a few hundred blocks apart, side on to the direction the eye flies.</p>
+      <p>With a seed entered, the tool also knows every stronghold. An eye always flies to the stronghold nearest to where it was thrown,
+        so it can name the exact one, and check that your lines agree with it.</p>
+      <p class="note">An eye points at the corner of the stronghold's start chunk (what <code>/locate</code> reports). The portal room is somewhere in the stronghold, usually within 100 blocks of it.</p>
+    </details>
+  </section>
+
+  <!-- ===== the End ===== -->
+  <section class="panel" aria-labelledby="end-h">
+    <h2 id="end-h">The End</h2>
+    <div class="end-grid">
+      <figure class="pic">
+        <svg id="endSvg" viewBox="-120 -120 240 240" role="img" aria-labelledby="endCap"></svg>
+        <figcaption id="endCap" class="note">The main island from above, north up: the exit portal in the middle and the 20 gateway spots, numbered in the order they open.</figcaption>
+      </figure>
+      <div class="stack">
+        <p>The <b>exit portal</b> sits in the middle of the main island, on x 0, z 0, at the top of the ground there. It's an empty frame until the ender dragon dies; then it opens, with a dragon egg on top the first time.</p>
+        <p>Each time the dragon dies, one <b>End gateway</b> appears on a ring 96 blocks from the middle, at y 75. There are 20 spots, and the seed decides their order. Throw an ender pearl into a gateway to reach the outer islands, about 1,000 blocks further out in the same direction.</p>
+        <p class="note">For this seed, in the order they open (x, y, z):</p>
+        <ol class="list gwlist" id="gwList"></ol>
+        <a class="btn" id="endExplorer" href="/explorer/#dim=end">Open the End in Explorer</a>
+        <p class="note">End cities are in the <a href="/finder/">structure finders</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== questions ===== -->
+  <section class="panel" aria-labelledby="faq-h">
+    <h2 id="faq-h">Questions</h2>
+    <dl class="faq">
+      {faq.map(([q, a]) => (<><dt>{q}</dt><dd>{a}</dd></>))}
+    </dl>
+  </section>
+  </div>
+</Site>
+
+<style is:global>
+  /* this page only (its CSS is inlined in this page alone); every rule under .sp, as results are drawn with innerHTML */
+  .sp .seedbar .seedfield { min-width: 12em; }
+  .sp .seedbar select { min-width: 4.5em; }
+  .sp .seedbar input, .sp textarea, .sp .xz input { font-size: 16px; }
+  .sp .jump { margin: var(--s3) 0; font-size: var(--fs-meta); gap: var(--s1) var(--s4); }
+  .sp .jump a { color: var(--text-muted); }
+  .sp .jump a:hover { color: var(--text-strong); }
+  .sp h2 { font-size: var(--fs-title); line-height: var(--lh-title); margin-bottom: var(--s3); }
+  .sp h3 { font-size: var(--fs-body); margin-bottom: var(--s2); }
+  .sp .panel { scroll-margin-top: calc(var(--bar-h) + var(--s2)); }
+  .sp .spawn-grid, .sp .rings-grid, .sp .eye-grid, .sp .end-grid { display: grid; gap: var(--s4); grid-template-columns: 1fr; align-items: start; }
+  @media (min-width: 720px) {
+    .sp .spawn-grid, .sp .eye-grid { grid-template-columns: 1fr minmax(240px, 320px); }
+    .sp .rings-grid, .sp .end-grid { grid-template-columns: minmax(240px, 360px) 1fr; }
+  }
+  .sp .pic { margin: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  .sp .pic svg { width: 100%; max-width: 360px; aspect-ratio: 1; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); display: block; }
+  .sp .big { font-family: var(--mono); font-size: 22px; line-height: 30px; color: var(--text-strong); word-break: break-word; }
+  .sp .big small { font-size: var(--fs-meta); color: var(--text-muted); font-family: var(--font); }
+  .sp .facts { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .sp .facts dt { color: var(--text-muted); }
+  .sp .facts dd { margin: 0; color: var(--text); font-family: var(--mono); overflow-wrap: anywhere; }
+  .sp details { margin-top: var(--s4); }
+  .sp summary { cursor: pointer; color: var(--text-strong); }
+  .sp summary:focus-visible, .sp .list button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sp .explain { margin: var(--s2) 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); }
+  .sp details p { margin: var(--s2) 0; max-width: 70ch; }
+  .sp code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-raised); padding: 0 3px; border-radius: 2px; }
+  .sp .callout { margin-top: var(--s4); padding: var(--s3); border-left: 3px solid var(--warn); background: var(--highlight); }
+  .sp .callout p + p { margin-top: var(--s2); }
+  .sp .xz { width: 7.5em; }
+  .sp .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+  .sp .list li { display: grid; grid-template-columns: 2.2em 1fr auto; gap: var(--s1) var(--s3); align-items: center; padding: var(--s2) 0; border-bottom: 1px solid var(--border); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .sp .list li.sel { background: var(--highlight); }
+  .sp .list .n { color: var(--text-muted); text-align: right; font-family: var(--mono); }
+  .sp .list .where { font-family: var(--mono); color: var(--text-strong); }
+  .sp .list .sub { color: var(--text-muted); }
+  .sp .list a { white-space: nowrap; }
+  .sp .gwlist { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5em, 1fr)); column-gap: var(--s4); }
+  .sp .gwlist li { grid-template-columns: 2.2em 1fr; }
+  .sp .linkish { padding: 0; border: 0; background: none; color: var(--text-strong); cursor: pointer; text-align: left; font: inherit; font-family: var(--mono); }
+  .sp .linkish:hover { text-decoration: underline; }
+  .sp textarea { width: 100%; min-height: 6em; resize: vertical; padding: var(--s2); background: var(--sunken); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: 16px; }
+  @media (min-width: 720px) { textarea { font-size: 13px; } }
+  .sp textarea:focus { outline: none; border-color: var(--focus); }
+  .sp .tight { gap: var(--s1); }
+  .sp .result { padding: var(--s3); background: var(--highlight); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; gap: var(--s2); }
+  .sp .result .big { font-size: 18px; line-height: 24px; }
+  .sp .warn { color: var(--warn); }
+  .sp .faq { margin: 0; display: flex; flex-direction: column; gap: var(--s1); }
+  .sp .faq dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
+  .sp .faq dd { margin: 0; color: var(--text-muted); max-width: 70ch; }
+  .sp [aria-pressed="true"] { border-color: var(--focus); color: var(--text-strong); }
+  .sp svg text { font-family: var(--font); }
+</style>
+
+<script>
+  import {loadParseSeed} from '@/lib/engine';
+  import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
+
+  // ---- the engine (loaded at run time from /demo/, never bundled) ----
+  const load = (u: string) => import(/* @vite-ignore */ u);
+  type Ring = {n: number; ring: number; cx: number; cz: number; x: number; z: number; lx: number; lz: number; ok: boolean};
+  type Spawn = {pos: [number, number, number]; chunk: [number, number]; tried: number; fallback: boolean; standOn: string; biome: string; top: string[];
+    origin: {x: number; z: number; cx: number; cz: number}};
+  type Gateway = {n: number; index: number; x: number; y: number; z: number};
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const nf = new Intl.NumberFormat('en-GB');
+  const fmt = (v: number) => nf.format(Math.round(v));
+  const esc = (s: string) => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]!);
+  const NS = 'http://www.w3.org/2000/svg';
+  const svgEl = (tag: string, attrs: Record<string, string | number>, text?: string) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  /** Compass word for a heading from (x0, z0) to (x1, z1) (north is −z). */
+  const compass = (x0: number, z0: number, x1: number, z1: number) => {
+    const a = (Math.atan2(x1 - x0, -(z1 - z0)) * 180 / Math.PI + 360) % 360;
+    return ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(a / 45) % 8];
+  };
+
+  // ---- state in the URL ----
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const state = {
+    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    fromX: hash.get('fx') ?? '', fromZ: hash.get('fz') ?? '', all: hash.get('all') === '1', zoom: hash.get('zoom') === '8' ? 8 : 3,
+    throws: (hash.get('t') ?? '').split(';').filter(Boolean).map(s => s.split(',').join(' ')).join('\n'), sigma: hash.get('s') ?? '0.3',
+    selected: Number(hash.get('sel')) || 0,
+  };
+  function writeUrl() {
+    const p = new URLSearchParams();
+    if (state.seedText) p.set('seed', state.seedText);
+    if (state.version !== '26.3') p.set('v', state.version);
+    if (state.fromX !== '' || state.fromZ !== '') { p.set('fx', state.fromX || '0'); p.set('fz', state.fromZ || '0'); }
+    if (state.all) p.set('all', '1');
+    if (state.zoom === 8) p.set('zoom', '8');
+    if (state.selected) p.set('sel', String(state.selected));
+    const t = parseThrows(state.throws);
+    if (t.length) p.set('t', t.map(x => [x.x, x.z, x.yaw].join(',')).join(';'));
+    if (state.sigma !== '0.3') p.set('s', state.sigma);
+    const s = p.toString().replace(/%2C/g, ',').replace(/%3B/g, ';');
+    history.replaceState(null, '', s ? '#' + s : location.pathname + location.search);
+  }
+
+  // ---- seed and data ----
+  let seed: string | null = null, ringsDone = false, rings: Ring[] | null = null, spawn: Spawn | null = null, origin: Spawn['origin'] | null = null;
+  let gateways: Gateway[] = [];
+  let worker: any = null, api: any = null, ask = 0, havePack = false, haveTemplates = false;
+  const status = $('status');
+  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
+
+  async function engine() {
+    if (!api) {
+      api = await load('/demo/spawn-api.js');
+      worker = new api.SpawnWorker();
+    }
+    return api;
+  }
+  let dataFor: string | null = null;
+  async function ensureData() {
+    const a = await engine();
+    if (dataFor === state.version) return;
+    dataFor = state.version; havePack = haveTemplates = false;
+    const v = state.version;
+    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !haveTemplates) setStatus(t); },
+      onPack: (pack: unknown, info: {templates: boolean; id: string}) => {
+        if (dataFor !== v) return;
+        worker.data(pack, info.templates);
+        havePack = true; if (info.templates) haveTemplates = true;
+        run();
+      }}).catch((e: Error) => { if (dataFor === v) { dataFor = null; setStatus(`Couldn't read the game data: ${e.message}`, true); } });
+  }
+
+  // one pass at a time: a pass started while another runs (the templates arriving, the seed changing) waits for it; `ask`
+  // changes only with the seed or version, and answers for an older one are dropped
+  let running: Promise<void> | null = null, again = false;
+  function run() {
+    if (running) { again = true; return; }
+    running = pass().finally(() => { running = null; if (again) { again = false; run(); } });
+  }
+  async function pass() {
+    if (!seed || !havePack) return;
+    const my = ask, s = seed;
+    try {
+      if (!origin) {
+        const r = await worker.ask({op: 'origin', seed: s});
+        if (my !== ask) return;
+        origin = r.origin; drawSpawn();
+      }
+      if (!ringsDone) {
+        setStatus('Placing the 128 strongholds…');
+        const r = await worker.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
+          if (my !== ask) return;
+          rings = p.rings; drawRings(); drawEye();
+          setStatus(`Placing the 128 strongholds… ${p.rings.length} done`);
+        });
+        if (my !== ask) return;
+        rings = r.rings; ringsDone = true; drawRings(); drawEye();
+      }
+      if (!spawn) {
+        if (!haveTemplates) { setStatus('Strongholds done. Reading the structure templates for the exact spawn block…'); return; }
+        setStatus('Generating the spawn chunk (terrain, caves, trees and buildings)…');
+        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) setStatus(`No dry land in the spawn chunk: trying chunk ${p.i + 1} of 121…`); });
+        if (my !== ask) return;
+        spawn = r.spawn; origin = spawn!.origin; drawSpawn();
+        if (state.fromX === '' && state.fromZ === '') drawRings();
+      }
+      setStatus(`Seed ${s}, Java Edition ${state.version}.`);
+    } catch (e) {
+      if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
+    }
+  }
+
+  let parseSeed: ((t: string) => {seed: string}) | null = null;
+  async function setSeed(text: string) {
+    state.seedText = text.trim();
+    writeUrl();
+    if (!state.seedText) { seed = null; return; }
+    parseSeed ??= await loadParseSeed();
+    const s = parseSeed(state.seedText).seed;
+    if (s !== seed) { seed = s; rings = null; ringsDone = false; spawn = null; origin = null; state.selected = 0; ask++; }
+    const gw = await load('/demo/spawn.js');
+    gateways = gw.gatewayOrder(seed).order;
+    drawSpawn(); drawRings(); drawEnd(); drawEye();
+    await ensureData();
+    run();
+  }
+
+  // ---- world spawn ----
+  const BLOCK_COLOURS: [RegExp, string][] = [
+    [/water|bubble/, '#3f76e4'], [/lava|magma/, '#d25a1e'], [/leaves/, '#3f7a2a'], [/^grass_block|moss|vine|fern|grass$|bush/, '#5c9c3c'],
+    [/snow|powder/, '#eef3f7'], [/ice/, '#9cc0f0'], [/red_sand|terracotta/, '#b5653a'], [/sand/, '#dccf9a'], [/podzol|mud|dirt|farmland|path/, '#7a5a3a'],
+    [/log|wood|stem|planks|fence|door|stairs|slab/, '#8a6a42'], [/mycelium/, '#7e6e84'], [/gravel/, '#8d8783'], [/stone|andesite|diorite|granite|deepslate|tuff|calcite|cobble|ore/, '#8e8e8e'],
+    [/clay/, '#a0a6b4'], [/pumpkin|melon|hay/, '#c98d1f'], [/flower|poppy|dandelion|tulip|orchid|allium|bluet|daisy|cornflower|lily|rose|peony|lilac/, '#d8c040'],
+  ];
+  const colourOf = (b: string) => BLOCK_COLOURS.find(([re]) => re.test(b))?.[1] ?? '#6c6f75';
+  const label = (b: string) => b.replace(/_/g, ' ').replace(/\[.*$/, '');
+  function drawSpawn() {
+    const svg = $('spawnSvg') as unknown as SVGSVGElement, pos = $('spawnPos'), facts = $('spawnFacts');
+    svg.replaceChildren();
+    const o = origin;
+    if (!seed || !o) {
+      pos.innerHTML = `<span class="muted">${seed ? 'Working it out…' : '—'}</span>`;
+      facts.replaceChildren(); ($('copyTp') as HTMLButtonElement).disabled = true;
+      return;
+    }
+    // 11×11 chunks, 16 px each, centred on the spawn chunk
+    const C = 16, ox = o.cx - 5, oz = o.cz - 5;
+    const tried = spawn ? spawn.tried : 1;
+    for (let j = 0; j < 11; j++) for (let i = 0; i < 11; i++) svg.append(svgEl('rect', {x: i * C, y: j * C, width: C, height: C, fill: 'none', stroke: '#2a2f36', 'stroke-width': 0.5}));
+    // the order the server tries: shade the chunks it tried
+    const order: [number, number][] = [];
+    { let x = 0, z = 0, dx = 0, dz = -1; for (let k = 0; k < 121; k++) { order.push([x, z]); if (x === z || (x < 0 && x === -z) || (x > 0 && x === 1 - z)) { const t = dx; dx = -dz; dz = t; } x += dx; z += dz; } }
+    for (let k = 0; k < tried; k++) { const [dx, dz] = order[k]; svg.append(svgEl('rect', {x: (dx + 5) * C, y: (dz + 5) * C, width: C, height: C, fill: k === tried - 1 ? '#3b8a3e' : '#30353d', opacity: k === tried - 1 ? 0.55 : 0.8})); }
+    // the climate search's point
+    const px = ((o.x - ox * 16) / 16) * C, pz = ((o.z - oz * 16) / 16) * C;
+    svg.append(svgEl('circle', {cx: px, cy: pz, r: 2.2, fill: 'none', stroke: '#ffd75e', 'stroke-width': 1}));
+    if (spawn) {
+      const [sx, sy, sz] = spawn.pos, cxs = spawn.chunk[0], czs = spawn.chunk[1];
+      // inset: the spawn chunk from above (top blocks), 4 px a block, at the lower right
+      const inset = 64, ix = 176 - inset - 4, iz = 176 - inset - 4, b = inset / 16;
+      svg.append(svgEl('rect', {x: ix - 1, y: iz - 1, width: inset + 2, height: inset + 2, fill: '#0b0d11', stroke: '#5c6470'}));
+      spawn.top.forEach((name, k) => svg.append(svgEl('rect', {x: ix + (k % 16) * b, y: iz + Math.floor(k / 16) * b, width: b, height: b, fill: colourOf(name)})));
+      // the respawn square (radius 10) clipped to the inset, and the spawn block
+      const lx = sx - cxs * 16, lz = sz - czs * 16;
+      const clip = svgEl('clipPath', {id: 'insetClip'}); clip.append(svgEl('rect', {x: ix, y: iz, width: inset, height: inset})); svg.append(clip);
+      svg.append(svgEl('rect', {x: ix + (lx - 10) * b, y: iz + (lz - 10) * b, width: 21 * b, height: 21 * b, fill: 'none', stroke: '#ffffff', 'stroke-dasharray': '2 2', 'stroke-width': 0.8, 'clip-path': 'url(#insetClip)'}));
+      svg.append(svgEl('rect', {x: ix + lx * b, y: iz + lz * b, width: b, height: b, fill: '#ff3b30', stroke: '#fff', 'stroke-width': 0.6}));
+      // and on the chunk grid
+      const gx = ((sx - ox * 16) / 16) * C, gz = ((sz - oz * 16) / 16) * C;
+      svg.append(svgEl('circle', {cx: gx, cy: gz, r: 2.5, fill: '#ff3b30', stroke: '#fff', 'stroke-width': 0.6}));
+      pos.innerHTML = `${fmt(sx)}, ${fmt(sy)}, ${fmt(sz)} <small>x, y, z</small>`;
+      const rows: [string, string][] = [
+        ['Stand on', label(spawn.standOn)], ['Biome', label(spawn.biome.replace(/^minecraft:/, ''))],
+        ['Spawn chunk', `${spawn.chunk[0]}, ${spawn.chunk[1]} (x ${spawn.chunk[0] * 16} to ${spawn.chunk[0] * 16 + 15}, z ${spawn.chunk[1] * 16} to ${spawn.chunk[1] * 16 + 15})`],
+        ['Climate search', `${fmt(o.x)}, ${fmt(o.z)}`],
+        ['Chunks tried', spawn.fallback ? '121, none had dry land: the fallback y 64' : String(spawn.tried)],
+        ['You appear', `within 10 blocks: x ${fmt(sx - 10)} to ${fmt(sx + 10)}, z ${fmt(sz - 10)} to ${fmt(sz + 10)}`],
+      ];
+      facts.innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+      ($('copyTp') as HTMLButtonElement).disabled = false;
+      ($('spawnExplorer') as HTMLAnchorElement).href = explorerLink(sx, sz, 160);
+    } else {
+      pos.innerHTML = `<span class="muted">Spawn chunk ${o.cx}, ${o.cz}…</span>`;
+      facts.innerHTML = `<dt>Climate search</dt><dd>${fmt(o.x)}, ${fmt(o.z)}</dd><dt>Spawn chunk</dt><dd>${o.cx}, ${o.cz}</dd>`;
+      ($('spawnExplorer') as HTMLAnchorElement).href = explorerLink(o.cx * 16 + 8, o.cz * 16 + 8, 160);
+    }
+  }
+  const explorerLink = (x: number, z: number, dist = 400, dim = '') => {
+    const p = new URLSearchParams();
+    if (seed) p.set('seed', seed);
+    if (state.version !== '26.3') p.set('version', state.version);
+    if (dim) p.set('dim', dim);
+    p.set('x', String(Math.round(x))); p.set('z', String(Math.round(z))); p.set('dist', String(dist));
+    return '/explorer/#' + p;
+  };
+  $('copyTp').addEventListener('click', async () => {
+    if (!spawn) return;
+    const [x, y, z] = spawn.pos, t = `/tp @s ${x}.5 ${y} ${z}.5`;
+    try { await navigator.clipboard.writeText(t); setStatus(`Copied: ${t}`); } catch { setStatus(t); }
+  });
+
+  // ---- strongholds ----
+  const from = () => {
+    const fx = parseFloat(state.fromX), fz = parseFloat(state.fromZ);
+    if (Number.isFinite(fx) || Number.isFinite(fz)) return {x: Number.isFinite(fx) ? fx : 0, z: Number.isFinite(fz) ? fz : 0};
+    return spawn ? {x: spawn.pos[0], z: spawn.pos[2]} : {x: 0, z: 0};
+  };
+  // ring k (1..8) spans 4 + 6(k − 1) ± 1.25 times the placement's distance (32 chunks), plus up to 112 blocks of biome search
+  const ringBand = (k: number) => [Math.max(0, (4 + 6 * (k - 1) - 1.25) * 512 - 112), (4 + 6 * (k - 1) + 1.25) * 512 + 112];
+  function drawRings() {
+    const svg = $('ringSvg') as unknown as SVGSVGElement, list = $('ringList');
+    svg.replaceChildren();
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-zoom]')) b.setAttribute('aria-pressed', String(Number(b.dataset.zoom) === state.zoom));
+    const R = ringBand(state.zoom)[1] * 1.04, k = 100 / R;   // blocks → view units
+    for (let r = 1; r <= state.zoom; r++) {
+      const [a, b] = ringBand(r);
+      svg.append(svgEl('circle', {cx: 0, cy: 0, r: (a + b) / 2 * k, fill: 'none', stroke: r % 2 ? '#262a30' : '#1d2127', 'stroke-width': (b - a) * k}));
+    }
+    svg.append(svgEl('line', {x1: -100, y1: 0, x2: 100, y2: 0, stroke: '#30353d', 'stroke-width': 0.4}));
+    svg.append(svgEl('line', {x1: 0, y1: -100, x2: 0, y2: 100, stroke: '#30353d', 'stroke-width': 0.4}));
+    svg.append(svgEl('text', {x: 0, y: -93, 'text-anchor': 'middle', 'font-size': 6, fill: '#9aa2ad'}, 'N'));
+    const f = from();
+    if (!rings) {
+      list.innerHTML = `<li><span></span><span class="sub">${seed ? 'Working them out…' : 'Enter a seed to see its strongholds.'}</span><span></span></li>`;
+      $('showAll').hidden = true;
+      return;
+    }
+    const sorted = rings.map(r => ({...r, d: Math.hypot(r.lx - f.x, r.lz - f.z)})).sort((a, b) => a.d - b.d);
+    const nearest = sorted[0];
+    for (const r of rings) {
+      if (r.ring > state.zoom) continue;
+      const sel = r.n === state.selected, near = r.n === nearest.n;
+      const c = svgEl('circle', {cx: r.x * k, cy: r.z * k, r: sel || near ? 2.6 : 1.8, fill: sel ? '#ffd75e' : near ? '#a5e07c' : '#b388ff', stroke: sel ? '#fff' : 'none', 'stroke-width': 0.5, tabindex: -1});
+      c.append(svgEl('title', {}, `Stronghold ${r.n}, ring ${r.ring}: ${r.x}, ${r.z}`));
+      c.addEventListener('click', () => select(r.n));
+      svg.append(c);
+    }
+    // the point measured from, and the spawn
+    const cx = f.x * k, cz = f.z * k;
+    svg.append(svgEl('path', {d: `M${cx - 3} ${cz}h6M${cx} ${cz - 3}v6`, stroke: '#fff', 'stroke-width': 0.8}));
+    for (let r = 1; r <= state.zoom; r++) {
+      const [, b] = ringBand(r);
+      svg.append(svgEl('text', {x: 2, y: -b * k + 4, 'font-size': 4.5, fill: '#5c6470'}, String(r)));
+    }
+    const shown = state.all ? sorted : sorted.slice(0, 8);
+    list.innerHTML = shown.map(r => `<li class="${r.n === state.selected ? 'sel' : ''}"><span class="n">${r.n}</span>
+      <span><button type="button" class="linkish where" data-sel="${r.n}">${fmt(r.x)}, ${fmt(r.z)}</button><br><span class="sub">ring ${r.ring} · ${fmt(r.d)} blocks ${compass(f.x, f.z, r.lx, r.lz)}</span></span>
+      <a href="${explorerLink(r.x, r.z, 400)}">Explorer</a></li>`).join('');
+    $('showAll').hidden = false;
+    $('showAll').textContent = state.all ? 'Show the nearest 8' : 'Show all 128';
+  }
+  function select(n: number) {
+    state.selected = state.selected === n ? 0 : n; writeUrl(); drawRings();
+  }
+  $('ringList').addEventListener('click', e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sel]'); if (b) select(Number(b.dataset.sel)); });
+  $('showAll').addEventListener('click', () => { state.all = !state.all; writeUrl(); drawRings(); });
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-zoom]')) b.addEventListener('click', () => { state.zoom = Number(b.dataset.zoom); writeUrl(); drawRings(); });
+  for (const id of ['fromX', 'fromZ'] as const) $(id).addEventListener('input', e => { state[id] = (e.target as HTMLInputElement).value.trim(); writeUrl(); drawRings(); });
+  $('fromSpawn').addEventListener('click', () => { state.fromX = state.fromZ = ''; ($('fromX') as HTMLInputElement).value = ''; ($('fromZ') as HTMLInputElement).value = ''; writeUrl(); drawRings(); });
+
+  // ---- eye of ender ----
+  function drawEye() {
+    const out = $('eyeOut'), svg = $('eyeSvg') as unknown as SVGSVGElement;
+    svg.replaceChildren();
+    const throws = parseThrows(state.throws), sigma = Number(state.sigma) || 0.3;
+    const e = triangulate(throws, sigma);
+    const last = throws[throws.length - 1];
+    const snap = rings && last ? nearestTo(rings.map(r => ({...r, x: r.lx, z: r.lz})), last.x, last.z) : null;
+    let html = '';
+    if (!throws.length) html = '<p class="note">Throw an eye, press F3 + C while looking where it flew, and paste the line here. Then do it again from a few hundred blocks to the side.</p>';
+    else if (throws.length === 1) html = `<p class="note">One throw: the stronghold is somewhere along that line. ${snap ? '' : 'Add a second throw from a few hundred blocks to the side.'}</p>`;
+    else if (!e) html = '<p class="warn">Those lines are (nearly) parallel. Throw again from further to the side.</p>';
+    if (e) {
+      const dirWord = compass(last.x, last.z, e.x, e.z);
+      html += `<div class="result"><div class="big">${fmt(e.x)}, ${fmt(e.z)} <small>x, z</small></div>
+        <p>Within about <b>${fmt(e.r95)} blocks</b> of that, ${fmt(e.dist)} blocks ${dirWord} of your last throw.
+        In the Nether: ${fmt(e.x / 8)}, ${fmt(e.z / 8)}.</p>
+        ${e.ahead ? '' : '<p class="warn">The lines meet behind at least one throw. Check the headings.</p>'}
+        <p class="note">How far each line misses it: ${e.residuals.map(r => (r >= 0 ? '+' : '') + r.toFixed(2) + '°').join(', ')}</p></div>`;
+    }
+    if (snap && last) {
+      const s = snap.p as Ring & {x: number; z: number}, agree = throws.map(t => angleDiff(yawTo(t.x, t.z, s.lx, s.lz), t.yaw));
+      const bad = agree.some(a => Math.abs(a) > Math.max(2, 4 * sigma));
+      html += `<div class="result"><p><b>With this seed:</b> your eye flies to stronghold ${s.n} (ring ${s.ring}), the nearest to your last throw.</p>
+        <div class="big">${fmt(s.lx)}, ${fmt(s.lz)} <small>x, z (start chunk corner)</small></div>
+        <p>${fmt(snap.d)} blocks ${compass(last.x, last.z, s.lx, s.lz)}. Nether: ${fmt(s.lx / 8)}, ${fmt(s.lz / 8)}.</p>
+        ${bad ? `<p class="warn">Your throws point ${agree.map(a => Math.abs(a).toFixed(1) + '°').join(', ')} away from it: is this the right seed and version?</p>` : `<p class="note">Your throws agree with it (off by ${agree.map(a => Math.abs(a).toFixed(2) + '°').join(', ')}).</p>`}
+        <p id="portalRoom" class="note"></p>
+        <div class="row"><a class="btn" href="${explorerLink(s.x, s.z, 300)}">Open in Explorer</a></div></div>`;
+      portalFor(s);
+    }
+    out.innerHTML = html;
+    if (!throws.length) return;
+    // the picture: fit the throws, the estimate and the stronghold
+    const pts: [number, number][] = throws.map(t => [t.x, t.z]);
+    if (e) pts.push([e.x, e.z]);
+    if (snap) pts.push([(snap.p as Ring).lx, (snap.p as Ring).lz]);
+    if (pts.length === 1) pts.push([last.x - Math.sin(last.yaw * Math.PI / 180) * 1000, last.z + Math.cos(last.yaw * Math.PI / 180) * 1000]);
+    let x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0])), z0 = Math.min(...pts.map(p => p[1])), z1 = Math.max(...pts.map(p => p[1]));
+    const span = Math.max(x1 - x0, z1 - z0, 200) * 1.25, mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, k = 200 / span;
+    const P = (x: number, z: number) => [100 + (x - mx) * k, 100 + (z - mz) * k];
+    for (const t of throws) {
+      const [ax, az] = P(t.x, t.z), L = span * 2, dx = -Math.sin(t.yaw * Math.PI / 180), dz = Math.cos(t.yaw * Math.PI / 180);
+      const [bx, bz] = P(t.x + dx * L, t.z + dz * L);
+      svg.append(svgEl('line', {x1: ax, y1: az, x2: bx, y2: bz, stroke: '#b388ff', 'stroke-width': 0.8}));
+      svg.append(svgEl('circle', {cx: ax, cy: az, r: 2, fill: '#e6e8eb'}));
+    }
+    if (e) {
+      const [ex, ez] = P(e.x, e.z);
+      svg.append(svgEl('circle', {cx: ex, cy: ez, r: Math.max(1.5, e.r95 * k), fill: 'rgba(165,224,124,0.12)', stroke: '#a5e07c', 'stroke-width': 0.8}));
+      svg.append(svgEl('circle', {cx: ex, cy: ez, r: 1.5, fill: '#a5e07c'}));
+    }
+    if (snap) {
+      const s = snap.p as Ring, [sx, sz] = P(s.lx, s.lz);
+      svg.append(svgEl('rect', {x: sx - 2.5, y: sz - 2.5, width: 5, height: 5, fill: '#ffd75e', stroke: '#fff', 'stroke-width': 0.5}));
+    }
+  }
+  const portalCache = new Map<string, string>();
+  async function portalFor(s: Ring) {
+    const key = `${seed}|${s.cx}|${s.cz}`, show = (t: string) => { const el = document.getElementById('portalRoom'); if (el) el.textContent = t; };
+    if (portalCache.has(key)) { show(portalCache.get(key)!); return; }
+    if (!worker || !havePack) return;
+    try {
+      const r = await worker.ask({op: 'portal', seed, cx: s.cx, cz: s.cz});
+      const t = r.portal ? `Its portal room: ${fmt(r.portal[0])}, ${fmt(r.portal[1])}, ${fmt(r.portal[2])}.` : '';
+      portalCache.set(key, t); show(t);
+    } catch { /* the pieces aren't essential */ }
+  }
+  $('throws').addEventListener('input', e => { state.throws = (e.target as HTMLTextAreaElement).value; writeUrl(); drawEye(); });
+  $('sigma').addEventListener('change', e => { state.sigma = (e.target as HTMLSelectElement).value; writeUrl(); drawEye(); });
+  $('clearThrows').addEventListener('click', () => { state.throws = ''; ($('throws') as HTMLTextAreaElement).value = ''; writeUrl(); drawEye(); });
+
+  // ---- the End ----
+  function drawEnd() {
+    const svg = $('endSvg') as unknown as SVGSVGElement, list = $('gwList');
+    svg.replaceChildren();
+    svg.append(svgEl('circle', {cx: 0, cy: 0, r: 100, fill: '#1b1d17', stroke: '#30353d', 'stroke-width': 0.6}));   // the main island, roughly
+    svg.append(svgEl('circle', {cx: 0, cy: 0, r: 96, fill: 'none', stroke: '#3a4049', 'stroke-dasharray': '2 3', 'stroke-width': 0.6}));
+    svg.append(svgEl('circle', {cx: 0, cy: 0, r: 4, fill: '#111317', stroke: '#e6e8eb', 'stroke-width': 0.8}));
+    svg.append(svgEl('text', {x: 0, y: 11, 'text-anchor': 'middle', 'font-size': 6, fill: '#9aa2ad'}, 'exit portal'));
+    svg.append(svgEl('text', {x: 0, y: -108, 'text-anchor': 'middle', 'font-size': 7, fill: '#9aa2ad'}, 'N'));
+    const show = gateways.length ? gateways : Array.from({length: 20}, (_, i) => ({n: 0, index: i, ...gwPos(i)}));
+    for (const g of show) {
+      svg.append(svgEl('circle', {cx: g.x + 0.5, cy: g.z + 0.5, r: 6, fill: g.n === 1 ? '#3b8a3e' : '#262a30', stroke: '#b388ff', 'stroke-width': 0.6}));
+      if (g.n) svg.append(svgEl('text', {x: g.x + 0.5, y: g.z + 2.6, 'text-anchor': 'middle', 'font-size': 6, fill: '#ffffff'}, String(g.n)));
+    }
+    list.innerHTML = gateways.length
+      ? gateways.map(g => `<li><span class="n">${g.n}</span><span class="where">${g.x}, ${g.y}, ${g.z}</span></li>`).join('')
+      : '<li><span></span><span class="sub">Enter a seed to see the order the gateways open in.</span></li>';
+    ($('endExplorer') as HTMLAnchorElement).href = explorerLink(0, 0, 400, 'end');
+  }
+  const gwPos = (i: number) => { const a = 2 * (-Math.PI + (Math.PI / 20) * i); return {x: Math.floor(96 * Math.cos(a)), y: 75, z: Math.floor(96 * Math.sin(a))}; };
+
+  // ---- start ----
+  ($('seed') as HTMLInputElement).value = state.seedText;
+  ($('version') as HTMLSelectElement).value = state.version;
+  ($('fromX') as HTMLInputElement).value = state.fromX; ($('fromZ') as HTMLInputElement).value = state.fromZ;
+  ($('fromX') as HTMLInputElement).placeholder = 'spawn'; ($('fromZ') as HTMLInputElement).placeholder = 'spawn';
+  ($('throws') as HTMLTextAreaElement).value = state.throws;
+  ($('sigma') as HTMLSelectElement).value = state.sigma;
+  $('seedForm').addEventListener('submit', e => { e.preventDefault(); setSeed(($('seed') as HTMLInputElement).value); });
+  $('version').addEventListener('change', e => {
+    state.version = (e.target as HTMLSelectElement).value === '26.4' ? '26.4' : '26.3';
+    rings = null; ringsDone = false; spawn = null; origin = null; ask++; writeUrl();
+    if (seed) setSeed(state.seedText);
+  });
+  drawSpawn(); drawRings(); drawEnd(); drawEye();
+  if (state.seedText) setSeed(state.seedText);
+</script>
