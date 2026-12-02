@@ -986,13 +986,13 @@ function pump() {
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
-        const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? job.set.delete(job.key) : job.done(d, e); });
+        const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
         if (!sent) {
             if (msg.type === 'find') { k++; continue; }   // its workers are full; the two kept free can take what follows
             if (typeof job.msg === 'function') relightWanted.add(job.key); break;
         }
-        job.set.add(job.key); jobQueue.splice(k, 1);
+        job.set.add(job.key); jobQueue.splice(k, 1); job.sent?.();
     }
 }
 

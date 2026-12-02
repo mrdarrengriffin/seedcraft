@@ -245,7 +245,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                     // so the page's own work installing the game data keeps its share of the CPU
                     if (!prefetched.has(key) && vis && prefetching + jobs.lodvox < o.prefetch) {
                         jobs.lodvox = (jobs.lodvox ?? 0) + 1;
-                        jobs.push({pri, key, set: pending, msg: {type: 'lodvox', L, nx, nz, fp: o.fp}, done: dd => { pending.delete(key); prefetching--; prefetched.set(key, dd.worker); }, sent: () => prefetching++});
+                        jobs.push({pri, key, set: pending, msg: {type: 'lodvox', L, nx, nz, fp: o.fp}, done: dd => { pending.delete(key); prefetching--; prefetched.set(key, dd.worker); }, sent: () => prefetching++, failed: () => prefetching--});
                     }
                     return;
                 }
