@@ -1,12 +1,18 @@
-"""Serve this folder for local development: python serve.py [port]  (default 8765).
+"""Serve this folder for local development: python serve.py [port] [--prod]  (default 8765).
 
 The explorer uses module workers, which need http:// rather than file://. The COOP/COEP headers make
 the page "cross-origin isolated" (SharedArrayBuffer, WebAssembly threads); the explorer doesn't need
 them, but it works with them on, so you can experiment.
+
+--prod caches like seedcraft.app (Cloudflare static assets with _headers): demo/* may be reused for 5 minutes, everything else
+is revalidated (304 Not Modified when unchanged), so repeat-visit timings (tools/vtest/browser/load-timing.mjs) match the site's.
+Without it nothing is cached (no-store): edit, reload, see the change.
 """
 import http.server, os, socketserver, sys
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+ARGS = [a for a in sys.argv[1:] if not a.startswith('--')]
+PORT = int(ARGS[0]) if ARGS else 8765
+PROD = '--prod' in sys.argv
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -15,7 +21,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
-        self.send_header("Cache-Control", "no-store")
+        if not PROD: self.send_header("Cache-Control", "no-store")
+        elif self.path.startswith("/demo/"): self.send_header("Cache-Control", "public, max-age=300, must-revalidate")
+        else: self.send_header("Cache-Control", "public, max-age=0, must-revalidate")
         super().end_headers()
 
 
