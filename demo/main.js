@@ -334,10 +334,21 @@ function applyFiltering() {
         if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 1);
     }
 }
-/** One texture array with hand-built mips, colour weighted by alpha, so cutout textures (leaves, grass) keep their colour at a distance. */
-function uploadArray(unit, t, size, count, data) {
+/** One texture array with hand-built mips, colour weighted by alpha, so cutout textures (leaves, grass) keep their colour at a
+ *  distance. Cutout layers (alpha all 0 or 255) keep their coverage too: averaging alpha down the levels would leave fewer and
+ *  fewer texels over the 0.5 cutout threshold, and canopies would thin out and turn see-through with distance. Each of their mip
+ *  levels' alpha is scaled so the share of texels over the threshold matches level 0 ("alpha to coverage" mip scaling; stained
+ *  glass, water and other translucent layers are left as they are). Leaves go further, as the game's fast leaves: from mip level 2
+ *  on (a block a few pixels across) they are solid, so distant canopies never turn see-through. solid: per layer, 1 = leaves. */
+function uploadArray(unit, t, size, count, data, solid = null) {
     gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, size, size, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    const px0 = size * size, cover = new Float32Array(count).fill(-1);   // cutout layers: the share of texels over the threshold
+    for (let l = 0; l < count; l++) {
+        let over = 0, mid = 0;
+        for (let p = 0; p < px0; p++) { const a = data[(l * px0 + p) * 4 + 3]; if (a >= 128) over++; if (a > 8 && a < 247) mid++; }
+        if (over > 0 && over < px0 && mid <= px0 * 0.04) cover[l] = over / px0;
+    }
     let w = size, src = data, lvl = 0;
     while (w > 1 && lvl < 4) {
         const nw = w >> 1, out = new Uint8Array(nw * nw * 4 * count); lvl++;
@@ -348,14 +359,26 @@ function uploadArray(unit, t, size, count, data) {
             if (a) { out[o] = r / a; out[o + 1] = gg / a; out[o + 2] = b / a; }
             out[o + 3] = a / 4;
         }
-        gl.texImage3D(gl.TEXTURE_2D_ARRAY, lvl, gl.RGBA8, nw, nw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, out);
+        // the uploaded level: cutout layers' alpha scaled to level 0's coverage (the next level is averaged from the unscaled one)
+        const up = out.slice(), n = nw * nw, al = new Uint8Array(n);
+        for (let l = 0; l < count; l++) {
+            if (cover[l] < 0) continue;
+            const o = l * n * 4;
+            for (let p = 0; p < n; p++) al[p] = out[o + p * 4 + 3];
+            al.sort();
+            const keep = Math.max(1, Math.round(cover[l] * n)), ref = al[n - keep];   // the alpha the keep-th most opaque texel has
+            if (!ref) continue;
+            const k = 128 / ref;
+            for (let p = 0; p < n; p++) up[o + p * 4 + 3] = solid?.[l] && lvl >= 2 && out[o + p * 4 + 3] ? 255 : Math.min(255, Math.round(out[o + p * 4 + 3] * k));
+        }
+        gl.texImage3D(gl.TEXTURE_2D_ARRAY, lvl, gl.RGBA8, nw, nw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, up);
         src = out; w = nw;
     }
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, lvl);
 }
 /** Upload compiled assets: texture array (every frame of every animation), quad table, animation table, biome tints. */
 function uploadAssets(g) {
-    uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData);
+    uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
     uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
     applyFiltering();
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.quads);

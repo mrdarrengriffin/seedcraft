@@ -328,6 +328,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const images = await Promise.all(texNames.map(async (n, i) => (await src.image(texHi[i] && !n.startsWith('entity/') ? n : (texHi[i] ? '../' : '') + n))
         ?? (texHi[i] && /_flow$/.test(n) ? await src.image(n.replace(/_flow$/, '_still')) : null)));
     const layerOf = [], anims = [], layers = [], hiLayers = [], texScale = new Float32Array(texNames.length).fill(1);
+    const leafLayer = [];   // per 16 x 16 layer: 1 for leaves (main.js: their distant mip levels are drawn solid)
     const opaqueTex = new Uint8Array(texNames.length), semiTex = new Uint8Array(texNames.length), avgColor = new Uint8Array(texNames.length * 3);
     texNames.forEach((name, i) => {
         let img = images[i] ?? missing();
@@ -339,7 +340,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         const frame = k => hi ? place(img, k * fh, fw, fh, sc) : resample(img, k * img.w, img.w, S);
         const base = list.length;
         const nFrames = meta ? frameCount : 1;
-        for (let k = 0; k < nFrames && list.length < maxLayers - 1; k++) list.push(frame(k));
+        for (let k = 0; k < nFrames && list.length < maxLayers - 1; k++) { list.push(frame(k)); if (!hi) leafLayer.push(/leaves$/.test(name) ? 1 : 0); }
         let a = 0, o = 0, rr = 0, gg = 0, bb = 0; const f0 = list[base], px = hi ? Math.round(fw * sc) * Math.round(fh * sc) : S * S;
         for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const p = y * S + x, al = f0[p * 4 + 3]; if (hi && (x >= fw * sc || y >= fh * sc)) continue;
             if (al === 255) o++; else if (al > 0) a++; if (al > 0) { rr += f0[p * 4]; gg += f0[p * 4 + 1]; bb += f0[p * 4 + 2]; } }
@@ -439,7 +440,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
             slotOpt0: Uint32Array.from(slotOpt0), slotOptN: Uint8Array.from(slotOptN), slotTotal: Uint16Array.from(slotTotal),
             optQ0: Uint32Array.from(optQ0), optQN: Uint16Array.from(optQN), optW: Uint16Array.from(optW), stateBlock, blockNames, stateRot, quadCull, quadInfo, quadAO, quadDir, terrain,
             stateTopColor, stateTopTint, tintTable, tintW, renderProps, templates, pools, processors},
-        gpu: {quadTex, quadCount: Q, texData, layers: layers.length, hiData, hiLayers: Math.max(1, hiLayers.length), texInfo, animW, animRows: 1 + anims.length, tintTable, tintW, tintRows: TINT_ROWS},
+        gpu: {leafLayers: Uint8Array.from(leafLayer), quadTex, quadCount: Q, texData, layers: layers.length, hiData, hiLayers: Math.max(1, hiLayers.length), texInfo, animW, animRows: 1 + anims.length, tintTable, tintW, tintRows: TINT_ROWS},
         stats: {states: N, quads: Q, textures: texNames.length, layers: layers.length, hiLayers: hiLayers.length, animated: anims.length, templates: Object.keys(templates).length,
             variants: optQ0.length, pools: Object.keys(pools).length, ms: Math.round(performance.now() - t0)},
     };
