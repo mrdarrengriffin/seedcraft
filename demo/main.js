@@ -325,19 +325,29 @@ function checkSavedMap() {
 }
 
 // ---- WebGL --------------------------------------------------------------------------------------
+// Programs compile in the background where the GPU process can (KHR_parallel_shader_compile): their status is only asked for
+// once the compile is done (asking earlier blocks until it is), when the warm-up (warmStep) or the first draw needs them.
+const parallelCompile = gl.getExtension('KHR_parallel_shader_compile'), programs = [];
 function program(vs, fs) {
-    const p = gl.createProgram();
+    const p = gl.createProgram(), sh = [];
     for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
         const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-        gl.attachShader(p, s);
+        gl.attachShader(p, s); sh.push(s);
     }
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); u[name] = gl.getUniformLocation(p, name); }
-    return {p, u};
+    const prog = {p, u: {}, done: false};
+    prog.finish = () => {   // the link status and the uniforms (blocks until the compile is done)
+        if (prog.done) return; prog.done = true;
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(sh.map(s => gl.getShaderInfoLog(s)).join(' ') + gl.getProgramInfoLog(p));
+        const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); prog.u[name] = gl.getUniformLocation(p, name); }
+    };
+    prog.ready = () => prog.done || ((!parallelCompile || gl.getProgramParameter(p, parallelCompile.COMPLETION_STATUS_KHR)) && (prog.finish(), true));
+    programs.push(prog);
+    if (!parallelCompile) prog.finish();
+    return prog;
 }
+const programsReady = () => { for (const p of programs) if (!p.done) p.finish(); };   // before drawing: whatever is still compiling
 // Each face is one quad of a block model: 12 bytes in the chunk's face texture (RGB32UI, FACE_W texels a row), drawn as 4
 // indexed vertices (vertex id = face * 4 + corner, from a shared index buffer). The vertex shader looks the quad up in a float
 // texture (corners, UVs, texture, tint, shade, flags), picks the animation frame, shapes fluids (corner heights, flow
@@ -512,12 +522,19 @@ async function uploadArray(unit, old, size, count, data, solid = null) {
         }
         levels.push(up); src = out; w = nw;
     }
-    // into a new texture, one level per task (the old texture stays bound until the new one is complete)
+    // into a new texture (the old one stays bound until the new one is complete): its storage at once (every level, immutable),
+    // then ~256 KB of layers per task, so no task makes the GPU process copy more than that (ANGLE uploads an array layer by layer)
     const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels.length, gl.RGBA8, size, size, count);
     for (let k = 0, lw = size; k < levels.length; k++, lw >>= 1) {
-        gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-        gl.texImage3D(gl.TEXTURE_2D_ARRAY, k, gl.RGBA8, lw, lw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, levels[k]);
-        gl.flush(); await new Promise(r => setTimeout(r, 0));
+        const per = Math.max(1, Math.min(count, Math.floor(262144 / (lw * lw * 4))));
+        for (let l0 = 0; l0 < count; l0 += per) {
+            const n = Math.min(per, count - l0);
+            gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+            gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, k, 0, 0, l0, lw, lw, n, gl.RGBA, gl.UNSIGNED_BYTE, levels[k], l0 * lw * lw * 4);
+            gl.flush(); await new Promise(r => setTimeout(r, 0));
+        }
     }
     gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
@@ -756,6 +773,13 @@ function exitFly() {
 // ---- scheduling --------------------------------------------------------------------------------
 const strideFor = d => d < 260 ? 2 : d < 640 ? 4 : d < 1400 ? 8 : 16;
 let desiredChunkKeys = [], desiredTileCount = 0, nearTilesReady = false, jobQueue = [], jobEpoch = 0;
+/** The far terrain's node picks for camera c (lod-view.js schedule: with a job list every ~60 ms, alone every other frame). */
+function lodPick(c, H) {
+    const pl = frustumPlanes(c.VP), me = epoch;
+    return {c, far: c.far, pxScale: H / (2 * c.tan), target: fly ? [fly.x, fly.z] : [cam.x, cam.z], viewR: fly ? 200 : cam.dist * c.tan * c.aspect, coverR: (opts.radius + 4) * 16, fp: lodFp, epoch: () => epoch,
+        covered: (cx, cz) => opts.cover && chunks.has(cx + ',' + cz), visible: (...b) => boxVisible(pl, ...b),
+        onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }};
+}
 function schedule(c, W, H) {
     const jobs = [], mapOn = fade < 1 && !fly;
     if (mapOn || mapLayers.minimap) {   // the 2D map's tiles; in 3D and fly only the minimap's
@@ -811,13 +835,13 @@ function schedule(c, W, H) {
     nearTilesReady = true; desiredTileCount = 0;
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
-            const pl = frustumPlanes(c.VP), me = epoch, t0 = performance.now();
-            lod.schedule(jobs, {c, far: c.far, pxScale: H / (2 * c.tan), target: fly ? [fly.x, fly.z] : [cam.x, cam.z], viewR: fly ? 200 : cam.dist * c.tan * c.aspect, coverR: (opts.radius + 4) * 16, fp: lodFp, epoch: () => epoch,
-                covered: (cx, cz) => opts.cover && chunks.has(cx + ',' + cz), visible: (...b) => boxVisible(pl, ...b),
-                onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }});
+            const t0 = performance.now();
+            lod.schedule(jobs, lodPick(c, H));
             nearTilesReady = lod.nearReady;
             stats.lodPickMs = (stats.lodPickMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
         }
+    } else if (exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
+        lod.schedule(jobs, {...lodPick(c, H), far: Math.max(c.radius, farBlocks()), prefetch: true});   // a view opening in 3D: the far terrain's voxels while the game data loads
     } else if (!exact && (cam.dist < ARM || fly) && opts.surface && assets) {   // the approximate world's heightfield tiles
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
         const nearR = fly ? 200 : cam.dist * c.tan * c.aspect, want = new Set();
@@ -1217,15 +1241,15 @@ const cloudProg = program(CLOUD_VS, CLOUD_FS), cloudVao = gl.createVertexArray()
  *  process compiles a program's shaders at its first draw (ANGLE: per vertex layout and output), 100-200 ms that would
  *  otherwise stall the first 3D frame of the hand-off from the map. Drawn with the same vertex arrays, textures and states
  *  as the real passes. */
-let warmTex = null, warmQueue = [() => warmFaces(), () => warmClouds()];
+let warmTex = null, warmQueue = [() => faceProg.ready() && (warmFaces(), true), () => cloudProg.ready() && (warmClouds(), true)];
 /** One program per frame (each compile is one GPU-process task of 50-100 ms: queued, they don't add up to one long frame). The
  *  chunks' and the clouds' right from the start (the game data is still loading); the far terrain's once its face table is in. */
-function warmUp() { warmQueue.push(() => lod.warm()); }
-function warmStep() {
-    const f = warmQueue.shift(); if (!f) return;
+function warmUp() { warmQueue.push(() => lod.prog.ready() && (lod.warm(), true)); }
+function warmStep() {   // the queue's head, once its program has compiled (else next frame)
+    const f = warmQueue[0]; if (!f) return;
     gl.viewport(0, 0, 1, 1); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    f();
+    if (f()) warmQueue.shift();
     gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST);
 }
 function warmFaces() {   // the chunks' faces: opaque (culled) and translucent (blended) passes over a one-face texture
@@ -1399,20 +1423,22 @@ function gpuPoll() {
 
 // ---- 3D frame -------------------------------------------------------------------------------------
 function draw3D(c) {
+    programsReady();
     if (timerExt) gpuPoll();
     gpuBegin('clear');
     const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * 0.72, c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    if (!DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
     const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
-    const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, visible: (...b) => boxVisible(p, ...b)}; };
+    const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, clampY: DIMENSION === 'nether' ? netherCut + 1 : 1e9, visible: (...b) => boxVisible(p, ...b)}; };
     if (lodDraw && c.zfar / c.near > 4000 && c.zfar > SPLIT_D * 1.3) {
         gpuEnd(); gpuBegin('lodFar');
         const fc = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, SPLIT_D, c.zfar, c.tan)};
@@ -1799,6 +1825,7 @@ globalThis.__app = {
         y = Math.max(32, Math.min(127, Math.round(y))); if (y === netherCut) return;
         netherCut = y;
         if (live) return;   // while the slider moves: the URL when it's let go
+        if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),   // #dim (demo/dimension.js), in place
@@ -1917,6 +1944,7 @@ function frame(now) {
     // thousands of short-lived job objects a second while the view loads, and their garbage cost 100+ ms collections
     // mid-flight; workers finishing in between refill from the last list (pump)
     if (now - lastSchedule >= 60 || mode !== lastMode) { lastSchedule = now; lastMode = mode; schedule(c, W, H); }
+    else if (lodOn() && fade > 0 && (cam.dist < exitDist() * 1.25 || fly)) lod.schedule(null, lodPick(c, H));   // the far picks follow the camera every frame
     uploads.sort((a, b) => a.pri - b.pri);
     const t0 = performance.now(); let up = 0;
     while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }

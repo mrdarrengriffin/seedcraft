@@ -491,8 +491,11 @@ export class ExactWorld {
     // (preliminary_surface_level is ~3x cheaper per sample but sits up to ~15 blocks below the real ground.)
     heights(x0, z0, nx, nz, step) {
         const Y0 = -40, NY = 42, out = new Float32Array(nx * nz), fd = this.gen.finalDensity;
+        // the nether: its floor under the cut (#cut), else the cut itself where the column is solid there: min(floor, cut)
+        const jc = this.dim === 'nether' ? Math.max(1, Math.min(NY - 1, Math.floor((this.cut + 1 - Y0) / 8))) : NY - 1;
         const surf = (d, o, stride) => {
-            for (let j = NY - 1; j > 0; j--) { const a = d[o + (j - 1) * stride], b = d[o + j * stride]; if (a > 0 && b <= 0) return Y0 + (j - 1) * 8 + 8 * a / (a - b); }
+            if (jc < NY - 1 && d[o + jc * stride] > 0) return this.cut + 1;
+            for (let j = jc; j > 0; j--) { const a = d[o + (j - 1) * stride], b = d[o + j * stride]; if (a > 0 && b <= 0) return Y0 + (j - 1) * 8 + 8 * a / (a - b); }
             return d[o] > 0 ? Y0 + NY * 8 : MINY;
         };
         if (step % 4 === 0 && x0 % 4 === 0 && z0 % 4 === 0) {

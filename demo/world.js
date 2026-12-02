@@ -11,7 +11,7 @@
 import {piecesIn, stampPieces, setStructureAssets} from './structures.js';
 import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W} from './exact.js';
 import {seed32} from './seed.js';
-import {lodJob} from './lod-voxel.js';
+import {lodJob, lodPrefetch} from './lod-voxel.js';
 
 export const CHUNK = 16, MINY = -64, HEIGHT = 384, SEA = 63;   // Minecraft 1.18+: Y -64 .. 319
 export const DEEP_OCEAN = 0, OCEAN = 1, BEACH = 2, PLAINS = 3, FOREST = 4, DESERT = 5, SNOWY_PLAINS = 6,
@@ -761,6 +761,7 @@ async function runJob0(world, m) {
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(keys);
     }
+    if (m.type === 'lodvox') return world.exact ? lodPrefetch(world, m) : {msg: {id: m.id, failed: true, error: 'lod: exact world only'}, transfer: []};   // its voxels ahead of the game data
     if (m.type === 'lod') {   // far terrain: one voxel LOD node (lod-voxel.js), exact world only
         if (!world.exact) return {msg: {id: m.id, failed: true, error: 'lod: exact world only'}, transfer: []};
         return lodJob(world, m, s => A.stateTopTint[s]);   // biome-tinted states: their faces merge per biome
