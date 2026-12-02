@@ -109,6 +109,7 @@ const summarise = fr => { const js = fr.map(f => f[1]).sort((a, b) => a - b), dt
     return {frames: fr.length, jsP50: pct(js, 0.5), jsP95: pct(js, 0.95), jsMax: pct(js, 1), dtP50: pct(dt, 0.5), dtP95: pct(dt, 0.95), dtMax: pct(dt, 1)}; };
 const SC = {
     map: {hash: 'seed=20261130', until: ['mapDone'], max: 120000},
+    mapmove: {hash: 'seed=20261130', until: ['mapDone'], max: 120000, move: true},
     '3d': {hash: 'seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7', until: ['done'], max: 240000, orbit: true},
     fly: {hash: 'seed=20261130&fly=-36,-2,0,0.6,-0.1', until: ['done'], max: 240000},
     far: {hash: 'seed=20261130&x=150&z=30&dist=1500&tilt=0.5&yaw=0.7', until: ['idle'], max: 180000, orbit: true},
@@ -116,6 +117,31 @@ const SC = {
     nether: {hash: 'seed=20261130&dim=nether&x=20&z=5&dist=130&tilt=0.3&yaw=0.7', until: ['done'], max: 240000, orbit: true},
     end: {hash: 'seed=20261130&dim=end&x=0&z=0&dist=200&tilt=0.4&yaw=0.7', until: ['done'], max: 240000, orbit: true},
 };
+// mapmove, in the page: every frame's main-thread JS, frame interval and blank map tiles (in view with nothing to draw, not even
+// a coarser or finer stand-in), while panning 3 s (keyboard speed), zooming out 16x over 1 s, then holding still until every
+// tile in view is at the view's own level (painted). Times in ms; blank as tiles · frames with any.
+const MOVE = `new Promise(res => {
+  const T = __timing, cam = __app.cam, st = __demo.stats, out = {};
+  const phase = (name, ms, step, then) => { const n0 = T.jsFrames.length, t0 = performance.now(); let blankFrames = 0, blankMax = 0, last = t0;
+    const f = now => { step(now - t0, now - last); last = now;
+      const blank = st.mapWant ? st.mapWant - st.mapHave - (st.mapFallback ?? 0) : 0; if (blank > 0) blankFrames++; blankMax = Math.max(blankMax, blank);
+      if (now - t0 < ms) requestAnimationFrame(f); else { out[name] = {...summ(T.jsFrames.slice(n0)), blankFrames, blankMax}; then(); } };
+    requestAnimationFrame(f); };
+  const pct = (a, p) => a.length ? +a[Math.min(a.length - 1, Math.floor(a.length * p))].toFixed(1) : null;
+  const summ = fr => { const js = fr.map(f => f[1]).sort((a, b) => a - b), dt = fr.slice(1).map((f, i) => f[0] - fr[i][0]).sort((a, b) => a - b);
+    return {frames: fr.length, jsP50: pct(js, .5), jsP95: pct(js, .95), dtP50: pct(dt, .5), dtP95: pct(dt, .95), dtMax: pct(dt, 1)}; };
+  const d0 = cam.dist;
+  phase('pan', 3000, (t, dt) => { cam.x += cam.dist * 0.0012 * dt; }, () =>
+    phase('zoomOut', 1000, t => { cam.dist = d0 * 16 ** Math.min(1, t / 1000); }, () => {
+      const t0 = performance.now(); let noBlank = null;
+      const f = now => { const blank = st.mapWant - st.mapHave - (st.mapFallback ?? 0);
+        if (noBlank === null && blank <= 0) noBlank = Math.round(now - t0);
+        if (st.mapWant && st.mapHave === st.mapWant) { out.afterZoom = {noBlankMs: noBlank, paintedMs: Math.round(now - t0)};
+          phase('panFar', 3000, (t, dt) => { cam.z += cam.dist * 0.0012 * dt; }, () => res(out)); }
+        else if (now - t0 > 30000) { out.afterZoom = {noBlankMs: noBlank, paintedMs: null}; res(out); }
+        else requestAnimationFrame(f); };
+      requestAnimationFrame(f); }));
+})`;
 const frameStats = () => ev(`({mode: __app.mode, gpuMB: +((__demo.gpuBytes ?? 0) / 1048576).toFixed(1), tris: __demo.stats.tris, calls: __demo.stats.calls, faces: __demo.stats.faces, lod: __demo.lod ?? null})`);
 const pageMarks = () => ev(`Object.fromEntries(performance.getEntriesByType('mark').filter(m => m.name.startsWith('sc:')).map(m => [m.name, Math.round(m.startTime)]))`);
 async function load(url, s, prime = false) {
@@ -156,6 +182,12 @@ for (const name of scenarios) {
             const fr = await ev('globalThis.__timing.jsFrames') ?? [];
             Object.assign(r, {loading: summarise(fr), after: await frameStats(), stats: await ev(`document.getElementById('stats')?.innerText.replace(/\\n/g, ' | ')`)});
             if (process.env.SHOTS) { const sh = await send('Page.captureScreenshot', {format: 'png'}); fs.writeFileSync(`${process.env.SHOTS}/${label}-${name}.png`, Buffer.from(sh.result.data, 'base64')); }
+            if (s.move) {   // the 2D map moved like a visitor would, once the game data is in: pan, zoom out, pan again
+                for (let t = Date.now(); Date.now() - t < 60000 && (await ev('globalThis.__timing.marks.assets')) === undefined;) await sleep(250);
+                await sleep(2000);
+                r.move = await ev(MOVE);
+                if (BRIEF) console.log(`${label} ${name} move: ` + JSON.stringify(r.move));
+            }
             if (s.orbit) {   // turn the orbit camera for 5 s (a full turn every ~10 s), then measure frame cost
                 const o = await ev(`new Promise(res => { const T = __timing, n0 = T.jsFrames.length, t0 = performance.now(), o = __app.fly ?? __app.cam, y0 = o.yaw;
                     const f = now => { o.yaw = y0 + (now - t0) / 1600; if (now - t0 < 5000) requestAnimationFrame(f); else res(T.jsFrames.slice(n0)); }; requestAnimationFrame(f); })`);
