@@ -1,0 +1,570 @@
+---
+// /seed-cracker/ — get a world's seed back from structures (and biomes) the player has seen in it. Everything runs in the
+// visitor's browser: the structure sets' salts and spacings are read from Mojang's jar (demo/jar.js), the search runs in
+// workers (src/lib/cracker/search-worker.ts, maths in core.ts), and full 64-bit seeds are checked with the exact world
+// generator (demo/vanilla, in src/lib/cracker/lift-worker.ts). tools/cracker-test.mjs checks the maths against real seeds.
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+import {TYPES} from '@/lib/cracker/core';
+
+const slug = 'seed-cracker';
+const tool = toolBySlug(slug);
+const description = 'Find the seed of a Minecraft: Java Edition world from structures you have seen in it: villages, temples, outposts, shipwrecks and more. Runs in your browser. Free, open source, no ads.';
+const jsonLd = [{
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Seed cracker', url: `https://seedcraft.app/${slug}/`,
+  description: 'Recover the world seed of a Minecraft: Java Edition world from the positions of structures seen in game, in the browser. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+}, {
+  '@context': 'https://schema.org', '@type': 'FAQPage',
+  mainEntity: [
+    {q: 'How can I find the seed of a server I play on?', a: 'Write down where you have seen structures such as villages, desert pyramids, swamp huts, igloos, pillager outposts, shipwrecks and ruined portals, using the coordinates on the F3 screen. Enter six to eight of them here and the seed cracker works out the world seed in your browser.'},
+    {q: 'How many structures do I need?', a: 'Usually six to eight. Each structure tells the cracker about 6 to 9 bits of the seed, and it needs 48 bits for the part of the seed that places structures. Desert pyramids, jungle temples, swamp huts, igloos and pillager outposts help the most, because they make the search much faster.'},
+    {q: 'Why does it ask for biomes?', a: 'Structure positions only depend on the lower 48 bits of the seed. Seeds the game picked itself and seeds typed as text or a short number are found without biomes. For any other seed, a few biomes from the F3 screen pick the right one of the 65,536 seeds that share those 48 bits.'},
+  ].map(x => ({'@type': 'Question', name: x.q, acceptedAnswer: {'@type': 'Answer', text: x.a}})),
+}];
+---
+<Site
+  title="Seed cracker for Minecraft: Java Edition · Find a world's seed · Seedcraft"
+  description={description}
+  ogTitle="Seed cracker · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Seed cracker</h1>
+    <p class="lede">Lost a world's seed, or want a server's? Enter where you've seen structures in it, and the seed cracker
+      works the seed out, right here in your browser. Six to eight structures is usually enough.</p>
+  </div>
+
+  <div class="cols">
+    <div class="stack main-col">
+      <section class="panel" aria-labelledby="obsTitle">
+        <div class="row head-row">
+          <h2 id="obsTitle" class="grow">Structures you've seen</h2>
+          <button class="btn ghost" type="button" id="example">Try an example</button>
+        </div>
+        <ol id="obsList" class="rows" aria-label="Structures"></ol>
+        <div class="row">
+          <button class="btn" type="button" id="addObs">Add a structure</button>
+          <button class="btn ghost" type="button" id="clearAll">Clear all</button>
+        </div>
+        <details class="help" id="help">
+          <summary>How to find these</summary>
+          <div class="stack help-body">
+            <p>Press <kbd>F3</kbd> in game. The <b>XYZ</b> line is the block you're standing on; the <b>Chunk</b> line's last
+              three numbers are the chunk you're in (x, y, z).</p>
+            <p><b>Middle of the structure</b> (easiest): stand in its middle and copy X and Z from the XYZ line. What counts as the
+              middle:</p>
+            <ul class="hints">
+              {TYPES.slice(0, 9).map(t => <li><b>{t.label}</b>: {t.hint}.</li>)}
+            </ul>
+            <p>The cracker allows for a few blocks either way. Desert pyramids, jungle temples, swamp huts and igloos pin their
+              start chunk down exactly, so they're worth the most. Villages, shipwrecks and ruined portals could start in one
+              of a few chunks, so they tell it less.</p>
+            <p><b>Start chunk</b> (more exact): every structure starts in one chunk. For pyramids, temples, huts and igloos it's
+              the chunk their middle is in. If you can use <code>/locate</code> in a copy of the world, its answer ÷ 16
+              (rounded down) is the start chunk.</p>
+            <p>Use structures from the Overworld, in a world made in 1.18 or later. Structures you have only heard of from
+              someone else count too, as long as the coordinates are right. One wrong entry stops the cracker finding the
+              seed, so leave out anything you're unsure of.</p>
+            <p><b>Biomes</b> (optional): stand somewhere, and copy the biome's name from F3 with your X, Y and Z. They're only
+              needed if the seed was typed in as a long number; three to five well apart are plenty.</p>
+          </div>
+        </details>
+      </section>
+
+      <section class="panel" aria-labelledby="biomeTitle">
+        <h2 id="biomeTitle">Biomes <span class="muted">(optional)</span></h2>
+        <p class="note">Seeds the game picked itself, and seeds typed as text or a short number, are found without these.</p>
+        <ol id="biomeList" class="rows" aria-label="Biomes"></ol>
+        <div class="row"><button class="btn" type="button" id="addBiome" disabled>Add a biome</button></div>
+      </section>
+    </div>
+
+    <div class="stack side-col">
+      <section class="panel" aria-labelledby="runTitle">
+        <h2 id="runTitle">Crack it</h2>
+        <div class="meter" aria-hidden="true"><div class="fill" id="meterFill"></div><div class="need"></div></div>
+        <p id="meterText" class="meter-text" aria-live="polite">Loading the game's structure data…</p>
+        <div class="row">
+          <button class="btn primary" type="button" id="run" disabled>Crack the seed</button>
+          <button class="btn" type="button" id="cancel" hidden>Cancel</button>
+        </div>
+        <p class="note" id="status" aria-live="polite"></p>
+        <div id="progressBox" hidden>
+          <progress id="progress" max="1" value="0"></progress>
+          <dl class="stats">
+            <div><dt>Low bits sieve</dt><dd id="stSieve">–</dd></div>
+            <div><dt>Seeds checked</dt><dd id="stRate">–</dd></div>
+            <div><dt>Candidates</dt><dd id="stCands">–</dd></div>
+            <div><dt>Time</dt><dd id="stTime">–</dd></div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="resTitle" id="resultsPanel" hidden>
+        <h2 id="resTitle">Results</h2>
+        <div id="results" class="stack" aria-live="polite"></div>
+      </section>
+    </div>
+  </div>
+
+  <section class="panel about" aria-labelledby="aboutTitle">
+    <h2 id="aboutTitle">How it works</h2>
+    <p>A structure set (villages, say) splits the world into square regions, and puts at most one structure in each, in a chunk
+      chosen by Java's random number generator seeded with the world seed, the region and the set's own salt. That generator
+      only keeps 48 bits, so structure positions only depend on the seed's lower 48 bits, the <em>structure seed</em>. Each
+      structure you've seen rules out all but about one structure seed in 300 to 600.</p>
+    <p>Trying all 281 trillion structure seeds would take days, so the cracker first sieves the lowest 18 to 20 bits (some
+      structures fix those on their own), then solves for the top 13 bits directly and only tries the 15 bits in between. That
+      turns days into seconds. Then the last 16 bits: seeds the game picked itself, and seeds typed as text or a short number,
+      can each only be one or two values, which are checked with the exact world generator. Any other seed needs a few biomes,
+      tested against all 65,536 possibilities.</p>
+    <p>The salts and spacings are read from Mojang's own game files in your browser, so they always match the latest release.
+      Nothing you enter leaves your computer.</p>
+  </section>
+</Site>
+
+<style>
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+  @media (min-width: 960px) { .cols { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); } .side-col { position: sticky; top: calc(var(--bar-h) + var(--s4)); } }
+  .panel { min-width: 0; }
+  .panel h2 { margin: 0 0 var(--s3); font-size: var(--fs-title); line-height: var(--lh-title); }
+  .head-row h2 { margin: 0; }
+  .head-row { margin-bottom: var(--s3); }
+  .rows { list-style: none; margin: 0 0 var(--s3); padding: 0; display: flex; flex-direction: column; gap: var(--s2); counter-reset: row; }
+  .rows:empty { display: none; }
+  :global(.obs-row), :global(.biome-row) { display: grid; gap: var(--s2); align-items: center; counter-increment: row; }
+  :global(.obs-row) { grid-template-columns: 1.4em minmax(0, 1fr) minmax(0, 1fr) var(--h); grid-template-areas: "n type type del" "n mode mode mode" "n x z z"; }
+  :global(.biome-row) { grid-template-columns: 1.4em minmax(0, 1fr) var(--h); grid-template-areas: "n biome del" "n xyz xyz"; }
+  @media (min-width: 560px) {
+    :global(.obs-row) { grid-template-columns: 1.4em minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) var(--h); grid-template-areas: "n type mode x z del"; }
+  }
+  :global(.rows > li)::before { content: counter(row); grid-area: n; color: var(--text-muted); font-size: var(--fs-meta); text-align: right; }
+  :global(.rows .f-type) { grid-area: type; } :global(.rows .f-mode) { grid-area: mode; } :global(.rows .f-x) { grid-area: x; } :global(.rows .f-z) { grid-area: z; }
+  :global(.rows .f-biome) { grid-area: biome; } :global(.rows .f-xyz) { grid-area: xyz; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+  :global(.rows .del) { grid-area: del; }
+  :global(.rows .field.bad) { border-color: var(--danger); }
+  :global(.rows input) { font-size: 16px; }   /* no zoom on phones */
+  @media (min-width: 720px) { :global(.rows input) { font-size: inherit; } }
+  :global(.row-note) { grid-column: 2 / -1; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--danger); }
+  .help { margin-top: var(--s3); border-top: 1px solid var(--border); padding-top: var(--s3); }
+  .help summary { cursor: pointer; color: var(--text-strong); font-weight: 600; }
+  .help-body { margin-top: var(--s3); }
+  .help p, .help ul { margin: 0; }
+  .hints { padding-left: var(--s6); display: flex; flex-direction: column; gap: var(--s1); }
+  kbd, code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); padding: 0 4px; }
+  .meter { position: relative; height: 10px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .meter .fill { height: 100%; width: 0; background: var(--warn); transition: width 0.2s; }
+  .meter .fill.enough { background: var(--accent-hover); }
+  .meter .need { position: absolute; top: 0; bottom: 0; left: calc(100% * 48 / 64); border-left: 2px solid var(--text); }
+  .meter-text { margin: var(--s2) 0 var(--s3); }
+  progress { width: 100%; height: 10px; margin: var(--s3) 0; accent-color: var(--accent); }
+  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s4); margin: 0; }
+  .stats dt { font-size: var(--fs-meta); color: var(--text-muted); }
+  .stats dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  :global(.result) { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); background: var(--sunken); }
+  :global(.result.found) { border-color: var(--accent-hover); }
+  :global(.result .seed) { font-family: var(--mono); font-size: 18px; line-height: 24px; color: var(--text-strong); overflow-wrap: anywhere; user-select: all; }
+  :global(.result ul) { margin: 0; padding-left: var(--s6); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .about { margin-top: var(--s4); }
+  .about p { max-width: 75ch; }
+</style>
+
+<script>
+  import {TYPES, typeByKey, placementOf, buildProblem, lowSieve, makePlan, workEstimate, specialSeeds, hitChunks, withUpper, exactSpec,
+    type Placement, type Observation, type BiomeObservation, type Problem, type Plan} from '../../lib/cracker/core';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const obsList = $('obsList'), biomeList = $('biomeList'), status = $('status'), meterFill = $('meterFill'), meterText = $('meterText');
+  const runBtn = $<HTMLButtonElement>('run'), cancelBtn = $<HTMLButtonElement>('cancel'), addBiome = $<HTMLButtonElement>('addBiome');
+  const results = $('results'), resultsPanel = $('resultsPanel'), progressBox = $('progressBox'), progress = $<HTMLProgressElement>('progress');
+  const hash = readHash();
+  const WORKERS = Math.max(1, Math.min(16, Number(hash.get('workers')) || Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
+  const SAFE = 56;   // bits to aim for: the sum overstates what similar structures tell together (core.ts topInformation)
+  const TOPS_PER_SEC = 2.5e7;   // one worker's speed, roughly (tops looked at a second): only for the time estimate
+
+  // ---------------------------------------------------------------- game data (Mojang's jar, read in this browser)
+  let files: Map<string, Uint8Array> | null = null, placements: Record<string, Placement> = {}, gameVersion = '';
+  let biomeNames: string[] = [];
+  const dec = new TextDecoder();
+  const json = (name: string) => { const b = files?.get(name); return b ? JSON.parse(dec.decode(b)) : null; };
+  const pretty = (id: string) => id.replace(/^minecraft:/, '').split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
+
+  async function loadData() {
+    const jar = await import(/* @vite-ignore */ '/demo/jar.js');
+    const r = await jar.readJarFiles({tag: 'cracker', match: /^data\/minecraft\/(worldgen|tags)\//, onProgress: (m: string) => { meterText.textContent = m; }});
+    files = r.files; gameVersion = r.version;
+    for (const t of TYPES) { const p = placementOf(t.set, json(`data/minecraft/worldgen/structure_set/${t.set.slice(10)}.json`)); if (p) placements[t.set] = p; }
+    // outposts' exclusion zone names villages
+    for (const p of Object.values(placements)) if (p.exclusion && !placements[p.exclusion.set]) { const q = placementOf(p.exclusion.set, json(`data/minecraft/worldgen/structure_set/${p.exclusion.set.slice(10)}.json`)); if (q) placements[q.set] = q; }
+    biomeNames = (json('data/minecraft/tags/worldgen/biome/is_overworld.json')?.values ?? []).filter((v: unknown) => typeof v === 'string').sort();
+    addBiome.disabled = false;
+    for (const sel of biomeList.querySelectorAll('select')) fillBiomes(sel as HTMLSelectElement);
+  }
+  // the structure-start templates (jigsaw start pools, template structures), for the exact check of full seeds
+  let startFiles: Promise<Map<string, Uint8Array>> | null = null;
+  function loadStarts() {
+    return startFiles ??= (async () => {
+      const jar = await import(/* @vite-ignore */ '/demo/jar.js');
+      const names = jar.startTemplateNames(files);
+      class Pick extends RegExp { test(s: string) { return names.has(s); } }
+      const r = await jar.readJarFiles({version: gameVersion, tag: 'cracker-starts', match: new Pick('^data/minecraft/structure/'), onProgress: (m: string) => { status.textContent = m; }});
+      return new Map([...files!, ...r.files]);
+    })().catch(e => { startFiles = null; throw e; });
+  }
+
+  // ---------------------------------------------------------------- the form
+  const TYPE_OPTIONS = TYPES.map(t => `<option value="${t.key}">${esc(t.label)}</option>`).join('');
+  function obsRow(o: Partial<Observation> = {}) {
+    const li = document.createElement('li');
+    li.className = 'obs-row';
+    const n = obsList.children.length + 1;
+    li.innerHTML = `
+      <label class="field f-type"><span class="sr-only">Structure ${n}</span><select class="type" aria-label="Structure">${TYPE_OPTIONS}</select></label>
+      <label class="field f-mode"><span class="sr-only">What the coordinates are</span><select class="mode" aria-label="What the coordinates are">
+        <option value="middle">Middle (block)</option><option value="chunk">Start chunk</option></select></label>
+      <label class="field f-x"><span class="label">X</span><input class="x" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="X"></label>
+      <label class="field f-z"><span class="label">Z</span><input class="z" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="Z"></label>
+      <button class="btn square ghost del" type="button" aria-label="Remove this structure" title="Remove">✕</button>`;
+    (li.querySelector('.type') as HTMLSelectElement).value = o.type ?? 'village';
+    (li.querySelector('.mode') as HTMLSelectElement).value = o.mode ?? 'middle';
+    (li.querySelector('.x') as HTMLInputElement).value = o.x !== undefined ? String(o.x) : '';
+    (li.querySelector('.z') as HTMLInputElement).value = o.z !== undefined ? String(o.z) : '';
+    obsList.append(li);
+    return li;
+  }
+  function fillBiomes(sel: HTMLSelectElement) {
+    const v = sel.value || sel.dataset.want || 'minecraft:plains';
+    sel.innerHTML = (biomeNames.length ? biomeNames : [v]).map(b => `<option value="${esc(b)}">${esc(pretty(b))}</option>`).join('');
+    sel.value = v;
+  }
+  function biomeRow(b: Partial<BiomeObservation> = {}) {
+    const li = document.createElement('li');
+    li.className = 'biome-row';
+    li.innerHTML = `
+      <label class="field f-biome"><span class="sr-only">Biome</span><select class="biome" aria-label="Biome"></select></label>
+      <button class="btn square ghost del" type="button" aria-label="Remove this biome" title="Remove">✕</button>
+      <div class="f-xyz">
+        <label class="field"><span class="label">X</span><input class="x" inputmode="numeric" autocomplete="off" aria-label="X"></label>
+        <label class="field"><span class="label">Y</span><input class="y" inputmode="numeric" autocomplete="off" aria-label="Y"></label>
+        <label class="field"><span class="label">Z</span><input class="z" inputmode="numeric" autocomplete="off" aria-label="Z"></label>
+      </div>`;
+    const sel = li.querySelector('.biome') as HTMLSelectElement;
+    sel.dataset.want = b.biome ?? 'minecraft:plains';
+    fillBiomes(sel);
+    for (const k of ['x', 'y', 'z'] as const) (li.querySelector('.' + k) as HTMLInputElement).value = b[k] !== undefined ? String(b[k]) : k === 'y' ? '64' : '';
+    biomeList.append(li);
+    return li;
+  }
+  const num = (s: string) => /^\s*[-+]?\d+\s*$/.test(s) ? parseInt(s, 10) : NaN;
+  function readForm() {
+    const obs: Observation[] = [], biomes: BiomeObservation[] = [];
+    for (const li of obsList.children) {
+      const q = (c: string) => li.querySelector(c) as HTMLInputElement;
+      const x = num(q('.x').value), z = num(q('.z').value);
+      q('.x').parentElement!.classList.toggle('bad', q('.x').value.trim() !== '' && isNaN(x));
+      q('.z').parentElement!.classList.toggle('bad', q('.z').value.trim() !== '' && isNaN(z));
+      if (!isNaN(x) && !isNaN(z)) obs.push({type: q('.type').value, mode: q('.mode').value as Observation['mode'], x, z});
+    }
+    for (const li of biomeList.children) {
+      const q = (c: string) => li.querySelector(c) as HTMLInputElement;
+      const x = num(q('.x').value), y = num(q('.y').value), z = num(q('.z').value);
+      if (![x, y, z].some(isNaN)) biomes.push({biome: q('.biome').value, x, y, z});
+    }
+    return {obs, biomes};
+  }
+  function saveHash() {
+    const {obs, biomes} = readForm();
+    writeHash({
+      s: obs.map(o => `${o.type}:${o.mode === 'chunk' ? 'c' : 'm'}:${o.x}:${o.z}`).join('~'),
+      b: biomes.map(b => `${b.biome.replace(/^minecraft:/, '')}:${b.x}:${b.y}:${b.z}`).join('~'),
+      workers: hash.get('workers') ?? undefined,
+    });
+  }
+  function loadHash() {
+    for (const part of (hash.get('s') ?? '').split('~').filter(Boolean)) {
+      const [type, mode, x, z] = part.split(':');
+      if (typeByKey(type)) obsRow({type, mode: mode === 'c' ? 'chunk' : 'middle', x: num(x), z: num(z)});
+    }
+    for (const part of (hash.get('b') ?? '').split('~').filter(Boolean)) {
+      const [b, x, y, z] = part.split(':');
+      if (/^[a-z_]+$/.test(b)) biomeRow({biome: 'minecraft:' + b, x: num(x), y: num(y), z: num(z)});
+    }
+    if (!obsList.children.length) for (let i = 0; i < 3; i++) obsRow();
+  }
+
+  // ---------------------------------------------------------------- the information meter and the time it will take
+  let problem: Problem | null = null, estimate: {plan: Plan; sieve: ReturnType<typeof lowSieve>; tops: number} | null = null;
+  const fmtTime = (s: number) => s < 1 ? 'under a second' : s < 90 ? `about ${Math.round(s)} seconds` : s < 5400 ? `about ${Math.round(s / 60)} minutes`
+    : s < 86400 * 2 ? `about ${Math.round(s / 3600)} hours` : `about ${Math.round(s / 86400)} days`;
+  let meterTimer = 0;
+  function update() {
+    saveHash();
+    clearTimeout(meterTimer);
+    meterTimer = window.setTimeout(refreshMeter, 150);
+  }
+  function refreshMeter() {
+    if (!files) return;
+    const {obs} = readForm();
+    for (const n of obsList.querySelectorAll('.row-note')) n.remove();
+    problem = buildProblem(obs, placements);
+    estimate = null;
+    const bits = problem.bits;
+    meterFill.style.width = Math.min(100, bits / 64 * 100) + '%';
+    meterFill.classList.toggle('enough', bits >= SAFE);
+    if (problem.errors.length) {
+      // the error names the row ("Village 3: …"): show it under that row
+      for (const e of problem.errors) {
+        const i = Number(/ (\d+):/.exec(e)?.[1]) - 1, li = [...obsList.children].filter(li => !isNaN(num((li.querySelector('.x') as HTMLInputElement).value)))[i];
+        if (li) { const p = document.createElement('p'); p.className = 'row-note'; p.textContent = e.replace(/^.*?: /, ''); li.append(p); }
+      }
+    }
+    if (!obs.length) { meterText.textContent = 'Add the structures you\'ve seen: about six to eight.'; runBtn.disabled = true; return; }
+    const need = Math.max(0, SAFE - bits), per = 7;
+    let text = `${obs.length} structure${obs.length === 1 ? '' : 's'}: ${bits.toFixed(0)} of the 48 bits needed (aim for ${SAFE}: structures overlap a little in what they tell).`;
+    if (need > 0) text += ` Add about ${Math.ceil(need / per)} more.`;
+    if (problem.sumBits - bits > 3) text += ' Pyramids, temples, huts, igloos and outposts partly repeat each other: mix in a village, shipwreck, ruined portal or monument.';
+    if (bits >= 40) {
+      const sieve = lowSieve(problem.constraints), plan = makePlan(problem, sieve), tops = workEstimate(plan).tops;
+      estimate = {plan, sieve, tops};
+      const secs = tops / (TOPS_PER_SEC * WORKERS);
+      text += ` Search time: ${fmtTime(secs)} on ${WORKERS} thread${WORKERS === 1 ? '' : 's'}.`;
+      if (secs > 3600) text += ' To speed it up, add desert pyramids, jungle temples, swamp huts, igloos or pillager outposts, or give start chunks.';
+      if (bits < 48) text += ` Expect at least ${Math.round(2 ** (48 - bits)).toLocaleString('en-GB')} matching structure seeds.`;
+    }
+    meterText.textContent = text;
+    runBtn.disabled = running || bits < 40 || !!problem.errors.length;
+  }
+
+  // ---------------------------------------------------------------- the search
+  let running = false, searchWorkers: Worker[] = [], liftWorkers: Worker[] = [], t0 = 0, cancelled = false;
+  const fmt = (n: number) => n >= 1e12 ? (n / 1e12).toFixed(1) + ' trillion' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' billion' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' million' : Math.round(n).toLocaleString('en-GB');
+  function stopAll() {
+    for (const w of [...searchWorkers, ...liftWorkers]) w.terminate();
+    searchWorkers = []; liftWorkers = [];
+  }
+  function setRunning(on: boolean) {
+    running = on; runBtn.hidden = on; cancelBtn.hidden = !on;
+    for (const el of document.querySelectorAll<HTMLInputElement>('.rows input, .rows select, .rows button, #addObs, #addBiome, #example, #clearAll')) el.disabled = on;
+    if (!on) refreshMeter();
+  }
+  cancelBtn.onclick = () => { cancelled = true; stopAll(); setRunning(false); status.textContent = 'Cancelled.'; };
+
+  async function crack() {
+    if (!problem || !estimate) return;
+    const {obs, biomes} = readForm();
+    cancelled = false; setRunning(true);
+    results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = false; progress.value = 0;
+    t0 = performance.now();
+    const {plan, sieve} = estimate, P = problem;
+    $('stSieve').textContent = sieve.levels.map(l => `${l.bits} bits: ${fmt(l.count)}`).join(' → ');
+    $('stCands').textContent = '0'; $('stRate').textContent = '–'; $('stTime').textContent = '0 s';
+    status.textContent = `Searching ${fmt(plan.low.length * plan.mCount * 8192)} structure seeds left by the sieve…`;
+    // jobs: a low candidate and a block of middle values, ~2–5 million tops each
+    const perMiddle = Math.max(1, workEstimate(plan).tops / Math.max(1, plan.low.length * plan.mCount));
+    const J = Math.max(1, Math.min(plan.mCount, 2 ** Math.round(Math.log2(Math.max(1, 3e6 / perMiddle)))));
+    const perLow = Math.ceil(plan.mCount / J), total = plan.low.length * perLow;
+    let next = 0, done = 0, looked = 0;
+    const hits = new Set<number>();
+    const tick = () => {
+      const el = (performance.now() - t0) / 1000, frac = done / total;
+      progress.value = frac;
+      $('stTime').textContent = el < 60 ? `${el.toFixed(1)} s` : `${Math.floor(el / 60)} min ${Math.round(el % 60)} s`;
+      $('stRate').textContent = el > 0.2 ? `${fmt(2 ** 48 * frac / el)} a second` : '–';
+      $('stCands').textContent = `${hits.size} structure seed${hits.size === 1 ? '' : 's'}`;
+      if (frac > 0.02 && frac < 1) status.textContent = `Searching… about ${fmtTime(el / frac - el)} to go.`;
+    };
+    const timer = setInterval(tick, 200);
+    await new Promise<void>(resolve => {
+      let alive = 0;
+      const give = (w: Worker) => {
+        if (next >= total) { if (--alive === 0) resolve(); return; }
+        const i = next++, li = Math.floor(i / perLow), b = i % perLow;
+        w.postMessage({job: {id: i, L: plan.low[li], m0: b * J, m1: Math.min(plan.mCount, (b + 1) * J)}});
+      };
+      for (let k = 0; k < Math.min(WORKERS, total); k++) {
+        const w = new Worker(new URL('../../lib/cracker/search-worker.ts', import.meta.url), {type: 'module'});
+        searchWorkers.push(w); alive++;
+        w.onmessage = e => { done++; looked += e.data.looked; for (const h of e.data.hits) hits.add(h); give(w); };
+        w.onerror = e => { status.textContent = 'A search worker failed: ' + (e.message || 'unknown error'); resolve(); };
+        w.postMessage({plan});
+        give(w);
+      }
+      if (!alive) resolve();
+    });
+    clearInterval(timer);
+    for (const w of searchWorkers) w.terminate();
+    searchWorkers = [];
+    if (cancelled) return;
+    tick(); progress.value = 1;
+    const searchSecs = (performance.now() - t0) / 1000;
+    const seeds = [...hits].sort((a, b) => a - b);
+    resultsPanel.hidden = false;
+    if (!seeds.length) {
+      status.textContent = `No structure seed fits, after ${searchSecs.toFixed(1)} s.`;
+      results.innerHTML = `<p>Nothing matches every structure. One of them is probably off: check the coordinates (block or chunk?), the
+        structure types, and that they're all from the Overworld. Then try again, perhaps leaving out the one you're least sure of.</p>`;
+      setRunning(false); return;
+    }
+    status.textContent = `${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`;
+    await lift(seeds, P, obs, biomes, searchSecs);
+    setRunning(false);
+  }
+
+  // ---------------------------------------------------------------- the upper 16 bits
+  type Verdict = {seed: bigint; why: string; structures: {ok: boolean; got: string | null}[]; biomes: {ok: boolean; got: string}[]};
+  let reqId = 0;
+  function ask(w: Worker, msg: object, onProgress?: (m: any) => void): Promise<any> {
+    const id = ++reqId;
+    return new Promise((resolve, reject) => {
+      const h = (e: MessageEvent) => {
+        if (e.data.id !== id) return;
+        if (e.data.error) { w.removeEventListener('message', h); reject(new Error(e.data.error)); return; }
+        if (e.data.progress !== undefined && !e.data.done) { onProgress?.(e.data); return; }
+        w.removeEventListener('message', h); resolve(e.data);
+      };
+      w.addEventListener('message', h);
+      w.postMessage({...msg, id});
+    });
+  }
+  async function liftWorker(all: Map<string, Uint8Array>) {
+    const w = new Worker(new URL('../../lib/cracker/lift-worker.ts', import.meta.url), {type: 'module'});
+    liftWorkers.push(w);
+    await new Promise<void>((res, rej) => { w.onmessage = e => { if (e.data.ready) res(); else if (e.data.error) rej(new Error(e.data.error)); }; w.onerror = e => rej(new Error(e.message)); w.postMessage({init: all}); });
+    w.onmessage = null;
+    return w;
+  }
+  function verifyMsg(P: Problem, s48: number, seed: bigint, biomes: BiomeObservation[]) {
+    const chunks = hitChunks({obs: makeSpecObs(P)}, s48);
+    return {op: 'verify', seed: seed.toString(), biomes,
+      obs: P.constraints.map((c, i) => ({set: c.set, cx: chunks[i]![0], cz: chunks[i]![1], ids: c.placement.structures}))};
+  }
+  const makeSpecObs = (P: Problem) => exactSpec(P).obs;
+
+  async function lift(seeds: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], searchSecs: number) {
+    let all: Map<string, Uint8Array>;
+    try { all = await loadStarts(); } catch (e) { status.textContent = 'Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message; showStructureSeeds(seeds, P, [], searchSecs); return; }
+    if (cancelled) return;
+    const w = await liftWorker(all);
+    const found: Verdict[] = [];
+    for (const s48 of seeds) {
+      for (const {seed, why} of specialSeeds(BigInt(s48))) {
+        if (cancelled) return;
+        const v = await ask(w, verifyMsg(P, s48, seed, biomes));
+        if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
+      }
+    }
+    const secs = (performance.now() - t0) / 1000;
+    if (found.length) { showFound(found, P, obs, biomes, secs); return; }
+    showStructureSeeds(seeds, P, biomes, secs);
+  }
+
+  async function sweep(s48: number, P: Problem, obs: Observation[], biomes: BiomeObservation[]) {
+    setRunning(true); cancelled = false;
+    const all = await loadStarts();
+    const t1 = performance.now();
+    // the structures' own biome checks at their chunk centres (the start chunk under this structure seed)
+    const simple = new Set(['minecraft:desert_pyramids', 'minecraft:jungle_temples', 'minecraft:swamp_huts', 'minecraft:igloos', 'minecraft:shipwrecks', 'minecraft:ocean_ruins', 'minecraft:ocean_monuments']);
+    const chunks = hitChunks({obs: makeSpecObs(P)}, s48);
+    const ws = await Promise.all(Array.from({length: WORKERS}, () => liftWorker(all)));
+    const sets = [...new Set(P.constraints.map(c => c.set).filter(s => simple.has(s)))];
+    const biomeSets = sets.length ? (await ask(ws[0], {op: 'biomeSets', sets})).sets : {};
+    const columns = P.constraints.map((c, i) => simple.has(c.set) && chunks[i] ? {x: chunks[i]![0] * 16 + 8, z: chunks[i]![1] * 16 + 8, biomes: biomeSets[c.set]} : null).filter(Boolean);
+    const skip = specialSeeds(BigInt(s48)).map(s => Number(BigInt.asUintN(64, s.seed) >> 48n));
+    const per = Math.ceil(65536 / ws.length), counts = new Array(ws.length).fill(0);
+    let survivorsSeen = 0;
+    progressBox.hidden = false; progress.value = 0;
+    status.textContent = 'Trying all 65,536 upper 16 bits against your biomes…';
+    const surv = (await Promise.all(ws.map((w, k) => ask(w, {op: 'sweep', s48: String(s48), from: k * per, to: Math.min(65536, (k + 1) * per), biomes, columns, skip}, m => {
+      counts[k] = m.progress; survivorsSeen = Math.max(survivorsSeen, m.survivors);
+      const n = counts.reduce((a, b) => a + b, 0), el = (performance.now() - t1) / 1000;
+      progress.value = n / 65536;
+      $('stRate').textContent = `${fmt(n / el)} full seeds a second`;
+      $('stTime').textContent = `${el.toFixed(1)} s`;
+      status.textContent = `Trying all 65,536 upper 16 bits… ${n.toLocaleString('en-GB')} done${n > 2000 ? `, about ${fmtTime(el / n * 65536 - el)} to go` : ''}.`;
+    })))).flatMap(r => r.survivors as number[]);
+    if (cancelled) return;
+    status.textContent = `${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes. Checking each with the world generator…`;
+    const found: Verdict[] = [];
+    for (const up of surv.slice(0, 40)) {
+      if (cancelled) return;
+      const seed = withUpper(BigInt(s48), up), v = await ask(ws[0], verifyMsg(P, s48, seed, biomes));
+      if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why: 'its biomes match', structures: v.structures, biomes: v.biomes});
+    }
+    stopAll();
+    const secs = (performance.now() - t0) / 1000;
+    if (found.length) showFound(found, P, obs, biomes, secs);
+    else results.innerHTML = `<p>None of the 65,536 seeds with structure seed <code>${s48}</code> matches every biome and structure${surv.length > 40 ? ' among the first 40 that fit the biomes: add more biomes' : ''}. Check the biome names and coordinates (Y matters underground).</p>`;
+    setRunning(false);
+  }
+
+  const explorerLink = (seed: bigint, P: Problem, s48: number) => {
+    const c = hitChunks({obs: makeSpecObs(P)}, s48)[0];
+    return `/explorer/#seed=${seed}` + (c ? `&x=${c[0] * 16 + 8}&z=${c[1] * 16 + 8}` : '');
+  };
+  function showFound(found: Verdict[], P: Problem, obs: Observation[], biomes: BiomeObservation[], secs: number) {
+    resultsPanel.hidden = false;
+    status.textContent = `Done in ${secs.toFixed(1)} s.`;
+    results.innerHTML = (found.length > 1 ? `<p>${found.length} seeds fit everything you entered. Add another structure or biome to tell them apart.</p>` : '') + found.map(f => {
+      const s48 = Number(BigInt.asUintN(48, f.seed));
+      return `<div class="result found">
+        <div class="note">${found.length === 1 ? 'Your world seed' : 'A world seed that fits'} (${esc(f.why)})</div>
+        <div class="seed">${f.seed}</div>
+        <ul><li>All ${obs.length} structure${obs.length === 1 ? '' : 's'} generate there with this seed, checked with the exact world generator.</li>
+          ${biomes.length ? `<li>All ${biomes.length} biome${biomes.length === 1 ? '' : 's'} match.</li>` : ''}
+          <li>Structure seed (lower 48 bits): ${s48}</li></ul>
+        <div class="row"><a class="btn primary" href="${explorerLink(f.seed, P, s48)}">Open in the Explorer</a>
+          <button class="btn copy" type="button" data-seed="${f.seed}">Copy seed</button></div>
+      </div>`;
+    }).join('');
+    wireCopy();
+  }
+  function showStructureSeeds(seeds: number[], P: Problem, biomes: BiomeObservation[], secs: number) {
+    resultsPanel.hidden = false;
+    status.textContent = `Structure search done in ${secs.toFixed(1)} s.`;
+    const many = seeds.length > 20;
+    results.innerHTML = `<p>${seeds.length === 1 ? 'The structure seed is' : `${seeds.length} structure seeds fit`}: the lower 48 bits of your world seed.
+      ${seeds.length > 1 ? 'Add another structure to narrow them down. ' : ''}It isn't a seed the game picked itself, or one typed as text or a short number,
+      so the last 16 bits need ${biomes.length ? 'a full search against your biomes' : 'a few biomes: add three to five (with X, Y and Z from F3), then try all 65,536'}.</p>` +
+      seeds.slice(0, 20).map(s => `<div class="result">
+        <div class="note">Structure seed</div><div class="seed">${s}</div>
+        <div class="row"><button class="btn ${biomes.length ? 'primary' : ''} sweep" type="button" data-s48="${s}">Try all 65,536 full seeds</button>
+          <button class="btn copy" type="button" data-seed="${s}">Copy</button></div>
+        ${biomes.length ? '' : '<p class="note">Without biomes, only the structures\' own biome checks are used: slower, and it may leave several seeds.</p>'}
+      </div>`).join('') + (many ? `<p class="note">And ${seeds.length - 20} more.</p>` : '');
+    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.textContent = 'Failed: ' + e.message; stopAll(); setRunning(false); }); };
+    wireCopy();
+  }
+  function wireCopy() {
+    for (const b of results.querySelectorAll<HTMLButtonElement>('.copy')) b.onclick = async () => {
+      try { await navigator.clipboard.writeText(b.dataset.seed!); b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy seed', 1500); } catch { /* no clipboard */ }
+    };
+  }
+
+  // ---------------------------------------------------------------- wiring
+  obsList.addEventListener('input', update); obsList.addEventListener('change', update);
+  biomeList.addEventListener('input', update); biomeList.addEventListener('change', update);
+  const removeRow = (e: Event) => { const b = (e.target as HTMLElement).closest('.del'); if (b) { b.closest('li')!.remove(); update(); } };
+  obsList.addEventListener('click', removeRow); biomeList.addEventListener('click', removeRow);
+  $('addObs').onclick = () => { const last = obsList.lastElementChild; const li = obsRow(last ? {type: (last.querySelector('.type') as HTMLSelectElement).value, mode: (last.querySelector('.mode') as HTMLSelectElement).value as Observation['mode']} : {}); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
+  addBiome.onclick = () => { const li = biomeRow(); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
+  $('clearAll').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; obsRow(); results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = true; update(); };
+  // seed 20261130: six structures near spawn, as a player would note them (middles in blocks; two exact start chunks)
+  const EXAMPLE: Observation[] = [
+    {type: 'jungle_temple', mode: 'middle', x: -1321, z: 53}, {type: 'swamp_hut', mode: 'middle', x: 1300, z: 1395},
+    {type: 'pillager_outpost', mode: 'chunk', x: 33, z: -20}, {type: 'shipwreck', mode: 'middle', x: 402, z: 111},
+    {type: 'ocean_monument', mode: 'chunk', x: -23, z: 37}, {type: 'village', mode: 'middle', x: 167, z: 28},
+    {type: 'ruined_portal', mode: 'middle', x: 133, z: 133},
+  ];
+  $('example').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; for (const o of EXAMPLE) obsRow(o); update(); };
+  runBtn.onclick = () => { crack().catch(e => { status.textContent = 'Failed: ' + (e as Error).message; stopAll(); setRunning(false); }); };
+
+  loadHash();
+  loadData().then(refreshMeter).catch(e => { meterText.textContent = 'Couldn\'t read the game\'s structure data from Mojang: ' + (e as Error).message + '. Check your connection and reload.'; });
+</script>
