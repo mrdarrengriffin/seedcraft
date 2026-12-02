@@ -4,6 +4,7 @@
 // the visitor's file) and keeps the extracted files in IndexedDB for the next visit.
 
 import {ENTITY_TEXTURE_RE} from './entities.js';
+import {inflateRawSync} from './inflate.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
@@ -70,6 +71,12 @@ async function inflateRaw(bytes) {
     return new Uint8Array(await new Response(s).arrayBuffer());
 }
 
+/** One deflated entry: small ones (most of them: JSON, models) inline, which is several times faster than a stream each. */
+async function inflateEntry(data, size) {
+    if (size < 256 * 1024) try { const out = inflateRawSync(data, size); if (out.length === size) return out.byteLength === out.buffer.byteLength ? out : out.slice(); } catch { /* the stream decides */ }
+    return inflateRaw(data);
+}
+
 /** Find the central directory (the zip's table of contents, at the end of the file) and list it. */
 async function listZip(readRange, size) {
     const tailLen = Math.min(size, 65557), tail = await readRange(size - tailLen, size), dv = new DataView(tail.buffer, tail.byteOffset);
@@ -107,13 +114,16 @@ async function readEntries(readRange, entries, onProgress) {
     const one = async g => {
         const buf = await readRange(g.start, g.end), dv = new DataView(buf.buffer, buf.byteOffset);
         loaded += buf.length; onProgress?.(loaded, total);
+        let slice = performance.now();
         for (const e of g.items) {
+            // the inline inflates are synchronous: a breather every ~10 ms keeps the page (the map being drawn) responsive
+            if (performance.now() - slice > 10) { await new Promise(r => setTimeout(r, 0)); slice = performance.now(); }
             const at = e.off - g.start;
             if (dv.getUint32(at, true) !== 0x04034b50) throw new Error('Bad local header for ' + e.name);
             const start = at + 30 + dv.getUint16(at + 26, true) + dv.getUint16(at + 28, true);
             let data = buf.subarray(start, start + e.csize);
             if (data.length < e.csize) data = (await readRange(e.off, e.off + start - at + e.csize)).subarray(start - at);
-            files.set(e.name, e.method === 8 ? await inflateRaw(data) : data.slice());
+            files.set(e.name, e.method === 8 ? await inflateEntry(data, e.size) : data.slice());
         }
     };
     const workers = Array.from({length: 6}, async () => { while (next < groups.length) await one(groups[next++]); });
@@ -124,60 +134,99 @@ async function readEntries(readRange, entries, onProgress) {
 /** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
 export const EARLY = /^data\/minecraft\/(worldgen|tags)\//;
 /** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
- *  Returns {files: Map(name -> Uint8Array), version, source, stats}.
- *  onEarly(files, version): the world generator's data (EARLY), as soon as it is read, before the rest. */
+ *  Returns {files: Map(name -> Uint8Array), version, source, stats, key} (key: where IndexedDB keeps them).
+ *  onEarly(files, version, key): the world generator's data (EARLY), as soon as it is read, before the rest. */
+/** A Mojang file read with HTTP Range requests: (a, b) → bytes a..b-1.
+ *  cache:'no-store': Chrome's HTTP cache mishandles repeated range reads of one URL. Only a Range header of the form
+ *  bytes=a-b is sent, which needs no CORS preflight (a suffix range, bytes=-n, would). */
+const rangeReader = url => async (a, b) => {
+    const r = await fetch(url, {headers: {Range: `bytes=${a}-${b - 1}`}, cache: 'no-store'});
+    if (r.status !== 206) throw new Error(`Mojang range read failed (HTTP ${r.status})`);
+    return new Uint8Array(await r.arrayBuffer());
+};
+/** Mojang's URL of a client jar, by its SHA-1 (content-addressed: the URL names exactly these bytes). */
+const mark = n => { try { performance.mark('sc:' + n); } catch { /* no User Timing */ } };   // load timings (load-timing.mjs)
+const jarUrl = sha1 => `https://piston-data.mojang.com/v1/objects/${sha1}/client.jar`;
+/** The client jar the latest release most likely is: Minecraft 26.3, the version the exact generator ports (keep in step
+ *  with main.js EXACT_SHA1). Only a guess, checked against Mojang's own version file before anything read with it is used. */
+export const LIKELY_RELEASE = {sha1: 'e877b6a07acd633fb3bb475002175cec036e7b87', size: 41483720};
+/** A first visit, before anything is known: Mojang's manifest is asked for, and meanwhile the jar the latest release most
+ *  likely is gets read: its table of contents and world generator data. Only bytes: loadGameFiles uses them if, and only if,
+ *  Mojang's version file names that very jar (same URL, hash and size); else they're dropped. Saves the manifest's and
+ *  version file's round trips (the manifest server is slow to answer) on the way to the first map. loadGameFiles works the
+ *  same without it. */
+let pre = null;
+export function prefetchRelease({sha1, size} = LIKELY_RELEASE) {
+    if (pre) return;
+    const url = jarUrl(sha1);
+    pre = {sha1, size, url, manifest: fetch(MANIFEST, {cache: 'no-store'}).then(r => r.json())};
+    pre.toc = listZip(rangeReader(url), size);
+    pre.early = pre.toc.then(({entries}) => readEntries(rangeReader(url), entries.filter(e => EARLY.test(e.name) && WANTED.some(re => re.test(e.name)))));
+    for (const k of ['manifest', 'toc', 'early']) pre[k].catch(() => {});
+}
+/** index.html calls this first thing: prefetchRelease() on a first visit (this site has stored nothing in this browser) to a
+ *  plain link, so Mojang is asked while the page's code is still loading. */
+export function prefetchFirstVisit() {
+    try {
+        const h = new URLSearchParams(location.hash.slice(1));
+        if (['version', 'data', 'procedural', 'approx'].some(k => h.has(k)) || globalThis.claude?.use) return;
+        if (Object.keys(localStorage).some(k => k.startsWith('seedx-') || k.startsWith('voxel-demo-'))) return;
+        prefetchRelease();
+    } catch { /* storage blocked: the page asks Mojang itself */ }
+}
 export async function loadGameFiles({file = null, onProgress = () => {}, wantVersion = 'release', onEarly = null} = {}) {
-    let readRange, size, key, version;
+    let readRange, size, key, version, tocP = null, spec = null;
     if (file) {
         size = file.size; version = file.name.replace(/\.jar$/i, ''); key = `file:${file.name}:${file.size}:v${CACHE_VERSION}`;
         readRange = async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer());
     } else {
         onProgress('Asking Mojang for the latest release…');
-        const manifest = await (await fetch(MANIFEST, {cache: 'no-store'})).json();
+        const p = pre; pre = null;   // a prefetch serves one load
+        const manifest = await (p?.manifest.catch(() => null) ?? null) ?? await (await fetch(MANIFEST, {cache: 'no-store'})).json();
         version = wantVersion === 'snapshot' ? manifest.latest.snapshot : wantVersion === 'release' ? manifest.latest.release : String(wantVersion);
         const entry = manifest.versions.find(v => v.id === version);
         if (!entry) throw new Error(`Mojang lists no version ${version}`);
+        mark('manifest');
         const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads.client;
+        mark('versionjson');
         size = client.size; key = `mojang:${client.sha1}:v${CACHE_VERSION}`;
-        // cache:'no-store': Chrome's HTTP cache mishandles repeated range reads of one URL.
-        // Only a Range header is sent, which needs no CORS preflight.
-        readRange = async (a, b) => {
-            const r = await fetch(client.url, {headers: {Range: `bytes=${a}-${b - 1}`}, cache: 'no-store'});
-            if (r.status !== 206) throw new Error(`Mojang range read failed (HTTP ${r.status})`);
-            return new Uint8Array(await r.arrayBuffer());
-        };
+        readRange = rangeReader(client.url);
+        if (p && client.url === p.url && client.sha1 === p.sha1 && client.size === p.size && await p.toc.then(() => true, () => false)) { spec = p; tocP = p.toc; }
     }
     const t0 = performance.now();
     // the table of contents is read while the cache is looked at (a few round trips sooner; this is only called without a full cache)
-    const tocP = listZip(readRange, size); tocP.catch(() => {});
+    tocP ??= listZip(readRange, size); tocP.catch(() => {});
     let cached = await cacheGet(key);
     if (!cached) {   // saved by an older version of this page (another CACHE_VERSION): top it up rather than start over
         const olds = Array.from({length: CACHE_VERSION - 1}, (_, i) => key.replace(/:v\d+$/, ':v' + (CACHE_VERSION - 1 - i)));
         const got = await Promise.all(olds.map(cacheGet)), i = got.findIndex(Boolean);
         if (i >= 0) { cached = got[i]; cacheDelete(olds[i]); }
     }
-    if (cached && isComplete(cached.files)) { onProgress(`Read ${version} from this browser's cache`); return {files: cached.files, version, source: 'cache', stats: cached.stats}; }
+    if (cached && isComplete(cached.files)) { onProgress(`Read ${version} from this browser's cache`); return {files: cached.files, version, source: 'cache', stats: cached.stats, key}; }
     onProgress(`Reading the ${version} jar's table of contents…`);
     const {entries, cdBytes} = await tocP;
+    mark('toc');
     // a cache from an older version of this page: fetch only what it lacks
     const want = entries.filter(e => WANTED.some(re => re.test(e.name)) && !cached?.files.has(e.name));
     if (cached) {
         const {files} = await readEntries(readRange, want, (l, t) => onProgress(`Adding ${want.length} files to the cached ${version} data… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
         for (const [n, b] of files) cached.files.set(n, b);
         cachePut(key, cached);
-        return {files: cached.files, version, source: 'cache', stats: cached.stats};
+        return {files: cached.files, version, source: 'cache', stats: cached.stats, key};
     }
     // the world generator's data first (~0.4 MB, one run of the jar), alone on the line: the 2D map starts drawing while the
     // rest (models, textures, structure templates) downloads
     const isEarly = e => EARLY.test(e.name), early = want.filter(isEarly), rest = want.filter(e => !isEarly(e));
     onProgress(`Reading the world generator's data from the ${version} jar…`);
-    const r1 = await readEntries(readRange, early);
-    if (onEarly) try { onEarly(r1.files, version); } catch (e) { console.warn('early game data', e); }
+    // the prefetched world generator data: the same entries (nothing cached, the same jar)
+    const r1 = spec ? await spec.early.catch(() => readEntries(readRange, early)) : await readEntries(readRange, early);
+    mark('early');
+    if (onEarly) try { onEarly(r1.files, version, key); } catch (e) { console.warn('early game data', e); }
     const r2 = await readEntries(readRange, rest, (l, t) => onProgress(`Reading ${want.length} files from the ${version} jar… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
     const files = new Map([...r1.files, ...r2.files]), requests = r1.requests + r2.requests, bytes = r1.bytes + r2.bytes;
     const stats = {jarBytes: size, readBytes: bytes + cdBytes + 65557, requests: requests + 2, files: files.size, ms: Math.round(performance.now() - t0)};
     cachePut(key, {files, stats});
-    return {files, version, source: file ? 'file' : 'mojang', stats};
+    return {files, version, source: file ? 'file' : 'mojang', stats, key};
 }
 const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'assets/minecraft/textures/environment/clouds.png', 'data/minecraft/worldgen/noise_settings/overworld.json', 'data/minecraft/tags/worldgen/biome/is_overworld.json',
     'data/minecraft/structure/ancient_city/city_center/city_center_1.nbt', 'assets/minecraft/font/include/default.json'];
