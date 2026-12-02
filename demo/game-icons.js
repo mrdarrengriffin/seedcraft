@@ -25,8 +25,10 @@ const T = 'assets/minecraft/textures/';
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const ICON_DB = 'seedcraft-game-icons', ICON_STORE = 'icons';
 const GAME_DB = 'voxel-demo-gamefiles', GAME_STORE = 'files';   // jar.js's cache (read only here)
-/** Ranges closer than this are fetched as one request: a few KB more beats another round trip. */
-const MERGE_GAP = 8 * 1024;
+/** At most this many range requests at once: nearby textures are merged (smallest gaps first) until there are this few. A
+ *  browser opens at most 6 HTTP/1.1 connections to a host, and a new connection costs a TLS handshake: a few KB more beats
+ *  queueing behind another request (the item textures sit within ~0.25 MB of each other). */
+const MAX_REQUESTS = (() => { try { return Number(new URLSearchParams(location.search).get('gi-req')) || 4; } catch { return 4; } })();   // ?gi-req=n: testing
 
 const urls = new Map();      // texture path → object URL, for this page
 const pending = new Map();   // texture path → Promise<url | null>
@@ -114,10 +116,12 @@ async function latestJar() {
 /** Read entries [{path, off, hdr (null: unknown), csize, size, method}] with as few requests as the gaps allow. → Map(path → bytes) */
 async function readEntries(url, entries) {
     entries = [...entries].sort((a, b) => a.off - b.off);
-    const groups = [];
-    for (const e of entries) {
-        const end = e.off + (e.hdr ?? 30 + 256 + e.path.length) + e.csize, g = groups.at(-1);
-        if (g && e.off - g.end < MERGE_GAP) { g.items.push(e); g.end = Math.max(g.end, end); } else groups.push({start: e.off, end, items: [e]});
+    let groups = entries.map(e => ({start: e.off, end: e.off + (e.hdr ?? 30 + 256 + e.path.length) + e.csize, items: [e]}));
+    while (groups.length > MAX_REQUESTS) {   // merge the two neighbours with the smallest gap
+        let best = 0;
+        for (let i = 1; i < groups.length - 1; i++) if (groups[i + 1].start - groups[i].end < groups[best + 1].start - groups[best].end) best = i;
+        const a = groups[best], b = groups[best + 1];
+        groups.splice(best, 2, {start: a.start, end: Math.max(a.end, b.end), items: [...a.items, ...b.items]});
     }
     const out = new Map();
     await Promise.all(groups.map(async g => {
@@ -152,12 +156,20 @@ async function listJar({url, size}) {
     return out;
 }
 let tocP = null;   // one table of contents per page
-async function fromMojang(paths) {
+/** Show the index's textures as soon as they arrive, while Mojang's manifest is still being checked (on a first visit its
+ *  connection is often the slowest step). Safe: the jar's URL is content-addressed, so they are that jar's genuine textures;
+ *  if the manifest then names a newer release, they're replaced from it, and only checked icons are kept in the cache.
+ *  false: nothing shows until the check is done. */
+const SHOW_BEFORE_CHECK = true;
+async function fromMojang(paths, onEarly) {
     const indexed = paths.filter(p => INDEX.entries[p]);
     // the index's bytes, fetched while the manifest is checked (the jar's URL names its content, so they're right for that jar)
     const spec = indexed.length ? readEntries(INDEX.url, indexed.map(p => { const [off, hdr, csize, size, method] = INDEX.entries[p]; return {path: p, off, hdr, csize, size, method}; })) : null;
     spec?.catch(() => {});
+    let checked = null;
+    if (SHOW_BEFORE_CHECK && spec && onEarly) spec.then(async r => { if (checked === null) { const b = await iconsFrom(p => r.files.get(p), indexed); if (checked !== 'other') onEarly(b); } }).catch(() => {});
     const jar = await latestJar();
+    checked = jar.sha1 === INDEX.sha1 ? 'same' : 'other';
     let files = new Map(), how = 'index';
     if (jar.sha1 === INDEX.sha1 && spec) files = (await spec).files;
     const rest = paths.filter(p => !files.has(p));
@@ -171,8 +183,17 @@ async function fromMojang(paths) {
 }
 
 // ---- the public part ------------------------------------------------------------------------------------------------------
-function publish(blobs) {
-    for (const [p, blob] of blobs) if (!urls.has(p)) urls.set(p, URL.createObjectURL(blob));
+function publish(blobs, replace = false) {
+    for (const [p, blob] of blobs) {
+        if (urls.has(p)) { if (!replace) continue; URL.revokeObjectURL(urls.get(p)); }
+        urls.set(p, URL.createObjectURL(blob));
+    }
+}
+/** Paint every <img data-item> on the page with what this page has, and say so. */
+function paintPage(info) {
+    const imgs = [...document.querySelectorAll('img[data-item]')], icons = result(imgs.map(i => i.dataset.item));
+    paint(imgs, icons);
+    dispatchEvent(new CustomEvent('game-icons', {detail: {icons, ...info}}));
 }
 const result = paths => Object.fromEntries(paths.filter(p => urls.has(p)).map(p => [p, urls.get(p)]));
 
@@ -187,7 +208,7 @@ export async function loadGameIcons(paths) {
             const t0 = performance.now();
             mark('start');
             let source = 'cache', left = want;
-            if (TEST !== 'nocache') {
+            if (TEST !== 'nocache' && TEST !== 'mismatch') {
                 publish(await cachedIcons(left));
                 left = left.filter(p => !urls.has(p));
                 if (left.length) {   // the Explorer's game data, from before the icon cache existed
@@ -201,8 +222,8 @@ export async function loadGameIcons(paths) {
             }
             if (left.length && typeof fetch === 'function') {
                 try {
-                    const {blobs, how, sha1} = await fromMojang(left);
-                    storeIcons(blobs, sha1); publish(blobs); source = 'mojang-' + how;
+                    const {blobs, how, sha1} = await fromMojang(left, b => { publish(b); mark('shown'); paintPage({source: 'mojang-index-unchecked', ms: Math.round(performance.now() - t0)}); });
+                    storeIcons(blobs, sha1); publish(blobs, how !== 'index'); source = 'mojang-' + how;
                 } catch (e) { console.warn('game icons: Mojang', e); source = 'drawn'; }
             }
             mark('done');

@@ -26,10 +26,17 @@ export const paintGameIcons = (root: ParentNode = document) => gameIconsModule()
 /** The game textures themselves, {path: object URL} (for a canvas, CSS…): those it can't get are left out. */
 export const loadGameIcons = (paths: string[]) => gameIconsModule().then(m => m.loadGameIcons(paths)).catch(() => ({} as Record<string, string>));
 
-/** paintGameIcons() for the whole page once it has painted and gone idle, so the game's icons never delay the page. */
+/** paintGameIcons() for the whole page once it has had its first contentful paint (or, where paint timing isn't available,
+ *  a moment after load), so the game's icons never delay the page. The work is small (a few KB from IndexedDB or Mojang). */
 export function gameIconsAfterPaint() {
-    const idle = (cb: () => void) => 'requestIdleCallback' in window ? requestIdleCallback(cb, {timeout: 300}) : setTimeout(cb, 50);
-    requestAnimationFrame(() => setTimeout(() => idle(() => paintGameIcons()), 0));
+    let started = false;
+    const start = () => { if (started) return; started = true; setTimeout(() => paintGameIcons(), 0); };
+    try {
+        const po = new PerformanceObserver(list => { if (list.getEntries().some(e => e.name === 'first-contentful-paint')) { po.disconnect(); start(); } });
+        po.observe({type: 'paint', buffered: true});
+    } catch { /* no paint timing */ }
+    const late = () => setTimeout(start, 1500);
+    if (document.readyState === 'complete') late(); else addEventListener('load', late, {once: true});
 }
 
 export type ParseSeed = (t: string) => {seed: string; text?: boolean};
