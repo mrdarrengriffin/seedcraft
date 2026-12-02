@@ -274,7 +274,8 @@ function meshNode(world, v, tinted) {
             for (let k = P - 2; k >= 0; k--) { const a = o + k * P + i; if (cls[row + k * P + i] === AIR && SL[a + P] - s > SL[a]) SL[a] = SL[a + P] - s; }
         }
     }
-    const light = (i, j, k) => j > jB ? 15 : j < jA ? 0 : SL[(j - jA) * C + Math.max(0, Math.min(P - 1, k)) * P + Math.max(0, Math.min(P - 1, i))];
+    // the nether and the End have no sky light (the game lights them evenly): their faces are all lit, only the AO shades them
+    const light = (i, j, k) => dim !== 'overworld' || j > jB ? 15 : j < jA ? 0 : SL[(j - jA) * C + Math.max(0, Math.min(P - 1, k)) * P + Math.max(0, Math.min(P - 1, i))];
     // a face's shading: smooth AO at its 4 corners (the game's rule over the 3 voxels in front of each corner) and its sky light
     const occ = (i, j, k) => opaque(at(i, j, k)) ? 1 : 0;
     const shade = (d, ii, j, kk) => {
