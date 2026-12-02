@@ -97,5 +97,10 @@ const t = tool ? toolBySlug(tool) : undefined;
   paintIcons();
   gameIconsAfterPaint();   // then the game's own textures for every <img data-item>, swapped in place
 </script>
+<!-- the app shell from Cache Storage on later visits (public/sw.js), from any page, not only the Explorer; not locally
+     (a cached shell would hide edits), where demo/app.js registers it with #sw -->
+<script is:inline>
+if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) addEventListener('load', () => navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {}));
+</script>
 </body>
 </html>
