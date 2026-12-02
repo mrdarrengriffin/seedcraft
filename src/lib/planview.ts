@@ -46,6 +46,7 @@ export class PlanView {
     private hover: {x: number; z: number} | null = null;
     private sel: {x: number; z: number} | null = null;
     private fitted = true;
+    private noBand = false;   // fit() leaves the runs band out when it would make the rows too small to read
     private raf = 0;
     onCell: (c: CellInfo | null, client?: {x: number; y: number}) => void = () => {};
 
@@ -80,7 +81,7 @@ export class PlanView {
         this.bands.top = num ? Math.round(18 * this.dpr) : 0;
         this.bands.left = num ? Math.round(widest + 10 * this.dpr) : 0;
         let right = 0;
-        if (cssCell >= 11) {
+        if (!this.noBand && cssCell >= 11) {
             this.x.font = this.font(Math.min(12, cssCell - 2));
             for (let z = 0; z < g.d; z++) right = Math.max(right, this.x.measureText(runsText(rowRuns(g, this.layer, z))).width);
             right = Math.min(Math.round(right + 14 * this.dpr), Math.round(this.W * 0.4));
@@ -91,11 +92,14 @@ export class PlanView {
     fit() {
         if (!this.g || !this.W) return;
         this.fitted = true;
-        for (let pass = 0; pass < 2; pass++) {   // the right band depends on the cell size: settle in two passes
-            this.layout();
-            const a = this.area(), pad = Math.round(8 * this.dpr);
-            this.cell = Math.max(1, Math.min(Math.round(40 * this.dpr), Math.floor(Math.min((a.w - 2 * pad) / this.g.w, (a.h - 2 * pad) / this.g.d))));
-        }
+        // the runs band needs rows tall enough to read, and takes width: fit without it, then with it if the rows stay readable
+        const fitCell = () => { const a = this.area(), pad = Math.round(8 * this.dpr);
+            return Math.max(1, Math.min(Math.round(40 * this.dpr), Math.floor(Math.min((a.w - 2 * pad) / this.g!.w, (a.h - 2 * pad) / this.g!.d)))); };
+        this.noBand = true; this.layout();
+        const bare = fitCell();
+        this.noBand = false; this.cell = bare; this.layout();
+        const banded = this.bands.right ? fitCell() : bare;
+        if (banded / this.dpr >= 11) this.cell = banded; else { this.cell = bare; this.noBand = true; }
         this.layout();
         const a = this.area();
         this.ox = Math.round((a.w - this.cell * this.g.w) / 2); this.oy = Math.round((a.h - this.cell * this.g.d) / 2);
@@ -108,7 +112,7 @@ export class PlanView {
         const old = this.cell, next = Math.max(1, Math.min(Math.round(120 * this.dpr), Math.round(old * f) === old ? old + Math.sign(f - 1) : Math.round(old * f)));
         if (next === old) return;
         const gx = (cx - this.ox) / old, gy = (cy - this.oy) / old;
-        this.cell = next; this.fitted = false;
+        this.cell = next; this.fitted = false; this.noBand = false;
         this.layout();
         const b = this.area();   // the bands may change size with the zoom: keep the point under the cursor
         this.ox = Math.round(cx + a.x - b.x - gx * next); this.oy = Math.round(cy + a.y - b.y - gy * next);
@@ -267,7 +271,7 @@ export class PlanView {
             x.font = this.font(11);
             const show = (i: number, n: number, k: number) => {
                 const v = this.o.numbers === 'edge' ? i + 1 : fromCentre(i, n);
-                return k === 1 || v % k === 0 || (this.o.numbers === 'edge' && (i === 0 || i === n - 1)) || (this.o.numbers === 'centre' && Math.abs(v) <= 1 && k <= 5);
+                return k === 1 || v % k === 0 || (this.o.numbers === 'edge' && (i === 0 || i === n - 1));
             };
             x.save(); x.beginPath(); x.rect(a.x, 0, a.w, b.top); x.clip(); x.textAlign = 'center';
             const kx = stepFor(s);

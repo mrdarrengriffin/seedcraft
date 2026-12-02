@@ -193,11 +193,12 @@ html.mc-font .panel > h2, html.mc-font .panel > .head h2, html.mc-font .panel > 
 html.mc-gui .btn:not(.ghost) { border: 0; border-radius: 0; background: none; box-shadow: none; image-rendering: pixelated;
   border-image: var(--spr-button) 3 fill / calc(3 * var(--px)) repeat; color: #fff; text-shadow: 1px 1px 0 #3f3f3f; }
 html.mc-gui .btn:not(.ghost):hover, html.mc-gui .btn:not(.ghost):focus-visible { border-image-source: var(--spr-button-hi); color: #fff; background: none; }
-html.mc-gui .btn:not(.ghost):active { border-image-source: var(--spr-button-hi); padding-top: 2px; filter: brightness(0.88); }
-html.mc-gui .btn:not(.ghost):disabled { border-image-source: var(--spr-button-off); color: #a0a0a0; text-shadow: none; padding-top: 0; filter: none; }
+html.mc-gui .btn:not(.ghost):active { border-image-source: var(--spr-button-hi); transform: translateY(1px); filter: brightness(0.88); }
+html.mc-gui .btn:not(.ghost):disabled { border-image-source: var(--spr-button-off); color: #a0a0a0; text-shadow: none; transform: none; filter: none; }
 html.mc-gui .btn.primary:not(.ghost) { box-shadow: 0 0 0 1px var(--accent-hover); }
 html.mc-gui .btn:not(.ghost):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-html.mc-gui.mc-font .btn:not(.ghost) { font-family: var(--mc-font); font-size: 16px; font-weight: 400; font-synthesis: none; text-shadow: 2px 2px 0 #3f3f3f; }
+html.mc-gui.mc-font .btn:not(.ghost) { font-family: var(--mc-font); font-size: 16px; font-weight: 400; font-synthesis: none; text-shadow: 2px 2px 0 #3f3f3f;
+  white-space: normal; text-align: center; height: auto; min-height: var(--h); max-width: 100%; line-height: 18px; padding-block: 4px; }   /* long labels wrap on phones */
 html.mc-gui.mc-font .btn:not(.ghost):disabled { text-shadow: none; }
 
 /* the container panel: light grey, a black outline, white top-left and dark bottom-right bevels */
