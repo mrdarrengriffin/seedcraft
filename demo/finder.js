@@ -653,7 +653,20 @@ function imageOf(url) {
     if (!im) { im = new Image(); im.src = url; images.set(url, im); }
     return im.complete && im.naturalWidth ? im : null;
 }
-addEventListener('ui-icons', () => images.clear());
+/** An item texture with a one-texel dark outline, the way the game draws its own map markers: it reads on any biome. */
+const outlines = new Map();
+function outlinedOf(im) {
+    let c = outlines.get(im);
+    if (c) return c;
+    const w = im.naturalWidth, h = im.naturalHeight, sil = Object.assign(document.createElement('canvas'), {width: w, height: h}), sx = sil.getContext('2d');
+    sx.drawImage(im, 0, 0); sx.globalCompositeOperation = 'source-in'; sx.fillStyle = '#11161b'; sx.fillRect(0, 0, w, h);
+    c = Object.assign(document.createElement('canvas'), {width: w + 2, height: h + 2});
+    const x = c.getContext('2d');
+    for (const [dx, dy] of [[0, 1], [2, 1], [1, 0], [1, 2]]) x.drawImage(sil, dx, dy);   // up, down, left, right: a pixel-art outline
+    x.drawImage(im, 1, 1);
+    outlines.set(im, c); return c;
+}
+addEventListener('ui-icons', () => { images.clear(); outlines.clear(); });
 function marker(ctx, [sx, sy], s, dpr, st) {
     const game = ui()?.gameIcon, d = st && decoOf(st.id), deco = d && game?.('deco/' + d), item = !deco && game?.(s.icon);
     const im = imageOf(deco || item);
@@ -662,8 +675,8 @@ function marker(ctx, [sx, sy], s, dpr, st) {
         if (deco) {   // 8x8 pixel art with its own outline, at a whole multiple (3x: 24 px) so its pixels stay crisp
             const k = Math.max(3, Math.round(3 * dpr)), w = im.naturalWidth * k, h = im.naturalHeight * k;
             ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - h / 2), w, h);
-        } else {   // the 16x16 item, at a whole multiple (2x: 32 px)
-            const w = 16 * Math.max(2, Math.round(2 * dpr)); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
+        } else {   // the 16x16 item with its outline (18x18), at a whole multiple (2x: 36 px)
+            const o = outlinedOf(im), w = o.width * Math.max(2, Math.round(2 * dpr)); ctx.drawImage(o, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
         }
         ctx.restore(); return;
     }
