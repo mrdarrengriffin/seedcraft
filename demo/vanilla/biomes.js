@@ -138,8 +138,9 @@ function root(T) {
 // The same tree flattened into typed arrays (node i: bounds BMIN/BMAX[i*7..], children CH[CS[i]..CS[i+1]), biome VAL[i]
 // for leaves (-1 for inner nodes)); flatSearch is searchNode over it — same visiting order and arithmetic.
 const flats = new Map();
-function flatTree(T) {
-  if (flats.has(T)) return flats.get(T);
+// ex: 1 in 26.4, whose Climate.Parameter.distance treats max as exclusive (target - max + 1 above it)
+function flatTree(T, ex = 0) {
+  if (flats.has(T) && flats.get(T)[ex]) return flats.get(T)[ex];
   const nodes = [];
   (function number(n) { n._i = nodes.length; nodes.push(n); if (n.children) n.children.forEach(number); })(root(T));
   const N = nodes.length, BMIN = new Float64Array(N * 7), BMAX = new Float64Array(N * 7), VAL = new Int32Array(N), CS = new Int32Array(N + 1);
@@ -150,15 +151,16 @@ function flatTree(T) {
     CS[i] = CH.length; if (n.children) for (const c of n.children) CH.push(c._i);
   });
   CS[N] = CH.length;
-  const flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH) };
-  flats.set(T, flat);
+  const flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH), EX: ex };
+  if (!flats.has(T)) flats.set(T, []);
+  flats.get(T)[ex] = flat;
   return flat;
 }
 function flatDist(F, i, t) {
-  const mn = F.BMIN, mx = F.BMAX, o = i * 7;
+  const mn = F.BMIN, mx = F.BMAX, o = i * 7, ex = F.EX;
   let s = 0;
   for (let d = 0; d < 7; d++) {
-    const td = t[d], above = td - mx[o + d], below = mn[o + d] - td, p = above > 0 ? above : Math.max(below, 0);
+    const td = t[d], above = td - mx[o + d] + ex, below = mn[o + d] - td, p = above > 0 ? above : Math.max(below, 0);
     s += p * p;
   }
   return s;
@@ -227,7 +229,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   const minY = gen.minY, height = gen.height, qMinY = minY >> 2, qH = height >> 2;
   const zoomSeed = obfuscateSeed(gen.seed);
   const target = new Float64Array(7);
-  const F = end ? null : flatTree(table);
+  const F = end ? null : flatTree(table, atLeast(gen.version ?? '26.3', '26.4') ? 1 : 0);
   let last = -1;   // Climate.RTree.lastResult (ThreadLocal in the game), a flat node index
   const find = () => { last = flatSearch(F, 0, target, last); return F.VAL[last]; };
   // TheEndBiomeSource.getNoiseBiome: the_end within 64 chunks of the origin, else by erosion (= end/islands) at the
