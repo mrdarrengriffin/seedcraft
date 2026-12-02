@@ -1,0 +1,221 @@
+# CLAUDE.md
+
+Guidance for AI coding agents (and humans) working on this repository. Read it before you change anything.
+
+## What this is
+
+Seedcraft ([seedcraft.app](https://seedcraft.app/), [github.com/mrdarrengriffin/seedcraft](https://github.com/mrdarrengriffin/seedcraft))
+is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 18 tools for seeds, worlds, players and servers. It is
+an Astro static site on Cloudflare Workers static assets, plus one small Worker for `/api/*`. Its core is the **Explorer**
+(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`), checked block by block against
+the official server, with a WebGL2 renderer and module workers (`demo/`). Several other tools (seed finder, structure finders,
+spawn, loot, seed cracker, schematic viewer) reuse the same engine. Game data is read from Mojang's jar **in the visitor's
+browser**; nothing of Mojang's is stored or hosted by the project.
+
+## Commands
+
+Node ≥ 22.23 (`.node-version`: 24; the tests import `.ts` directly, so Node needs type stripping). Python 3 for `serve.py`.
+
+| Command | What it does |
+|---|---|
+| `npm install` | Dev dependencies only (Astro, Wrangler, Workers types). The engine in `demo/` has no dependencies. |
+| `npm run dev` | `astro dev` on http://localhost:4321/: the site with hot reload; `/demo/…` is served straight from the repo. Doesn't apply `public/_redirects`. |
+| `python serve.py [port]` | Serves the repository as it is (default port 8765), no build: the engine's development page is `/demo/`. Use it for engine-only work. |
+| `npm run build` | `astro build` → `dist/` (the whole static site; `demo/` copied verbatim). Fails if a tool is `live` without its page. |
+| `npm run preview` | `astro preview` of `dist/`. |
+| `python serve.py [port] --dist` | Serves `dist/`, follows `_redirects`, answers 404s with `404.html`, no caching. |
+| `python serve.py [port] --prod` | As `--dist`, with seedcraft.app's caching (`/demo/*` 5 min, `/_astro/*` immutable). Use for load-timing and service-worker checks. |
+| `npm run dev:worker` | `wrangler dev --port 8785`: after `npm run build`, serves `dist/` with Cloudflare's own asset server, `_headers`, `_redirects` and the `/api/*` Worker together. |
+| `npm test` | Unit tests (`node --test "test/*.test.ts"`): Worker helpers, MOTD text, blocklist, speedrun filters. Needs no game data. |
+| `npm run check` | `tools/modulepreload.mjs --check`: fails if the Explorer's `<link rel="modulepreload">` list is stale. `node tools/modulepreload.mjs` rewrites it. |
+| `npm run icons` / `npm run icons:check` | `tools/icon-index.mjs`: writes / checks `demo/icon-index.js` (byte offsets of game icons inside Mojang's jar; numbers only). Needs the network (reads Mojang's manifest and jar index). |
+| `node tools/brand-icons.mjs` | Rebuilds `public/favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `icon-512.png` and `brand-mark.svg` from `brand/seedcraft-icon.json`. |
+| `node tools/vtest/suite.mjs quick` | The exactness suite (~4 min), one line per test, `ok` or `FAIL` (`quick` skips the slow region-file sweeps). Always exits 0: read the lines. Its `biome point path` test starts the Java probe (heavy). Needs the reference data below. |
+
+**Reference data (`TOOLS_DIR`).** The exactness tests compare against the official game, so they need local, gitignored files
+under `tools/` (see `.gitignore`): `vanilla/data/` (the client jar's `data/`), `inner/server-inner.jar`, `datagen/` reports,
+`server-26.3.jar`, a `jdk-25*` folder, reference worlds `server-<seed>-<name>/`, probe dumps `vtest/ref/`, and `mc-26.4/` (the same
+layout for 26.4). They are never committed. `tools/vtest/tools-dir.mjs` reads them from `TOOLS_DIR` (default: this checkout's
+`tools/`). In a worktree, point `TOOLS_DIR` at the folder that holds them instead of copying or linking it:
+
+```sh
+TOOLS_DIR=/path/to/main-checkout/tools node tools/vtest/suite.mjs quick
+```
+
+Not everything honours `TOOLS_DIR` yet: `tools/vtest/probe/run.sh` / `runs.sh` look for the JDK in the checkout's own
+`tools/`, `tools/locate-ref.mjs` reads `TOOLS`, and `tools/refgen.mjs` works in the current directory.
+`tools/vtest/NOTES.md` is the testing guide (every test, how to regenerate reference worlds, the baseline numbers).
+
+## Architecture map
+
+### Site vs engine
+
+| Part | Where | Built how |
+|---|---|---|
+| Site: landing page, tool pages, layout, sitemap | `src/` (Astro, TypeScript) | Bundled by Astro/Vite into `dist/` |
+| Engine: Explorer and shared modules | `demo/` (plain ES modules, no dependencies) | **Not bundled.** `integrations/passthrough.mjs` serves `/demo/…` untouched in `astro dev` and copies `demo/` verbatim to `dist/demo/` (module workers use `new URL(…, import.meta.url)`, which bundling breaks) |
+| Static files | `public/` (`_headers`, `_redirects`, `sw.js`, icons, `og.jpg`) | Copied to `dist/` |
+| API | `worker/` (Cloudflare Worker) | `wrangler deploy` with `dist/` as assets |
+
+Site code loads engine modules at run time with `import(/* @vite-ignore */ '/demo/…')` (`src/lib/engine.ts`), never through Vite.
+`src/pages/explorer/index.astro` is a shell: `demo/app.js` builds the interface (`ui.js`) and then starts `main.js`.
+
+### The Explorer's data flow
+
+```mermaid
+flowchart LR
+    jar[("Mojang's client jar<br/>or the visitor's copy")] -->|"jar.js: HTTP range reads"| files["worldgen JSON, tags,<br/>templates, models, textures"]
+    files <--> idb1[("IndexedDB<br/>voxel-demo-gamefiles")]
+    files -->|"exact.js packWorldgen"| pool["Worker pool<br/>worker.js → world.js → exact.js"]
+    files -->|"assets.js"| gpu["Quad table,<br/>texture array, tints"]
+    cond["conductor.js<br/>proto-chunk store, job order"] <-->|"proto / deco / final jobs"| pool
+    pool -->|"demo/vanilla: biomes → noise → surface →<br/>carvers → structures → features"| chunks["Final chunks"]
+    chunks <--> idb2[("IndexedDB exact-chunks<br/>chunks, map tiles, LOD voxels")]
+    chunks -->|"world.js meshChunk: light + 12-byte faces"| gl["main.js WebGL2 renderer"]
+    gpu --> gl
+    pool -->|"lod-voxel.js"| lod["Far view nodes"] -->|"lod-view.js"| gl
+    pool -->|"biome + height tiles"| map["2D map"]
+```
+
+| Stage | Files | Notes |
+|---|---|---|
+| Game data | `jar.js`, `assets.js`, `entities.js`, `gui-assets.js`, `pixelfont.js`, `fallback.js` | `jar.js` range-reads only the entries it needs (worldgen data first, ~0.4 MB, so the map starts early). Cached in IndexedDB `voxel-demo-gamefiles` under keys ending `:v${CACHE_VERSION}`. Without data, `fallback.js` gives a procedural stand-in world. |
+| Worker pool | `main.js` (pool, scheduler), `worker.js`, `world.js` (`runJob`, mesher, approximate generator) | Jobs: gen, mesh, relight, map tiles, LOD. Cancellable via a shared `Int32Array` epoch when cross-origin isolated. |
+| Conductor | `conductor.js` | Main thread keeps proto-chunk records and lends the 3×3 around a decoration to an idle worker (buffers transferred). Each proto chunk and decoration runs once. |
+| Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data. Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
+| Meshing and rendering | `world.js` `meshChunk`, `main.js` WebGL section | One quad = 12 bytes in an RGB32UI texture, expanded in the vertex shader. |
+| Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Voxy-style voxels of real block states, from final density at noise-cell corners. |
+| Map and finder | `main.js`, `finder.js`, `finder-job.js`, `vanilla/structures/locate.js`, `vanilla/biome-locate.js` | Structure icons, `/locate`, biome finder. |
+| Service worker | `public/sw.js`, registered by `demo/app.js` | App shell, stale-while-revalidate by **generation** (see Hard rules). Skips `/api/`, Range requests and `/_blob/`. Locally only with `#sw`; `#nosw` unregisters it. |
+
+**Cache keys.** Chunks, map tiles and LOD voxels live in IndexedDB `exact-chunks` (`chunk-cache.js`). Keys come from
+`exact.js` `generatorId` / `mapKeyOf`: `GENERATOR_VERSION` + the **code fingerprint** (`code-fp.js`: a hash of `exact.js` and
+every module it imports) + a fingerprint of every byte of the game data + seed + pipeline flags + dimension. LOD keys also hash
+`lod-voxel.js` (`lodFingerprint`). Every entry carries its full key and is checked on read. The fingerprint hashes each
+module's whole text, comments included: any edit under `demo/vanilla/` or `exact.js`'s imports, even a comment, makes
+returning visitors regenerate their cached chunks and map tiles. Game icons are cached in
+IndexedDB `seedcraft-game-icons` (`game-icons.js`).
+
+### Tool pages and the registry
+
+- `src/data/tools.ts` is the only list of tools (slug, name, category, blurb, icon, `item`, `live`). The landing grid, the
+  tools menu (the Explorer's too), the search box (`src/lib/search.ts`) and `sitemap.xml` all come from it.
+- Each tool is `src/pages/<slug>/index.astro` on `src/layouts/Site.astro` (head, top bar, footer with the disclaimer).
+  `finder/[structure].astro` makes one page per structure from `src/data/structures.ts`.
+- Page logic lives in `src/lib/*.ts`. Engine-backed tools talk to `demo/*-api.js` modules: `finder-api.js`, `spawn-api.js`,
+  `loot-api.js`, `schematic-view.js`, and the seed finder's `demo/seedfinder/`.
+
+### Cloudflare Worker (`worker/`)
+
+`wrangler.jsonc` sets `run_worker_first: ["/api/*"]`: only these requests run the Worker; everything else is a static asset.
+
+| Endpoint | Does | Code |
+|---|---|---|
+| `GET /api/player/<name or UUID>` | UUID, name, skin URL and model, cape (Mojang, PlayerDB fallback) | `worker/mojang.ts` |
+| `GET /api/server/<host[:port]>[?edition=bedrock]` | Java server list ping over TCP (Bedrock via mcstatus.io) | `worker/ping.ts`, `worker/net.ts` |
+| `GET /api/blocked` | Mojang's blocklist of server-address hashes | `worker/index.ts`, `src/lib/blocked.ts` |
+
+Answers are edge-cached (Cache API) and rate-limited per IP (`LIMIT_API`, `LIMIT_PING`). Private, loopback and link-local
+targets are refused. Textures are never fetched or proxied by the Worker.
+
+## Hard rules
+
+1. **No Mojang assets in the repo or on the site.** Never commit, host, proxy or cache server-side jars, textures, models,
+   sounds, fonts, decompiled code, extracted `data/` or `assets/`, or region files. Game files are read at run time in the
+   visitor's browser only (Mojang's CDN with CORS, or the visitor's own jar). `.gitignore` covers `tools/` data and any
+   `assets/minecraft/` or `data/minecraft/` folder; keep it that way. Generated tables such as `demo/icon-index.js` and
+   `demo/loot-items.js` hold numbers only.
+2. **Decompiled code is for reading, never copying.** Use it to understand behaviour, then write the port in your own words.
+3. **Exactness.** Generator output must match the official server. `node tools/vtest/suite.mjs` numbers must not go down
+   (baseline in `tools/vtest/NOTES.md`). For speed work, also run `golden-test.mjs` against a frozen copy of the old
+   `demo/vanilla/`: bit-identical or it doesn't land.
+4. **Bump `GENERATOR_VERSION`** (`demo/exact.js`) whenever generator output changes. The code fingerprint also invalidates
+   caches, but the version tag is the deliberate signal and it guards loads where the fingerprint can't be computed.
+5. **Brand.** The disclaimer text is exactly
+   `NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.` (`DISCLAIMER` in
+   `src/data/tools.ts`, shown in every footer). "Minecraft" is never in a tool's name and never leads a title. Branding is
+   original only: the pixel-art icon in `brand/` (built by `tools/brand-icons.mjs`) and the project's own pixel font; no
+   Minecraft logos, logo font or game textures as branding. Game textures may appear as content (`item:` icons), read at run
+   time. No ads, no affiliate links, never ask for Microsoft or Mojang credentials, no searchable directory of players.
+6. **Cross-origin isolation stays on.** COOP `same-origin` and COEP `require-corp` on every page (`public/_headers`,
+   `astro.config.mjs`, `integrations/passthrough.mjs`, `serve.py`). SharedArrayBuffer, the shared block-state registry and job
+   cancelling depend on it. Anything cross-origin must send CORS or CORP.
+7. **Service-worker generations.** `public/sw.js` serves one whole generation of files per page load and only switches at the
+   next navigation, so a page and its workers never run two deploys. Never fill a generation's miss from another generation,
+   never cache `/api/`, and keep the `reset-shell` message path (`main.js` uses it if a worker reports different generator
+   code).
+8. **After changing imports** in the Explorer's static graph (`demo/app.js`, `demo/main.js` and what they import), run
+   `node tools/modulepreload.mjs` (and `npm run check`). **After adding an icon** (`item:` in `tools.ts`, `data-item=` in
+   `src/`, or `EXTRA` in `tools/icon-index.mjs`), run `npm run icons`.
+
+## Working conventions
+
+- **British English** in UI copy, plain and friendly, sentence case ("colour", "centre", "licence").
+- **Commits:** subject `Area: what changed, in plain words` (e.g. `Seed finder: …`, `Exact 3D: …`, `Worker: …`), then a body
+  that says why, wrapped near 120 columns, ending with the `Co-Authored-By:` trailer the session asks for. One logical change
+  per commit.
+- **`main` auto-deploys to seedcraft.app** (Workers Builds: `npm run build`, then `npx wrangler deploy`). Push to `main` only
+  verified work. Work on a branch or worktree; merge when it's checked.
+- **Verify in a real browser on a production build** (`npm run build`, then `python serve.py 8766 --prod` or
+  `npm run dev:worker`), not only in `astro dev`. Check at 360 px wide as well as desktop.
+- **Multi-agent safety:**
+  - Each agent works in its own `git worktree` on its own branch.
+  - **Never junction, symlink or hard-link into the main checkout.** Point at shared data with `TOOLS_DIR`.
+  - **Never `git worktree remove --force`** (or a recursive delete) on a folder that might hold links: on Windows it follows
+    junctions and has wiped the gitignored `tools/` data (JDK, decompiled game, 26.4 data) before.
+  - **One heavy process at a time.** The development PC has 16 GB of RAM; headless Chrome with WebGL (~1 GB each) and the Java
+    server are "heavy". Agree with the other agents who holds the heavy slot before starting one (a shared lock, for example
+    an atomic `mkdir` of an agreed lock folder, removed when done), close the browser or server after each measurement, and
+    never kill the user's own Chrome.
+  - Use a port other than 8765 for your own servers (the user's own `serve.py` often runs there).
+
+## Adding a tool page (brief)
+
+1. Add or find the entry in `src/data/tools.ts` with `live: false`.
+2. Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`; its comments are the checklist.
+3. Build it, keeping state in the URL hash; check it at 360 px.
+4. Set `live: true`; run `npm run icons` if you added an `item`.
+5. `npm run build`, browser check, commit page + registry (+ `_redirects` rule) together.
+
+Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Known gaps and backlog
+
+| Area | State |
+|---|---|
+| Seed finder / speedrun spawn | Exact to the spawn **chunk** only (the game's spawn chunk; the exact block needs full decoration, done afterwards on the speedrun page). |
+| Jungles | Tree decorators (`trunk_vine`, `cocoa`) draw a different number of random numbers than the game: full pipeline 99.0–99.5% (NOTES.md "Open: jungles"). |
+| Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
+| Player / skin | The default-skin formula (`src/lib/game-skins.ts`, `floorMod(uuid.hashCode(), 18)`) isn't verified against the game. |
+| Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
+| Brand | `public/og.jpg` still shows the old mark and "Seedcraft Explorer" framing; `docs/*.webp` screenshots predate the native GUI and new icon. |
+| Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
+
+## Where to find things
+
+| Path | Purpose |
+|---|---|
+| `src/data/tools.ts` | The tool registry, `DISCLAIMER`, `SITE`, `REPO` |
+| `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
+| `src/layouts/Site.astro` | Shared head, top bar, footer |
+| `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…) |
+| `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
+| `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
+| `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |
+| `demo/exact.js`, `demo/conductor.js`, `demo/worker.js`, `demo/world.js` | Exact world in workers, job store, worker entry, mesher |
+| `demo/chunk-cache.js`, `demo/code-fp.js` | IndexedDB cache, generator code fingerprint |
+| `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js` | Far view |
+| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`) |
+| `demo/*-api.js`, `*-worker.js` | Engine entry points for other tools (finder, spawn, loot, schematic) |
+| `demo/seedfinder/` | Seed finder query, search, 48-bit RNG, spawn |
+| `demo/game-icons.js`, `demo/icon-index.js` | Game icons read from Mojang at run time; generated offsets |
+| `integrations/passthrough.mjs` | Serves and ships `demo/` untouched |
+| `public/_headers`, `public/_redirects`, `public/sw.js` | Isolation and caching headers, pretty-link rewrites, service worker |
+| `worker/` | `/api/*` Worker |
+| `wrangler.jsonc` | Cloudflare config (assets, rate limits) |
+| `test/` | `npm test` unit tests |
+| `tools/vtest/` | Exactness tests, benches, `browser/` headless-Chrome scripts, `probe/` Java probes, `NOTES.md` |
+| `tools/loot/`, `tools/seedfinder/` | Loot and seed-finder checks against the server or the full engine |
+| `tools/*.mjs` | `modulepreload`, `icon-index`, `brand-icons`, `refgen`, `locate-ref`, `anvil` (region reader), `extract`, `calc-test`, `cracker-test`, `schematic-test` |
+| `brand/seedcraft-icon.json` | Source of the project's icon |
+| `serve.py` | Local static server with COOP/COEP, `--dist`, `--prod` |
