@@ -9,6 +9,7 @@ import {cacheGetRaw, inflateEntry} from './chunk-cache.js';
 import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
+import {slimeChecker} from './slime.js';
 
 // stage marks for the load timings (tools/vtest/browser/load-timing.mjs prints every sc:* mark)
 const mark = n => { try { performance.mark('sc:' + n); } catch { /* no User Timing */ } };
@@ -1011,7 +1012,9 @@ function visibleMapTiles(W, H, bpp, grow = 1) {
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, hidden: new Set()};
+// slime chunks (ui.js 'Slime chunks' layer; overworld only): the game's test for the seed (slime.js), remembered per seed
+let slimeFor = {seed: null, test: null};
 /** 1, 2 or 5 times a power of ten, at least v. */
 const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
 // (not toLocaleString: a few dozen labels a frame made it one of the map's costliest calls)
@@ -1080,6 +1083,13 @@ function drawMap(W, H, dpr) {
             ctx.lineWidth = 3 * dpr / z; ctx.strokeStyle = 'rgba(13,17,23,0.35)'; ctx.stroke();   // a dark edge: legible over any biome
             ctx.lineWidth = dpr / z; ctx.strokeStyle = axis ? 'rgba(255,255,255,0.6)' : 'rgba(255,255,255,0.32)'; ctx.stroke();
         }
+    }
+    // slime chunks: a green square per slime chunk, once a chunk is at least 2 px across
+    if (mapLayers.slime && DIMENSION === 'overworld' && 16 * zc >= 2) {
+        if (slimeFor.seed !== seed) slimeFor = {seed, test: slimeChecker(seed)};
+        const c0 = Math.floor(Math.max(x0, cam.x - R) / 16), c1 = Math.floor(Math.min(x1, cam.x + R) / 16), r0 = Math.floor(Math.max(z0, cam.z - R) / 16), r1 = Math.floor(Math.min(z1, cam.z + R) / 16);
+        ctx.fillStyle = 'rgba(111,207,90,0.55)';
+        for (let cz = r0; cz <= r1; cz++) for (let cx = c0; cx <= c1; cx++) if (slimeFor.test(cx, cz)) ctx.fillRect(cx * 16 - cam.x, cz * 16 - cam.z, 16, 16);
     }
     ctx.fillStyle = 'rgba(8,10,14,0.88)';
     const box = (ax, az, bx, bz) => { if (bx > ax && bz > az) ctx.fillRect(ax - cam.x, az - cam.z, bx - ax, bz - az); };
