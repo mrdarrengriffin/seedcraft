@@ -24,6 +24,7 @@ import {defaultState} from './vanilla/block-defaults.js';
 import {renderKey, parseKey} from './assets.js';
 import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
+import {generatorFingerprint} from './code-fp.js';
 import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, encodeChunk, decodeChunk} from './chunk-cache.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
@@ -105,33 +106,10 @@ export function worldgenStateKeys(files, json) {
     return [...out];
 }
 
-/** Fingerprint of the exact generator's source code (this module and everything it imports, statically or with import()),
- *  for the chunk-cache keys: a changed generator never reads chunks an older one stored, whether or not GENERATOR_VERSION
- *  was bumped. Fetches the module texts (normally from the HTTP cache); null if that isn't possible (then only the
- *  version tag guards the cache). */
-let codeFp = null, lodFp = null;
-export function generatorFingerprint() {
-    return codeFp ??= (async () => {
-        try {
-            const seen = new Map(), queue = [new URL('./exact.js', import.meta.url).href];
-            const IMPORT = /\b(?:import|export)\s*(?:[\w*{}\s,$]+\s*from\s*)?\(?\s*['"](\.{1,2}\/[^'"]+\.js)['"]/g;
-            while (queue.length) {
-                const url = queue.shift();
-                if (seen.has(url)) continue;
-                const r = await fetch(url);
-                const text = r.ok ? await r.text() : '#' + r.status; seen.set(url, text);   // a path only named in a comment: no file
-                if (!r.ok) continue;
-                // real imports only: comment lines (e.g. usage examples in a module's header) are not followed (no 404s)
-                const code = text.split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
-                for (const m of code.matchAll(IMPORT)) queue.push(new URL(m[1], url).href);
-            }
-            const enc = new TextEncoder();
-            let h = 0x811c9dc5;
-            for (const url of [...seen.keys()].sort()) { h = fingerprint(enc.encode(url.replace(/^.*\/demo\//, '')), 1, h); h = fingerprint(enc.encode(seen.get(url)), 1, h); }
-            return `c${seen.size}.${h.toString(36)}`;
-        } catch (e) { console.warn('exact: generator fingerprint unavailable', e?.message ?? e); return null; }
-    })();
-}
+// generatorFingerprint (the generator's source code, part of every cache key) lives in code-fp.js: index.html starts it
+// before this module graph has loaded
+let lodFp = null;
+export {generatorFingerprint};
 /** The far terrain's cache-key fingerprint (lod-voxel.js): the generator's, plus lod-voxel.js's own text (everything else it
  *  imports is the generator's). */
 export function lodFingerprint() {
@@ -158,7 +136,18 @@ export function mapKeyOf(pack, seed, dim = 'overworld') {
         pack.names.forEach((n, i) => { if (/^data\/minecraft\/(worldgen|tags)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
         pack.mapFp = h;
     }
-    return `m|${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
+    return mapKeyFrom(pack.code, pack.mapFp, seed, dim);
+}
+/** mapKeyOf from its parts: the generator's code fingerprint and the world generator data's (pack.mapFp). The page draws a
+ *  revisited map from IndexedDB with it before the game data has been read (main.js, bootMap). */
+export const mapKeyFrom = (code, mapFp, seed, dim = 'overworld') => `m|${GENERATOR_VERSION}|${code ?? 'nocode'}|${mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
+/** A saved map tile (ExactWorld.mapTile: biome ids, then the coarse height grid as f32) back to what mapTile returns; null if
+ *  it isn't one. The page reads saved tiles itself too (main.js), with the same code. */
+export function decodeMapTile(b, S, dim = 'overworld') {
+    const HG = S / 8 + 1;
+    if (!b || b.length !== S * S + HG * HG * 4) return null;
+    const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
+    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000), ids, heights, hg: HG, cached: true};
 }
 /** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). */
 export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA) {
@@ -574,13 +563,7 @@ export class ExactWorld {
     /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
     async mapTile(tx, tz, bpp, S) {
         const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
-        if (key) {
-            const b = await cacheGet(key);
-            if (b && b.length === S * S + HG * HG * 4) {
-                const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
-                return {px: mapPixels(ids, heights, HG, S, this.dim, this.sea), ids, heights, hg: HG, cached: true};
-            }
-        }
+        if (key) { const t = decodeMapTile(await cacheGet(key), S, this.dim); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
         if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
         return r;

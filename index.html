@@ -57,6 +57,50 @@
 <link rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
 <link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
 <link rel="stylesheet" href="demo/ui.css">
+<!-- first thing: the generator's code fingerprint (demo/code-fp.js), with which a repeat visit draws the map it saved, and on a
+     first visit Mojang's game data (demo/jar.js) -->
+<script type="module" async>
+import {generatorFingerprint} from './demo/code-fp.js'; import {prefetchFirstVisit} from './demo/jar.js';
+generatorFingerprint(); prefetchFirstVisit();
+</script>
+<!-- the whole module graph at once, not level by level -->
+<!-- modulepreload: tools/modulepreload.mjs -->
+<link rel="modulepreload" href="demo/assets.js">
+<link rel="modulepreload" href="demo/attach.js">
+<link rel="modulepreload" href="demo/brand.js">
+<link rel="modulepreload" href="demo/chunk-cache.js">
+<link rel="modulepreload" href="demo/code-fp.js">
+<link rel="modulepreload" href="demo/dimension.js">
+<link rel="modulepreload" href="demo/entities.js">
+<link rel="modulepreload" href="demo/exact.js">
+<link rel="modulepreload" href="demo/fallback.js">
+<link rel="modulepreload" href="demo/finder.js">
+<link rel="modulepreload" href="demo/gui-assets.js">
+<link rel="modulepreload" href="demo/inflate.js">
+<link rel="modulepreload" href="demo/jar.js">
+<link rel="modulepreload" href="demo/lod-view.js">
+<link rel="modulepreload" href="demo/lod-voxel.js">
+<link rel="modulepreload" href="demo/main.js">
+<link rel="modulepreload" href="demo/nbt.js">
+<link rel="modulepreload" href="demo/pixelfont.js">
+<link rel="modulepreload" href="demo/seed.js">
+<link rel="modulepreload" href="demo/structures.js">
+<link rel="modulepreload" href="demo/ui.js">
+<link rel="modulepreload" href="demo/vanilla/biome-locate.js">
+<link rel="modulepreload" href="demo/vanilla/biome-parameters.js">
+<link rel="modulepreload" href="demo/vanilla/biomes.js">
+<link rel="modulepreload" href="demo/vanilla/block-defaults.js">
+<link rel="modulepreload" href="demo/vanilla/carvers.js">
+<link rel="modulepreload" href="demo/vanilla/chunkgen.js">
+<link rel="modulepreload" href="demo/vanilla/density.js">
+<link rel="modulepreload" href="demo/vanilla/dimensions.js">
+<link rel="modulepreload" href="demo/vanilla/noise.js">
+<link rel="modulepreload" href="demo/vanilla/random.js">
+<link rel="modulepreload" href="demo/vanilla/structures/climate.js">
+<link rel="modulepreload" href="demo/vanilla/surface.js">
+<link rel="modulepreload" href="demo/vanilla/terrain.js">
+<link rel="modulepreload" href="demo/world.js">
+<!-- /modulepreload -->
 </head>
 <body data-mode="2d">
 <noscript>Seedcraft Explorer needs JavaScript and WebGL 2. It's an unofficial, open-source explorer for Minecraft: Java Edition seeds; source code: https://github.com/mrdarrengriffin/seedcraft-explorer</noscript>

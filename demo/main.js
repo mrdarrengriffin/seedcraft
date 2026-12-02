@@ -2,12 +2,17 @@
 import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
-import {loadGameFiles, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
+import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, switchDimension} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, dimKey} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
+import {cacheGetRaw, inflateEntry} from './chunk-cache.js';
 import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
+
+// stage marks for the load timings (tools/vtest/browser/load-timing.mjs prints every sc:* mark)
+const mark = n => { try { performance.mark('sc:' + n); } catch { /* no User Timing */ } };
+mark('main');
 
 // ---- constants ---------------------------------------------------------------------------------
 // The 2D map and every distance <-> zoom conversion use the 3D view's vertical field of view (the FOV slider), so the map
@@ -56,7 +61,7 @@ let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, st
 // exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
 // data (genPack) and workers (the main thread never generates). #approx keeps the approximate generator.
 let genPack = null, exact = false, mapOnly = false;   // mapOnly: genPack holds only the world generator's data (2D map), the rest is loading
-generatorFingerprint();   // starts fetching the generator's sources now (part of every cache key), in parallel with the game data
+generatorFingerprint().then(() => mark('codefp'));   // starts fetching the generator's sources now (part of every cache key), in parallel with the game data
 const IDENT_PAL = Int32Array.from({length: 16}, (_, i) => i);
 // exact-mode map icons: structure sets placed by demo/vanilla/structures (random_spread sets seen from the surface)
 const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_portals: '#9b59b6', igloos: '#d6eaf8', shipwrecks: '#a0522d', ocean_ruins: '#48c9b0',
@@ -98,10 +103,15 @@ function exactUnavailable(reason, worker) {
 
 // ---- worker pool ---------------------------------------------------------------------------------
 class Pool {
-    constructor(n) {
+    /** defer: the workers start with start(): their ~70 module requests each would compete with the page's own start-up */
+    constructor(n, defer = false) {
         this.cbs = new Map(); this.next = 1; this.inline = false; this.answered = false;
-        this.respawns = 0;
-        try { this.workers = Array.from({length: n}, (_, idx) => this.spawn(idx)); }
+        this.respawns = 0; this.n = n; this.workers = [];
+        if (!defer) this.start();
+    }
+    start() {
+        if (this.workers.length || this.inline) return;
+        try { this.workers = Array.from({length: this.n}, (_, idx) => this.spawn(idx)); }
         catch (e) { console.warn('workers unavailable', e); this.goInline(); }
         if (assets) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
@@ -148,7 +158,7 @@ class Pool {
         };
         next();
     }
-    get size() { return this.workers.length; }
+    get size() { return this.workers.length || this.n; }
     get inflight() { return this.workers.reduce((s, w) => s + w.busy, 0); }
     run(msg, cb) {
         if (this.inline) {
@@ -206,6 +216,69 @@ const EXACT_SHA1 = 'e877b6a07acd633fb3bb475002175cec036e7b87';   // Minecraft 26
 const FEATURES = !params.has('nofeatures'), STRUCTURES = !params.has('nostructures');
 const PERSIST = !params.has('nochunkcache');   // finished exact chunks kept in IndexedDB (chunk-cache.js)
 let pool = null;
+
+// ---- a revisited map before the game data: the map tiles an earlier visit saved, drawn straight from IndexedDB -------------
+// The workers save every exact map tile under mapKeyOf(pack, seed, dim): generator version + the generator's code fingerprint +
+// the fingerprint of the world generator's data + seed + dimension. The data's fingerprint is remembered per saved game data
+// (localStorage, by its IndexedDB key), so a repeat visit can name its tiles from the code fingerprint alone, while the data is
+// still being read and the workers are still starting. Once the data is in, the key is recomputed from the data itself, and a
+// different key drops every tile drawn this way: never a map of other data or other code.
+const versionsP = cachedVersions();
+/** The saved game data the page reads: Minecraft 26.3 (the version the exact generator ports) first, then any other. */
+const pickCached = versions => { const v = versions.filter(k => String(k).startsWith('mojang:') || String(k).startsWith('file:')); return v.find(k => String(k).startsWith('mojang:' + EXACT_SHA1)) ?? v[0]; };
+const mapFpKey = dataKey => 'seedx-mapfp:' + dataKey;
+let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved data; dataKey: the IndexedDB key of the game data in use
+const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
+const bootMapP = (async () => {
+    if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || !PERSIST) return;
+    const [code, versions] = await Promise.all([generatorFingerprint(), versionsP]);
+    const key = pickCached(versions), mapFp = key && Number(store.get(mapFpKey(key)));
+    if (!code || !key || !Number.isFinite(mapFp) || genPack || assets) return;
+    bootMap = {code, mapFp}; mark('bootmap');
+})().catch(() => {});
+/** The IndexedDB key prefix of this seed's exact map tiles: from the installed data, else from the saved data's remembered
+ *  fingerprint (bootMap); null when the map isn't the exact generator's. */
+function savedMapPrefix() {
+    if (genPack) return pool?.inline ? null : mapKeyOf(genPack, seed, DIMENSION);
+    if (assets || !bootMap) return null;
+    return mapKeyFrom(bootMap.code, bootMap.mapFp, seed, DIMENSION);
+}
+/** Look the view's missing map tiles up in IndexedDB (one transaction): found ones go straight onto the map, the rest to the workers. */
+function readSavedTiles(prefix, keys) {
+    const me = mapEpoch;
+    keys.forEach(k => { pendingMap.add(k); savedTried.add(prefix + k); });
+    (async () => {
+        const got = await cacheGetRaw(keys.map(k => prefix + k));
+        await Promise.all(keys.map(async k => {
+            try {
+                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION);
+                if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
+                const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
+                if (me !== mapEpoch || savedMapPrefix() !== prefix) return bitmap.close();
+                mapTiles.get(k)?.close(); mapTiles.set(k, bitmap); mapInfo.set(k, {ids: t.ids, heights: t.heights, hg: t.hg});
+                if (!stats.savedTiles++) mark('saved1');
+            } catch { /* unreadable: the workers make it */ }
+            finally { if (me === mapEpoch) pendingMap.delete(k); }
+        }));
+    })();
+}
+// the block models, textures and structures compile on this thread: they wait until the view's map is drawn (every tile in
+// view at some level), or 3 s, so the first map isn't queued behind them
+let firstMapDrawn;
+const firstMap = new Promise(r => { firstMapDrawn = r; });
+const mapFirst = () => (genPack || bootMap) && !fly && fade < 1 ? Promise.race([firstMap, new Promise(r => setTimeout(r, 3000))]) : null;
+/** Remember the installed data's map fingerprint for the next visit (see bootMap), and drop the tiles drawn from a remembered
+ *  one that turns out to differ (it shouldn't: the same saved data, the same code). */
+function checkSavedMap() {
+    if (!genPack) return;
+    const prefix = mapKeyOf(genPack, seed, DIMENSION);
+    if (dataKey && genPack.code) store.set(mapFpKey(dataKey), String(genPack.mapFp));
+    if (bootMap && mapKeyFrom(bootMap.code, bootMap.mapFp, seed, DIMENSION) !== prefix) {
+        console.warn('saved map tiles: the game data or generator differs from the remembered one; redrawing the map');
+        mapEpoch++; mapTiles.forEach(b => b.close()); mapTiles.clear(); mapInfo.clear(); pendingMap.clear();
+    }
+    bootMap = null;
+}
 
 // ---- WebGL --------------------------------------------------------------------------------------
 function program(vs, fs) {
@@ -435,8 +508,9 @@ async function installWorldgen(files) {
     const pack = {...packWorldgen(files), code: await generatorFingerprint()};
     if (assets || genPack) return;   // the full data won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json);
+    mark('worldgen');
     pool.broadcast({type: 'worldgen', gen: genPack});
-    updateExact();
+    updateExact(); checkSavedMap();
 }
 const setsOf = json => Object.entries(DIM.sets ?? EXACT_SETS).map(([n, color]) => {
     const p = json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
@@ -456,6 +530,7 @@ async function install(src, label) {
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json);
+    checkSavedMap(); bootMap = null;
     await uploadAssets(compiled.gpu);
     warmUp();
     await loadClouds(src.files);
@@ -482,9 +557,11 @@ function say(text) { dispatchEvent(new CustomEvent('app-say', {detail: text})); 
 async function loadJar(file, want = $('gameVersion').value) {
     const btns = [$('loadMojang'), $('jarFile')]; btns.forEach(b => b.disabled = true);
     try {
-        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: files => installWorldgen(files)});
+        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: (files, version, key) => { dataKey = key; installWorldgen(files); }});
+        dataKey = r.key ?? null;
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
+        await mapFirst();
         await install(jarSource(r.files, decodePng), label);
     } catch (e) {
         console.error(e);
@@ -501,7 +578,7 @@ const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' 
 const pendingTerrain = new Set(), terrainSkip = new Set();
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
-const stats = {exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
+const stats = {savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
 // one vertex array for every chunk: no attributes, only the shared index buffer (faces come from each chunk's texture)
 const faceVao = gl.createVertexArray(), faceIdx = gl.createBuffer(), multiDraw = gl.getExtension('WEBGL_multi_draw');
 let faceIdxCap = 0;
@@ -630,17 +707,23 @@ function schedule(c, W, H) {
     if (fade < 1 && !fly) {
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
-        const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 4), fine])];
+        const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 16), Math.min(MAX_BPP, fine * 4), fine])];
+        // tiles saved by an earlier visit come straight from IndexedDB (no worker, no generator); only the rest become jobs,
+        // and only once the game data is in (before it, the workers have no generator to make the exact map with)
+        const prefix = savedMapPrefix(), saved = levels.map(() => []);
         for (const bpp of levels) for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
             const key = bpp + ',' + tx + ',' + tz;
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
+            if (prefix && !savedTried.has(prefix + key)) { saved[levels.indexOf(bpp)].push(key); continue; }
+            if (!assets && !genPack) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
             const me = mapEpoch;
             jobs.push({pri: -1e7 * (1 + levels.length - 1 - levels.indexOf(bpp)) + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
-                done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
+                done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); if (!stats.mapBuilt) mark('tile1'); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         }
+        for (const keys of saved) if (keys.length) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
     }
     if (fade < 1 && !fly && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
         const zc = zoomOf(H), R = Math.hypot(W, H) / 2 / zc;
@@ -808,10 +891,13 @@ function pump() {
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
 const zoomOf = H => H / (2 * cam.dist * TAN3);
 function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
+/** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
+ *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
 function visibleMapTiles(W, H, bpp) {
-    const R = Math.hypot(W, H) / 2 / zoomOf(H), span = MAP_TILE * bpp, out = [];
-    for (let tz = Math.floor((cam.z - R) / span); tz <= Math.floor((cam.z + R) / span); tz++)
-        for (let tx = Math.floor((cam.x - R) / span); tx <= Math.floor((cam.x + R) / span); tx++) out.push([tx, tz]);
+    const zc = zoomOf(H), c = Math.abs(Math.cos(cam.yaw)), s = Math.abs(Math.sin(cam.yaw));
+    const RX = (W * c + H * s) / 2 / zc, RZ = (W * s + H * c) / 2 / zc, span = MAP_TILE * bpp, out = [];
+    for (let tz = Math.floor((cam.z - RZ) / span); tz <= Math.floor((cam.z + RZ) / span); tz++)
+        for (let tx = Math.floor((cam.x - RX) / span); tx <= Math.floor((cam.x + RX) / span); tx++) out.push([tx, tz]);
     return out;
 }
 const mapStarts = new Map();
@@ -845,6 +931,7 @@ function drawMap(W, H, dpr) {
         }
     }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
+    if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
     ctx.globalAlpha = 1;
     if (staleMap.size && mapHave === mapWant) { staleMap.forEach(b => b.close()); staleMap.clear(); }
     // finder.js draws over the map: in world units here (biome highlight), in screen pixels below (structures, results)
@@ -1526,7 +1613,9 @@ function frame(now) {
     const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
     const dpr = resize(), [W, H] = sizeOf();
     warmStep();
-    if (!assets && !genPack) {   // game data still loading: a neutral screen (no stand-in world that would be swapped out)
+    // game data still loading: a neutral screen (no stand-in world that would be swapped out), or the map an earlier visit saved
+    if (!assets && !genPack && bootMap && !fly) schedule(camera(W, H), W, H);
+    if (!assets && !genPack && !(bootMap && mapTiles.size && !fly)) {
         mapCanvas.style.opacity = '1';
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
         ctx.fillStyle = '#c9d1d9'; ctx.font = `${Math.round(15 * dpr)}px system-ui, sans-serif`; ctx.textAlign = 'center';
@@ -1643,7 +1732,12 @@ async function standIn() {
     // workers: half the logical CPUs, at most 8 (#workers=N overrides). The exact pipeline's throughput stops growing at ~6-8
     // workers here (memory bandwidth; decoration is allocation-heavy) while more workers starve the main thread / GPU process
     // and cost memory (~25-40 MB each with features).
-    pool = new Pool(Math.max(1, Math.min(Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1)), 32)));
+    mark('pool0');
+    // the workers start once the generator's fingerprint is in (or after 1.5 s): until then the page's own modules, the
+    // fingerprint's fetches and the saved map have the network and the CPU to themselves, and nothing needs a worker before
+    // the game data is read
+    pool = new Pool(Math.max(1, Math.min(Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1)), 32)), true);
+    Promise.race([generatorFingerprint(), new Promise(r => setTimeout(r, 1500))]).then(() => { if (pool.workers.length === 0) { pool.start(); mark('workers'); } });
     buildWorkerSelect(); updateExact();
     if (params.has('procedural')) await standIn();
     if (params.get('fly')) {   // #fly=x,y,z,yaw,pitch: start in the fly camera (shareable cave views)
@@ -1652,8 +1746,8 @@ async function standIn() {
     }
     requestAnimationFrame(frame);
     // prefer cached 26.3 data (the version the exact generator ports), then any other cached version
-    const versions = (await cachedVersions()).filter(k => String(k).startsWith('mojang:') || String(k).startsWith('file:'));
-    const cached = versions.find(k => String(k).startsWith('mojang:' + EXACT_SHA1)) ?? versions[0];
+    mark('pool');
+    const cached = pickCached(await versionsP);
     // game data attached to the page (the artifact passes its asset id as #data=<id>) comes first
     const dataId = /^[0-9a-f]{32}$/.test(params.get('data') ?? '') ? params.get('data') : null;
     if (dataId) {
@@ -1666,11 +1760,15 @@ async function standIn() {
         } catch (e) { console.warn('attached game data', e); }
     }
     if (params.has('version')) { await loadJar(null); await standIn(); return; }   // a specific version asked for in the link
+    // nothing saved: Mojang's latest release, and meanwhile the jar it most likely is (jar.js; index.html started this already
+    // on a first visit)
+    if (!cached && !['version', 'data', 'procedural', 'approx'].some(k => params.has(k))) prefetchRelease();
     const r = cached ? await loadCachedFiles(cached) : null;
-    if (r) installWorldgen(r.files);   // the 2D map starts now, from the saved world generator data
+    mark('files');
+    if (r) { dataKey = cached; await installWorldgen(r.files).catch(e => console.warn('saved world generator data', e)); }   // the 2D map starts now, from the saved world generator data
     // saved by an older version of this page (no entity textures): top it up from Mojang (only the missing files)
     if (r && !isComplete(r.files) && String(cached).startsWith('mojang:') && !params.has('procedural')) { try { await loadJar(null); if (assets?.stats.hiLayers) return; } catch { /* use what's cached */ } }
-    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await install(jarSource(r.files, decodePng), `Minecraft (from this browser's cache)`); }
+    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await mapFirst(); await install(jarSource(r.files, decodePng), `Minecraft (from this browser's cache)`); }
     else if (!params.has('procedural')) await loadJar(null);
     await standIn();   // nothing could be loaded
 })();
