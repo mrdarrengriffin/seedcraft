@@ -2,11 +2,13 @@
 # One rule per line: <from> <to> [status]. A 200 is a rewrite: the address bar keeps <from>, the page served is <to>.
 # A trailing * in <from> matches the rest of the path (and :splat in <to> stands for it).
 #
-# Pretty links for tools whose state is in the path go here, once their page exists, e.g.
-#   /player/*  /player/  200
-#   /server/*  /server/  200
-# (astro dev doesn't apply these: open /player/#Notch-style links there, or test with `npm run build` + serve.py --prod.)
-# The page then reads the name from location.pathname. Rules are tried in order; the first match wins.
+# Pretty links for tools whose state is in the path: the page reads it from location.pathname. Rules are tried in order; the
+# first match wins. `astro dev` doesn't apply these: test with `npm run build` and then `npx wrangler dev` (Cloudflare's own
+# asset server, the same code as production) or `python serve.py <port> --prod`. Checked with wrangler 4.170: /player/Notch
+# is served /player/ with a 200 and the _headers (COOP/COEP) applied, and /player/ itself still works. These requests never
+# invoke the Worker (wrangler.jsonc runs it first only for /api/*).
+/player/*  /player/  200
+/server/*  /server/  200
 
 # /versions/<id>/: one version's patch notes and jar (src/pages/versions/index.astro reads the id from the path)
 /versions/*  /versions/  200

@@ -32,8 +32,8 @@ The first tool is the **Explorer**: any seed in your browser, with a map of the 
 | | |
 |---|---|
 | **Seeds and worlds** | [Explorer](https://seedcraft.app/explorer/) · seed finder, structure finders, slime chunks, spawn and strongholds, speedrun seeds, seed cracker, seed-aware loot (coming soon) |
-| **Players** | player lookup, 3D skin viewer (coming soon) |
-| **Servers** | server status, blocked check, MOTD preview (coming soon) |
+| **Players** | player lookup (UUID, skin in 3D, cape, `/give` for their head); a stand-alone 3D skin viewer (coming soon) |
+| **Servers** | server status, blocked check, MOTD preview |
 | **Calculators and more** | nether portal, enchant order, circles and spheres, versions and notes, schematic viewer (coming soon) |
 
 ## ✨ The Explorer
@@ -115,7 +115,7 @@ The Explorer's engine (`demo/`) isn't bundled: it is served as it is and copied 
 Adding a tool: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > [!TIP]
-> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`: `dist/`, headers from `public/_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening a page as a `file://` won't work.
+> The site is static apart from three small JSON APIs. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`: `dist/`, headers from `public/_headers`, rewrites from `public/_redirects`); `worker/index.ts` answers only `/api/*` (player lookups, server pings, Mojang's blocklist). Any static host that can send the COOP/COEP headers can serve the rest; locally, `npm run build` then `npm run dev:worker` runs it all. Module workers need `http://`, so opening a page as a `file://` won't work.
 
 ## ⌨️ Controls
 

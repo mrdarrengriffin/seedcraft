@@ -10,10 +10,14 @@
     "preview": "astro preview",
     "check": "node tools/modulepreload.mjs --check",
     "icons": "node tools/icon-index.mjs",
-    "icons:check": "node tools/icon-index.mjs --check"
+    "icons:check": "node tools/icon-index.mjs --check",
+    "test": "node --test \"test/*.test.ts\"",
+    "dev:worker": "wrangler dev --port 8785"
   },
   "devDependencies": {
-    "astro": "^7.4.14"
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "astro": "^7.4.14",
+    "wrangler": "^4.170.0"
   },
   "engines": {
     "node": ">=22.23.4"

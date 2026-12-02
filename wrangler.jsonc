@@ -1,11 +1,23 @@
-// Cloudflare Workers (static assets only: no server code). Deployed by Workers Builds on every push to main, which must run
-// the build first: build command `npm run build` (Astro writes dist/), deploy command `npx wrangler deploy`.
-// Response headers (cross-origin isolation, caching) come from dist/_headers (public/_headers in the repo).
+// Cloudflare Workers: static assets plus one small Worker for the JSON APIs under /api/ (worker/index.ts). Deployed by Workers
+// Builds on every push to main, which must run the build first: build command `npm run build` (Astro writes dist/), deploy
+// command `npx wrangler deploy`. Response headers for assets (cross-origin isolation, caching) come from dist/_headers
+// (public/_headers in the repo); pretty links (/player/<name>, /server/<host>) are 200 rewrites in dist/_redirects.
+// run_worker_first: only /api/* runs the Worker; every other request is served as a static asset without invoking it.
 {
   "name": "seedcraft-explorer",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "404-page"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/api/*"]
+  },
+  // Per-IP limits (Workers Rate Limiting binding; the namespace_id is any number unique to this account, no setup needed).
+  // LIMIT_API: player and blocklist lookups; LIMIT_PING: server pings. The Worker falls back to a per-isolate count without them.
+  "ratelimits": [
+    {"name": "LIMIT_API", "namespace_id": "8101", "simple": {"limit": 30, "period": 60}},
+    {"name": "LIMIT_PING", "namespace_id": "8102", "simple": {"limit": 12, "period": 60}}
+  ],
+  "observability": {"enabled": true}
 }

@@ -26,8 +26,10 @@ Every tool is one Astro page at `/<slug>/`, listed in one registry. The site is 
 - **Paths**: absolute from the site root (`/explorer/`, `/demo/seed.js`, `/og.jpg`). Static files go in `public/`.
 - **Pretty links** (`/player/<name>`): add a 200 rewrite to `public/_redirects`. `npm run dev` doesn't apply it; test with
   `npm run build` and `python serve.py 8765 --prod`.
-- **Server-side code** (a Cloudflare Worker, for the player and server tools) answers under `/api/<tool>/…`. The service
-  worker never caches `/api/`.
+- **Server-side code**: one Cloudflare Worker, `worker/index.ts`, answers under `/api/<tool>/…` (player, server, blocked);
+  everything else is served as static assets without running it (`run_worker_first: ["/api/*"]` in `wrangler.jsonc`). The
+  service worker never caches `/api/`. Run it locally with `npm run build` and then `npm run dev:worker` (wrangler dev on
+  port 8785: the pages, the rewrites and the APIs together). Unit tests (`test/`, Node's own runner): `npm test`.
 - **Cross-origin isolation** is on for every page (`public/_headers`): anything loaded from another origin must send CORS or
   CORP headers. Mojang's `piston-meta`, `piston-data` and `textures.minecraft.net` do.
 - **Text**: British English, plain and friendly, sentence case. "Minecraft" never leads a tool's name.
