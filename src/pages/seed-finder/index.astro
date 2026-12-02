@@ -39,8 +39,9 @@ const jsonLd = {
         </div>
         <div id="builder"></div>
         <p class="note">Distances are flat (x and z), to the spot <code>/locate</code> reports. Nether coordinates are nether blocks.
-          Biomes are the surface biome, as on the map. Spawn is the game's own spawn search: on dry land the world spawn is that
-          chunk's north-west corner (in water the game can move it up to five chunks).</p>
+          Biomes are the surface biome, as on the map. Spawn is the game's own spawn search, to the chunk: conditions measure from
+          that chunk's north-west corner. The game then puts the spawn on the chunk's first dry block from that corner, usually
+          right there, sometimes a few blocks along (in water it can move up to five chunks).</p>
         <p class="note warn" id="problems" role="alert" hidden></p>
       </section>
     </div>
@@ -465,7 +466,7 @@ const jsonLd = {
       const dist = i.area ? ` · ${nf.format(i.area)} blocks²` : i.d != null ? ` · ${nf.format(i.d)} blocks away` : '';
       return h('li', {}, `${what} at `, h('a', {href: explorer(r.seed, i.x, i.z, i.dim)}, `${i.x}, ${i.z}`), (i.dim !== 'overworld' ? ` (${Q.DIM_LABEL[i.dim]})` : '') + dist);
     });
-    lines.unshift(h('li', {}, 'Spawn at ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
+    lines.unshift(h('li', {}, 'Spawn chunk from ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
     const copy = h('button', {class: 'btn', type: 'button', onclick: async (e: any) => { try { await navigator.clipboard.writeText(r.seed); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select the seed to copy'; } setTimeout(() => { e.target.textContent = 'Copy seed'; }, 1500); }}, 'Copy seed');
     $('results').append(h('li', {class: 'result'},
       h('div', {class: 'seed'}, r.seed), h('ul', {}, ...lines),

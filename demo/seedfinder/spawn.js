@@ -6,8 +6,9 @@
 //
 // The climate search is the game's own, read from the data (noise_settings spawn_target: density functions with intervals),
 // sampled with the engine's density functions (vanilla/density.js). The last step (MinecraftServer.setInitialSpawn's spiral of
-// PlayerSpawnFinder.getSpawnPosInChunk over the finished chunks) is not run: on dry land it keeps the corner of that chunk;
-// where that column is water the game moves on to a neighbouring chunk, up to 5 chunks away. Pages say so.
+// PlayerSpawnFinder.getSpawnPosInChunk over the finished chunks) is not run: it takes the chunk's first column (x, then z, from
+// the north-west corner) with a dry top block — usually the corner, sometimes a few blocks along (seed 8162774324609025:
+// -327, -432, not -336, -432); in water it moves on to a neighbouring chunk, up to 5 chunks away. Pages say so.
 import { SamplerContext } from '../vanilla/density.js';
 
 const f32 = Math.fround;
