@@ -834,7 +834,7 @@ function schedule(c, W, H) {
     }
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
     if (exact) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
-    nearTilesReady = true; desiredTileCount = 0;
+    nearTilesReady = !lodOn(); desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
             const t0 = performance.now();
