@@ -13,7 +13,7 @@ The first tool is the **Explorer**: any seed in your browser, with a map of the 
 ![Built with Astro](https://img.shields.io/badge/site-Astro-bc52ee)
 ![Engine dependencies: 0](https://img.shields.io/badge/engine%20dependencies-0-success)
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
-![Minecraft 26.3](https://img.shields.io/badge/world%20generation-26.3-62b47a)
+![Minecraft 26.3 and 26.4](https://img.shields.io/badge/world%20generation-26.3%20%7C%2026.4-62b47a)
 
 <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
   <img src="docs/hero.webp" alt="A plains village beside a river, cherry groves on the left, in the 3D view" width="100%">
@@ -49,7 +49,7 @@ Zoom from single blocks out to the 60-million-block world border. Every structur
 <td width="50%" valign="top">
 
 ### 🧊 Real 3D, real blocks
-The terrain comes from a port of the game's **26.3 world generator**: noise, biomes, surface rules, caves, ores, trees, plants and jigsaw structures. It's checked block by block against the official server.
+The terrain comes from a port of the game's **26.3 and 26.4 world generators** (whichever version the game data is): noise, biomes, surface rules, caves, ores, trees, plants and jigsaw structures. It's checked block by block against the official server.
 
 </td>
 </tr>
@@ -170,7 +170,7 @@ flowchart LR
     jar[("Client jar<br/><sub>Mojang or your copy</sub>")] -->|HTTP range reads| assets["Block models, textures,<br/>worldgen JSON, templates"]
     assets --> idb[("IndexedDB")]
     seed(["Seed"]) --> workers
-    assets --> workers["Worker pool<br/><sub>exact 26.3 generator</sub>"]
+    assets --> workers["Worker pool<br/><sub>exact 26.3 / 26.4 generator</sub>"]
     workers -->|"biomes → noise → surface → carvers<br/>→ features → structures"| chunks["Chunks"]
     chunks --> cache[("Chunk cache")]
     chunks --> mesh["Light + mesh<br/><sub>12-byte instanced faces</sub>"]
@@ -186,7 +186,10 @@ flowchart LR
 
 <br>
 
-`demo/vanilla/` is a JavaScript port of the game's 26.3 world generation:
+`demo/vanilla/` is a JavaScript port of the game's 26.3 and 26.4 world generation. `vanilla/version.js` tells the two apart from
+the loaded data (26.4: `upscale` density functions, no `default_block`) and switches the code-side differences: the one-pass
+terrain builder, ice caves (biome table, crevasses, icicles), ore write order, leaf distances, `Mth.sin` rounding and more.
+Other versions get the approximate generator.
 
 - random sources and noise (float-exact)
 - the density-function router and aquifers
@@ -198,12 +201,22 @@ flowchart LR
 
 It's verified against the official game, not by eye:
 
-| Stage | Match with the official server |
-|---|---|
-| Noise, density functions, biomes | bit-exact |
-| Terrain, surface, carvers | 99.999–100% of blocks |
-| Full pipeline with features | 99.7–99.998% of blocks |
-| Structure starts and pieces | 100% |
+| Stage | 26.3 | 26.4 (checked on 26.4-pre-2; pre-3's worldgen code and data are identical) |
+|---|---|---|
+| Noise, density functions | bit-exact | (same code paths, `upscale` added) |
+| Stored biomes | 100% | 100% |
+| Terrain + surface / + carvers | 99.99995% / 99.99965% of blocks | 99.99995% / 99.99965% of blocks |
+| Full pipeline with features | 99.7–99.998% of blocks | 99.78% (spawn), 99.86% (ice caves) |
+| Features + structures | 99.64% of blocks | 99.65% of blocks |
+| Structure starts and pieces | 100% | (unchanged code; checked through the block diffs) |
+
+**Expected differences.** What's left is the server's own nondeterminism or work done after generation, not generation:
+- **Decoration order.** A chunk is decorated once its 3×3 neighbours have terrain, but which neighbour gets there first
+  depends on the server's thread scheduling, and decorations that reach across a chunk border (big trees, ore blobs, dense
+  crimson and warped huge fungi, two End city stair shapes at chunk borders) then overlap differently. Repeated server runs
+  differ from each other the same way. The explorer decorates in a fixed order (each chunk once, undecorated neighbours x-major),
+  so its result is deterministic and matches the server wherever the order doesn't matter.
+- **Ticks after generation.** Flowing water and lava, water that met lava (obsidian), leaf distances and random-tick ice/snow.
 
 - `tools/refgen.mjs` runs the official dedicated server for a seed, force-loads an area and saves it. `tools/anvil.mjs` reads the resulting region files.
 - `tools/vtest/` compares the port with that reference, block by block, and covers RNG, noise, biomes, terrain, features and structures. Low-level reference values come from `tools/vtest/probe/`, which calls the game's own classes. `tools/vtest/NOTES.md` records how each stage was matched.
@@ -263,7 +276,7 @@ demo/                    the Explorer's engine, served at /demo/ (index.html: it
 ├── exact.js             runs the exact generator in workers
 ├── lod-voxel.js         far terrain: voxel LOD nodes straight from the world generator (workers)
 ├── lod-view.js          far terrain: which nodes the view wants, their GPU buffers, the draw
-├── vanilla/             the 26.3 world-generation port
+├── vanilla/             the 26.3 / 26.4 world-generation port
 │   ├── features/        trees, plants, ores, lakes, geodes, dripstone…
 │   └── structures/      placement, jigsaw, mansion, stronghold, monument…
 ├── world.js             approximate generator (other versions, no game data)

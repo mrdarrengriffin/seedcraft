@@ -16,6 +16,11 @@
 // Mode 'shared' (default) decorates every chunk exactly once on a shared world in request order (like the game: overlapping
 // features from neighbours see each other); mode 'isolated' rebuilds X from a fresh 5×5 copy decorating the 9 neighbours in
 // a fixed order (request-order independent, 9× the work).
+// Expected difference (issue #1, 5.3): where decorations of neighbouring chunks overlap, the result depends on which ran first,
+// and the server's order is its thread schedule (two runs of the same server differ). It can't be reproduced, only fixed:
+// here it is request order, neighbours x-major. It shows up as shifted cross-border trees and ore blobs, dense crimson/warped
+// forests (each huge fungus's random draws depend on what the fungus before it found) and two End city stair shapes at chunk
+// borders (stairs shape-update against whichever neighbour piece is already there).
 
 import { STATES } from './surface.js';
 import { createFeatureContext } from './features/index.js';
