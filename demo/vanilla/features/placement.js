@@ -143,7 +143,11 @@ function compilePlacedJson(K, j, id) {
       const outs = [];
       mods[i](ctx, r, px, py, pz, (a, b, c) => { outs.push(a, b, c); });
       if (i + 1 < n) for (let k = 0; k < outs.length; k += 3) step(i + 1, outs[k], outs[k + 1], outs[k + 2]);
-      else for (let k = 0; k < outs.length; k += 3) placed = f(L, r, outs[k], outs[k + 1], outs[k + 2]) || placed;
+      else for (let k = 0; k < outs.length; k += 3) {
+        const ok = f(L, r, outs[k], outs[k + 1], outs[k + 2]);
+        if (ok && K.onPlaced && id) K.onPlaced(id, outs[k], outs[k + 1], outs[k + 2], r);   // reporting only (the explorer's finds)
+        placed = ok || placed;
+      }
     };
     step(0, x, y, z);
     return placed;

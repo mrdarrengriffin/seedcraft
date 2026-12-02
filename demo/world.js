@@ -735,6 +735,7 @@ export async function runJob(world, m) {
     try {
         const out = await runJob0(world, m);
         out.msg.gen = world.genId;   // which generator made this (the page drops answers from any other one)
+        const finds = world.takeFinds?.(); if (finds?.length) out.msg.finds = finds;   // decoration's finds (finder.js)
         return out;
     }
     catch (e) {

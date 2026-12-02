@@ -133,6 +133,7 @@ class Pool {
         w.busy = 0; w.jobs = new Set();
         w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl} : {type: 'epoch', epoch});
         w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
+            if (data.finds) globalThis.__finder?.addFinds?.(data.finds, DIMENSION);   // wells, fossils, geodes, dungeons met while decorating
             if (data.cancelled) this.cancelled++;
             else if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
             checkGenerator(data);

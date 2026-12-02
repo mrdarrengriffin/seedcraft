@@ -62,3 +62,17 @@
 .fl-bar.indet > span { width: 40% !important; animation: fl-indet 1.2s ease-in-out infinite; }
 @keyframes fl-indet { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .fl-spin, .fl-bar.indet > span { animation: none; } }
+
+/* one structure picked on the map: what it is, where, how far */
+.fl-facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.fl-facts dt { color: var(--text-muted); }
+.fl-facts dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fl-facts .fl-more { grid-column: 1 / -1; color: var(--text-muted); }
+.fl-facts .fl-more:empty { display: none; }
+.fl-facts .muted { color: var(--text-muted); }
+
+/* decoration finds: found so far near you */
+.fl-finds { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.fl-finds:empty { display: none; }
+.fl-sub-h { margin: 0; font-weight: 600; color: var(--text-strong); }
+.fl-findlist .fl-find { height: auto; min-height: var(--h); padding-left: var(--s4); }

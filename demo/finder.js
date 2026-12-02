@@ -327,8 +327,10 @@ const structUI = {
             <div class="field"><input id="flStructQ" type="search" spellcheck="false" placeholder="Filter structures…" aria-label="Filter structures"></div>
             <ul class="list fl-sets" id="flSets" aria-label="Structures"></ul>
             <div class="fl-panel" id="flStructPanel" hidden></div>
-            <p class="note" id="flStructNote"></p>`;
+            <p class="note" id="flStructNote"></p>
+            <div class="fl-finds" id="flFinds"></div>`;
         $('flStructQ').addEventListener('input', () => this.list());
+        findsUI.render();
         this.list();
     },
     refresh() { this.list(); if (selected) this.open(selected); },
@@ -719,8 +721,98 @@ function drawMap(ctx, v, phase) {
     if (phase === 'world') drawHighlight(ctx, v); else drawStructures(ctx, v);
 }
 
+useDim('overworld');   // until the explorer says which dimension it shows
+
 // ---- wiring -------------------------------------------------------------------------------------------------------------------
-globalThis.__finder = {jobs, drawMap, get state() { return F; }, times,
+/** main.js: a tap or click on the map at CSS px (x, y) — the marker under it (nearest within ~14 px) opens its details. */
+function tap(x, y) {
+    if (!app()?.exact) return false;
+    const k = drawnDpr, R = 14 * k;
+    let best = null, bd = R;
+    for (const m of drawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
+    if (!best) return false;
+    structUI.showOne(best.s, best.st);
+    return true;
+}
+/** main.js draw3D(): the structure in focus as outlines in 3D (its bounding box and pieces), or a marker column until its
+ *  pieces are in. */
+function boxes3D() {
+    if (!focus || !app()?.exact) return null;
+    const d = detailOf(focus.st, SEARCH_PRI), st = focus.st, pulse = 0.75 + 0.25 * Math.cos((performance.now() - focus.t0) / 300);
+    if (d) return [{boxes: [d.bb, ...(d.boxes.length > 1 ? d.boxes.slice(0, 400) : [])], color: focus.s.color, pulse}];
+    const y = st.y ?? 64;
+    return [{boxes: [[st.x - 1, y, st.z - 1, st.x + 1, y + 48, st.z + 1]], color: focus.s.color, pulse}];
+}
+// ---- decoration finds: wells, fossils, geodes, dungeons --------------------------------------------------------------------------
+// Their places come from the decoration pass itself (exact.js reports what decorate.js places), so only where chunks have been
+// generated: the 3D view and the fly camera find them as they load. Kept per seed and dimension in this browser.
+const FINDS = {
+    'minecraft:desert_well': {key: 'well', label: 'Desert well', icon: 'water_bucket', color: '#e6c07b'},
+    'minecraft:fossil_upper': {key: 'fossil', label: 'Fossil', icon: 'bone_block', color: '#eeeeee'},
+    'minecraft:fossil_lower': {key: 'fossil', label: 'Fossil (deep)', icon: 'bone_block', color: '#cfcfcf'},
+    'minecraft:amethyst_geode': {key: 'geode', label: 'Amethyst geode', icon: 'amethyst_shard', color: '#a77bd9'},
+    'minecraft:monster_room': {key: 'dungeon', label: 'Dungeon', icon: 'spawner', color: '#7f8c8d'},
+    'minecraft:monster_room_deep': {key: 'dungeon', label: 'Dungeon (deep)', icon: 'spawner', color: '#6c7a7b'},
+};
+const FIND_KINDS = [['well', 'Desert wells'], ['fossil', 'Fossils'], ['geode', 'Amethyst geodes'], ['dungeon', 'Dungeons']];
+let finds = {key: null, map: new Map()};   // 'x,y,z' → {id, x, y, z, mob?}
+const findsKey = () => { const a = app(); return a ? `seedx-finds|${a.seed}|${a.dimension}` : null; };
+function findsFor() {
+    const k = findsKey();
+    if (k && finds.key !== k) {
+        finds = {key: k, map: new Map()};
+        try { for (const f of JSON.parse(store.get(k) ?? '[]')) finds.map.set(f.x + ',' + f.y + ',' + f.z, f); } catch { /* none */ }
+    }
+    return finds.map;
+}
+let saveTimer = 0;
+function addFinds(list, dim) {
+    if (dim !== app()?.dimension) return;
+    const m = findsFor(); let n = 0;
+    for (const [id, x, y, z, mob] of list) {
+        const k = x + ',' + y + ',' + z;
+        if (!FINDS[id] || m.has(k)) continue;
+        m.set(k, mob ? {id, x, y, z, mob} : {id, x, y, z}); n++;
+    }
+    if (!n) return;
+    while (m.size > 3000) m.delete(m.keys().next().value);
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { store.set(finds.key, JSON.stringify([...finds.map.values()])); findsUI.render(); }, 600);
+}
+const findsUI = {
+    open: new Set(),
+    render() {
+        const el = $('flFinds'); if (!el) return;
+        const a = app(), m = findsFor(), o = a ? origin() : {x: 0, z: 0};
+        if (!a?.exact) { el.innerHTML = ''; return; }
+        const all = [...m.values()].map(f => ({...f, d: Math.hypot(f.x - o.x, f.z - o.z)})).sort((p, q) => p.d - q.d);
+        const kinds = FIND_KINDS.filter(([k]) => a.dimension === 'overworld' || all.some(f => FINDS[f.id].key === k));
+        el.innerHTML = `<p class="fl-sub-h">Found so far near you</p>
+            <p class="note">Wells, fossils, geodes and dungeons are placed while chunks decorate, so they turn up as the 3D view and fly camera load the world (kept in this browser).</p>
+            <ul class="list fl-findlist">${kinds.map(([k, title]) => {
+                const l = all.filter(f => FINDS[f.id].key === k), first = FINDS[Object.keys(FINDS).find(id => FINDS[id].key === k)];
+                return `<li class="fl-set${this.open.has(k) ? ' on' : ''}" data-kind="${k}"><img alt="" class="icon" src="${iconFor(first.icon, first.color)}">
+                    <button class="fl-name" type="button" aria-expanded="${this.open.has(k)}">${esc(title)}<span class="fl-tag">${l.length || 'none yet'}</span></button></li>
+                    ${this.open.has(k) ? l.slice(0, 8).map(f => {
+                        const b = bearing(o.x, o.z, f.x, f.z), tp = `/tp @s ${f.x} ${f.y} ${f.z}`;
+                        return `<li class="fl-find" data-k="${f.x},${f.y},${f.z}"><button class="fl-go" type="button" data-tip="Go there"><span class="fl-main"><span class="fl-name2">${esc(FINDS[f.id].label)}${f.mob ? ` · ${esc(f.mob)} spawner` : ''}</span>
+                            <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(f.d))} ${b.word}<span class="fl-sub">· ${f.x}, ${f.y}, ${f.z}</span></span></span></button>
+                            <button class="btn ghost square fl-copy" type="button" data-tp="${esc(tp)}" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button></li>`;
+                    }).join('') : ''}`;
+            }).join('')}</ul>`;
+        for (const li of el.querySelectorAll('li[data-kind]')) li.querySelector('button').onclick = () => { const k = li.dataset.kind; this.open.has(k) ? this.open.delete(k) : this.open.add(k); this.render(); };
+        for (const li of el.querySelectorAll('li[data-k]')) {
+            const f = m.get(li.dataset.k);
+            li.querySelector('.fl-go').onclick = () => { go(f.x, f.z, 300); flashAt({x: f.x, z: f.z}, FINDS[f.id].color, null); };
+            li.querySelector('.fl-copy').onclick = e => copy(e.currentTarget.dataset.tp, 'command');
+        }
+    },
+};
+setInterval(() => { if (findsUI.open.size && document.getElementById('sec-structs')?.open) findsUI.render(); }, 3000);   // distances follow the view
+addEventListener('app-dimension', () => findsUI.render());
+addEventListener('ui-icons', () => findsUI.render());   // the game's item icons, once they're in
+
+globalThis.__finder = {jobs, drawMap, tap, boxes3D, addFinds, get finds() { return findsFor(); }, get drawn() { return drawn; }, get focus() { return focus; }, get state() { return F; }, times,
     /** Structure-placement jobs for the map still to come back (the loading indicator). */
     get loadingCells() { let n = 0; for (const k of F.wants.keys()) if (k.startsWith('cells|')) n++; return n; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
     locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },

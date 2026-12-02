@@ -185,7 +185,11 @@ export function packLoader(pack) {
 }
 
 const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-const STALE = Object.freeze({cancelled: true});   // neighbour order of a chunk job's `nb`
+const STALE = Object.freeze({cancelled: true});
+// placed features the finder lists as they are found (finder.js 'Found so far near you')
+const SPAWNER_MOBS = ['Skeleton', 'Zombie', 'Zombie', 'Spider'];
+const copyRandom = r => Object.assign(Object.create(Object.getPrototypeOf(r)), r, {x: Object.assign(Object.create(Object.getPrototypeOf(r.x)), r.x)});
+const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'amethyst_geode', 'monster_room', 'monster_room_deep'].map(n => 'minecraft:' + n));   // neighbour order of a chunk job's `nb`
 // the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
 export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
 export const NB_OFFSETS = NB;
@@ -250,6 +254,15 @@ export class ExactWorld {
                 import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), this.structureGen()]);
             const L = this.loader;
             this.deco = createDecorator(this.cg, L, {mode: 'shared', cacheChunks: DECO_RECORDS, hot: DECO_HOT, finalsCache: 2});
+            // the explorer's finds (finder.js): wells, fossils, geodes and dungeons where decoration places them (reporting only)
+            this.finds = [];
+            this.deco.K.onPlaced = (id, x, y, z, r) => {
+                if (!FIND_FEATURES.has(id)) return;
+                // a dungeon's spawner: MonsterRoomFeature picks its mob with the feature's random right after placing it
+                // (skeleton, zombie, zombie, spider); read from a copy, so decoration's own random isn't touched
+                const mob = id.startsWith('minecraft:monster_room') && r?.x ? SPAWNER_MOBS[copyRandom(r).nextIntBound(4)] : undefined;
+                this.finds.push(mob ? [id, x, y, z, mob] : [id, x, y, z]);
+            };
             const placer = createPlacer(sg, this.deco.B);
             if (this.structures) this.deco.setStructures({sg, placer}); else this.deco.setTemplatePlacer(placer);
         }
@@ -413,6 +426,8 @@ export class ExactWorld {
         return known.has(this.ckey + cx + ',' + cz);
     }
     /** The edge strips of the chunks finalised since the last call (for the main thread's edge store). */
+    /** The finds placed since the last call: [[placed feature id, x, y, z]…] (decoration's K.onPlaced). */
+    takeFinds() { const f = this.finds ?? []; this.finds = []; return f; }
     takeEdges() { const out = this.finished.map(f => ({cx: f.cx, cz: f.cz, L: f.L, sides: f.sides})); this.finished = []; return out; }
 
     /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
