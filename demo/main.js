@@ -1496,6 +1496,42 @@ function draw3D(c) {
     gpuEnd();
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
     if (opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
+    // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
+    const found = globalThis.__finder?.boxes3D?.();
+    if (found) drawBoxes3D(c, found);
+}
+
+// ---- outlines in 3D (finder.js boxes3D: [{boxes: [[x0, y0, z0, x1, y1, z1] inclusive block coords…], color: '#rrggbb', bb}]) ----
+// Drawn twice: depth-tested (solid where it can be seen) and faint through the terrain, so a buried structure still reads.
+const LINE_VS = `#version 300 es
+layout(location=0) in vec3 aPos; uniform mat4 uVP; void main() { gl_Position = uVP * vec4(aPos, 1.0); }`;
+const LINE_FS = `#version 300 es
+precision mediump float; uniform vec4 uColor; out vec4 o; void main() { o = uColor; }`;
+let lineProg = null, lineVao = null, lineBuf = null;
+const EDGES = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+function drawBoxes3D(c, list) {
+    if (!lineProg) { lineProg = program(LINE_VS, LINE_FS); lineVao = gl.createVertexArray(); lineBuf = gl.createBuffer(); }
+    const P = c.VP;   // a deep view is split in two depth ranges (draw3D): this is the near one
+    gl.useProgram(lineProg.p); gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.uniformMatrix4fv(lineProg.u.uVP, false, P);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    for (const f of list) {
+        const n = f.boxes.length, v = new Float32Array(n * 24 * 3);
+        let o = 0;
+        for (const b of f.boxes) {   // camera-relative (precision far from the origin); +1: a box covers its last block too
+            const xs = [b[0] - c.pos[0], b[3] + 1 - c.pos[0]], ys = [b[1] - c.pos[1], b[4] + 1 - c.pos[1]], zs = [b[2] - c.pos[2], b[5] + 1 - c.pos[2]];
+            const corner = k => [xs[k & 1], ys[(k >> 1) & 1], zs[(k >> 2) & 1]];
+            for (const [a, b2] of EDGES) { v.set(corner(a), o); v.set(corner(b2), o + 3); o += 6; }
+        }
+        gl.bufferData(gl.ARRAY_BUFFER, v, gl.STREAM_DRAW);
+        const col = parseInt(f.color.slice(1), 16), r = (col >> 16 & 255) / 255, g = (col >> 8 & 255) / 255, b = (col & 255) / 255;
+        const pulse = f.pulse ?? 1;
+        gl.depthFunc(gl.GREATER); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.35 * pulse); gl.drawArrays(gl.LINES, 0, n * 24);   // behind terrain: faint
+        gl.depthFunc(gl.LEQUAL); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.95 * pulse); gl.drawArrays(gl.LINES, 0, n * 24);
+        stats.calls += 2;
+    }
+    gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
 // ---- input ----------------------------------------------------------------------------------------
@@ -1518,9 +1554,14 @@ function startGesture() {
     const [W, H] = sizeOf(), g = twoPts();
     gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
 }
+// A tap or click on the map (pointerup within ~6 px of its pointerdown, one finger, no gesture): finder.js picks the structure
+// marker under it (its details in the Structures panel).
+let tap = null;
+const TAP_PX = 6;
 view.addEventListener('pointerdown', e => {
     flight = null;
     const touch = e.pointerType === 'touch';
+    tap = !fly && (e.button === 0 || touch) && (!touch || touches.size === 0) ? {id: e.pointerId, x: e.offsetX, y: e.offsetY} : null;
     if (fly) {
         if (!touch) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
         if (touch && drag) return;   // one finger looks; extra fingers are ignored
@@ -1529,7 +1570,7 @@ view.addEventListener('pointerdown', e => {
     try { view.setPointerCapture(e.pointerId); } catch { /* already released */ }
     if (touch) {
         touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
-        if (touches.size === 2) { drag = null; startGesture(); return; }
+        if (touches.size === 2) { drag = null; tap = null; startGesture(); return; }
         if (touches.size > 2) return;
     }
     startDrag(e.offsetX, e.offsetY, e.button === 2 || e.shiftKey);
@@ -1545,6 +1586,7 @@ view.addEventListener('pointermove', e => {
         }
         return;
     }
+    if (tap && (tap.id !== e.pointerId || Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) > TAP_PX)) tap = null;
     if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
         touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
         if (touches.size >= 2 && gesture) { twoFinger(W, H); return; }
@@ -1575,6 +1617,9 @@ function twoFinger(W, H) {
     Object.assign(g, {a: n.a, b: n.b, mx: n.mx, my: n.my, d: n.d, ang: n.ang});
 }
 const endPointer = e => {
+    if (e.type === 'pointerup' && tap && tap.id === e.pointerId && Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) <= TAP_PX && !fly && fade < 0.5)
+        globalThis.__finder?.tap?.(e.offsetX, e.offsetY);
+    if (e.type !== 'pointermove') tap = null;
     if (fly) { if (!drag || drag.id === undefined || drag.id === e.pointerId) drag = null; return; }
     if (e.pointerType !== 'touch') { drag = null; return; }
     touches.delete(e.pointerId);

@@ -76,3 +76,4 @@
 .fl-finds:empty { display: none; }
 .fl-sub-h { margin: 0; font-weight: 600; color: var(--text-strong); }
 .fl-findlist .fl-find { height: auto; min-height: var(--h); padding-left: var(--s4); }
+.fl-facts .fl-arrow { display: inline-block; vertical-align: -1px; margin-right: var(--s1); }

@@ -109,6 +109,7 @@ function checkEpoch() {
     if (a.mapEpoch !== F.epoch || a.seed !== F.seed || a.dimension !== F.dim) {
         const was = F.seed;
         F = fresh(); F.epoch = a.mapEpoch; F.seed = a.seed; F.dim = a.dimension;
+        focus = null; flash = null; results = []; selected = null;   // another world or dimension: nothing in it is in focus
         if (was === null) {   // what's shown: the visitor's own choice, else the bigger structures (the small, very common ones start hidden)
             const saved = store.get('seedx-hidden');
             const ids = saved !== null ? (() => { try { return JSON.parse(saved); } catch { return []; } })() : DEFAULT_HIDDEN;
@@ -316,7 +317,13 @@ const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
 
 // ---- the Structures section ---------------------------------------------------------------------------------------------------
 let flash = null;      // {x, z, color, t0}: the structure just jumped to, ringed on the map for a moment
-const flashAt = (st, color) => { flash = {x: st.x, z: st.z, color, t0: performance.now()}; };
+// the structure in focus (just found, or picked on the map): its outline on the map and in 3D / fly (boxes3D)
+let focus = null;      // {st, s, t0}
+const flashAt = (st, color, s = structById.get(st.id)?.set ?? setById.get(st.set)) => {
+    flash = {x: st.x, z: st.z, color, t0: performance.now()};
+    if (s) focus = {st, s, t0: performance.now()};
+};
+let drawn = [], drawnDpr = 1;        // the markers on the map last frame: {x, y (device px), st, s} — for picking one with a tap
 let selected = null;   // the set whose results are open
 let results = [];      // the open set's nearest starts, drawn numbered on the map
 const structUI = {
@@ -325,8 +332,8 @@ const structUI = {
         const root = this.root = $('finderStructs'); if (!root) return;
         root.innerHTML = `
             <div class="field"><input id="flStructQ" type="search" spellcheck="false" placeholder="Filter structures…" aria-label="Filter structures"></div>
-            <ul class="list fl-sets" id="flSets" aria-label="Structures"></ul>
             <div class="fl-panel" id="flStructPanel" hidden></div>
+            <ul class="list fl-sets" id="flSets" aria-label="Structures"></ul>
             <p class="note" id="flStructNote"></p>
             <div class="fl-finds" id="flFinds"></div>`;
         $('flStructQ').addEventListener('input', () => this.list());
@@ -371,7 +378,43 @@ const structUI = {
             return li;
         }));
     },
-    close() { selected = null; results = []; searchToken++; $('flStructPanel').hidden = true; this.list(); },
+    close() { selected = null; results = []; focus = null; searchToken++; $('flStructPanel').hidden = true; this.list(); },
+    /** One structure, picked on the map: what it is, where, how far, and a /tp to copy; outlined on the map and in 3D. */
+    showOne(s, st) {
+        selected = null; results = []; searchToken++;
+        focus = {st, s, t0: performance.now()};
+        this.list();
+        const p = $('flStructPanel'), o = origin(), b = bearing(o.x, o.z, st.x, st.z), dist = Math.round(Math.hypot(st.x - o.x, st.z - o.z));
+        const y = st.y ?? '~', tp = `/tp @s ${st.x} ${y} ${st.z}`, dim = app()?.dimension ?? 'overworld';
+        const tpIn = dim === 'overworld' ? tp : `/execute in minecraft:${dim === 'nether' ? 'the_nether' : 'the_end'} run tp @s ${st.x} ${y} ${st.z}`;
+        p.hidden = false;
+        p.innerHTML = `
+            <div class="fl-head"><img alt="" class="icon" src="${iconFor(s.icon, s.color)}"><b>${esc(label(st))}</b><span class="grow"></span>
+              <button class="btn ghost square" type="button" data-act="close" aria-label="Close" data-tip="Close">×</button></div>
+            <dl class="fl-facts">
+              <dt>Type</dt><dd>${esc(s.label)}${st.id !== s.structures[0]?.id || s.structures.length > 1 ? ` · ${esc(st.id.replace('minecraft:', ''))}` : ''}</dd>
+              <dt>Position</dt><dd>X ${nf.format(st.x)} · Y ${y} · Z ${nf.format(st.z)}</dd>
+              <dt>Distance</dt><dd>${arrow(b.deg)}${nf.format(dist)} blocks ${b.word} <span class="muted">from X ${o.x}, Z ${o.z}</span></dd>
+              <dt>/locate</dt><dd>[${st.lx}, ~, ${st.lz}] <span class="muted">(the chunk corner the game reports)</span></dd>
+              <dd class="fl-more" data-part="more"></dd>
+            </dl>
+            <div class="row"><button class="btn" type="button" data-act="go">Go there</button>
+              <button class="btn" type="button" data-act="tp" data-tip="Copy: ${esc(tpIn)}">Copy /tp</button>
+              <button class="btn ghost square fl-copy" type="button" data-act="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button></div>`;
+        p.querySelector('[data-act=close]').onclick = () => this.close();
+        p.querySelector('[data-act=go]').onclick = () => { go(st.x, st.z, s.under ? 1400 : 700); flashAt(st, s.color, s); };
+        p.querySelector('[data-act=tp]').onclick = () => copy(tpIn, 'command');
+        p.querySelector('[data-act=xyz]').onclick = () => copy(`${st.x} ${y} ${st.z}`, 'coordinates');
+        const more = p.querySelector('[data-part=more]'), token = searchToken;
+        detailOf(st, SEARCH_PRI, d => {
+            if (token !== searchToken || !d) return;
+            const bits = [`${d.pieces} piece${d.pieces === 1 ? '' : 's'}`, `${d.bb[3] - d.bb[0] + 1} × ${d.bb[5] - d.bb[2] + 1} blocks, Y ${d.bb[1]} to ${d.bb[4]}`];
+            if (d.portal) bits.push(`portal room at ${d.portal.join(', ')}`);
+            if (s.key === 'end_cities') bits.push(d.ship ? 'has a ship (elytra)' : 'no ship');
+            more.textContent = bits.join(' · ');
+        });
+        ui()?.showSection?.('structs');   // the panel sits above the list: in view with the section's top (phones: the sheet)
+    },
     /** → on a row: the nearest one, fast (one worker job). A spinner while it searches; click again to cancel. */
     async goNearest(s, btn) {
         if (btn.classList.contains('busy')) { searchToken++; return; }   // the second click cancels
@@ -626,6 +669,7 @@ function drawStructures(ctx, v) {
             }
             if (!inView(p)) continue;
             marker(ctx, p, s, dpr, st);
+            drawnNow.push({x: p[0], y: p[1], st, s});
             if (zc > 0.25 && layers.labels) labels.push([label(st), p[0], p[1]]);
         }
     }
@@ -638,6 +682,11 @@ function drawStructures(ctx, v) {
         ctx.fillStyle = '#11161b'; ctx.font = `600 ${11 * dpr}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(String(i + 1), p[0], p[1] + 0.5 * dpr); ctx.textAlign = 'start';
     });
+    if (focus) {   // the structure in focus: its outline (any zoom), a ring round its marker
+        const d = detailOf(focus.st, SEARCH_PRI + 10), p = scr(focus.st.x, focus.st.z);
+        if (d) drawBox(ctx, scr, d, focus.s.color, dpr, zc >= 0.3);
+        if (inView(p)) for (const [w, c] of [[5, '#11161b'], [2.5, '#ffffff']]) { ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(p[0], p[1], 13 * dpr, 0, Math.PI * 2); ctx.stroke(); }
+    }
     if (flash) {   // a just-found structure: an expanding ring for a few seconds
         const t = (performance.now() - flash.t0) / 1000;
         if (t > 5) flash = null;
