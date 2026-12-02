@@ -73,6 +73,7 @@ FEATURES.tree = (K, j) => {
       if (x < bx0) bx0 = x; if (y < by0) by0 = y; if (z < bz0) bz0 = z; if (x > bx1) bx1 = x; if (y > by1) by1 = y; if (z > bz1) bz1 = z;
     }
     if (bx0 === Infinity) return false;
+    if (L.lod) return true;   // the far terrain's stand-in world (lod-trees.js) takes the blocks only: no leaf distances, no shape updates
     const box = [bx0, by0, bz0, bx1, by1, bz1];
     const shape = K.v264 ? updateLeaves264(K, L, box, trunks, decos, rootSet, leaves) : updateLeaves(K, L, box, trunks, decos, rootSet);
     K.updateShapeAtEdge(L, 3, shape, bx1 - bx0 + 1, by1 - by0 + 1, bz1 - bz0 + 1, bx0, by0, bz0);

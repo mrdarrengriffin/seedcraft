@@ -238,6 +238,11 @@ body.minimap-on #minimapBox { display: block; }
   display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: var(--s1) var(--s3); color: var(--text-muted);
   max-width: calc(100vw - var(--off, 0px) - 4 * var(--edge)); font-variant-numeric: tabular-nums; }
 #maploadingTxt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the 3D view still loading its ground: a clear banner in the middle of the view (the small pill once it's usable) */
+#maploading.big { top: 42%; padding: var(--s2) var(--s4); font-size: 15px; color: var(--text); box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+#maploading.big #maploadingTxt { white-space: normal; text-align: center; }
+#maploading.big .spin { width: 16px; height: 16px; }
+html.narrow #maploading.big { top: 40%; bottom: auto; }
 #maploading .spin { width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }

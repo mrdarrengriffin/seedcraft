@@ -6,7 +6,7 @@
 import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
 import {packLoader, generatorId, mapKeyOf, dimKey} from './exact.js';
 
-let world = null, genPack = null;
+let world = null, genPack = null, before = null;   // before: the world the game data's arrival replaced (what it made ahead carries over)
 // Cancelling a started job (main.js Pool.cancel / setEpoch): with a shared Int32Array (cross-origin isolated page) slot 0 is the
 // page's epoch and slot 1 + (id & 4095) a cancelled job's id, read between the job's stages, even mid-job; without one,
 // 'cancel' and 'epoch' messages are taken at once (outside the job queue) and seen at the job's asynchronous stage boundaries.
@@ -31,7 +31,7 @@ self.onmessage = e => {
 };
 const handle = async ({data: m}) => {
     if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }
-    if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
+    if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; before = world; world = null; return; }
     if (m.type === 'worldgen') {   // the world generator's data before the block assets: 2D map (and finder) jobs only
         // more of the same game data (structure templates arriving, main.js installWorldgen): the map-only world stays, with
         // the new files (no rebuild, so the finder's next jobs don't pay for a new generator)
@@ -45,7 +45,12 @@ const handle = async ({data: m}) => {
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
         || (m.exact && (world.dim ?? 'overworld') !== (m.dim ?? 'overworld')))   // #dim: nether / end (exact generator only)
+    {
         world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld', cut: m.cut ?? 100});
+        // the same world generator as before the game data came: the far terrain's voxels made ahead, its tree features, its key list
+        if (before?.mapKey && before.mapKey === world.mapKey && before.cut === world.cut) for (const k of ['lodMem', 'treeCtx', 'lodKnown', 'lodPool']) if (before[k] !== undefined) world[k] = before[k];
+        before = null;
+    }
     let out;
     // a cancellable job checks world.stale() between its stages (world.js runJob, exact.js padded): stale → it throws {cancelled}
     world.stale = CANCELLABLE.has(m.type) && m.ep !== undefined ? staleFn(m) : null;

@@ -410,7 +410,7 @@ export class ExactWorld {
     terrain(cx, cz) {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
-        const c = this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const c = this.dim === 'overworld' ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
         const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
@@ -423,10 +423,34 @@ export class ExactWorld {
         while (this.tcache.size > CACHE_CHUNKS) this.tcache.delete(this.tcache.keys().next().value);
         return f;
     }
+    /** The terrain stage's surface, first and fast (the overworld): the noise only from a little under the lowest ground of the
+     *  chunk (its surface heights at a 3 x 3 grid of noise-cell corners) up to well over the highest, solid below; surface
+     *  rules down to there; no carvers (caves come with the final chunk, which replaces this one). ~1/3 of a full column. */
+    surfacePreview(cx, cz) {
+        const H = this.heights(cx * 16, cz * 16, 3, 3, 8);
+        let lo = Infinity, hi = -Infinity; for (const h of H) { lo = Math.min(lo, h); hi = Math.max(hi, h); }
+        const yMin = Math.max(this.gen.minY, lo - 12), yMax = hi + 24;
+        this.bs.chunkBiomes(cx, cz);   // stored biomes first, as generateChunkNoFeatures
+        const s = this.cg.surface, ch = s.newChunk(cx, cz, {}, {yMin, yMax});
+        s.buildSurface(ch, {floor: yMin});
+        ch.ctx.close();
+        return {blocks: ch.blocks, heightmap: ch.hm};
+    }
     /** The mesher's input for a terrain-stage chunk: neighbours' terrain chunks this worker has, else its own edge repeated. */
     terrainPadded(cx, cz) {
         const c = this.terrain(cx, cz);
-        return this.padVolume(c, k => { const [dx, dz] = NB[k], f = this.tcache.get((cx + dx) + ',' + (cz + dz)); return f ? {s: f.sides[NB_SIDE[k]], L: f.L} : null; });
+        // a neighbour this worker hasn't made: its own edge stands in, lowered by 16 blocks (else, where the real neighbour is lower,
+        // neither chunk drew the step between them: thin cracks of sky along chunk borders until the final chunks came)
+        const low = k => {
+            if (NB[k][0] && NB[k][1]) return null;   // a corner column: its own, as before
+            const side = c.sides[NB[k][0] === 1 ? 1 : NB[k][0] === -1 ? 0 : NB[k][1] === 1 ? 3 : 2], s = side.slice(), L = c.L;
+            for (let i = 0; i < 16; i++) {
+                let top = L - 1; while (top >= 0 && !s[top * 16 + i]) top--;
+                for (let y = Math.max(0, top - 15); y <= top; y++) if (s[y * 16 + i] !== this.water) s[y * 16 + i] = 0;
+            }
+            return {s, L};
+        };
+        return this.padVolume(c, k => { const [dx, dz] = NB[k], f = this.tcache.get((cx + dx) + ',' + (cz + dz)); return f ? {s: f.sides[NB_SIDE[k]], L: f.L} : low(k); });
     }
     /** Whether the final chunk is already made (this worker's memory or the IndexedDB cache): no terrain stage needed. */
     async hasFinal(cx, cz) {
@@ -491,8 +515,11 @@ export class ExactWorld {
     // (preliminary_surface_level is ~3x cheaper per sample but sits up to ~15 blocks below the real ground.)
     heights(x0, z0, nx, nz, step) {
         const Y0 = -40, NY = 42, out = new Float32Array(nx * nz), fd = this.gen.finalDensity;
+        // the nether: its floor under the cut (#cut), else the cut itself where the column is solid there: min(floor, cut)
+        const jc = this.dim === 'nether' ? Math.max(1, Math.min(NY - 1, Math.floor((this.cut + 1 - Y0) / 8))) : NY - 1;
         const surf = (d, o, stride) => {
-            for (let j = NY - 1; j > 0; j--) { const a = d[o + (j - 1) * stride], b = d[o + j * stride]; if (a > 0 && b <= 0) return Y0 + (j - 1) * 8 + 8 * a / (a - b); }
+            if (jc < NY - 1 && d[o + jc * stride] > 0) return this.cut + 1;
+            for (let j = jc; j > 0; j--) { const a = d[o + (j - 1) * stride], b = d[o + j * stride]; if (a > 0 && b <= 0) return Y0 + (j - 1) * 8 + 8 * a / (a - b); }
             return d[o] > 0 ? Y0 + NY * 8 : MINY;
         };
         if (step % 4 === 0 && x0 % 4 === 0 && z0 % 4 === 0) {
