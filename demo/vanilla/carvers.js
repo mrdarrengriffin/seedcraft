@@ -18,14 +18,11 @@
 //    floor_level; no lava level / replaceable tag / debug settings any more.
 
 import { Legacy } from './random.js';
+import { msin, mcos } from './version.js';
 import { STATES, setBlock, getBlock, AIR_ID, WATER_ID, LAVA_ID } from './surface.js';
 
 const fr = Math.fround;
 const PI_F = fr(Math.PI), TWO_PI_F = fr(Math.PI * 2), HALF_PI_F = fr(Math.PI / 2);
-const SIN = new Float32Array(65536);
-for (let i = 0; i < 65536; i++) SIN[i] = Math.sin(i / 10430.378350470453);
-const msin = v => SIN[Math.trunc(v * 10430.378350470453) & 65535];
-const mcos = v => SIN[Math.trunc(v * 10430.378350470453 + 16384.0) & 65535];
 
 // ---- value providers
 function floatProvider(j) {
@@ -102,8 +99,15 @@ export function createCarvers(gen, biomeSource, surface, loader) {
 
   const maskMinY = minY + 1, maskMaxY = minY + genDepth - 1 - 7, maskH = maskMaxY - maskMinY + 1;
 
+  // 26.3: carve(chunk) after the material rules — mask, then applyMask (aquifer substance + grass fix-up)
   function carve(chunk) {
-    const { cx, cz } = chunk;
+    const m = buildMask(chunk.cx, chunk.cz);
+    if (m.any) applyMask(chunk, m.mask, m.colAny);
+    return m.any;
+  }
+  // The CarvingMask of chunk (cx, cz): every source chunk within ±8 and its biome's carvers. 26.4 builds it before the
+  // terrain pass, which applies it column by column (surface.js buildTerrain264). → { any, colAny, mask, isCarved }
+  function buildMask(cx, cz) {
     const mask = new Uint8Array(256 * maskH), colAny = new Uint8Array(256);
     let any = false;
     const midX = (cx << 4) + 8, midZ = (cz << 4) + 8, minBX = cx << 4, minBZ = cz << 4;
@@ -226,8 +230,8 @@ export function createCarvers(gen, biomeSource, surface, loader) {
         if (c.t === 'cave') carveCave(c, r, sx, sz); else carveCanyon(c, r, sx, sz);
       }
     }
-    if (any) applyMask(chunk, mask, colAny);
-    return any;
+    const isCarved = (x, z, y) => { const i = y - maskMinY; return i >= 0 && i < maskH && mask[(z + (x << 4)) * maskH + i] === 1; };
+    return { any, mask, colAny, isCarved };
   }
 
   const BEDROCK = STATES.id('minecraft:bedrock'), GRASS = STATES.id('minecraft:grass_block'), MYCELIUM = STATES.id('minecraft:mycelium'), DIRT = STATES.id('minecraft:dirt');
@@ -264,5 +268,5 @@ export function createCarvers(gen, biomeSource, surface, loader) {
     }
   }
 
-  return { carve };
+  return { carve, buildMask };
 }

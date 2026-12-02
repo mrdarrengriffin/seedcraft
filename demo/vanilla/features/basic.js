@@ -7,10 +7,8 @@ import { HM } from './world.js';
 import { stateFromJson, DIRS, UP, dirByName } from './blocks.js';
 
 const fr = Math.fround;
-const SIN = new Float32Array(65536);
-for (let i = 0; i < 65536; i++) SIN[i] = Math.sin(i / 10430.378350470453);
-export const msin = v => SIN[Math.trunc(v * 10430.378350470453) & 65535];
-export const mcos = v => SIN[Math.trunc(v * 10430.378350470453 + 16384.0) & 65535];
+import { msin, mcos } from '../version.js';   // Mth.sin / Mth.cos (the table lookup changed in 26.4)
+export { msin, mcos };
 const PI_F = fr(Math.PI);
 
 export const FEATURES = {};

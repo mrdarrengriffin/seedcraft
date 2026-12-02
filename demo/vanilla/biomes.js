@@ -15,12 +15,30 @@
 // game's "last result" seed candidate, so equal-distance ties resolve the same way for the same query order.
 
 import { SamplerContext, makeVolume } from './density.js';
-import { BIOMES as OW_BIOMES, INTERVALS as OW_INTERVALS, ENTRIES as OW_ENTRIES } from './biome-parameters.js';
+import { BIOMES as OW_BIOMES, ALL_BIOMES as OW_ALL_BIOMES, INTERVALS as OW_INTERVALS, ENTRIES as OW_ENTRIES, PATCHES as OW_PATCHES } from './biome-parameters.js';
+import { atLeast } from './version.js';
 
 // Parameter tables: { BIOMES, INTERVALS, ENTRIES } (see biome-parameters.js). The overworld's comes from the datagen report;
 // the nether preset (MultiNoiseBiomeSourceParameterList.Preset.NETHER, datagen report biome_parameters/minecraft/nether.json)
 // is five points, in ParameterList order.
 const OVERWORLD_TABLE = { BIOMES: OW_BIOMES, INTERVALS: OW_INTERVALS, ENTRIES: OW_ENTRIES };
+const owTables = new Map([['26.3', OVERWORLD_TABLE]]);
+/** The overworld preset's parameter table of a game version (26.4: + ice_caves; dripstone/sulfur caves' humidity narrowed).
+ *  Biome ids are indices into its BIOMES: the 26.3 biomes keep their ids, later versions' new biomes come after them. */
+export function overworldTable(version = '26.3') {
+  const v = Object.keys(OW_PATCHES).filter(k => atLeast(version, k)).sort((a, b) => (atLeast(a, b) ? 1 : -1)).at(-1) ?? '26.3';
+  let t = owTables.get(v);
+  if (!t) {
+    const p = OW_PATCHES[v], ENTRIES = OW_ENTRIES.slice(0, p.length * 8);
+    for (let i = ENTRIES.length; i < p.length * 8; i++) ENTRIES.push(0);
+    for (const [i, e] of Object.entries(p.entries)) for (let k = 0; k < 8; k++) ENTRIES[+i * 8 + k] = e[k];
+    let n = 0; for (let i = 0; i < ENTRIES.length; i += 8) n = Math.max(n, ENTRIES[i] + 1);
+    owTables.set(v, t = { BIOMES: OW_ALL_BIOMES.slice(0, n), INTERVALS: OW_INTERVALS, ENTRIES });
+  }
+  return t;
+}
+/** Every overworld biome of every supported version (page biome ids, legends). */
+export const ALL_OVERWORLD_BIOMES = OW_ALL_BIOMES;
 function pointTable(list) {   // [[biome, temperature, humidity, continentalness, erosion, depth, weirdness, offset]] (all points)
   const q = v => Math.trunc(Math.fround(Math.fround(v) * 10000));
   const BIOMES = [], INTERVALS = [], ENTRIES = [], iv = new Map();
@@ -201,7 +219,7 @@ function fiddle(r) { return (Number(((r >> 24n) % 1024n + 1024n) % 1024n) / 1024
 
 // ---------------------------------------------------------------- biome source
 // source: 'multi_noise' with a parameter table (overworld default, NETHER_TABLE), or 'the_end' (TheEndBiomeSource).
-export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noise', table = OVERWORLD_TABLE } = {}) {
+export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noise', table = overworldTable(gen.version) } = {}) {
   const end = source === 'the_end';
   const BIOMES = end ? END_BIOMES : table.BIOMES;
   const r = gen.router;
@@ -270,6 +288,8 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   }
   // The three fiddles of a corner quart depend only on (seed, corner): memoised per quart column for y in the world range.
   const fiddleCols = new Map(), FY0 = qMinY - 2, FYN = qH + 4;
+  // the fiddled distance sums z, y, x (BiomeManager ≤ 26.3) or x, y, z (26.4 CachedChunkBiomeResolver) — rounding decides ties
+  const xyzSum = atLeast(gen.version ?? '26.3', '26.4');
   let FC = null, FO = 0;   // fiddles() result: FC[FO..FO+2]
   const spare = new Float64Array(3);
   function fiddles(qx, qy, qz) {
@@ -295,7 +315,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
       const xe = (i & 4) === 0, ye = (i & 2) === 0, ze = (i & 1) === 0;
       fiddles(xe ? px : px + 1, ye ? py : py + 1, ze ? pz : pz + 1);
       const dx = xe ? fx : fx - 1.0, dy = ye ? fy : fy - 1.0, dz = ze ? fz : fz - 1.0;
-      const d = sq(dz + FC[FO + 2]) + sq(dy + FC[FO + 1]) + sq(dx + FC[FO]);
+      const d = xyzSum ? sq(dx + FC[FO]) + sq(dy + FC[FO + 1]) + sq(dz + FC[FO + 2]) : sq(dz + FC[FO + 2]) + sq(dy + FC[FO + 1]) + sq(dx + FC[FO]);
       if (minD > d) { minI = i; minD = d; }
     }
     return getter((minI & 4) === 0 ? px : px + 1, (minI & 2) === 0 ? py : py + 1, (minI & 1) === 0 ? pz : pz + 1);
@@ -342,7 +362,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
         const col = fcols[(ze ? iz : iz + 1) * 6 + (xe ? ix : ix + 1)], qy = ye ? py : py + 1, o = (qy - FY0) * 3;
         if (col[o] !== col[o]) fiddleTriple(xe ? px : px + 1, qy, ze ? pz : pz + 1, col, o);
         const dx = xe ? fx : fx - 1.0, dy = ye ? fy : fy - 1.0, dz = ze ? fz : fz - 1.0;
-        const d = sq(dz + col[o + 2]) + sq(dy + col[o + 1]) + sq(dx + col[o]);
+        const d = xyzSum ? sq(dx + col[o]) + sq(dy + col[o + 1]) + sq(dz + col[o + 2]) : sq(dz + col[o + 2]) + sq(dy + col[o + 1]) + sq(dx + col[o]);
         if (minD > d) { minI = i; minD = d; }
       }
       const cxi = (minI & 4) === 0 ? ix : ix + 1, czi = (minI & 1) === 0 ? iz : iz + 1;

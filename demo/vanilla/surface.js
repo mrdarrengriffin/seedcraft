@@ -95,11 +95,12 @@ export function biomeClimate(json) {
   };
 }
 
+const tryJson = (loader, p) => { try { return loader.json(p); } catch { return null; } };
 // ---------------------------------------------------------------- the material system
 export function createSurfaceSystem(gen, biomeSource, loader) {
   const dc = gen.density, posRandom = dc.posRandom, seaLevel = gen.seaLevel, minY = gen.minY, height = gen.height, maxY = minY + height - 1;
   const settings = gen.settings;
-  const defaultBlock = stateOf(settings.default_block);
+  const defaultBlock = stateOf(settings.default_block ?? 'minecraft:stone');   // 26.4: no default block (rules decide)
   const noise = id => dc.noise(id);
   const surfaceNoise = noise('minecraft:surface'), surfaceSecondary = noise('minecraft:surface_secondary'), clayOffset = noise('minecraft:clay_bands_offset');
   const badPillar = noise('minecraft:badlands_pillar'), badRoof = noise('minecraft:badlands_pillar_roof'), badSurface = noise('minecraft:badlands_surface');
@@ -111,6 +112,7 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
   const PACKED_ICE = STATES.id('minecraft:packed_ice'), SNOW_BLOCK = STATES.id('minecraft:snow_block'), GRASS = STATES.id('minecraft:grass_block'),
     MYCELIUM = STATES.id('minecraft:mycelium'), DIRT = STATES.id('minecraft:dirt');
   const B = name => biomeSource.ids.get(name);
+  const UNCARVABLE = new Set((tryJson(loader, 'minecraft/tags/block/uncarvable.json')?.values ?? ['minecraft:bedrock']).map(n => STATES.id(n)));
   const climates = biomeSource.names.map(n => biomeClimate(loader.json(`minecraft/worldgen/biome/${n.slice(10)}.json`)));
   // WorldGenerationContext: max(level min y, generator min y), min(level height, generator gen depth)
   const anchorMinY = Math.max(minY, settings.noise.min_y), anchorHeight = Math.min(height, gen.genDepth ?? height);
@@ -305,7 +307,98 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     for (let i = 0; i < 256; i++) primeColumn(chunk, i & 15, i >> 4);
     return chunk;
   }
-  return { newChunk, buildSurface, topMaterial, getSurfaceDepth, climates, mainRule, defaultBlock, STATES };
+  return { newChunk, buildSurface, buildTerrain264, topMaterial, getSurfaceDepth, climates, mainRule, defaultBlock, STATES };
+
+  // 26.4 ChunkTerrainBuilder.fillChunk: one pass over the noise columns (NoiseChunk.prepareColumn) that places fluids,
+  // runs the material rules on solid blocks and applies the carving mask (built beforehand) in the same loop.
+  //  * column tops / surface gradients come from the noise column (top non-air block), not a live heightmap;
+  //  * the rule context's prefill volume is the chunk up to the highest noise block (not rounded to a section);
+  //  * a carved block whose rule result isn't #uncarvable takes the aquifer substance (air: not placed); the first solid
+  //    block below carved surface blocks is re-evaluated as a surface block when its rule gives dirt (was topMaterial);
+  //  * eroded-badlands pillars extend the noise column before its rules; frozen-ocean icebergs skip carved blocks.
+  function buildTerrain264(chunk, carving = null) {
+    const { cx, cz, blocks } = chunk, minBX = cx << 4, minBZ = cz << 4, codes = chunk.fill.blocks;
+    const nMin = gen.noiseMinY, nH = gen.noiseHeight, yOff = nMin - minY;
+    const code = (x, iy, z) => codes[((iy + yOff) * 16 + z) * 16 + x];   // 0 air, 1 solid, 2 default fluid, 3 lava
+    const FLUID = [AIR_ID, -1, WATER_ID, LAVA_ID];
+    // NoiseChunk.columnMaxYs: the top non-air index of every noise column
+    const colMax = new Int32Array(256);
+    let maxIdx = -1;
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+      let t = -1;
+      for (let iy = nH - 1; iy >= 0; iy--) if (code(x, iy, z) !== 0) { t = iy; break; }
+      colMax[x + z * 16] = t; if (t > maxIdx) maxIdx = t;
+    }
+    blocks.fill(AIR_ID); chunk.hm.fill(minY);   // the game fills an empty chunk
+    const top = Math.max(maxIdx + 1, 1);   // NoiseChunk.volumeWithBlocks: noise min y .. the highest noise block
+    const vol = makeVolume(16, top, 16, minBX, nMin, minBZ);
+    const C = mainC, zoom = biomeSource.chunkZoom(cx, cz);
+    C.zoom = zoom;
+    C.begin(chunk.ctx, vol, zoom.idAt);
+    const ERODED = B('minecraft:eroded_badlands'), FROZEN_OCEAN = B('minecraft:frozen_ocean'), DEEP_FROZEN = B('minecraft:deep_frozen_ocean');
+    const col = new Int8Array(nH), aquifer = chunk.aquifer;
+    const cm = (x, z) => colMax[x + z * 16];
+    for (let x = 0; x < 16; x++) for (let z = 0; z < 16; z++) {
+      const bx = minBX + x, bz = minBZ + z;
+      let topIdx = cm(x, z);
+      for (let iy = 0; iy < nH; iy++) col[iy] = code(x, iy, z);
+      const initialHeight = nMin + topIdx + 1;
+      const surfaceBiome = zoom.idAt(bx, initialHeight, bz);
+      if (surfaceBiome === ERODED) topIdx = erodedBadlands264(col, topIdx, bx, bz);
+      const carved = carving && carving.colAny[z + (x << 4)] ? y => carving.isCarved(x, z, y) : null;
+      // fillColumn
+      C.updateXZ(bx, bz, cm(Math.min(x + 1, 15), z) - cm(Math.max(x - 1, 0), z), cm(x, Math.min(z + 1, 15)) - cm(x, Math.max(z - 1, 0)));
+      let solidAbove = 0, fluidHeight = INT_MIN, nextCeiling = INT_MAX, carvedTop = false;
+      for (let iy = topIdx; iy >= 0; iy--) {
+        const by = nMin + iy, inRange = by >= minY && by <= maxY, isCarved = carved !== null && carved(by), c = col[iy];
+        if (c === 0) { solidAbove = 0; fluidHeight = INT_MIN; carvedTop &&= isCarved; }
+        else if (c !== 1) {
+          if (fluidHeight === INT_MIN) fluidHeight = by + 1;
+          if (inRange) setBlock(chunk, x, by, z, FLUID[c]);
+          carvedTop &&= isCarved;
+        } else {
+          if (iy <= nextCeiling) {   // NoiseColumn.getCeilingBelowIndex
+            nextCeiling = WAY_BELOW_MIN_Y;
+            for (let p = iy - 1; p >= 0; p--) if (col[p] !== 1) { nextCeiling = p + 1; break; }
+          }
+          solidAbove++;
+          if (!inRange) continue;
+          const below = iy - nextCeiling + 1;
+          C.updateY(solidAbove, below, fluidHeight, by);
+          let s = mainRule(bx, by, bz);
+          if (isCarved && (s === -1 || !UNCARVABLE.has(s))) {
+            const sub = aquifer.computeSubstance(bx, by, bz, 0.0);
+            if (sub === 0) { carvedTop ||= solidAbove === 1; continue; }
+            if (sub !== -1) { carvedTop ||= solidAbove === 1; setBlock(chunk, x, by, z, FLUID[sub]); continue; }
+          }
+          if (carvedTop) {
+            if (s === DIRT) { C.updateY(1, below, fluidHeight, by); s = mainRule(bx, by, bz); }
+            carvedTop = false;
+          }
+          if (s !== -1) setBlock(chunk, x, by, z, s);
+        }
+      }
+      if (surfaceBiome === FROZEN_OCEAN || surfaceBiome === DEEP_FROZEN)
+        frozenOcean(chunk, C.getMinSurfaceLevel(), surfaceBiome, x, z, bx, bz, initialHeight, carved ?? undefined);
+    }
+  }
+  // SurfaceExtensions.extendErodedBadlands on the noise column (codes, 1 = solid); returns the new top index
+  function erodedBadlands264(col, topIdx, bx, bz) {
+    const nMin = gen.noiseMinY, nH = col.length;
+    const buffer = Math.min(Math.abs(badSurface.get(bx, 0.0, bz) * 8.25), fr(badPillar.get(bx * 0.2, 0.0, bz * 0.2) * 15.0));
+    if (buffer <= 0.0) return topIdx;
+    const floor = Math.abs(badRoof.get(bx * 0.75, 0.0, bz * 0.75) * 1.5);
+    const startY = Math.min(Math.floor(64.0 + Math.min(buffer * buffer * 2.5, Math.ceil(floor * 50.0) + 24.0)), nMin + nH - 1);
+    if (nMin + topIdx + 1 > startY) return topIdx;
+    const at = y => (y - nMin >= 0 && y - nMin < nH ? col[y - nMin] : 0);
+    for (let y = startY; y >= nMin; y--) {
+      const c = at(y);
+      if (c === 1) break;
+      if (c === 2) return topIdx;   // water
+    }
+    for (let y = startY; y >= nMin && at(y) === 0; y--) { col[y - nMin] = 1; topIdx = Math.max(topIdx, y - nMin); }
+    return topIdx;
+  }
 
   function buildSurface(chunk) {
     const { cx, cz, blocks } = chunk, minBX = cx << 4, minBZ = cz << 4;
@@ -364,7 +457,7 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     for (let y = startY; y >= minY && STATES.air[getBlock(chunk, x, y, z)]; y--) setBlock(chunk, x, y, z, defaultBlock);
   }
 
-  function frozenOcean(chunk, minSurface, biome, x, z, bx, bz, h) {
+  function frozenOcean(chunk, minSurface, biome, x, z, bx, bz, h, carved = () => false) {
     const ice = Math.min(Math.abs(icebergSurface.get(bx, 0.0, bz) * 8.25), fr(iceberg.get(bx * 1.28, 0.0, bz * 1.28) * 15.0));
     if (ice <= 1.8) return;
     const roof = Math.abs(icebergRoof.get(bx * 1.17, 0.0, bz * 1.17) * 1.5);
@@ -380,8 +473,8 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     for (let y = Math.max(h, topI + 1); y >= minSurface; y--) {
       const s = getBlock(chunk, x, y, z);
       if ((STATES.air[s] && y < topI && r.nextDouble() > 0.01) || (STATES.water[s] && y > botI && y < seaLevel && r.nextDouble() > 0.15)) {
-        if (snow <= maxSnow && y > minSnowH) { setBlock(chunk, x, y, z, SNOW_BLOCK); snow++; }
-        else setBlock(chunk, x, y, z, PACKED_ICE);
+        if (snow <= maxSnow && y > minSnowH) { if (!carved(y)) setBlock(chunk, x, y, z, SNOW_BLOCK); snow++; }
+        else if (!carved(y)) setBlock(chunk, x, y, z, PACKED_ICE);
       }
     }
   }

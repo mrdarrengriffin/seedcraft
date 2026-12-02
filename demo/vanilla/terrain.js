@@ -1,4 +1,4 @@
-// Minecraft 26.3 base terrain fill (NoiseBasedChunkGenerator.doFill + Aquifer.NoiseBasedAquifer), block-exact.
+// Minecraft 26.3 / 26.4 base terrain fill (NoiseBasedChunkGenerator.doFill + Aquifer.NoiseBasedAquifer), block-exact.
 // This is the stage before material rules (surface blocks, bedrock, deepslate, ore veins), carvers, features and
 // structures. Output per block: 0 air, 1 default block (stone), 2 default fluid (water), 3 lava.
 //
@@ -11,6 +11,7 @@
 // as SamplerContext user fields: beardifier / blendAlpha / blendOffset samplers, {sampleVolume, sampleValue}.
 
 import { createDensityContext, SamplerContext, makeVolume } from './density.js';
+import { detectWorldgenVersion, useWorldgenVersion } from './version.js';
 
 export const AIR = 0, SOLID = 1, WATER = 2, LAVA = 3;
 const WAY_BELOW_MIN_Y = -32512;
@@ -20,6 +21,8 @@ const WAY_BELOW_MIN_Y = -32512;
 export function createGenerator(seed, loader, { settings: settingsId = 'minecraft:overworld', dimensionType = null } = {}) {
   const [ns, path] = settingsId.split(':');
   const settings = loader.json(`${ns}/worldgen/noise_settings/${path}.json`);
+  const version = detectWorldgenVersion(loader);   // '26.3' | '26.4': code-side behaviour (Mth tables, terrain pass, biome table)
+  useWorldgenVersion(version);
   const dc = createDensityContext(BigInt(seed), loader, { legacyRandom: !!settings.legacy_random_source });
   // dimensionType: an id (read from dimension_type/*.json) or {min_y, height} (the browser's data pack only has worldgen/**)
   const dt = !dimensionType ? null : typeof dimensionType === 'string' ? loader.json(`${dimensionType.split(':')[0]}/dimension_type/${dimensionType.split(':')[1]}.json`) : dimensionType;
@@ -67,7 +70,8 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
     if (!keepContext) ctx.close();
     return {
       blocks, density, minY, height, aquifer: keepContext ? aquifer : null, ctx: keepContext ? ctx : null,
-      palette: ['minecraft:air', blockName(settings.default_block), blockName(settings.default_fluid), 'minecraft:lava'],
+      // 26.4 has no default block: SOLID is decided by the material rules (their root rule ends in a block rule)
+      palette: ['minecraft:air', settings.default_block ? blockName(settings.default_block) : 'minecraft:stone', blockName(settings.default_fluid), 'minecraft:lava'],
     };
   }
 
@@ -87,7 +91,7 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
     return col;
   }
 
-  return { seed, settings, dimensionType: dt, density: dc, router, finalDensity, fillChunk, baseColumn, minY, height, seaLevel, genDepth, noiseMinY, noiseHeight };
+  return { seed, version, settings, dimensionType: dt, density: dc, router, finalDensity, fillChunk, baseColumn, minY, height, seaLevel, genDepth, noiseMinY, noiseHeight };
 }
 
 const statusAt = (st, y) => (y < st.level ? st.type : AIR);

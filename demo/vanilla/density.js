@@ -19,6 +19,7 @@ import { Xoroshiro, Legacy } from './random.js';
 import { SimplexNoise } from './structures/climate.js';
 import { NormalNoise, createLegacyNetherNoise, createBlendedFbmSet, makeVolume, volumeEquals, lerp as flerp, lerp3 as flerp3 } from './noise.js';
 export { makeVolume };
+import { mcos } from './version.js';
 
 const fr = Math.fround;
 const AX = 1, AY = 2, AZ = 4;
@@ -104,8 +105,8 @@ const UNARY = new Set(['abs', 'square', 'cube', 'sqrt', 'half_negative', 'quarte
 const BINARY = new Set(['add', 'sub', 'mul', 'div', 'min', 'max']);
 const ROUND = new Set(['floor', 'round', 'ceil', 'truncate']);
 
-/** Every density function type this port implements (26.3); data of other versions may use more. */
-export const SUPPORTED_DF_TYPES = new Set([...UNARY, ...BINARY, ...ROUND, 'constant', 'noise', 'shift_a', 'shift_b', 'shift', 'old_blended_noise', 'gradient', 'pow', 'spline', 'lerp', 'clamp', 'range_choice', 'interval_select', 'cache', 'blend_density', 'blend_alpha', 'blend_offset', 'beardifier', 'interpolated', 'slice', 'find_top_surface', 'distance_to_point', 'end_outer_islands']);
+/** Every density function type this port implements (26.3 and 26.4); data of other versions may use more. */
+export const SUPPORTED_DF_TYPES = new Set([...UNARY, ...BINARY, ...ROUND, 'constant', 'noise', 'shift_a', 'shift_b', 'shift', 'old_blended_noise', 'gradient', 'pow', 'spline', 'lerp', 'clamp', 'range_choice', 'interval_select', 'cache', 'blend_density', 'blend_alpha', 'blend_offset', 'beardifier', 'interpolated', 'upscale', 'slice', 'find_top_surface', 'distance_to_point', 'end_outer_islands']);
 function parse(j) {
   if (typeof j === 'number') return { t: 'constant', value: fr(j) };
   if (typeof j === 'string') return { t: 'ref', id: normId(j) };
@@ -130,6 +131,10 @@ function parse(j) {
     case 'blend_density': return { t: 'blend_density', input: P(j.input) };
     case 'blend_alpha': case 'blend_offset': case 'beardifier': return { t: type };
     case 'interpolated': return { t: 'interpolated', input: P(j.input), cxz: j.cell_size_xz | 0, cy: j.cell_size_y | 0 };
+    case 'upscale': {   // 26.4
+      const A = a => ({ mode: a.mode.replace(/^minecraft:/, ''), cell: a.cell_size | 0 });
+      return { t: 'upscale', input: P(j.input), ax: A(j.x), ay: A(j.y), az: A(j.z) };
+    }
     case 'slice': return { t: 'slice', axis: j.axis, coord: j.coordinate | 0, input: P(j.input) };
     case 'find_top_surface': return { t: 'find_top_surface', density: P(j.density), upper: P(j.upper_bound), lower: j.lower_bound | 0, cell: j.cell_height | 0 };
     case 'distance_to_point': return { t: 'distance_to_point', point: j.point, metric: j.metric };
@@ -222,7 +227,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
       case 'shift': a = 7; break;
       case 'blended': a = 7; break;
       case 'gradient': a = AXIS_BIT[n.axis]; break;
-      case 'unary': case 'cache': case 'blend_density': case 'interpolated': case 'clamp': a = axes(n.input); break;
+      case 'unary': case 'cache': case 'blend_density': case 'interpolated': case 'upscale': case 'clamp': a = axes(n.input); break;
       case 'prepared': a = n.axes; break;
       case 'binary': a = axes(n.left) | axes(n.right); break;
       case 'round': a = axes(n.input) | axes(n.multiple); break;
@@ -263,7 +268,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
       case 'shift_a': case 'shift_b': case 'shift': return { t: n.t, noise: n.noise };  // Java returns a new instance
       case 'ref': { const v = resolveRef(n.id); const nv = R(v); return nv === v ? n : nv; }
       case 'noise': return upd(['sx', 'sy', 'sz']);
-      case 'unary': case 'cache': case 'blend_density': case 'interpolated': case 'clamp': case 'slice': return upd(['input']);
+      case 'unary': case 'cache': case 'blend_density': case 'interpolated': case 'upscale': case 'clamp': case 'slice': return upd(['input']);
       case 'binary': return upd(['left', 'right']);
       case 'round': return upd(['input', 'multiple']);
       case 'pow': return upd(['base', 'exponent']);
@@ -385,6 +390,7 @@ export function createDensityContext(seed, loader, { legacyRandom = false } = {}
       case 'blend_offset': return new ContextBoundSampler('blendOffset', new ConstSampler(0));
       case 'beardifier': return new ContextBoundSampler('beardifier', new ConstSampler(0));
       case 'interpolated': return new InterpolatedSampler(C(n.input), n.cxz, n.cy);
+      case 'upscale': return new UpscaleSampler(C(n.input), n.ax, n.ay, n.az);
       case 'slice': {
         const inner = n.input;
         if (inner.t === 'slice' && ((n.axis === 'x' && inner.axis === 'z') || (n.axis === 'z' && inner.axis === 'x'))) {
@@ -846,6 +852,208 @@ class InterpolatedSampler {
     const r = flerp3(fr(xi / cxz), fr(yi / cy), fr(zi / cxz), b[0], b[2], b[1], b[3], b[4], b[6], b[5], b[7]);
     ctx.release(b);
     return r;
+  }
+}
+
+// ---- 26.4 `upscale` (UpscaleFunction + Upscaler / PolymorphicUpscaler): sample the input on a coarser grid per axis
+// (cell_size) and fill the blocks between with nearest / linear / cosine / cubic / cubic-B-spline weights. Volumes
+// are planned per axis like UpscaleFunction.Axis.planUpsample: aligned axes pass through, the others sample their
+// cell grid (plus the samples before/after a cell that the mode needs), then cells are filled x → z → y in float
+// (linear y and the z-linear-with-nearest-y case accumulate `v0 + step * i` with step = (v1 - v0) * (1 / cell)).
+// The point path samples one cell's samples as a volume and weights them x → z → y with the coefficient tables.
+const UPSCALE_MODES = {   // [samplesBefore, samplesAfter, exactValueOnVertex]
+  nearest_neighbor: [0, 0, true], interpolate_linear: [0, 1, true], interpolate_cosine: [0, 1, true],
+  interpolate_cubic: [1, 2, true], b_spline_cubic: [1, 2, false],
+};
+const sq = a => fr(a * a);   // Mth.square; Mth.cube = cube (above)
+function upscaleCoefficients(mode, a) {   // Upscaler.Coefficients.compute(mode, alpha)
+  switch (mode) {
+    case 'nearest_neighbor': return [1];
+    case 'interpolate_linear': return [fr(1 - a), a];
+    case 'interpolate_cosine': { const s = fr(fr(-fr(mcos(fr(fr(Math.PI) * a)) - 1)) / 2); return [fr(1 - s), s]; }
+    case 'interpolate_cubic': return [
+      fr(fr(fr(fr(-0.5) * cube(a)) + sq(a)) - fr(fr(0.5) * a)),
+      fr(fr(fr(fr(1.5) * cube(a)) - fr(fr(2.5) * sq(a))) + 1),
+      fr(fr(fr(fr(-1.5) * cube(a)) + fr(2 * sq(a))) + fr(fr(0.5) * a)),
+      fr(fr(fr(0.5) * cube(a)) - fr(fr(0.5) * sq(a))),
+    ];
+    case 'b_spline_cubic': return [
+      fr(cube(fr(1 - a)) / 6),
+      fr(fr(fr(fr(3 * cube(a)) - fr(6 * sq(a))) + 4) / 6),
+      fr(fr(fr(fr(fr(-3 * cube(a)) + fr(3 * sq(a))) + fr(3 * a)) + 1) / 6),
+      fr(cube(a) / 6),
+    ];
+    default: throw new Error('upscale mode ' + mode);
+  }
+}
+const coeffTable = (cell, mode) => Array.from({ length: cell }, (_, i) => upscaleCoefficients(mode, fr(fr(i) / cell)));
+// Coefficients.multiply: c1*s[i] + c2*s[i+stride] (+ …), each product and sum rounded to float
+function cmul(c, s, i, stride) {
+  if (c.length === 1) return s[i];
+  let v = fr(c[0] * s[i]);
+  for (let k = 1; k < c.length; k++) v = fr(v + fr(c[k] * s[i + k * stride]));
+  return v;
+}
+const isMultipleOf = (a, b) => a % b === 0;
+// UpscaleFunction.Axis.planUpsample → null (not plannable) | {mode, aligned, count, min, step, cells, minOut, cell}
+function planAxis(ax, outMin, outSize, outStep) {
+  const [before, after, exact] = UPSCALE_MODES[ax.mode], cell = ax.cell;
+  if (outSize === 1) outStep = cell;
+  const outMax = outMin + (outSize - 1) * outStep;
+  const minAligned = isMultipleOf(outMin, cell), maxAligned = isMultipleOf(outMax, cell);
+  if (isMultipleOf(outStep, cell) && minAligned && exact)
+    return { mode: 'nearest_neighbor', aligned: true, count: outSize, min: outMin, step: outStep, cells: outSize, minOut: 0, cell: 1 };
+  if (!isMultipleOf(cell, outStep)) return null;
+  const minCell = floorDiv(outMin, cell), maxCell = floorDiv(outMax, cell);
+  const minSample = minCell - before, maxSample = maxCell + Math.max(after - (exact && maxAligned ? 1 : 0), 0);
+  const rel = minCell * cell - outMin;
+  let minOut, cellOut;
+  if (outStep !== 1 && outSize !== 1) {
+    if (!isMultipleOf(rel, outStep)) return null;
+    minOut = Math.trunc(rel / outStep); cellOut = Math.trunc(cell / outStep);
+  } else { minOut = rel; cellOut = cell; }
+  return { mode: ax.mode, aligned: false, count: maxSample - minSample + 1, min: minSample * cell, step: cell, cells: maxCell - minCell + 1, minOut, cell: cellOut };
+}
+const upscalerCache = new Map();
+// PolymorphicUpscaler for (modes, cell sizes)
+function getUpscaler(mx, my, mz, cx, cy, cz) {
+  const k = mx + ',' + my + ',' + mz + ',' + cx + ',' + cy + ',' + cz;
+  let u = upscalerCache.get(k);
+  if (!u) {
+    const nx = UPSCALE_MODES[mx][0] + 1 + UPSCALE_MODES[mx][1], ny = UPSCALE_MODES[my][0] + 1 + UPSCALE_MODES[my][1], nz = UPSCALE_MODES[mz][0] + 1 + UPSCALE_MODES[mz][1];
+    u = { mx, my, mz, nx, ny, nz, sY: 1, sZ: ny, sX: nz * ny, cx, cy, cz, cyInv: fr(1 / cy), czInv: fr(1 / cz),
+      tx: coeffTable(cx, mx), ty: coeffTable(cy, my), tz: coeffTable(cz, mz) };
+    upscalerCache.set(k, u);
+  }
+  return u;
+}
+// PolymorphicUpscaler.doUpscale into `out` (our volume layout) from the cell buffer
+function doUpscale(u, px, py, pz, out, vol, cb, cv) {
+  const samples = new Float32Array(u.nx * u.ny * u.nz), scX = new Float32Array(u.sX), scZ = new Float32Array(u.sZ);
+  for (let cz = 0; cz < pz.cells; cz++) {
+    const oz = pz.minOut + cz * u.cz;
+    for (let cx = 0; cx < px.cells; cx++) {
+      const ox = px.minOut + cx * u.cx;
+      for (let sx = 0; sx < u.nx; sx++) {
+        const X = Math.min(cx + sx, cv.sizeX - 1);
+        for (let sz = 0; sz < u.nz; sz++) {
+          const Z = Math.min(cz + sz, cv.sizeZ - 1);
+          for (let sy = 0; sy < u.ny; sy++) samples[sx * u.sX + sy + sz * u.sZ] = cb[idx(cv, X, Math.min(sy, cv.sizeY - 1), Z)];
+        }
+      }
+      upscaleFillCell(u, out, vol, ox, py.minOut, oz, samples, scX, scZ);
+      for (let cy = 1; cy < py.cells; cy++) {
+        const oy = py.minOut + cy * u.cy, last = u.ny - 1, Y = Math.min(cy + last, cv.sizeY - 1);
+        for (let sx = 0; sx < u.nx; sx++) {
+          const X = Math.min(cx + sx, cv.sizeX - 1);
+          for (let sz = 0; sz < u.nz; sz++) {
+            const Z = Math.min(cz + sz, cv.sizeZ - 1), col = sx * u.sX + sz * u.sZ;
+            for (let sy = 1; sy < u.ny; sy++) samples[col + sy - 1] = samples[col + sy];
+            samples[col + last] = cb[idx(cv, X, Y, Z)];
+          }
+        }
+        upscaleFillCell(u, out, vol, ox, oy, oz, samples, scX, scZ);
+      }
+    }
+  }
+}
+function upscaleFillCell(u, out, vol, ox, oy, oz, samples, scX, scZ) {
+  const x0 = u.cx === 1 ? 0 : Math.max(0, -ox), y0 = u.cy === 1 ? 0 : Math.max(0, -oy), z0 = u.cz === 1 ? 0 : Math.max(0, -oz);
+  const x1 = u.cx === 1 ? 0 : Math.min(u.cx, vol.sizeX - ox) - 1, y1 = u.cy === 1 ? 0 : Math.min(u.cy, vol.sizeY - oy) - 1, z1 = u.cz === 1 ? 0 : Math.min(u.cz, vol.sizeZ - oz) - 1;
+  const strideX = vol.sizeY, strideZ = vol.sizeX * vol.sizeY;
+  let o = idx(vol, ox + x0, oy + y0, oz + z0);
+  for (let x = x0; x <= x1; x++) {
+    const c = u.tx[x];
+    for (let i = 0; i < u.sX; i++) scX[i] = cmul(c, samples, i, u.sX);
+    // fillCellZy
+    let oo = o;
+    if (u.mz === 'interpolate_linear' && u.my === 'nearest_neighbor') {
+      const v0 = scX[0], step = fr(fr(scX[1] - v0) * u.czInv);
+      for (let z = z0; z <= z1; z++) { scZ[0] = fr(v0 + fr(step * z)); upscaleFillY(u, out, scZ, y0, y1, oo); oo += strideZ; }
+    } else {
+      for (let z = z0; z <= z1; z++) {
+        const cz = u.tz[z];
+        for (let i = 0; i < u.sZ; i++) scZ[i] = cmul(cz, scX, i, u.sZ);
+        upscaleFillY(u, out, scZ, y0, y1, oo); oo += strideZ;
+      }
+    }
+    o += strideX;
+  }
+}
+function upscaleFillY(u, out, s, y0, y1, o) {
+  if (u.my === 'nearest_neighbor') { const v = s[0]; for (let y = y0; y <= y1; y++) out[o++] = v; }
+  else if (u.my === 'interpolate_linear') {
+    const v0 = s[0], step = fr(fr(s[u.sY] - v0) * u.cyInv);
+    for (let y = y0; y <= y1; y++) out[o++] = fr(v0 + fr(step * y));
+  } else for (let y = y0; y <= y1; y++) out[o++] = cmul(u.ty[y], s, 0, u.sY);
+}
+class UpscaleSampler {
+  constructor(input, ax, ay, az) {
+    this.input = input; this.ax = ax; this.ay = ay; this.az = az;
+    this.nearest = ax.mode === 'nearest_neighbor' && ay.mode === 'nearest_neighbor' && az.mode === 'nearest_neighbor';
+    this.value = getUpscaler(ax.mode, ay.mode, az.mode, ax.cell, ay.cell, az.cell);
+  }
+  sampleVolume(ctx, out, vol) {
+    const { ax, ay, az } = this;
+    // LOD previews: a volume on the cell grid reads the input directly (same values as the game's cell samples)
+    if (ctx.cornerGrid && (vol.sizeX === 1 || vol.stepX % ax.cell === 0) && (vol.sizeY === 1 || vol.stepY % ay.cell === 0) && (vol.sizeZ === 1 || vol.stepZ % az.cell === 0)
+      && floorMod(vol.minX, ax.cell) === 0 && floorMod(vol.minY, ay.cell) === 0 && floorMod(vol.minZ, az.cell) === 0) { this.input.sampleVolume(ctx, out, vol); return; }
+    if (this.nearest) { this.sampleNearest(ctx, out, vol); return; }
+    const px = planAxis(ax, vol.minX, vol.sizeX, vol.stepX), py = planAxis(ay, vol.minY, vol.sizeY, vol.stepY), pz = planAxis(az, vol.minZ, vol.sizeZ, vol.stepZ);
+    if (px && py && pz) { this.sampleAndUpscale(ctx, out, vol, px, py, pz); return; }
+    // fallback: every block, then pick the volume's points
+    const bv = makeVolume((vol.sizeX - 1) * vol.stepX + 1, (vol.sizeY - 1) * vol.stepY + 1, (vol.sizeZ - 1) * vol.stepZ + 1, vol.minX, vol.minY, vol.minZ);
+    const bb = ctx.acquire(bv.size);
+    this.sampleAndUpscale(ctx, bb, bv, planAxis(ax, bv.minX, bv.sizeX, 1), planAxis(ay, bv.minY, bv.sizeY, 1), planAxis(az, bv.minZ, bv.sizeZ, 1));
+    for (let x = 0; x < vol.sizeX; x++) for (let z = 0; z < vol.sizeZ; z++) for (let y = 0; y < vol.sizeY; y++)
+      out[idx(vol, x, y, z)] = bb[idx(bv, x * vol.stepX, y * vol.stepY, z * vol.stepZ)];
+    ctx.release(bb);
+  }
+  sampleAndUpscale(ctx, out, vol, px, py, pz) {
+    if (px.aligned && py.aligned && pz.aligned) { this.input.sampleVolume(ctx, out, vol); return; }
+    const cv = makeVolume(px.count, py.count, pz.count, px.min, py.min, pz.min, px.step, py.step, pz.step);
+    const cb = ctx.acquire(cv.size);
+    this.input.sampleVolume(ctx, cb, cv);
+    doUpscale(getUpscaler(px.mode, py.mode, pz.mode, px.cell, py.cell, pz.cell), px, py, pz, out, vol, cb, cv);
+    ctx.release(cb);
+  }
+  // NearestNeighborSampler
+  sampleNearest(ctx, out, vol) {
+    const cx = this.ax.cell, cy = this.ay.cell, cz = this.az.cell;
+    if ((vol.sizeX === 1 || isMultipleOf(vol.stepX, cx)) && (vol.sizeY === 1 || isMultipleOf(vol.stepY, cy)) && (vol.sizeZ === 1 || isMultipleOf(vol.stepZ, cz))
+      && floorMod(vol.minX, cx) === 0 && floorMod(vol.minY, cy) === 0 && floorMod(vol.minZ, cz) === 0) { this.input.sampleVolume(ctx, out, vol); return; }
+    const mx = floorDiv(vol.minX, cx), my = floorDiv(vol.minY, cy), mz = floorDiv(vol.minZ, cz);
+    const cv = makeVolume(floorDiv(vol.minX + (vol.sizeX - 1) * vol.stepX, cx) - mx + 1, floorDiv(vol.minY + (vol.sizeY - 1) * vol.stepY, cy) - my + 1,
+      floorDiv(vol.minZ + (vol.sizeZ - 1) * vol.stepZ, cz) - mz + 1, mx * cx, my * cy, mz * cz, cx, cy, cz);
+    const cb = ctx.acquire(cv.size);
+    this.input.sampleVolume(ctx, cb, cv);
+    for (let x = 0; x < vol.sizeX; x++) {
+      const X = floorDiv(vol.minX + x * vol.stepX, cx) - mx;
+      for (let z = 0; z < vol.sizeZ; z++) {
+        const Z = floorDiv(vol.minZ + z * vol.stepZ, cz) - mz;
+        for (let y = 0; y < vol.sizeY; y++) out[idx(vol, x, y, z)] = cb[idx(cv, X, floorDiv(vol.minY + y * vol.stepY, cy) - my, Z)];
+      }
+    }
+    ctx.release(cb);
+  }
+  sampleValue(ctx, x, y, z) {
+    const { ax, ay, az } = this;
+    if (this.nearest) return this.input.sampleValue(ctx, floorDiv(x, ax.cell) * ax.cell, floorDiv(y, ay.cell) * ay.cell, floorDiv(z, az.cell) * az.cell);
+    const xi = floorMod(x, ax.cell), yi = floorMod(y, ay.cell), zi = floorMod(z, az.cell);
+    const mX = UPSCALE_MODES[ax.mode], mY = UPSCALE_MODES[ay.mode], mZ = UPSCALE_MODES[az.mode];
+    if (xi === 0 && mX[2] && yi === 0 && mY[2] && zi === 0 && mZ[2]) return this.input.sampleValue(ctx, x, y, z);
+    const u = this.value;
+    const v = makeVolume(u.nx, u.ny, u.nz, x - xi - mX[0] * ax.cell, y - yi - mY[0] * ay.cell, z - zi - mZ[0] * az.cell, ax.cell, ay.cell, az.cell);
+    const b = ctx.acquire(v.size);
+    this.input.sampleVolume(ctx, b, v);
+    // Upscaler.upscaleValue over the samples in the game's buffer order (x, then z, then y innermost)
+    const s = new Float32Array(v.size);
+    for (let X = 0; X < u.nx; X++) for (let Z = 0; Z < u.nz; Z++) for (let Y = 0; Y < u.ny; Y++) s[X * u.sX + Z * u.sZ + Y] = b[idx(v, X, Y, Z)];
+    ctx.release(b);
+    const sxv = new Float32Array(u.sX), szv = new Float32Array(u.sZ);
+    for (let i = 0; i < u.sX; i++) sxv[i] = cmul(u.tx[xi], s, i, u.sX);
+    for (let i = 0; i < u.sZ; i++) szv[i] = cmul(u.tz[zi], sxv, i, u.sZ);
+    return cmul(u.ty[yi], szv, 0, u.sY);
   }
 }
 

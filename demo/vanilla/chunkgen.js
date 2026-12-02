@@ -1,5 +1,6 @@
-// Minecraft 26.3 overworld chunk generation up to (not including) features: biomes → noise fill → material rules →
-// carvers. Block-exact against a server world with features and structures disabled.
+// Minecraft 26.3 / 26.4 chunk generation up to (not including) features. 26.3: biomes → noise fill → material rules →
+// carvers. 26.4: biomes → carving mask → one terrain pass (noise blocks + material rules + carving, ChunkTerrainBuilder).
+// Block-exact against a server world with features and structures disabled. The version follows the data (version.js).
 //
 //   import { createChunkGenerator } from './chunkgen.js';
 //   const cg = createChunkGenerator(seed, loader);
@@ -7,7 +8,7 @@
 //   c.blockAt(x, y, z)  → "minecraft:grass_block[snowy=false]" (chunk-local x/z 0..15, world y)
 //   c.blocks            Uint16Array of STATES ids, index ((y - minY) * 16 + z) * 16 + x;  c.states = STATES.names
 //   c.biomes            Uint8Array of biome ids per quart, index ((qy - qMinY) * 4 + qz) * 4 + qx; c.biomeNames
-//   c.biomeAt(x, y, z)  stored quart biome at a chunk-local block position
+//   c.biomeAt(x, y, z)  stored biome at a chunk-local block position (26.3: its quart's; 26.4: zoomed per block)
 //   c.heightmap         Int32Array(256) WORLD_SURFACE_WG first-free y per column (index z * 16 + x)
 //   c.chunk             internal ProtoChunk-like object (aquifer, density context) for later stages
 //
@@ -19,6 +20,7 @@ import { createBiomeSource } from './biomes.js';
 import { createSurfaceSystem, STATES } from './surface.js';
 import { createCarvers } from './carvers.js';
 import { dimensionOf } from './dimensions.js';
+import { atLeast } from './version.js';
 
 export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
   const dim = dimensionOf(dimension);
@@ -26,18 +28,26 @@ export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, 
   const biomes = createBiomeSource(gen, dim.biomeSource);
   const surface = createSurfaceSystem(gen, biomes, loader);
   const carvers = createCarvers(gen, biomes, surface, loader);
-  const minY = gen.minY;
+  const minY = gen.minY, v264 = atLeast(gen.version, '26.4');
 
   function generateChunkNoFeatures(cx, cz, { beardifier, keepChunk = true } = {}) {
     const chunkBiomes = biomes.chunkBiomes(cx, cz);   // ChunkStatus BIOMES (stored biomes; neighbours are filled lazily on demand)
     const chunk = surface.newChunk(cx, cz, beardifier ? { beardifier } : {});
-    surface.buildSurface(chunk);
-    if (doCarvers) carvers.carve(chunk);
+    if (v264) {
+      const mask = doCarvers ? carvers.buildMask(cx, cz) : null;
+      surface.buildTerrain264(chunk, mask && mask.any ? mask : null);
+    } else {
+      surface.buildSurface(chunk);
+      if (doCarvers) carvers.carve(chunk);
+    }
     const { blocks } = chunk;
+    let zoom = null;
     const res = {
       cx, cz, minY, height: gen.height, blocks, states: STATES.names, biomes: chunkBiomes, biomeNames: biomes.names, heightmap: chunk.hm,
       blockAt: (x, y, z) => STATES.names[blocks[((y - minY) * 16 + z) * 16 + x]],
-      biomeAt: (x, y, z) => biomes.names[chunkBiomes[(((y - minY) >> 2) * 4 + (z >> 2)) * 4 + (x >> 2)]],
+      // stored biome: the quart's (26.3) / the zoomed biome of the block (26.4 stores those)
+      biomeAt: v264 ? (x, y, z) => biomes.names[(zoom ??= biomes.chunkZoom(cx, cz)).idAt((cx << 4) + x, y, (cz << 4) + z)]
+        : (x, y, z) => biomes.names[chunkBiomes[(((y - minY) >> 2) * 4 + (z >> 2)) * 4 + (x >> 2)]],
       chunk: keepChunk ? chunk : null,
     };
     if (!keepChunk) chunk.ctx.close();

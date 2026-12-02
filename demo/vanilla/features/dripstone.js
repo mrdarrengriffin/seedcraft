@@ -2,6 +2,7 @@
 
 import { intProvider, floatProvider, blockSetTest } from './providers.js';
 import { DIRS, DOWN, UP, HORIZONTAL, OPPOSITE } from './blocks.js';
+import { msin, mcos } from '../version.js';
 
 const fr = Math.fround;
 export const FEATURES = {};
@@ -27,10 +28,6 @@ function providerRange(j) {
   if (t === 'constant') return [j.value, j.value];
   return [j.min_inclusive ?? j.min, j.max_inclusive ?? j.max];
 }
-const SINT = new Float32Array(65536);
-for (let i = 0; i < 65536; i++) SINT[i] = Math.sin(i / 10430.378350470453);
-const msinF = v => SINT[Math.trunc(v * 10430.378350470453) & 65535];
-const mcosF = v => SINT[Math.trunc(v * 10430.378350470453 + 16384.0) & 65535];
 const blockName = v => (typeof v === 'string' ? v : (v.Name ?? v.id));
 
 function speleothemKit(K, j) {
@@ -174,7 +171,7 @@ FEATURES.large_dripstone = (K, j) => {
     if (ewl(L.getBlock(x, y, z))) return false;
     const inc = fr(6.0 / rad);
     for (let a = 0; a < fr(Math.PI * 2); a = fr(a + inc)) {
-      const dx = Math.trunc(fr(mcosF(a) * rad)), dz = Math.trunc(fr(msinF(a) * rad));
+      const dx = Math.trunc(fr(mcos(a) * rad)), dz = Math.trunc(fr(msin(a) * rad));
       if (ewl(L.getBlock(x + dx, y, z + dz))) return false;
     }
     return true;
@@ -192,7 +189,7 @@ FEATURES.large_dripstone = (K, j) => {
     let wind = null;
     if (top.radius >= minRW && top.blunt >= minBW && bot.radius >= minRW && bot.blunt >= minBW) {
       const speed = windP(r), dir = fr(r.nextFloat() * fr(Math.PI));
-      wind = { oy, vx: fr(mcosF(dir) * speed), vz: fr(msinF(dir) * speed), max: 16 - radius };
+      wind = { oy, vx: fr(mcos(dir) * speed), vz: fr(msin(dir) * speed), max: 16 - radius };
     }
     const off = (x, y, z) => {
       if (!wind) return [x, y, z];
