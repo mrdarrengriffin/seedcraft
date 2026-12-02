@@ -69,8 +69,9 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
     for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = noiseHeight - 1; y >= 0; y--) {
       const d = density[y + (x + z * 16) * noiseHeight], by = noiseMinY + y;
       let s;
-      if (aquifer) s = aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d);
-      else s = d > 0 ? -1 : statusAt(picker(by), by);
+      if (d > 0) s = -1;   // solid (what computeSubstance returns for positive density)
+      else if (aquifer) s = aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d);
+      else s = statusAt(picker(by), by);
       blocks[((y + yOff) * 16 + z) * 16 + x] = s === -1 ? SOLID : s;
     }
     if (!keepContext) ctx.close();
@@ -91,7 +92,7 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
     blocks.fill(SOLID, (noiseMinY - minY) * 256, yOff * 256);   // below the part: solid
     for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = nh - 1; y >= 0; y--) {
       const d = density[y + (x + z * 16) * nh], by = lo + y;
-      const s = aquifer ? aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d) : d > 0 ? -1 : statusAt(picker(by), by);
+      const s = d > 0 ? -1 : aquifer ? aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d) : statusAt(picker(by), by);
       blocks[((y + yOff) * 16 + z) * 16 + x] = s === -1 ? SOLID : s;
     }
     if (!keepContext) ctx.close();
@@ -185,8 +186,9 @@ class NoiseBasedAquifer {
     if (statusAt(global, y) === LAVA) { this.shouldScheduleFluidUpdate = false; return LAVA; }
     const ax = (x - 5) >> 4, ay = gridY(y + 1), az = (z - 5) >> 4;
     let d1 = 2147483647, d2 = d1, d3 = d1, d4 = d1, i1 = 0, i2 = 0, i3 = 0, i4 = 0;
+    const gsx = this.gridSizeX, gsz = this.gridSizeZ, i0 = ((ay - this.minGridY) * gsz + (az - this.minGridZ)) * gsx + (ax - this.minGridX);
     for (let x1 = 0; x1 <= 1; x1++) for (let y1 = -1; y1 <= 1; y1++) for (let z1 = 0; z1 <= 1; z1++) {
-      const gx = ax + x1, gy = ay + y1, gz = az + z1, i = this.index(gx, gy, gz);
+      const gx = ax + x1, gy = ay + y1, gz = az + z1, i = i0 + (y1 * gsz + z1) * gsx + x1;
       if (!this.locSet[i]) {
         const r = this.random.at(gx, gy, gz);
         this.locX[i] = (gx << 4) + r.nextIntBound(10);

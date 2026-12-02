@@ -21,22 +21,73 @@ const fr = Math.fround;
 const INT_MIN = -2147483648, INT_MAX = 2147483647, WAY_BELOW_MIN_Y = -32512;
 
 // ---------------------------------------------------------------- block state registry (shared by all stages)
+// One registry per thread; with share(sab) every worker that attaches the same SharedArrayBuffer gives a state the same id
+// (the first worker to meet a name appends it there, the others read it back), so blocks made in one worker mean the same in
+// another (the page's proto-chunk store hands chunk records between workers). Ids below the local length are always valid.
+const SH_CAP = 1 << 16, SH_HDR = 3;   // shared layout: Int32 [lock, count, bytes used, end offset of entry 0..CAP-1], then UTF-8 names
+let shared = null;
+const shEnc = new TextEncoder(), shDec = new TextDecoder();
 export const STATES = {
   names: [], ids: new Map(), air: [], fluid: [], water: [],
   id(name) {
     if (!name.includes('[')) name = defaultState(name.includes(':') ? name : 'minecraft:' + name);
     let i = this.ids.get(name);
-    if (i === undefined) {
-      i = this.names.length; this.names.push(name); this.ids.set(name, i);
-      const base = name.replace(/\[.*/, '');
-      this.air.push(base === 'minecraft:air' || base === 'minecraft:cave_air' || base === 'minecraft:void_air');
-      const water = base === 'minecraft:water' || base === 'minecraft:bubble_column' || name.includes('waterlogged=true');
-      this.water.push(base === 'minecraft:water');
-      this.fluid.push(water || base === 'minecraft:lava');
-    }
+    if (i === undefined) i = shared ? this.sharedId(name) : this.add(name);
     return i;
   },
+  add(name) {
+    const i = this.names.length; this.names.push(name); this.ids.set(name, i);
+    const base = name.replace(/\[.*/, '');
+    this.air.push(base === 'minecraft:air' || base === 'minecraft:cave_air' || base === 'minecraft:void_air');
+    const water = base === 'minecraft:water' || base === 'minecraft:bubble_column' || name.includes('waterlogged=true');
+    this.water.push(base === 'minecraft:water');
+    this.fluid.push(water || base === 'minecraft:lava');
+    return i;
+  },
+  /** Attach the shared registry (a SharedArrayBuffer from sharedRegistry(); every thread's local registry must agree on the
+   *  names it already has, which module initialisation registers in the same order everywhere). false if they don't. */
+  share(sab) {
+    const i32 = new Int32Array(sab, 0, SH_HDR + SH_CAP), u8 = new Uint8Array(sab, 4 * (SH_HDR + SH_CAP));
+    const sh = {i32, u8};
+    lock(sh);
+    try {
+      const count = Atomics.load(i32, 1);
+      for (let i = 0; i < Math.min(count, this.names.length); i++) if (readName(sh, i) !== this.names[i]) return false;
+      for (let i = count; i < this.names.length; i++) if (!append(sh, this.names[i])) return false;
+      shared = sh;
+      this.sync();
+      return true;
+    } finally { unlock(sh); }
+  },
+  /** Read the names other threads added (a record from another worker may hold their ids). */
+  sync() {
+    if (!shared) return;
+    const n = Atomics.load(shared.i32, 1);
+    while (this.names.length < n) this.add(readName(shared, this.names.length));
+  },
+  sharedId(name) {
+    lock(shared);
+    try {
+      this.sync();
+      const i = this.ids.get(name);
+      if (i !== undefined) return i;
+      if (!append(shared, name)) throw new Error('block state registry full');
+      return this.add(name);
+    } finally { unlock(shared); }
+  },
 };
+/** A SharedArrayBuffer for STATES.share (main thread: one for every worker). */
+export const sharedRegistry = () => new SharedArrayBuffer(4 * (SH_HDR + SH_CAP) + (4 << 20));
+function lock(sh) { while (Atomics.compareExchange(sh.i32, 0, 0, 1) !== 0) { try { Atomics.wait(sh.i32, 0, 1, 1); } catch { /* main thread: spin */ } } }
+function unlock(sh) { Atomics.store(sh.i32, 0, 0); Atomics.notify(sh.i32, 0); }
+function readName(sh, i) { const a = i ? sh.i32[SH_HDR + i - 1] : 0, b = sh.i32[SH_HDR + i]; return shDec.decode(sh.u8.slice(a, b)); }
+function append(sh, name) {   // under the lock
+  const n = Atomics.load(sh.i32, 1), at = sh.i32[2], b = shEnc.encode(name);
+  if (n >= SH_CAP || at + b.length > sh.u8.length) return false;
+  sh.u8.set(b, at); sh.i32[SH_HDR + n] = at + b.length; sh.i32[2] = at + b.length;
+  Atomics.store(sh.i32, 1, n + 1);   // published after its bytes
+  return true;
+}
 export const AIR_ID = STATES.id('minecraft:air');            // 0
 export const STONE_ID = STATES.id('minecraft:stone');        // 1
 export const WATER_ID = STATES.id('minecraft:water');        // 2
@@ -503,7 +554,8 @@ export function setBlock(chunk, x, y, z, s) {
   const minY = chunk.minY;
   if (y < minY || y >= minY + chunk.height) return;
   const i = ((y - minY) * 16 + z) * 16 + x;
-  if (STATES.air[s] && sectionEmpty(chunk, (y - minY) >> 4)) return;   // setting air into an all-air section is a no-op
+  // setting air into an all-air section is a no-op (a section holding the replaced block isn't all air: no scan then)
+  if (STATES.air[s] && STATES.air[chunk.blocks[i]] && sectionEmpty(chunk, (y - minY) >> 4)) return;
   chunk.blocks[i] = s;
   const hi = z * 16 + x, first = chunk.hm[hi];
   if (y <= first - 2) return;

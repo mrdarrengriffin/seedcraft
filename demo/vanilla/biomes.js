@@ -151,7 +151,9 @@ function flatTree(T, ex = 0) {
     CS[i] = CH.length; if (n.children) for (const c of n.children) CH.push(c._i);
   });
   CS[N] = CH.length;
-  const flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH), EX: ex };
+  const D6 = new Float64Array(N);   // the offset term of flatDist (the target's offset is always 0)
+  for (let i = 0; i < N; i++) { const above = 0 - BMAX[i * 7 + 6] + ex, below = BMIN[i * 7 + 6] - 0, p = above > 0 ? above : Math.max(below, 0); D6[i] = p * p; }
+  const flat = { BMIN, BMAX, VAL, CS, CH: Int32Array.from(CH), EX: ex, D6 };
   if (!flats.has(T)) flats.set(T, []);
   flats.get(T)[ex] = flat;
   return flat;
@@ -165,15 +167,28 @@ function flatDist(F, i, t) {
   }
   return s;
 }
+// flatDist, stopping once the sum reaches `bound` (then any value >= bound comes back). The terms are squares of integers
+// (quantized parameters), so every partial sum is exact and the comparisons against the bound decide exactly as the full
+// sum would. The 7th parameter (offset) is 0 in every target: its term is a per-node constant (D6).
+function flatDistB(F, i, t, bound) {
+  const mn = F.BMIN, mx = F.BMAX, o = i * 7, ex = F.EX;
+  let s = F.D6[i];
+  for (let d = 0; d < 6; d++) {
+    const td = t[d], above = td - mx[o + d] + ex, below = mn[o + d] - td, p = above > 0 ? above : below > 0 ? below : 0;
+    s += p * p;
+    if (s >= bound) return s;
+  }
+  return s;
+}
 function flatSearch(F, node, t, candidate) {
   if (F.VAL[node] >= 0) return node;
-  let minD = candidate < 0 ? Infinity : flatDist(F, candidate, t), best = candidate;
+  let minD = candidate < 0 ? Infinity : flatDistB(F, candidate, t, Infinity), best = candidate;
   const CH = F.CH;
   for (let k = F.CS[node], e = F.CS[node + 1]; k < e; k++) {
-    const child = CH[k], cd = flatDist(F, child, t);
+    const child = CH[k], cd = flatDistB(F, child, t, minD);
     if (minD > cd) {
       const leaf = flatSearch(F, child, t, best);
-      const ld = child === leaf ? cd : flatDist(F, leaf, t);
+      const ld = child === leaf ? cd : flatDistB(F, leaf, t, minD);
       if (minD > ld) { minD = ld; best = leaf; }
     }
   }
@@ -282,8 +297,18 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     }
     if (chunkCache.size >= cacheChunks) chunkCache.delete(chunkCache.keys().next().value);
     chunkCache.set(key, out);
+    fresh?.push([cx, cz, out]);
     return out;
   }
+  // Stored biomes made elsewhere (another worker: exact.js shares them through the page) and the ones made here since asked.
+  let fresh = null;
+  function putChunkBiomes(cx, cz, arr) {
+    const key = cx * 4194304 + cz;
+    if (chunkCache.has(key)) return;
+    if (chunkCache.size >= cacheChunks) chunkCache.delete(chunkCache.keys().next().value);
+    chunkCache.set(key, arr);
+  }
+  function takeFreshBiomes() { const f = fresh ?? []; fresh = []; return f; }
   function storedBiomeId(qx, qy, qz) {
     const q = Math.min(Math.max(qy, qMinY), qMinY + qH - 1);   // ChunkAccess.getNoiseBiome clamps y
     return chunkBiomes(qx >> 2, qz >> 2)[((q - qMinY) * 4 + (qz & 3)) * 4 + (qx & 3)];
@@ -391,7 +416,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   const names = BIOMES, ids = new Map(BIOMES.map((n, i) => [n, i]));
   return {
     names, ids, zoomSeed, qMinY, qH,
-    getNoiseBiomeId, chunkBiomes, storedBiomeId, chunkZoom, biomeWords,
+    getNoiseBiomeId, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
     getNoiseBiome: (qx, qy, qz) => names[getNoiseBiomeId(qx, qy, qz)],
     storedBiome: (qx, qy, qz) => names[storedBiomeId(qx, qy, qz)],
     biomeIdAt: (x, y, z, getter) => zoomed(x, y, z, getter),
