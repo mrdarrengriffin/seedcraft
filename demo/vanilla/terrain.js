@@ -53,7 +53,13 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
   const pool = new Map();   // buffer pool shared by sequential fillChunk calls (contexts are closed unless kept)
   // fields: SamplerContext user fields (beardifier, …). keepContext: return the chunk's caching SamplerContext
   // (the game reuses NoiseChunk.cachingSamplers() for material rules / carvers) instead of recycling its buffers.
-  function fillChunk(cx, cz, fields = {}, { keepContext = false } = {}) {
+  // yMin / yMax (block y, preview only: demo/exact.js terrainPreview): the noise only between them (cell-aligned), solid
+  // below, air above. Exact chunks never pass them.
+  function fillChunk(cx, cz, fields = {}, { keepContext = false, yMin = null, yMax = null } = {}) {
+    const cy = settings.noise.size_vertical * 4;
+    const lo = yMin == null ? noiseMinY : Math.max(noiseMinY, noiseMinY + Math.floor((yMin - noiseMinY) / cy) * cy);
+    const hi = yMax == null ? noiseMinY + noiseHeight : Math.min(noiseMinY + noiseHeight, noiseMinY + Math.ceil((yMax - noiseMinY) / cy) * cy);
+    if (lo > noiseMinY || hi < noiseMinY + noiseHeight) return fillPart(cx, cz, fields, keepContext, lo, hi);
     const vol = makeVolume(16, noiseHeight, 16, cx * 16, noiseMinY, cz * 16), yOff = noiseMinY - minY;
     const ctx = new SamplerContext({ caches: true, fields, pool: keepContext ? new Map() : pool });
     const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : new DisabledAquifer(picker);
@@ -72,6 +78,26 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
       blocks, density, minY, height, aquifer: keepContext ? aquifer : null, ctx: keepContext ? ctx : null,
       // 26.4 has no default block: SOLID is decided by the material rules (their root rule ends in a block rule)
       palette: ['minecraft:air', settings.default_block ? blockName(settings.default_block) : 'minecraft:stone', blockName(settings.default_fluid), 'minecraft:lava'],
+    };
+  }
+
+  function fillPart(cx, cz, fields, keepContext, lo, hi) {
+    const nh = Math.max(1, hi - lo), vol = makeVolume(16, nh, 16, cx * 16, lo, cz * 16), yOff = lo - minY;
+    const ctx = new SamplerContext({ caches: true, fields, pool: keepContext ? new Map() : pool });
+    const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : new DisabledAquifer(picker);
+    const density = new Float32Array(vol.size);
+    finalDensity.sampleVolume(ctx, density, vol);
+    const blocks = new Uint8Array(16 * height * 16);
+    blocks.fill(SOLID, (noiseMinY - minY) * 256, yOff * 256);   // below the part: solid
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) for (let y = nh - 1; y >= 0; y--) {
+      const d = density[y + (x + z * 16) * nh], by = lo + y;
+      const s = aquifer ? aquifer.computeSubstance(vol.minX + x, by, vol.minZ + z, d) : d > 0 ? -1 : statusAt(picker(by), by);
+      blocks[((y + yOff) * 16 + z) * 16 + x] = s === -1 ? SOLID : s;
+    }
+    if (!keepContext) ctx.close();
+    return {
+      blocks, density, minY, height, aquifer: keepContext ? aquifer : null, ctx: keepContext ? ctx : null,
+      palette: ['minecraft:air', blockName(settings.default_block), blockName(settings.default_fluid), 'minecraft:lava'],
     };
   }
 

@@ -298,8 +298,8 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
 
   // ---- chunk model
   // newChunk: noise fill with the chunk's caching context and aquifer kept (later stages reuse them like NoiseChunk).
-  function newChunk(cx, cz, fields = {}) {
-    const fill = gen.fillChunk(cx, cz, fields, { keepContext: true });
+  function newChunk(cx, cz, fields = {}, part = {}) {   // part: {yMin, yMax} (a preview: terrain.js fillChunk)
+    const fill = gen.fillChunk(cx, cz, fields, { keepContext: true, ...part });
     const map = fill.palette.map(n => STATES.id(n));
     const blocks = new Uint16Array(fill.blocks.length);
     for (let i = 0; i < blocks.length; i++) blocks[i] = map[fill.blocks[i]];
@@ -400,7 +400,7 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     return topIdx;
   }
 
-  function buildSurface(chunk) {
+  function buildSurface(chunk, { floor = minY } = {}) {   // floor: rules stop there (a preview); exact chunks: the world's bottom
     const { cx, cz, blocks } = chunk, minBX = cx << 4, minBZ = cz << 4;
     let top = -1;
     for (let s = (height >> 4) - 1; s >= 0 && top < 0; s--) { const o = s * 4096; for (let i = 0; i < 4096; i++) if (!STATES.air[blocks[o + i]]) { top = s; break; } }
@@ -419,7 +419,7 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
       const h = chunk.hm[z * 16 + x];
       C.updateXZ(bx, bz, gradX(chunk, x, z), gradZ(chunk, x, z));
       let stoneAbove = 0, waterHeight = INT_MIN, nextCeiling = INT_MAX;
-      for (let y = h; y >= minY; y--) {
+      for (let y = h; y >= floor; y--) {
         const old = y > maxY ? AIR_ID : get(x, y, z);
         if (STATES.air[old]) { stoneAbove = 0; waterHeight = INT_MIN; }
         else if (STATES.fluid[old]) { if (waterHeight === INT_MIN) waterHeight = y + 1; }

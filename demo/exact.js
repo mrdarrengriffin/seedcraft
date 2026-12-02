@@ -410,7 +410,7 @@ export class ExactWorld {
     terrain(cx, cz) {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
-        const c = this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const c = this.dim === 'overworld' ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
         const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
@@ -422,6 +422,19 @@ export class ExactWorld {
         this.tcache.set(k, f);
         while (this.tcache.size > CACHE_CHUNKS) this.tcache.delete(this.tcache.keys().next().value);
         return f;
+    }
+    /** The terrain stage's surface, first and fast (the overworld): the noise only from a little under the lowest ground of the
+     *  chunk (its surface heights at a 3 x 3 grid of noise-cell corners) up to well over the highest, solid below; surface
+     *  rules down to there; no carvers (caves come with the final chunk, which replaces this one). ~1/3 of a full column. */
+    surfacePreview(cx, cz) {
+        const H = this.heights(cx * 16, cz * 16, 3, 3, 8);
+        let lo = Infinity, hi = -Infinity; for (const h of H) { lo = Math.min(lo, h); hi = Math.max(hi, h); }
+        const yMin = Math.max(this.gen.minY, lo - 12), yMax = hi + 24;
+        this.bs.chunkBiomes(cx, cz);   // stored biomes first, as generateChunkNoFeatures
+        const s = this.cg.surface, ch = s.newChunk(cx, cz, {}, {yMin, yMax});
+        s.buildSurface(ch, {floor: yMin});
+        ch.ctx.close();
+        return {blocks: ch.blocks, heightmap: ch.hm};
     }
     /** The mesher's input for a terrain-stage chunk: neighbours' terrain chunks this worker has, else its own edge repeated. */
     terrainPadded(cx, cz) {

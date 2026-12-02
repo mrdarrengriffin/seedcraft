@@ -408,8 +408,9 @@ function tick(now) {
                 if (mp.want > 0 && mp.covered < mp.want) segs.push(mp.covered ? `Map ${pct(mp.covered, mp.want)}` : 'Starting the world generator…');
                 if (lp.structures > 0 && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
             } else {
-                if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain & caves ${pct(lp.terrain, lp.chunks)}`);
-                if (lp.chunks && lp.detail < lp.chunks) segs.push(`Trees, plants & buildings ${pct(lp.detail, lp.chunks)}`);
+                // the surface first (no caves), then the exact chunks: trees and plants, buildings and the caves come with them
+                if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain ${pct(lp.terrain, lp.chunks)}`);
+                if (lp.chunks && lp.detail < lp.chunks) segs.push(`Trees & plants, buildings, caves ${pct(lp.detail, lp.chunks)}`);
                 if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant terrain ${pct(lp.far.have, lp.far.want)}`);
             }
         } else segs.push('Loading game data…');
