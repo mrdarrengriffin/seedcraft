@@ -1,0 +1,196 @@
+---
+// /motd/ — write a server MOTD with § codes (or & as a shortcut) or as a JSON text component, see it as the multiplayer screen
+// draws it (src/lib/mctext-render.ts: two lines, the width limit, colours, bold, italic, obfuscated), and copy it out as a
+// server.properties line, JSON or § text. State: #t=<§ text> or #j=<JSON> (and #n=<server name>).
+import Site from '@/layouts/Site.astro';
+import {COLORS, FORMATS} from '@/lib/mctext';
+
+const slug = 'motd';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'MOTD preview', url: `https://seedcraft.app/${slug}/`,
+  description: 'Write a Minecraft server MOTD with colours and formatting and see it exactly as the multiplayer screen shows it. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+---
+<Site
+  title="MOTD preview for Minecraft: Java Edition servers: colours and formatting · Seedcraft"
+  description="Write a server MOTD with colour codes or JSON and see it as the multiplayer screen shows it, then copy it into server.properties. Free, no ads."
+  ogTitle="MOTD preview · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>MOTD preview</h1>
+    <p class="lede">Write your server's message of the day with colours and formatting, see it as players will in the server list, and copy it out for <code>server.properties</code>.</p>
+  </div>
+
+  <section class="panel editor" aria-labelledby="eTitle">
+    <div class="row">
+      <h2 id="eTitle">Your MOTD</h2><span class="grow"></span>
+      <div class="seg" role="radiogroup" aria-label="Write it as">
+        <button class="btn" type="button" role="radio" data-mode="codes" aria-checked="true">§ codes</button>
+        <button class="btn" type="button" role="radio" data-mode="json" aria-checked="false">JSON</button>
+      </div>
+    </div>
+    <div class="toolbar" id="toolbar" role="toolbar" aria-label="Insert a code">
+      <div class="swatches">
+        {COLORS.map(([code, name, hex]) => <button class="sw" type="button" data-code={code} style={`--c:${hex}`} title={`${label(name)} (§${code})`} aria-label={`${label(name)} (§${code})`}></button>)}
+      </div>
+      <div class="fmts">
+        {FORMATS.map(([code, key, name]) => <button class={`btn small f-${key}`} type="button" data-code={code} title={`${name} (§${code})`}>{name}</button>)}
+        <button class="btn small" type="button" data-code="r" title="Reset (§r)">Reset</button>
+      </div>
+    </div>
+    <label class="sr-only" for="text">MOTD text</label>
+    <textarea id="text" rows="4" spellcheck="false" autocomplete="off"></textarea>
+    <div class="row opts">
+      <label class="check" id="ampLabel"><input type="checkbox" id="amp" checked> Treat <code>&amp;</code> as <code>§</code></label>
+      <label class="field name" for="name"><span class="label">Server name</span><input id="name" type="text" maxlength="40" value="Minecraft Server" spellcheck="false"></label>
+    </div>
+    <p class="note" id="err" role="alert" hidden></p>
+  </section>
+
+  <section class="panel" aria-labelledby="pTitle">
+    <h2 id="pTitle">In the server list</h2>
+    <div class="entry-wrap" id="entryWrap"><canvas id="entry" role="img" aria-label="Preview of the server list entry"></canvas></div>
+    <p class="note" id="fit" aria-live="polite"></p>
+    <p class="note">Drawn in Seedcraft's own pixel font, which has the game's character widths for letters, digits and common symbols, so line breaks fall where the game puts them.</p>
+  </section>
+
+  <section class="panel outputs" aria-labelledby="oTitle">
+    <h2 id="oTitle">Copy it out</h2>
+    <h3><code>server.properties</code></h3>
+    <div class="cmd"><code id="outProps"></code><button class="btn small" type="button" data-copy="outProps">Copy</button></div>
+    <h3>JSON text component</h3>
+    <p class="note">For plugins and proxies that take JSON, and the status answer a server sends.</p>
+    <div class="cmd"><code id="outJson"></code><button class="btn small" type="button" data-copy="outJson">Copy</button></div>
+    <h3>§ codes</h3>
+    <div class="cmd"><code id="outLegacy"></code><button class="btn small" type="button" data-copy="outLegacy">Copy</button></div>
+  </section>
+</Site>
+
+<style>
+  .editor, .panel { max-width: 760px; }
+  .seg { display: inline-flex; }
+  .seg .btn { border-radius: 0; }
+  .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
+  .seg .btn[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-strong); }
+  .toolbar { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; }
+  .swatches { display: grid; grid-template-columns: repeat(8, 28px); gap: 4px; }
+  .sw { width: 28px; height: 28px; padding: 0; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--c); cursor: pointer; }
+  @media (pointer: coarse) { .swatches { grid-template-columns: repeat(8, 34px); } .sw { width: 34px; height: 34px; } }
+  .sw:hover { outline: 2px solid var(--text); outline-offset: 1px; }
+  .fmts { display: flex; flex-wrap: wrap; gap: 4px; }
+  .btn.small { height: 28px; padding: 0 var(--s2); font-size: var(--fs-meta); }
+  .f-bold { font-weight: 700; } .f-italic { font-style: italic; } .f-underlined { text-decoration: underline; } .f-strikethrough { text-decoration: line-through; }
+  textarea { width: 100%; min-height: 108px; resize: vertical; padding: var(--s2); font: 16px/1.5 var(--mono); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  textarea:focus-visible { border-color: var(--focus); outline: none; }
+  .opts { gap: var(--s2) var(--s4); }
+  .check { display: inline-flex; align-items: center; gap: var(--s1); min-height: var(--h); cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .name { flex: 1 1 220px; }
+  .name input { font-size: 16px; }
+  #err { color: var(--danger); }
+  .entry-wrap { width: 100%; overflow: hidden; background: #0a0b0d; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s2); }
+  @media (max-width: 479px) { .entry-wrap { padding: var(--s1); } }
+  #entry { display: block; margin: 0 auto; image-rendering: pixelated; }
+  #fit.warn { color: var(--warn); }
+  .cmd { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .outputs h3 { margin-top: var(--s2); }
+</style>
+
+<script>
+  import {parseLegacy, parseComponent, toLegacy, toComponent, propertiesEscape, plainStyle, type Run} from '../../lib/mctext';
+  import {drawEntry, animate, ready, layout, MOTD_W} from '../../lib/mctext-render';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const text = $<HTMLTextAreaElement>('text'), amp = $<HTMLInputElement>('amp'), nameIn = $<HTMLInputElement>('name');
+  let mode: 'codes' | 'json' = 'codes';
+  const SAMPLE = '§6§lSeedcraft §r§7· §aSurvival §7and §bCreative\n§eNew: §fthe §kxx§r §dEnd update §7is live!';
+
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.has('j')) { mode = 'json'; text.value = hash.get('j')!; }
+  else text.value = hash.get('t') ?? SAMPLE;
+  if (hash.get('n')) nameIn.value = hash.get('n')!;
+  if (hash.get('amp') === '0') amp.checked = false;
+
+  const modeBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-mode]')];
+  function setMode(m: 'codes' | 'json', convert: boolean) {
+    if (convert && m !== mode) {
+      const runs = current();
+      if (runs) text.value = m === 'json' ? JSON.stringify(toComponent(runs), null, 1).replace(/\n\s*/g, ' ') : toLegacy(runs);
+    }
+    mode = m;
+    modeBtns.forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === m)));
+    $('toolbar').hidden = m === 'json';
+    $('ampLabel').hidden = m === 'json';
+    update();
+  }
+  modeBtns.forEach(b => {
+    b.addEventListener('click', () => setMode(b.dataset.mode as 'codes' | 'json', true));
+    b.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const o = modeBtns.find(x => x !== b)!; o.focus(); o.click(); } });
+  });
+
+  // the toolbar inserts a code at the cursor (as & when that's on, so the text stays easy to type)
+  document.querySelectorAll<HTMLButtonElement>('#toolbar [data-code]').forEach(b => b.addEventListener('click', () => {
+    const code = (amp.checked ? '&' : '§') + b.dataset.code, s = text.selectionStart, e = text.selectionEnd;
+    text.setRangeText(code, s, e, 'end');
+    text.focus();
+    update();
+  }));
+
+  /** The runs for what's typed, or null (with a message) when the JSON doesn't parse. */
+  function current(): Run[] | null {
+    const err = $('err');
+    err.hidden = true;
+    if (mode === 'codes') return parseLegacy(text.value.replace(/\r/g, ''), plainStyle(), [], amp.checked);
+    try { return parseComponent(JSON.parse(text.value)); }
+    catch (e) { err.textContent = `That isn't valid JSON yet: ${(e as Error).message}`; err.hidden = false; return null; }
+  }
+
+  const inner = (el: HTMLElement) => { const c = getComputedStyle(el); return el.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
+  let stop = () => {}, last: Run[] = [];
+  function paint() {
+    stop();
+    const canvas = $<HTMLCanvasElement>('entry'), w = inner($('entryWrap')), runs = last, name = nameIn.value || 'Minecraft Server';
+    stop = animate(() => drawEntry(canvas, {name, motd: runs, players: {online: 12, max: 20}, latency: 40}, w));
+  }
+
+  function update() {
+    const runs = current();
+    const p = new URLSearchParams();
+    p.set(mode === 'json' ? 'j' : 't', text.value);
+    if (nameIn.value && nameIn.value !== 'Minecraft Server') p.set('n', nameIn.value);
+    if (!amp.checked) p.set('amp', '0');
+    history.replaceState(null, '', '#' + p);
+    if (!runs) return;
+    last = runs;
+    ready.then(() => {
+      paint();
+      const lines = layout(runs, MOTD_W), fit = $('fit');
+      const widths = lines.map(l => l.reduce((a, g) => a + g.w, 0));
+      const msgs = widths.slice(0, 2).map((w, i) => `line ${i + 1}: ${w} of ${MOTD_W} px`);
+      fit.textContent = msgs.join(' · ') + (lines.length > 2 ? ` · ${lines.length - 2} more line${lines.length > 3 ? 's' : ''} won't show: the list shows two.` : '');
+      fit.className = 'note' + (lines.length > 2 ? ' warn' : '');
+    });
+    const legacy = toLegacy(runs);
+    $('outProps').textContent = 'motd=' + propertiesEscape(legacy);
+    $('outJson').textContent = JSON.stringify(toComponent(runs));
+    $('outLegacy').textContent = legacy;
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($(b.dataset.copy!).textContent ?? ''); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  }));
+  text.addEventListener('input', update);
+  amp.addEventListener('change', update);
+  nameIn.addEventListener('input', update);
+  new ResizeObserver(() => paint()).observe($('entryWrap'));
+  setMode(mode, false);
+</script>

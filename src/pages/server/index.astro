@@ -1,0 +1,203 @@
+---
+// /server/ and /server/<host[:port]> (a 200 rewrite in public/_redirects serves this page; it reads location.pathname, and
+// ?edition=bedrock). The status comes from /api/server/<address> (worker/index.ts: a server list ping over TCP, or mcstatus.io
+// for Bedrock); the blocklist check hashes the address here in the browser (src/lib/blocked.ts) against /api/blocked.
+import Site from '@/layouts/Site.astro';
+
+const slug = 'server';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Server status', url: `https://seedcraft.app/${slug}/`,
+  description: 'Check whether a Minecraft server is online: MOTD, version, players, icon and latency, and whether Mojang has blocked it. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Server status for Minecraft: Java Edition: MOTD, players and version · Seedcraft"
+  description="Is a server online? See its MOTD as the multiplayer screen shows it, its version, players, icon and latency, and whether Mojang has blocked it. Free, no ads."
+  ogTitle="Server status · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Server status</h1>
+    <p class="lede">Is a server up? Its MOTD as the multiplayer screen shows it, its version, players, icon and latency, and whether Mojang has blocked it.</p>
+  </div>
+
+  <form class="panel lookup" id="form" role="search">
+    <div class="row">
+      <label class="field grow" for="q"><span class="label">Address</span>
+        <input id="q" name="q" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" maxlength="260" placeholder="play.example.net" required></label>
+      <button class="btn primary" type="submit">Check</button>
+    </div>
+    <div class="row">
+      <div class="seg" role="radiogroup" aria-label="Edition">
+        <button class="btn" type="button" role="radio" data-ed="java" aria-checked="true">Java</button>
+        <button class="btn" type="button" role="radio" data-ed="bedrock" aria-checked="false">Bedrock</button>
+      </div>
+      <span class="note" id="edNote">Java: port 25565 unless you add one (<code>host:port</code>); SRV records are followed.</span>
+    </div>
+  </form>
+
+  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+
+  <div id="result" hidden>
+    <section class="panel" aria-labelledby="rTitle">
+      <div class="row head"><h2 id="rTitle">…</h2><span class="tag" id="badge"></span><span class="grow"></span>
+        <button class="btn small" type="button" id="again">Check again</button></div>
+      <div class="entry-wrap" id="entryWrap"><canvas id="entry" role="img"></canvas></div>
+      <dl class="facts">
+        <dt>Players</dt><dd id="fPlayers">–</dd>
+        <dt>Version</dt><dd id="fVersion">–</dd>
+        <dt>Latency</dt><dd id="fLatency">–</dd>
+        <dt>Address</dt><dd id="fAddr">–</dd>
+        <dt>Blocked by Mojang?</dt><dd id="fBlocked">Checking…</dd>
+      </dl>
+      <details id="sampleBox" hidden><summary>Player list sample</summary><ul id="sample"></ul></details>
+      <p class="note" id="motdText"></p>
+      <div class="row"><a class="btn" id="toMotd" href="/motd/">Open the MOTD in the MOTD preview</a><a class="btn" id="toBlocked" href="/blocked/">Blocklist details</a></div>
+      <p class="note" id="when"></p>
+    </section>
+  </div>
+</Site>
+
+<style>
+  .lookup { max-width: 720px; }
+  .lookup input { font-size: 16px; }
+  .status { margin-top: var(--s4); max-width: 720px; }
+  .status[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
+  #result { margin-top: var(--s4); max-width: 720px; }
+  .seg { display: inline-flex; }
+  .seg .btn { border-radius: 0; }
+  .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
+  .seg .btn[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-strong); }
+  .head h2 { overflow-wrap: anywhere; }
+  .tag.on { color: #d8ffd0; background: #24512a; border-color: var(--accent); }
+  .tag.off { color: var(--danger); border-color: #6b3330; }
+  .btn.small { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
+  .entry-wrap { width: 100%; overflow: hidden; background: #0a0b0d; border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s2); }
+  @media (max-width: 479px) { .entry-wrap { padding: var(--s1); } }
+  #entry { display: block; margin: 0 auto; image-rendering: pixelated; }
+  .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s1) var(--s4); margin: 0; }
+  .facts dt { color: var(--text-muted); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .yes { color: var(--danger); font-weight: 600; }
+  .no { color: var(--focus); }
+  #sample { margin: var(--s2) 0 0; padding-left: var(--s6); }
+  summary { cursor: pointer; color: var(--text-muted); }
+</style>
+
+<script>
+  import {parseComponent, parseLegacy, toLegacy, componentToPlain, plainStyle} from '../../lib/mctext';
+  import {drawEntry, animate, ready} from '../../lib/mctext-render';
+  import {checkBlocked} from '../../lib/blocked';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
+  let edition: 'java' | 'bedrock' = new URLSearchParams(location.search).get('edition') === 'bedrock' ? 'bedrock' : 'java';
+
+  interface Status {
+    online: boolean; edition: string; host: string; port: number; srv: string | null; ip: string | null;
+    version: {name: string; protocol: number | null} | null; players: {online: number; max: number; sample: {name: string; id: string}[]} | null;
+    motd: {raw: unknown; text: string} | null; favicon: string | null; latency: number | null; error?: string; fetchedAt: string;
+  }
+
+  const edBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-ed]')];
+  function setEdition(e: 'java' | 'bedrock') {
+    edition = e;
+    edBtns.forEach(b => b.setAttribute('aria-checked', String(b.dataset.ed === e)));
+    $('edNote').innerHTML = e === 'java' ? 'Java: port 25565 unless you add one (<code>host:port</code>); SRV records are followed.'
+      : 'Bedrock: port 19132 unless you add one. Checked through mcstatus.io.';
+  }
+  edBtns.forEach(b => {
+    b.addEventListener('click', () => setEdition(b.dataset.ed as 'java' | 'bedrock'));
+    b.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const o = edBtns.find(x => x !== b)!; o.focus(); o.click(); } });
+  });
+  setEdition(edition);
+
+  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+  const clean = (s: string) => s.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '');
+
+  // ---- the blocklist (fetched once) ----
+  let blockList: Promise<Set<string>> | null = null;
+  const loadBlocked = () => blockList ??= fetch('/api/blocked').then(r => r.ok ? r.json() : Promise.reject()).then(j => new Set<string>(j.hashes))
+    .catch(e => { blockList = null; throw e; });
+
+  // ---- drawing the entry (redrawn on resize, and every frame while text is obfuscated) ----
+  const inner = (el: HTMLElement) => { const c = getComputedStyle(el); return el.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
+  let stop = () => {}, lastEntry: Parameters<typeof drawEntry>[1] | null = null;
+  function paint() {
+    stop();
+    if (!lastEntry) return;
+    const e = lastEntry, canvas = $<HTMLCanvasElement>('entry'), w = inner($('entryWrap'));
+    stop = animate(() => drawEntry(canvas, e, w));
+  }
+  new ResizeObserver(() => paint()).observe($('entryWrap'));
+
+  let seq = 0;
+  async function go(raw: string) {
+    const addr = clean(raw);
+    input.value = addr;
+    if (!addr) return;
+    const n = ++seq;
+    history.replaceState(null, '', `/server/${encodeURIComponent(addr).replace(/%3A/gi, ':')}${edition === 'bedrock' ? '?edition=bedrock' : ''}`);
+    say(`Checking ${addr}…`);
+    let s: Status;
+    try {
+      const r = await fetch(`/api/server/${encodeURIComponent(addr)}${edition === 'bedrock' ? '?edition=bedrock' : ''}`), j = await r.json();
+      if (n !== seq) return;
+      if (!r.ok) { result.hidden = true; say(j.message ?? 'That check failed.', 'error'); return; }
+      s = j;
+    } catch {
+      if (n === seq) say('The check failed. Check your connection and try again.', 'error');
+      return;
+    }
+    say('');
+    result.hidden = false;
+    document.title = `${addr} · Server status · Seedcraft`;
+    $('rTitle').textContent = addr;
+    const badge = $('badge');
+    badge.textContent = s.online ? 'Online' : 'Offline'; badge.className = 'tag ' + (s.online ? 'on' : 'off');
+    // the entry, as the multiplayer screen draws it
+    let icon: HTMLImageElement | null = null;
+    if (s.favicon) { icon = new Image(); icon.src = s.favicon; try { await icon.decode(); } catch { icon = null; } }
+    await ready;
+    if (n !== seq) return;
+    const motdRuns = s.motd ? parseComponent(s.motd.raw) : [];
+    lastEntry = {name: addr, motd: s.online ? motdRuns : parseLegacy('§4Can\'t connect to server'), icon,
+      players: s.online ? s.players : null, latency: s.edition === 'java' ? (s.online ? s.latency ?? null : null) : undefined};
+    $('entry').setAttribute('aria-label', s.online ? `Server list entry: ${s.motd?.text ?? ''}` : 'Server list entry: can\'t connect to server');
+    paint();
+    // the facts
+    $('fPlayers').textContent = s.players ? `${s.players.online.toLocaleString('en-GB')} online of ${s.players.max.toLocaleString('en-GB')}` : '–';
+    $('fVersion').textContent = s.version ? `${componentToPlain(s.version.name)}${s.version.protocol != null ? ` (protocol ${s.version.protocol})` : ''}` : '–';
+    $('fLatency').textContent = s.latency != null ? `${s.latency} ms from Cloudflare's edge (not from you)` : '–';
+    $('fAddr').textContent = [s.srv ? `SRV → ${s.srv}` : `${s.host}:${s.port}`, s.ip ? `IP ${s.ip}` : ''].filter(Boolean).join(' · ');
+    if (!s.online) $('fPlayers').textContent = s.error ?? 'No answer.';
+    const sample = (s.players?.sample ?? []).filter(p => p.name.trim());
+    $('sampleBox').hidden = !sample.length;
+    $('sample').replaceChildren(...sample.map(p => { const li = document.createElement('li'); li.textContent = componentToPlain(p.name); return li; }));
+    $('motdText').textContent = s.motd?.text ? `MOTD as text: ${s.motd.text.replace(/\n/g, ' / ')}` : '';
+    $<HTMLAnchorElement>('toMotd').href = '/motd/#' + new URLSearchParams({t: toLegacy(motdRuns, plainStyle())});
+    $<HTMLAnchorElement>('toMotd').hidden = !motdRuns.length;
+    $<HTMLAnchorElement>('toBlocked').href = `/blocked/#${new URLSearchParams({q: s.host})}`;
+    $('when').textContent = `Checked ${new Date(s.fetchedAt).toLocaleTimeString('en-GB')}; results are kept for a minute.`;
+    // blocked?
+    const fb = $('fBlocked');
+    fb.textContent = 'Checking…'; fb.className = '';
+    try {
+      const list = await loadBlocked(), names = [s.host, ...(s.srv ? [s.srv.split(':')[0]] : []), ...(s.ip ? [s.ip] : [])];
+      const hits = (await Promise.all(names.map(h => checkBlocked(h, list)))).flatMap(r => r.rows.filter(x => x.blocked).map(x => x.pattern));
+      if (n !== seq) return;
+      fb.textContent = hits.length ? `Yes: Mojang's list blocks ${hits.join(', ')}. Players can't join from the game.` : 'No: it isn\'t on Mojang\'s blocklist.';
+      fb.className = hits.length ? 'yes' : 'no';
+    } catch { if (n === seq) fb.textContent = 'Couldn\'t load Mojang\'s blocklist.'; }
+  }
+
+  form.addEventListener('submit', e => { e.preventDefault(); go(input.value); });
+  $('again').addEventListener('click', () => go(input.value));
+  const fromPath = decodeURIComponent(location.pathname.replace(/^\/server\/?/, '').replace(/\/$/, ''));
+  if (fromPath) go(fromPath); else input.focus();
+</script>

@@ -20,6 +20,8 @@ export const loadParseSeed = (): Promise<ParseSeed> => load(SEED).then(m => m.pa
 const FAMILY = 'GuiFallback';   // the family name the Explorer gives the same font
 let font: Promise<boolean> | null = null;
 const loadFont = () => font ??= load(FONT).then(m => m.installFallbackFont(FAMILY)).catch(() => false);
+/** Install the project's pixel font (8 px = one font pixel per CSS px) once; resolves to its family name, or null. */
+export const loadPixelFont = () => loadFont().then(ok => ok ? FAMILY : null);
 
 /** Draw `text` into `canvas`, `scale` CSS px per font pixel, rounded to whole device pixels so it stays crisp. */
 export async function drawWordmark(canvas: HTMLCanvasElement, text: string, scale: number, color = '#ffffff') {

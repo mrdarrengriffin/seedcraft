@@ -1,0 +1,104 @@
+---
+// /blocked/ — is an address on Mojang's server blocklist? The list (SHA-1 hashes) comes from /api/blocked (worker/index.ts,
+// cached 5 minutes); the address and its wildcard forms are hashed here in the browser, as the game does (src/lib/blocked.ts).
+// State: #q=<address>.
+import Site from '@/layouts/Site.astro';
+
+const slug = 'blocked';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Blocked check', url: `https://seedcraft.app/${slug}/`,
+  description: 'Find out whether Mojang has blocked a Minecraft server address, checked the way the game checks it. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Blocked check for Minecraft: Java Edition servers · Seedcraft"
+  description="Has Mojang blocked a server address? Checked the way the game checks it, with every wildcard form and its hash. Free, open source, no ads."
+  ogTitle="Blocked check · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Blocked check</h1>
+    <p class="lede">Mojang keeps a list of server addresses the game refuses to join. Check an address here the way the game does: the name itself and every wildcard above it.</p>
+  </div>
+
+  <form class="panel lookup" id="form" role="search">
+    <div class="row">
+      <label class="field grow" for="q"><span class="label">Address</span>
+        <input id="q" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" maxlength="260" placeholder="play.example.net" required></label>
+      <button class="btn primary" type="submit">Check</button>
+    </div>
+    <p class="note" id="listInfo">Loading Mojang's blocklist…</p>
+  </form>
+
+  <section class="panel out" id="out" hidden aria-live="polite">
+    <h2 id="verdict"></h2>
+    <div class="table-wrap">
+      <table>
+        <caption class="sr-only">What the game checks for this address</caption>
+        <thead><tr><th scope="col">The game checks</th><th scope="col" class="hash">SHA-1</th><th scope="col">On the list?</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="note">The list holds only hashes, so it can't be read as names: an address shows as blocked when one of these hashes is on it. A port makes no difference.</p>
+    <div class="row"><a class="btn" id="toServer" href="/server/">Check its status</a></div>
+  </section>
+</Site>
+
+<style>
+  .lookup, .out { max-width: 720px; }
+  .lookup input { font-size: 16px; }
+  .out { margin-top: var(--s4); }
+  .out h2.yes { color: var(--danger); }
+  .out h2.no { color: var(--focus); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: var(--fs-meta); }
+  th, td { text-align: left; padding: var(--s1) var(--s2); border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 600; }
+  /* the rows are made at run time, so their styles are global (scoped to this table) */
+  tbody :global(td code) { overflow-wrap: anywhere; }
+  tbody :global(td.hash code) { color: var(--text-muted); word-break: break-all; }
+  tbody :global(tr.hit td) { color: var(--danger); font-weight: 600; }
+  @media (max-width: 559px) { th.hash, tbody :global(td.hash) { display: none; } }
+</style>
+
+<script>
+  import {checkBlocked} from '../../lib/blocked';
+  const $ = (id: string) => document.getElementById(id)!;
+  const input = $('q') as HTMLInputElement;
+  let list: Set<string> | null = null;
+
+  const load = fetch('/api/blocked').then(r => r.ok ? r.json() : Promise.reject())
+    .then(j => { list = new Set(j.hashes); $('listInfo').textContent = `Mojang's list has ${j.count.toLocaleString('en-GB')} entries (fetched ${new Date(j.fetchedAt).toLocaleTimeString('en-GB')}).`; })
+    .catch(() => { $('listInfo').textContent = 'Mojang\'s blocklist didn\'t load. Try again in a minute.'; });
+
+  async function go(raw: string) {
+    const addr = raw.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+    input.value = addr;
+    history.replaceState(null, '', addr ? '#' + new URLSearchParams({q: addr}) : location.pathname);
+    if (!addr) { $('out').hidden = true; return; }
+    await load;
+    if (!list) return;
+    const r = await checkBlocked(addr, list);
+    $('verdict').textContent = r.blocked ? `${addr} is blocked` : `${addr} isn't blocked`;
+    $('verdict').className = r.blocked ? 'yes' : 'no';
+    $('rows').replaceChildren(...r.rows.map(x => {
+      const tr = document.createElement('tr');
+      if (x.blocked) tr.className = 'hit';
+      tr.innerHTML = '<td><code></code></td><td class="hash"><code></code></td><td></td>';
+      tr.cells[0].firstElementChild!.textContent = x.pattern;
+      tr.cells[1].firstElementChild!.textContent = x.hash;
+      tr.cells[2].textContent = x.blocked ? 'Yes: blocked' : 'No';
+      return tr;
+    }));
+    ($('toServer') as HTMLAnchorElement).href = `/server/${encodeURIComponent(addr)}`;
+    $('out').hidden = false;
+  }
+
+  $('form').addEventListener('submit', e => { e.preventDefault(); go(input.value); });
+  const q = new URLSearchParams(location.hash.slice(1)).get('q');
+  if (q) go(q); else input.focus();
+</script>

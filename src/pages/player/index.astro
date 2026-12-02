@@ -1,0 +1,261 @@
+---
+// /player/ and /player/<name or UUID> (a 200 rewrite in public/_redirects serves this page; it reads location.pathname).
+// The lookup is /api/player/<q> (worker/index.ts: Mojang, PlayerDB fallback). Skin and cape images load in the browser from
+// textures.minecraft.net (CORS *), never through Seedcraft. Recent searches stay in this browser (localStorage).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'player';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Player lookup', url: `https://seedcraft.app/${slug}/`,
+  description: 'Look up a Minecraft: Java Edition player: UUID, skin in 3D, cape, and a /give command for their head. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Player lookup for Minecraft: Java Edition: UUID, skin and cape · Seedcraft"
+  description="Look up any Java player by name or UUID: their UUID, skin in 3D, cape, downloads and a /give command for their head. Free, open source, no ads."
+  ogTitle="Player lookup · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://textures.minecraft.net" crossorigin>
+  <div class="page-head">
+    <h1>Player lookup</h1>
+    <p class="lede">A Java player's UUID, their skin in 3D and their cape, with downloads and a <code>/give</code> command for their head.</p>
+  </div>
+
+  <form class="panel lookup" id="form" role="search">
+    <div class="row">
+      <label class="field grow" for="q"><span class="label">Name or UUID</span>
+        <input id="q" name="q" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="search" maxlength="36" placeholder="e.g. jeb_" required></label>
+      <button class="btn primary" type="submit">Look up</button>
+    </div>
+    <div class="row recent" id="recent" hidden><span class="note">Recent:</span></div>
+  </form>
+
+  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+
+  <div class="result" id="result" hidden>
+    <section class="panel viewer-panel" aria-labelledby="skinTitle">
+      <h2 id="skinTitle">Skin</h2>
+      <div class="stage">
+        <canvas id="view" tabindex="0" aria-label="3D view of the player's skin. Drag, or use the arrow keys, to turn it; + and - zoom."></canvas>
+        <p class="note nogl" id="nogl" hidden>The 3D view needs WebGL 2, which this browser doesn't offer.</p>
+      </div>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Arms">
+          <button class="btn" type="button" data-model="classic" aria-pressed="true">Classic arms</button>
+          <button class="btn" type="button" data-model="slim" aria-pressed="false">Slim arms</button>
+        </div>
+        <label class="check"><input type="checkbox" id="outer" checked> Second layer</label>
+        <label class="check" id="capeLabel"><input type="checkbox" id="cape" checked> Cape</label>
+        <label class="check" id="elytraLabel"><input type="checkbox" id="elytra"> Elytra</label>
+        <label class="check"><input type="checkbox" id="spin"> Spin</label>
+        <label class="field pose" for="pose"><span class="label">Pose</span>
+          <select id="pose"><option value="stand">Standing</option><option value="walk">Walking</option><option value="run">Running</option><option value="wave">Waving</option><option value="crouch">Crouching</option></select></label>
+      </div>
+      <p class="note">Drag to turn it round (or focus it and use the arrow keys). The elytra uses the player's cape.</p>
+    </section>
+
+    <section class="panel info" aria-labelledby="pName">
+      <div class="who">
+        <canvas id="face" width="8" height="8" aria-hidden="true"></canvas>
+        <h2 id="pName">…</h2>
+      </div>
+      <dl class="ids">
+        <dt>UUID</dt><dd><code id="uuid"></code><button class="btn small" type="button" data-copy="uuid">Copy</button></dd>
+        <dt>Without dashes</dt><dd><code id="raw"></code><button class="btn small" type="button" data-copy="raw">Copy</button></dd>
+      </dl>
+
+      <h3>Textures</h3>
+      <div class="textures">
+        <figure id="skinFig"><img id="skinImg" crossorigin="anonymous" alt="The skin file" width="128" height="128"><figcaption><span id="skinModel"></span>
+          <button class="btn small" type="button" id="dlSkin">Download skin</button></figcaption></figure>
+        <figure id="capeFig" hidden><img id="capeImg" crossorigin="anonymous" alt="The cape file" width="128" height="64"><figcaption>Cape
+          <button class="btn small" type="button" id="dlCape">Download cape</button></figcaption></figure>
+      </div>
+      <p class="note" id="defaultSkin" hidden>This player uses one of the game's default skins, so there's no skin file to show.</p>
+
+      <h3>Their head</h3>
+      <p class="note">For a 26.x world, in chat or a command block. By UUID keeps working if they change their name.</p>
+      <div class="cmd"><code id="giveName"></code><button class="btn small" type="button" data-copy="giveName">Copy</button></div>
+      <div class="cmd"><code id="giveId"></code><button class="btn small" type="button" data-copy="giveId">Copy</button></div>
+
+      <p class="note">From <span id="source">Mojang</span>. Mojang no longer publishes name history, so earlier names can't be shown.</p>
+    </section>
+  </div>
+</Site>
+
+<style>
+  .lookup { max-width: 640px; }
+  .lookup input { font-size: 16px; }
+  .recent { gap: var(--s1) var(--s2); }
+  .recent a { font-size: var(--fs-meta); }
+  .status { margin-top: var(--s4); max-width: 640px; }
+  .status[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
+  .result { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); margin-top: var(--s4); }
+  .result > .panel + .panel { margin-top: 0; }
+  @media (min-width: 900px) { .result { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); } }
+  .stage { position: relative; height: 360px; background: radial-gradient(ellipse at 50% 40%, #2a313b 0%, var(--sunken) 70%); border: 1px solid var(--border); border-radius: var(--radius); }
+  @media (min-width: 900px) { .stage { height: 460px; } }
+  #view { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  #view:active { cursor: grabbing; }
+  .nogl { position: absolute; inset: auto var(--s3) var(--s3); }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+  .seg { display: inline-flex; }
+  .seg .btn { border-radius: 0; }
+  .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
+  .seg .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-strong); }
+  .check { display: inline-flex; align-items: center; gap: var(--s1); min-height: var(--h); cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .check:has(input:disabled) { color: var(--text-muted); cursor: default; }
+  .pose select { color-scheme: dark; background: var(--sunken); }
+  .who { display: flex; align-items: center; gap: var(--s3); }
+  #face { width: 40px; height: 40px; image-rendering: pixelated; border-radius: var(--radius); background: var(--sunken); }
+  .who h2 { font-size: var(--fs-h1); line-height: var(--lh-h1); overflow-wrap: anywhere; }
+  .ids { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s2) var(--s3); margin: 0; align-items: center; }
+  .ids dt { color: var(--text-muted); }
+  .ids dd { margin: 0; display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+  .ids code, .cmd code { overflow-wrap: anywhere; min-width: 0; }
+  @media (max-width: 479px) { .ids { grid-template-columns: minmax(0, 1fr); } .ids dt { margin-top: var(--s1); } }
+  .btn.small { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
+  .textures { display: flex; flex-wrap: wrap; gap: var(--s4); }
+  figure { margin: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  figure img { image-rendering: pixelated; background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+  figcaption { display: flex; align-items: center; gap: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); }
+  .cmd { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .cmd code { flex: 1; }
+  .info h3 { margin-top: var(--s2); }
+</style>
+
+<script>
+  import {SkinViewer, type Pose} from '../../lib/skin3d';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
+  const RECENT = 'seedcraft.player.recent';
+
+  interface Player { id: string; rawId: string; name: string; skin: {url: string; model: 'classic' | 'slim'} | null; cape: {url: string} | null; source: string }
+
+  // ---- recent searches (this browser only) ----
+  const readRecent = (): string[] => { try { return JSON.parse(localStorage.getItem(RECENT) ?? '[]').filter((x: unknown) => typeof x === 'string').slice(0, 8); } catch { return []; } };
+  function remember(name: string) {
+    const list = [name, ...readRecent().filter(n => n.toLowerCase() !== name.toLowerCase())].slice(0, 8);
+    try { localStorage.setItem(RECENT, JSON.stringify(list)); } catch { /* private mode */ }
+    showRecent();
+  }
+  function showRecent() {
+    const box = $('recent'), list = readRecent();
+    box.querySelectorAll('a, button').forEach(e => e.remove());
+    for (const n of list) { const a = document.createElement('a'); a.href = `/player/${encodeURIComponent(n)}`; a.textContent = n; a.addEventListener('click', e => { e.preventDefault(); go(n); }); box.append(a); }
+    if (list.length) {
+      const clear = document.createElement('button'); clear.type = 'button'; clear.className = 'btn ghost small'; clear.textContent = 'Clear';
+      clear.addEventListener('click', () => { try { localStorage.removeItem(RECENT); } catch { /* */ } showRecent(); });
+      box.append(clear);
+    }
+    box.hidden = !list.length;
+  }
+
+  // ---- the 3D view ----
+  let viewer: SkinViewer | null = null;
+  try { viewer = new SkinViewer($<HTMLCanvasElement>('view')); } catch { $('nogl').hidden = false; }
+  const modelBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-model]')];
+  const setModel = (m: 'classic' | 'slim') => { modelBtns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.model === m))); viewer?.set({slim: m === 'slim'}); };
+  modelBtns.forEach(b => b.addEventListener('click', () => setModel(b.dataset.model as 'classic' | 'slim')));
+  const chk = (id: string) => $<HTMLInputElement>(id);
+  chk('outer').addEventListener('change', () => viewer?.set({outer: chk('outer').checked}));
+  chk('cape').addEventListener('change', () => { if (chk('cape').checked) chk('elytra').checked = false; viewer?.set({cape: chk('cape').checked, elytra: chk('elytra').checked}); });
+  chk('elytra').addEventListener('change', () => { if (chk('elytra').checked) chk('cape').checked = false; viewer?.set({cape: chk('cape').checked, elytra: chk('elytra').checked}); });
+  chk('spin').addEventListener('change', () => viewer?.set({spin: chk('spin').checked}));
+  $('view').addEventListener('spinchange', () => { chk('spin').checked = false; });
+  $<HTMLSelectElement>('pose').addEventListener('change', e => viewer?.set({pose: (e.target as HTMLSelectElement).value as Pose}));
+
+  const loadImage = (url: string) => new Promise<HTMLImageElement>((ok, no) => {
+    const img = new Image(); img.crossOrigin = 'anonymous'; img.onload = () => ok(img); img.onerror = () => no(new Error('image')); img.src = url;
+  });
+
+  // ---- copy and download ----
+  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    const text = $(b.dataset.copy!).textContent ?? '';
+    try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  }));
+  async function download(url: string, file: string) {
+    const blob = await (await fetch(url)).blob(), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = file; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  /** The UUID as the game's int array, for NBT: [I;a,b,c,d] */
+  const intArray = (raw: string) => '[I;' + [0, 8, 16, 24].map(i => (parseInt(raw.slice(i, i + 8), 16) | 0)).join(',') + ']';
+
+  // ---- lookup ----
+  let current: Player | null = null, seq = 0;
+  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+
+  async function go(q: string) {
+    q = q.trim();
+    input.value = q;
+    if (!q) return;
+    const n = ++seq;
+    history.replaceState(null, '', `/player/${encodeURIComponent(q)}`);
+    say(`Looking up ${q}…`);
+    let p: Player;
+    try {
+      const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();
+      if (n !== seq) return;
+      if (!r.ok) { result.hidden = true; say(j.message ?? 'That lookup failed.', 'error'); return; }
+      p = j;
+    } catch {
+      if (n === seq) say('The lookup failed. Check your connection and try again.', 'error');
+      return;
+    }
+    current = p;
+    say('');
+    result.hidden = false;
+    history.replaceState(null, '', `/player/${encodeURIComponent(p.name)}`);
+    document.title = `${p.name} · Player lookup · Seedcraft`;
+    remember(p.name);
+    $('pName').textContent = p.name;
+    $('uuid').textContent = p.id;
+    $('raw').textContent = p.rawId;
+    $('giveName').textContent = `/give @s minecraft:player_head[minecraft:profile={name:"${p.name}"}]`;
+    $('giveId').textContent = `/give @s minecraft:player_head[minecraft:profile={id:${intArray(p.rawId)}}]`;
+    $('source').textContent = p.source === 'playerdb' ? 'PlayerDB (Mojang was busy)' : 'Mojang';
+    $('defaultSkin').hidden = !!p.skin;
+    $('skinFig').hidden = !p.skin;
+    $('capeFig').hidden = !p.cape;
+    for (const id of ['cape', 'elytra']) { chk(id).disabled = !p.cape; }
+    if (p.skin) {
+      $('skinModel').textContent = p.skin.model === 'slim' ? 'Slim arms' : 'Classic arms';
+      setModel(p.skin.model);
+      try {
+        const img = await loadImage(p.skin.url);
+        if (n !== seq) return;
+        ($<HTMLImageElement>('skinImg')).src = img.src;
+        viewer?.setSkin(img);
+        const face = $<HTMLCanvasElement>('face').getContext('2d')!;
+        face.clearRect(0, 0, 8, 8);
+        const src = viewer?.skinCanvas ?? img;   // with legacy skins' empty hat layer already cleared
+        face.drawImage(src, 8, 8, 8, 8, 0, 0, 8, 8);
+        face.drawImage(src, 40, 8, 8, 8, 0, 0, 8, 8);
+      } catch { say('The skin image didn\'t load from Mojang. Try again in a moment.', 'error'); }
+    }
+    viewer?.setCape(null);
+    if (p.cape) {
+      try { const img = await loadImage(p.cape.url); if (n !== seq) return; ($<HTMLImageElement>('capeImg')).src = img.src; viewer?.setCape(img); } catch { /* the skin still shows */ }
+    }
+    viewer?.set({cape: chk('cape').checked && !!p.cape, elytra: chk('elytra').checked && !!p.cape});
+  }
+
+  $('dlSkin').addEventListener('click', () => current?.skin && download(current.skin.url, `${current.name}-skin.png`));
+  $('dlCape').addEventListener('click', () => current?.cape && download(current.cape.url, `${current.name}-cape.png`));
+  form.addEventListener('submit', e => { e.preventDefault(); go(input.value); });
+
+  showRecent();
+  const fromPath = decodeURIComponent(location.pathname.replace(/^\/player\/?/, '').replace(/\/$/, ''));
+  if (fromPath) go(fromPath); else input.focus();
+</script>
