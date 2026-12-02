@@ -73,7 +73,8 @@ void main() {
   int side = face == 0 ? 1 : face == 1 ? 2 : face == 4 ? 4 : face == 5 ? 8 : 0;
   if ((((a >> 30u) & 1u) == 1u && (uEdges & side) == 0) || (vSkirt == 1 && (uEdges & 16) == 0)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
-  vGraze = clamp(1.0 - abs(normalize(pos).y) * 2.5, 0.0, 1.0);   // a water or ice top seen at a low angle reflects the sky
+  // a water or ice top seen at a low angle reflects the sky: far out only (the exact chunks' water, near, has no such sheen)
+  vGraze = clamp(1.0 - abs(normalize(pos).y) * 2.5, 0.0, 1.0) * smoothstep(320.0, 1400.0, length(pos));
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 // The fragment shader tiles the block's texture across a merged rectangle (fract of the block coordinates) and picks its mip
