@@ -384,3 +384,28 @@ node dim-structure-blocks-test.mjs <nether|end> [seed] [world] [rects] # blocks 
   479, ruined portal 700 — all 100%; end cities 42,367/42,369 (two stair shapes across a chunk border, order-dependent).
   Full pipeline with structures vs full server worlds: end 162 chunks 100%, nether 227 chunks 99.72%.
 - Not ported: the dragon fight's exit portal / obsidian platform written when a player enters (not world generation).
+
+## Game versions: 26.4 (2026-12-02) — `demo/vanilla/version.js`
+```
+TOOLS_DIR=<tools>/mc-26.4 node <any test>       # the same tests against 26.4 files: tools/mc-26.4/{vanilla/data, inner, datagen,
+                                                 # server-26.4-pre-2.jar, server-<seed>-<name>/, vtest/ref, vtest/probe}
+node gen-biome-params.mjs / gen-block-defaults.mjs / gen-block-info.mjs   # also merge tools/mc-26.4 (patches, new blocks)
+node feature-types-test.mjs                      # version.js SUPPORTED_FEATURE_TYPES = features/index.js; data types known
+node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point, bone blocks above y 40
+```
+- Version from the data: 26.4 noise settings have no `default_block`. Checked against 26.4-pre-2; pre-3's worldgen data is
+  byte-identical and its levelgen/Mth classes are unchanged (only Blocks / SmallDripleafBlock differ).
+- Code-side changes ported: `upscale` DF (PolymorphicUpscaler float order; DensityVolume is x-major now but values are
+  pointwise); Mth.sin/cos round to nearest and are symmetric; ChunkTerrainBuilder (carving mask first, one pass per noise
+  column: fluids, rules, carving, carved-top dirt re-evaluated as surface, gradients from the noise columns, rule prefill volume
+  up to the top noise block); per-block stored biomes (zoom sum x+y+z) and Climate.Parameter.distance with exclusive max
+  (target - max + 1); ice_caves in the biome table (biome-parameters.js PATCHES); ores written column-major with the first
+  matching target ending the loop; leaf distances by level BFS stopping at closer leaves; speleothem placement_options and
+  height cuts; large_speleothem; cuboid 0..size-1; crevasse; one fluid per liquid (+ `state.source`); below_heightmap.
+- Not needing code: structures (data only: ice_caves biome tags, 16 templates incl. the snowy shepherd house jigsaw fix);
+  StraightTrunkPlacer `trunk_width` (unused by vanilla data; width 1 = 26.3 behaviour); corner_constraint (unused).
+- Verification (seed 20261130, 26.4-pre-2 worlds): stripped 99.99995%, carvers 99.99965% (256 chunks; the same fluid-tick
+  blocks as 26.3), stored biomes 100%, features (tick-frozen, 196 chunks) spawn 99.782% blocks / 98.05% feature blocks, ice
+  caves (-11..2, -227..-214) 99.861% / 98.49%, features + structures (64 chunks) 99.646%.
+- The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
+  does (block flags/classes for the new blocks).
