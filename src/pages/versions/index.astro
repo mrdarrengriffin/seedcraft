@@ -1,0 +1,237 @@
+---
+// /versions/ — every Java Edition version from Mojang's version manifest, with the launcher's patch notes. /versions/<id>/
+// is one version (public/_redirects rewrites it to this page, which reads the id from the path). Both files are fetched in
+// the browser from Mojang (both send CORS *); the notes' HTML is rebuilt through an allowlist (src/lib/sanitise.ts).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'versions';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Java Edition versions and patch notes', url: `https://seedcraft.app/${slug}/`,
+  description: 'Every Minecraft: Java Edition release and snapshot, with its release date, jar details and patch notes, straight from Mojang. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Versions and patch notes for Minecraft: Java Edition · Seedcraft"
+  description="Every Java Edition release and snapshot with its date, jar details and patch notes, straight from Mojang. Search and filter, then open any version in the Explorer."
+  ogTitle="Java Edition versions and patch notes · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <link slot="head" rel="preconnect" href="https://launchercontent.mojang.com" crossorigin>
+
+  <div id="listView">
+    <div class="page-head">
+      <h1>Versions and patch notes</h1>
+      <p class="lede">Every Java Edition release and snapshot, newest first, with the patch notes from the launcher. Pick one for
+        its notes, its jar details and a link to open it in the Explorer.</p>
+    </div>
+    <section class="panel">
+      <div class="row filters">
+        <label class="field grow" for="q"><span class="label">Search</span><input id="q" type="search" placeholder="26.3, snapshot, copper…" autocomplete="off" spellcheck="false"></label>
+        <div class="seg" role="radiogroup" aria-label="Show">
+          <label><input type="radio" name="t" value="all"><span>All</span></label>
+          <label><input type="radio" name="t" value="release"><span>Releases</span></label>
+          <label><input type="radio" name="t" value="snapshot"><span>Snapshots</span></label>
+          <label><input type="radio" name="t" value="old"><span>Old</span></label>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="notesOnly"> Only versions with patch notes</label>
+      <p class="note" id="listStatus" aria-live="polite">Asking Mojang for the version list…</p>
+      <ul class="versions" id="list"></ul>
+      <div class="row"><button class="btn" type="button" id="more" hidden>Show more</button></div>
+    </section>
+  </div>
+
+  <article id="oneView" hidden>
+    <div class="page-head">
+      <p><a href="/versions/" id="back">← All versions</a></p>
+      <h1 id="vTitle">…</h1>
+      <p class="lede" id="vLede"></p>
+    </div>
+    <div class="one">
+      <section class="panel notes-panel" aria-labelledby="notesTitle">
+        <h2 id="notesTitle">Patch notes</h2>
+        <div class="notes" id="notes"><p class="muted">Loading…</p></div>
+      </section>
+      <aside class="side">
+        <section class="panel" aria-labelledby="jarTitle">
+          <h2 id="jarTitle">This version</h2>
+          <dl class="facts" id="facts"></dl>
+          <div class="stack">
+            <a class="btn primary" id="explore" href="/explorer/">Open the Explorer with this version</a>
+            <p class="note" id="exploreNote"></p>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </article>
+</Site>
+
+<style>
+  input { font-size: 16px; }
+  @media (min-width: 720px) { input { font-size: inherit; } }
+  .filters .field { min-width: 200px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .seg span { display: inline-flex; align-items: center; height: calc(var(--h) - 4px); padding: 0 var(--s3); border-radius: var(--radius); color: var(--text-muted); cursor: pointer; }
+  .seg input:checked + span { background: var(--accent); color: var(--text-strong); }
+  .seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .check { display: flex; align-items: center; gap: var(--s2); width: fit-content; cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+  .versions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+  .versions :global(li) { border-top: 1px solid var(--border); }
+  .versions :global(a) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s3); padding: var(--s2) var(--s1); color: var(--text); text-decoration: none; }
+  .versions :global(a:hover) { background: var(--highlight); }
+  .versions :global(.id) { color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
+  .versions :global(.id .tag) { margin-left: var(--s2); vertical-align: 1px; }
+  .versions :global(.tag.release) { color: var(--focus); border-color: var(--accent); }
+  .versions :global(.date) { color: var(--text-muted); white-space: nowrap; font-size: var(--fs-meta); }
+  .versions :global(.short) { grid-column: 1 / -1; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .one { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); align-items: start; }
+  @media (min-width: 900px) { .one { grid-template-columns: minmax(0, 1fr) 320px; } .side { position: sticky; top: calc(var(--bar-h) + var(--s4)); order: 2; } }
+  @media (max-width: 899px) { .side { order: -1; } }
+  .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s1) var(--s3); margin: 0; }
+  .facts :global(dt) { color: var(--text-muted); }
+  .facts :global(dd) { margin: 0; overflow-wrap: anywhere; }
+  .facts :global(code) { font-size: var(--fs-meta); }
+  .notes { max-width: 75ch; overflow-wrap: anywhere; }
+  .notes :global(h2), .notes :global(h3), .notes :global(h4), .notes :global(h5), .notes :global(h6) { margin: var(--s4) 0 var(--s2); color: var(--text-strong); }
+  .notes :global(h2) { font-size: 18px; line-height: 24px; }
+  .notes :global(h3) { font-size: var(--fs-title); }
+  .notes :global(p) { margin: 0 0 var(--s3); }
+  .notes :global(ul), .notes :global(ol) { margin: 0 0 var(--s3); padding-left: var(--s6); }
+  .notes :global(li) { margin: 2px 0; }
+  .notes :global(code) { background: var(--surface-raised); padding: 0 3px; border-radius: var(--radius); }
+  .notes :global(pre) { overflow-x: auto; background: var(--sunken); border: 1px solid var(--border); padding: var(--s2); }
+  .notes :global(pre code) { background: none; padding: 0; }
+  .notes :global(blockquote) { margin: 0 0 var(--s3); padding-left: var(--s3); border-left: 3px solid var(--border-strong); color: var(--text-muted); }
+  .notes :global(img) { display: block; max-width: 100%; height: auto; margin: var(--s3) 0; border-radius: var(--radius); }
+  .notes :global(.hero) { width: 160px; float: right; margin: 0 0 var(--s3) var(--s3); }
+  @media (max-width: 559px) { .notes :global(.hero) { float: none; margin: 0 0 var(--s3); } }
+  .notes :global(.img-link) { display: inline-block; margin: var(--s1) 0 var(--s3); }
+  .notes :global(table) { border-collapse: collapse; display: block; overflow-x: auto; }
+  .notes :global(td), .notes :global(th) { border: 1px solid var(--border); padding: 2px var(--s2); }
+</style>
+
+<script>
+  import {sanitise} from '../../lib/sanitise';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+
+  const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
+  const NOTES = 'https://launchercontent.mojang.com/v2/javaPatchNotes.json', CONTENT = 'https://launchercontent.mojang.com/v2/';
+  const EXACT = ['26.3', '26.4'];   // the versions the Explorer's exact generator ports (keep in step with demo/main.js)
+  interface V { id: string; type: string; url: string; releaseTime: string; sha1: string }
+  interface Note { title: string; version: string; type: string; image?: {title: string; url: string}; contentPath: string; id: string; date: string; shortText?: string }
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const listEl = $('list'), status = $('listStatus'), q = $<HTMLInputElement>('q'), more = $('more'), notesOnly = $<HTMLInputElement>('notesOnly');
+  const dateFmt = new Intl.DateTimeFormat('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+  const day = (s: string) => { const d = new Date(s); return isNaN(+d) ? '' : dateFmt.format(d); };
+  const typeName = (t: string) => ({release: 'Release', snapshot: 'Snapshot', old_beta: 'Beta', old_alpha: 'Alpha'} as Record<string, string>)[t] ?? t;
+  /** Snapshots in the manifest include pre-releases and release candidates; name them. */
+  const kindOf = (v: V) => v.type !== 'snapshot' ? typeName(v.type) : /-pre-?\d|pre-release/i.test(v.id) ? 'Pre-release' : /-rc-?\d/i.test(v.id) ? 'Release candidate' : 'Snapshot';
+
+  let versions: V[] = [], notes = new Map<string, Note>(), shown = 100;
+  const data = Promise.all([
+    fetch(MANIFEST, {cache: 'no-cache'}).then(r => { if (!r.ok) throw new Error(`version list: HTTP ${r.status}`); return r.json(); }),
+    fetch(NOTES, {cache: 'no-cache'}).then(r => r.ok ? r.json() : {entries: []}).catch(() => ({entries: []})),
+  ]).then(([m, n]) => {
+    versions = m.versions;
+    notes = new Map((n.entries as Note[]).map(e => [e.version, e]));
+    return m;
+  });
+
+  // ---- which view: /versions/<id>/ (the rewrite), or #v=<id> (astro dev, which doesn't rewrite) ----
+  const pathId = decodeURIComponent(location.pathname.replace(/^\/versions\/?/, '').replace(/\/$/, ''));
+  const one = pathId || readHash().get('v') || '';
+
+  // ---- the list ----
+  const h0 = readHash();
+  q.value = h0.get('q') ?? '';
+  let type = ['release', 'snapshot', 'old'].includes(h0.get('t') ?? '') ? h0.get('t')! : 'all';
+  notesOnly.checked = h0.get('notes') === '1';
+  (document.querySelector(`input[name="t"][value="${type}"]`) as HTMLInputElement).checked = true;
+  function filtered() {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    return versions.filter(v => {
+      if (type === 'release' && v.type !== 'release') return false;
+      if (type === 'snapshot' && v.type !== 'snapshot') return false;
+      if (type === 'old' && !v.type.startsWith('old_')) return false;
+      const n = notes.get(v.id);
+      if (notesOnly.checked && !n) return false;
+      if (!words.length) return true;
+      const hay = `${v.id} ${kindOf(v)} ${n?.title ?? ''} ${n?.shortText ?? ''}`.toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
+  }
+  function renderList() {
+    writeHash({q: q.value.trim(), t: type !== 'all' ? type : '', notes: notesOnly.checked ? '1' : ''});
+    const all = filtered(), vs = all.slice(0, shown);
+    status.textContent = all.length ? `${all.length.toLocaleString('en-GB')} version${all.length === 1 ? '' : 's'}${all.length > vs.length ? `, showing ${vs.length}` : ''}. Latest release ${latest.release}, latest snapshot ${latest.snapshot}.` : 'No versions match.';
+    listEl.innerHTML = vs.map(v => {
+      const n = notes.get(v.id), k = kindOf(v);
+      return `<li><a href="/versions/${encodeURIComponent(v.id)}/"><span class="id">${esc(v.id)}<span class="tag ${v.type === 'release' ? 'release' : ''}">${esc(k)}</span></span>`
+        + `<span class="date">${esc(day(v.releaseTime))}</span>${n?.shortText ? `<span class="short">${esc(n.shortText.replace(/\s+/g, ' '))}</span>` : ''}</a></li>`;
+    }).join('');
+    more.hidden = all.length <= vs.length;
+  }
+  let latest = {release: '', snapshot: ''};
+  if (!one) {
+    data.then(m => { latest = m.latest; renderList(); }).catch(e => { status.textContent = `Couldn't reach Mojang: ${(e as Error).message}. Reload to try again.`; });
+    q.addEventListener('input', () => { shown = 100; renderList(); });
+    notesOnly.addEventListener('change', () => { shown = 100; renderList(); });
+    document.querySelectorAll<HTMLInputElement>('input[name="t"]').forEach(r => r.addEventListener('change', () => { type = r.value; shown = 100; renderList(); }));
+    more.addEventListener('click', () => { shown += 200; renderList(); });
+  } else showOne(one);
+
+  // ---- one version ----
+  async function showOne(id: string) {
+    $('listView').hidden = true; $('oneView').hidden = false;
+    $('vTitle').textContent = id;
+    document.title = `${id}: patch notes and jar · Seedcraft`;
+    const explore = $<HTMLAnchorElement>('explore');
+    explore.href = `/explorer/#version=${encodeURIComponent(id)}`;
+    $('exploreNote').textContent = EXACT.includes(id)
+      ? `${id} is one the Explorer generates exactly, block for block.`
+      : `The Explorer's world generator is exact only for ${EXACT.join(' and ')}. It reads ${id}'s own data files, but its worlds may differ from the game's.`;
+    const notesEl = $('notes');
+    try { await data; } catch (e) { $('vLede').textContent = `Couldn't reach Mojang: ${(e as Error).message}.`; notesEl.innerHTML = ''; return; }
+    const v = versions.find(x => x.id === id);
+    if (!v) { $('vLede').textContent = `Mojang's version list has no version “${id}”.`; notesEl.innerHTML = '<p><a href="/versions/">See every version</a></p>'; return; }
+    const n = notes.get(id);
+    $('vTitle').textContent = n?.title ?? `Java Edition ${id}`;
+    $('vLede').textContent = `${kindOf(v)}, released ${day(v.releaseTime)}.`;
+    const facts: [string, string][] = [['Version', `<code>${esc(v.id)}</code>`], ['Type', esc(kindOf(v))], ['Released', esc(day(v.releaseTime))]];
+    const factsEl = $('facts');
+    const drawFacts = () => { factsEl.innerHTML = facts.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${val}</dd>`).join(''); };
+    drawFacts();
+    // the version file: jar sizes and hashes, the Java it needs (piston-meta, CORS *)
+    fetch(v.url).then(r => r.json()).then(j => {
+      const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
+      const c = j.downloads?.client, s = j.downloads?.server;
+      if (j.javaVersion?.majorVersion) facts.push(['Java', `${esc(String(j.javaVersion.majorVersion))}`]);
+      if (c) facts.push(['Client jar', `<a href="${esc(c.url)}" rel="noopener">${mb(c.size)}</a><br><code title="SHA-1">${esc(c.sha1)}</code>`]);
+      if (s) facts.push(['Server jar', `<a href="${esc(s.url)}" rel="noopener">${mb(s.size)}</a><br><code title="SHA-1">${esc(s.sha1)}</code>`]);
+      if (j.assets) facts.push(['Assets', `<code>${esc(String(j.assets))}</code>`]);
+      facts.push(['Version file', `<a href="${esc(v.url)}" target="_blank" rel="noopener">JSON on piston-meta</a>`]);
+      drawFacts();
+    }).catch(() => { facts.push(['Version file', `<a href="${esc(v.url)}" target="_blank" rel="noopener">JSON on piston-meta</a>`]); drawFacts(); });
+    if (!n) { notesEl.innerHTML = '<p class="muted">The launcher has no patch notes for this version (it has them from 1.13 on, for most releases and snapshots).</p>'; return; }
+    try {
+      const body = (await (await fetch(CONTENT + n.contentPath)).json()).body as string;
+      const frag = sanitise(body, {base: CONTENT, shiftHeadings: 1, imageHosts: ['launchercontent.mojang.com']});
+      notesEl.replaceChildren();
+      if (n.image?.url) {
+        const hero = sanitise(`<img src="${esc(n.image.url)}" alt="">`, {base: 'https://launchercontent.mojang.com/', imageHosts: ['launchercontent.mojang.com']}).firstElementChild;
+        if (hero) { hero.classList.add('hero'); notesEl.append(hero); }
+      }
+      notesEl.append(frag);
+    } catch (e) { notesEl.innerHTML = `<p class="muted">Couldn't load the patch notes: ${esc((e as Error).message)}.</p>`; }
+  }
+</script>

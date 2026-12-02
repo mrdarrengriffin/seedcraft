@@ -1,0 +1,234 @@
+---
+// /circles/ — block plans for circles, ellipses, spheres, domes and tori, layer by layer, with block counts.
+// The shapes: src/lib/shapes.ts (checked against the classic pixel-circle charts by tools/calc-test.mjs).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'circles';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Circle and sphere generator', url: `https://seedcraft.app/${slug}/`,
+  description: 'Block-by-block plans for circles, ovals, spheres, domes and tori, layer by layer, with block counts in stacks. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+const kinds = [['circle', 'Circle'], ['ellipse', 'Ellipse'], ['sphere', 'Sphere'], ['dome', 'Dome'], ['torus', 'Torus']];
+const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wall']];
+---
+<Site
+  title="Circle and sphere generator for Minecraft: Java Edition · Seedcraft"
+  description="Pixel circles, ovals, spheres, domes and tori block by block: filled or hollow, layer by layer, with block counts in stacks of 64. Free, no ads."
+  ogTitle="Circle and sphere generator · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Circles and spheres</h1>
+    <p class="lede">Plans for round builds, one block at a time: circles, ovals, spheres, domes and tori, filled or hollow,
+      layer by layer, with how many blocks each layer takes.</p>
+  </div>
+
+  <section class="panel controls" aria-label="Shape">
+    <div class="seg" role="radiogroup" aria-label="Shape">
+      {kinds.map(([v, l]) => <label><input type="radio" name="kind" value={v} /><span>{l}</span></label>)}
+    </div>
+    <div class="row sizes">
+      <label class="field" for="w"><span class="label" id="wLabel">Diameter</span><input id="w" type="number" min="1" max="512" inputmode="numeric"></label>
+      <label class="field" for="d" id="dWrap"><span class="label">Length</span><input id="d" type="number" min="1" max="512" inputmode="numeric"></label>
+      <label class="field" for="h" id="hWrap"><span class="label" id="hLabel">Height</span><input id="h" type="number" min="1" max="192" inputmode="numeric"></label>
+      <div class="seg small" role="radiogroup" aria-label="Fill">
+        {fills.map(([v, l]) => <label><input type="radio" name="fill" value={v} /><span>{l}</span></label>)}
+      </div>
+    </div>
+    <p class="note" id="sizeNote"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="planTitle">
+    <div class="row head">
+      <h2 id="planTitle">Plan</h2>
+      <span class="grow"></span>
+      <div class="row layer" id="layerBox">
+        <button class="btn square" type="button" id="down" aria-label="Layer below">▼</button>
+        <label class="field" for="layer"><span class="label">Layer</span><input id="layer" type="range" min="1" max="1" value="1"></label>
+        <button class="btn square" type="button" id="up" aria-label="Layer above">▲</button>
+        <span id="layerText" class="layer-text" aria-live="polite"></span>
+      </div>
+    </div>
+    <div class="row counts" id="counts" aria-live="polite"></div>
+    <div class="canvas-wrap" id="wrap"><canvas id="plan" aria-label="The shape, block by block" role="img"></canvas></div>
+    <p class="note" id="hover">Tap or point at a block for its position. The green lines cross at the middle; faint blocks are the layer below.</p>
+  </section>
+
+  <section class="panel" id="layersPanel" aria-labelledby="layersTitle">
+    <h2 id="layersTitle">Blocks per layer</h2>
+    <div class="layers" id="layers"></div>
+  </section>
+
+  <section class="panel about">
+    <h2>How the shapes are made</h2>
+    <p>A block is part of the shape when its middle is inside the true circle (or ellipse, sphere, torus). That's the rule the
+      usual pixel-circle charts use, so a 7-wide circle has rows of 3, 5, 7, 7, 7, 5 and 3 blocks, and even sizes have a 2-block
+      middle.</p>
+    <p><b>Thick walls</b> keep every block that touches the outside, even at a corner, so each block of the wall meets the next
+      along a side: no gaps to see or walk through. <b>Thin walls</b> keep only blocks with an open side, so the wall steps
+      diagonally and uses fewer blocks. A dome is the top half of a sphere: with an odd width its bottom layer is the sphere's
+      middle layer, so a 9-wide dome 5 high is exactly half a 9-wide sphere.</p>
+  </section>
+</Site>
+
+<style>
+  .panel + .panel { margin-top: var(--s4); }
+  input { font-size: 16px; }
+  @media (min-width: 720px) { input { font-size: inherit; } }
+  .field input[type="number"] { width: 5ch; flex: 1; }
+  .sizes .field { flex: 1 1 110px; max-width: 180px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; max-width: 100%; }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .seg span { display: inline-flex; align-items: center; height: calc(var(--h) - 4px); padding: 0 var(--s3); border-radius: var(--radius); color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+  .seg input:checked + span { background: var(--accent); color: var(--text-strong); }
+  .seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .seg label:hover span { color: var(--text-strong); }
+  .head h2 { line-height: var(--h); }
+  .layer .field { width: 220px; max-width: 46vw; }
+  .layer input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .layer-text { color: var(--text-muted); white-space: nowrap; }
+  .counts { gap: var(--s2) var(--s6); }
+  .counts :global(div) { display: flex; flex-direction: column; }
+  .counts :global(b) { font-size: var(--fs-title); color: var(--text-strong); }
+  .counts :global(span) { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .canvas-wrap { overflow: auto; max-height: 80vh; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); display: grid; place-items: center; padding: var(--s2); }
+  #plan { display: block; image-rendering: pixelated; touch-action: manipulation; max-width: none; }
+  .layers { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 2px var(--s2); }
+  .layers :global(button) { display: flex; flex-direction: column; gap: 0; white-space: nowrap; padding: var(--s1) var(--s2); background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--text); cursor: pointer; text-align: left; }
+  .layers :global(button:hover) { background: var(--highlight); }
+  .layers :global(button[aria-current="true"]) { border-color: var(--accent); background: var(--surface-raised); }
+  .layers :global(button span) { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .about p { max-width: 75ch; }
+</style>
+
+<script>
+  import {shape, sizes, is3D, stacks, type Kind, type Fill, type Grid} from '../../lib/shapes';
+  import {readHash, writeHash} from '../../lib/urlstate';
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const wIn = $<HTMLInputElement>('w'), dIn = $<HTMLInputElement>('d'), hIn = $<HTMLInputElement>('h');
+  const layerIn = $<HTMLInputElement>('layer'), canvas = $<HTMLCanvasElement>('plan'), wrap = $('wrap');
+  const KINDS: Kind[] = ['circle', 'ellipse', 'sphere', 'dome', 'torus'], FILLS: Fill[] = ['filled', 'thick', 'thin'];
+
+  const h0 = readHash();
+  const st = {
+    kind: (KINDS.includes(h0.get('s') as Kind) ? h0.get('s') : 'circle') as Kind,
+    w: Number(h0.get('w')) || 15, d: Number(h0.get('d')) || 0, h: Number(h0.get('h')) || 0,
+    fill: (FILLS.includes(h0.get('f') as Fill) ? h0.get('f') : 'thick') as Fill,
+    layer: Number(h0.get('l')) || 0,
+  };
+  let grid: Grid;
+
+  function controls() {
+    (document.querySelector(`input[name="kind"][value="${st.kind}"]`) as HTMLInputElement).checked = true;
+    (document.querySelector(`input[name="fill"][value="${st.fill}"]`) as HTMLInputElement).checked = true;
+    const k = st.kind;
+    $('wLabel').textContent = k === 'ellipse' || k === 'dome' ? 'Width' : k === 'torus' ? 'Outer diameter' : 'Diameter';
+    $('dWrap').hidden = !(k === 'ellipse' || k === 'dome');
+    $('hWrap').hidden = !(k === 'dome' || k === 'torus');
+    $('hLabel').textContent = k === 'torus' ? 'Thickness' : 'Height';
+    wIn.max = is3D(k) ? '192' : '512'; dIn.max = wIn.max;
+  }
+  function defaults() {
+    if (!st.d) st.d = st.w;
+    if (!st.h) st.h = st.kind === 'torus' ? Math.max(1, Math.round(st.w / 3)) : Math.ceil(st.w / 2);
+  }
+  function build() {
+    defaults();
+    const sz = sizes({kind: st.kind, w: st.w, h: st.h, d: st.d, fill: st.fill});
+    grid = shape({kind: st.kind, w: st.w, h: st.h, d: st.d, fill: st.fill});
+    wIn.value = String(sz.w);
+    if (st.kind === 'ellipse' || st.kind === 'dome') dIn.value = String(sz.d);
+    if (st.kind === 'dome' || st.kind === 'torus') hIn.value = String(sz.h);
+    $('sizeNote').textContent = `${sz.w} × ${sz.d}${is3D(st.kind) ? ` × ${sz.h} high` : ''}. ${sz.w % 2 ? 'Odd width: one middle block.' : 'Even width: a 2-block middle.'}`
+      + (st.kind === 'dome' && sz.h !== Math.ceil(sz.w / 2) ? ` A half sphere is ${Math.ceil(sz.w / 2)} high.` : '');
+    $('layerBox').hidden = grid.h === 1; $('layersPanel').hidden = grid.h === 1;
+    layerIn.max = String(grid.h);
+    if (!st.layer || st.layer > grid.h) st.layer = Math.ceil(grid.h / 2);
+    layerIn.value = String(st.layer);
+    renderLayers(); draw(); save();
+  }
+  function save() {
+    writeHash({s: st.kind, w: st.w, d: st.kind === 'ellipse' || st.kind === 'dome' ? st.d : '', h: st.kind === 'dome' || st.kind === 'torus' ? st.h : '', f: st.fill, l: grid.h > 1 ? st.layer : ''});
+  }
+  const fmtCount = (n: number) => `${n.toLocaleString('en-GB')} block${n === 1 ? '' : 's'}`;
+  function renderLayers() {
+    const y = st.layer - 1, n = grid.layers[y];
+    $('counts').innerHTML = (grid.h > 1 ? `<div><b>${fmtCount(n)}</b><span>this layer${n >= 64 ? ` · ${stacks(n)}` : ''}</span></div>` : '')
+      + `<div><b>${fmtCount(grid.total)}</b><span>in total${grid.total >= 64 ? ` · ${stacks(grid.total)}` : ''}</span></div>`
+      + `<div><b>${grid.w} × ${grid.d}</b><span>${grid.h > 1 ? `${grid.h} layers` : 'blocks across'}</span></div>`;
+    $('layerText').textContent = `${st.layer} of ${grid.h}`;
+    if (grid.h > 1) $('layers').innerHTML = grid.layers.map((c, i) => `<button type="button" data-l="${i + 1}"${i === y ? ' aria-current="true"' : ''}>Layer ${i + 1}<span>${c.toLocaleString('en-GB')} block${c === 1 ? '' : 's'}${c >= 64 ? ` · ${stacks(c)}` : ''}</span></button>`).join('');
+  }
+
+  // ---- the canvas: one square of whole device pixels per block (crisp at any zoom) ----
+  let cell = 8;
+  function draw() {
+    const dpr = devicePixelRatio || 1, avail = Math.max(120, wrap.clientWidth - 18), most = Math.max(grid.w, grid.d);
+    const css = Math.max(3, Math.min(28, Math.floor(avail / most)));
+    cell = Math.max(2, Math.round(css * dpr));
+    const W = grid.w * cell + 1, H = grid.d * cell + 1;
+    canvas.width = W; canvas.height = H; canvas.style.width = W / dpr + 'px'; canvas.style.height = H / dpr + 'px';
+    const x = canvas.getContext('2d')!, y = st.layer - 1;
+    x.fillStyle = '#0b0d11'; x.fillRect(0, 0, W, H);
+    for (let z = 0; z < grid.d; z++) for (let i = 0; i < grid.w; i++) {
+      const on = grid.at(i, y, z), below = y > 0 && grid.at(i, y - 1, z);
+      if (on) { x.fillStyle = (i + z) % 2 ? '#4fae52' : '#46a049'; x.fillRect(i * cell, z * cell, cell, cell); }
+      else if (below) { x.fillStyle = '#20301f'; x.fillRect(i * cell, z * cell, cell, cell); }
+    }
+    if (cell >= 5) {
+      x.fillStyle = 'rgba(0,0,0,0.45)';
+      for (let i = 0; i <= grid.w; i++) x.fillRect(i * cell, 0, 1, H);
+      for (let z = 0; z <= grid.d; z++) x.fillRect(0, z * cell, W, 1);
+      x.fillStyle = 'rgba(255,255,255,0.10)';   // every 5 blocks from the edge, for counting
+      for (let i = 5; i < grid.w; i += 5) x.fillRect(i * cell, 0, 1, H);
+      for (let z = 5; z < grid.d; z += 5) x.fillRect(0, z * cell, W, 1);
+    }
+    x.fillStyle = '#a5e07c';   // the middle: a line through the middle block (odd) or between the two (even)
+    const mx = grid.w % 2 ? (grid.w - 1) / 2 * cell + cell / 2 : grid.w / 2 * cell, mz = grid.d % 2 ? (grid.d - 1) / 2 * cell + cell / 2 : grid.d / 2 * cell;
+    x.fillRect(Math.round(mx), 0, Math.max(1, Math.round(dpr)), H); x.fillRect(0, Math.round(mz), W, Math.max(1, Math.round(dpr)));
+  }
+  function pointAt(ev: PointerEvent) {
+    const r = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+    const i = Math.floor((ev.clientX - r.left) * dpr / cell), z = Math.floor((ev.clientY - r.top) * dpr / cell);
+    if (i < 0 || z < 0 || i >= grid.w || z >= grid.d) return;
+    let run = 0, first = -1, last = -1; for (let a = 0; a < grid.w; a++) if (grid.at(a, st.layer - 1, z)) { run++; if (first < 0) first = a; last = a; }
+    const rel = (v: number, n: number) => n % 2 ? v - (n - 1) / 2 : (v < n / 2 ? v - n / 2 : v - n / 2 + 1);
+    $('hover').textContent = `Block ${i + 1} across, row ${z + 1} (${rel(i, grid.w) >= 0 ? '+' : ''}${rel(i, grid.w)}, ${rel(z, grid.d) >= 0 ? '+' : ''}${rel(z, grid.d)} from the middle): `
+      + `${grid.at(i, st.layer - 1, z) ? 'a block' : 'empty'}. This row: ${run} block${run === 1 ? '' : 's'}${run ? `, from ${first + 1} to ${last + 1}` : ''}.`;
+  }
+  canvas.addEventListener('pointermove', pointAt);
+  canvas.addEventListener('pointerdown', pointAt);
+
+  // ---- controls ----
+  document.querySelectorAll<HTMLInputElement>('input[name="kind"]').forEach(r => r.addEventListener('change', () => {
+    const was = is3D(st.kind); st.kind = r.value as Kind; st.h = 0; if (st.kind !== 'ellipse' && st.kind !== 'dome') st.d = 0;
+    if (is3D(st.kind) && !was && st.w > 64) st.w = 31;
+    st.layer = 0; controls(); build();
+  }));
+  document.querySelectorAll<HTMLInputElement>('input[name="fill"]').forEach(r => r.addEventListener('change', () => { st.fill = r.value as Fill; build(); }));
+  const sizeIn = (el: HTMLInputElement, k: 'w' | 'd' | 'h') => el.addEventListener('input', () => {
+    const v = Math.round(Number(el.value));
+    if (!(v >= 1)) return;
+    const keepD = st.d === st.w;
+    st[k] = Math.min(Number(el.max) || 512, v);
+    if (k === 'w' && keepD && st.kind !== 'ellipse') st.d = st.w;
+    if (k === 'w' && st.kind === 'torus') st.h = Math.min(st.h, st.w);
+    st.layer = 0; build();
+  });
+  sizeIn(wIn, 'w'); sizeIn(dIn, 'd'); sizeIn(hIn, 'h');
+  const setLayer = (l: number) => { st.layer = Math.max(1, Math.min(grid.h, l)); layerIn.value = String(st.layer); renderLayers(); draw(); save(); };
+  layerIn.addEventListener('input', () => setLayer(Number(layerIn.value)));
+  $('up').addEventListener('click', () => setLayer(st.layer + 1));
+  $('down').addEventListener('click', () => setLayer(st.layer - 1));
+  $('layers').addEventListener('click', ev => { const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-l]'); if (b) setLayer(Number(b.dataset.l)); });
+  new ResizeObserver(() => grid && draw()).observe(wrap);
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => draw());
+
+  controls(); build();
+</script>
