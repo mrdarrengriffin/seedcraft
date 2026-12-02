@@ -1,10 +1,13 @@
 // lod-view.js — the far terrain's voxel LOD on the main thread: which nodes the view wants (a quadtree around the camera),
 // their worker jobs, their GPU buffers and the draw. The nodes themselves are made in the workers (lod-voxel.js).
 //
-// Selection: the coarsest level's nodes (2048 blocks) within the far view radius, each split into its 4 children while the
-// camera is closer than `split` x its size (2.6; phones 2.0): every level covers a ring about 4x the area of the one below
-// (~3 pi split^2 nodes), and a voxel of s blocks is never seen from nearer than ~split x 32 s blocks. Drawing: a wanted node that isn't made yet is stood in for by
+// Selection: the coarsest level's nodes (2048 blocks) within the far view radius, each split into its 4 children while one of
+// its voxels would cover more than `px` pixels of the view at its nearest point (as Voxy's traversal descends by a node's size
+// on screen): every level covers a ring about 4x the area of the one below, the detail follows the field of view and the
+// view's height, and phones (a smaller view, a bigger px) make fewer nodes. Drawing: a wanted node that isn't made yet is stood in for by
 // its parent (zooming in) or its children (zooming out) when those are on the GPU; nodes are never drawn on top of each other.
+// Faces are textured with the blocks' own textures (texture array, animation table and biome tints of the exact chunks, unit
+// 0, 3 and 4; the per-state face table on faceUnit), and water is drawn translucent in a pass of its own.
 // Chunks of the exact world switch the LOD off beneath them (the coverage texture main.js keeps for the chunks on the GPU),
 // so the seam has neither gaps nor z-fighting; nodes entirely under exact chunks are neither drawn nor made.
 import {LOD_N, LOD_LEVELS, lodSize, lodVoxel} from './lod-voxel.js';
@@ -13,11 +16,18 @@ const COV_RANGE = 60;         // the coverage texture wraps every 128 chunks: on
 const TINT = [[1, 0.55, 0.1], [0.95, 0.3, 0.6], [0.55, 0.35, 1], [0.2, 0.6, 1], [0.2, 0.9, 0.9], [0.9, 0.9, 0.2]];
 
 const LOD_VS = `#version 300 es
-precision highp float; precision highp int;
+precision highp float; precision highp int; precision highp usampler2D;
 layout(location=0) in uvec2 aQuad;
-uniform mat4 uVP; uniform vec3 uOrigin; uniform float uScale, uFluid, uDay; uniform vec2 uTarget, uFog;
-out vec3 vColor; out float vFog; out vec2 vLocal, vNrm; flat out int vSkirt;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform float uScale, uFluid, uDay, uTick; uniform vec2 uTarget, uFog;
+uniform usampler2D uFaces; uniform sampler2D uTexInfo, uTints;
+out vec2 vUV, vLocal, vNrm; out vec3 vLight; out float vFog; flat out int vSkirt; flat out vec2 vLayer; flat out vec3 vTintA, vTintB;
 const float SHADE[6] = float[6](0.6, 0.6, 1.0, 0.5, 0.8, 0.8);   // the game's face shading: east/west, top, bottom, south/north
+float curve(float l) { float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b; return mix(b, 1.0 - g * g * g * g, 0.5); }   // as FACE_FS
+float layerOf(uint t) {   // texture + 1 -> its texture-array layer this tick (animated textures: the frame table)
+  vec4 ti = texelFetch(uTexInfo, ivec2(int(t) - 1, 0), 0);
+  return ti.y > 0.5 ? texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x : ti.x;
+}
+vec3 tintOf(uint row, int biome) { return row == 0u ? vec3(1.0) : texelFetch(uTints, ivec2(16 + biome, int(row)), 0).rgb; }
 void main() {
   uint a = aQuad.x, b = aQuad.y;
   int face = int((a >> 20u) & 7u);
@@ -29,56 +39,91 @@ void main() {
   else off = vec3(cu * w, cv * h, face == 4 ? 1.0 : 0.0);
   vec3 lp = (p + off) * uScale;
   if (((a >> 28u) & 1u) == 1u) lp.y = uFluid;   // the sea's (or lava sea's) surface, not the voxel's top
+  // the block's own textures, once per block (as the exact chunks), oriented as the game's faces
+  uint state = (b >> 8u) & 0xFFFFu, idx = state * 6u + uint(face);
+  int biome = int(b >> 24u);
+  uvec4 fd = texelFetch(uFaces, ivec2(int(idx % 1536u), int(idx / 1536u)), 0);
+  vLayer = vec2(fd.x > 0u ? layerOf(fd.x) : 0.0, fd.z > 0u ? layerOf(fd.z) : -1.0);
+  vTintA = tintOf(fd.y, biome); vTintB = tintOf(fd.w, biome);
+  vUV = face < 2 ? vec2(face == 0 ? -lp.z : lp.z, -lp.y) : face < 4 ? vec2(lp.x, face == 2 ? lp.z : -lp.z) : vec2(face == 4 ? lp.x : -lp.x, -lp.y);
+  // light: the sky's, full on open faces (the far terrain has no caves); under water as dim as the depth makes it; lava glows
+  vec3 day = mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay);
+  float sky = ((a >> 30u) & 1u) == 1u ? curve(clamp(15.0 - (uFluid - lp.y), 0.0, 15.0)) : 1.0;
+  vLight = ((a >> 31u) & 1u) == 1u ? vec3(1.0) : SHADE[face] * sky * day;
   // the coverage test looks at the voxel's own column: side faces are nudged into it
   vNrm = face == 0 ? vec2(1.0, 0.0) : face == 1 ? vec2(-1.0, 0.0) : face == 4 ? vec2(0.0, 1.0) : face == 5 ? vec2(0.0, -1.0) : vec2(0.0);
   vLocal = lp.xz - vNrm * 0.5;
   vSkirt = int((a >> 29u) & 1u);
-  vec3 rgb = vec3(float((b >> 8u) & 255u), float((b >> 16u) & 255u), float(b >> 24u)) / 255.0;
-  vColor = rgb * SHADE[face] * mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay);
   vec3 pos = uOrigin + lp;
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
+// The fragment shader tiles the block's texture across a merged rectangle (fract of the block coordinates) and picks its mip
+// level from the derivatives of the untiled coordinates (textureGrad), so the level is continuous across block edges: no seams
+// at the tiles' borders, and distant faces fade to the texture's average instead of shimmering (Voxy's quads.frag does the same
+// with its baked model faces).
 const LOD_FS = `#version 300 es
-precision highp float; precision highp int;
-uniform sampler2D uCov; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover; uniform vec3 uFogColor; uniform vec4 uTint;
-in vec3 vColor; in float vFog; in vec2 vLocal, vNrm; flat in int vSkirt; out vec4 o;
+precision highp float; precision highp int; precision highp sampler2DArray;
+uniform sampler2D uCov; uniform sampler2DArray uTex; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover, uPass; uniform vec3 uFogColor; uniform vec4 uTint;
+in vec2 vUV, vLocal, vNrm; in vec3 vLight; in float vFog; flat in int vSkirt; flat in vec2 vLayer; flat in vec3 vTintA, vTintB; out vec4 o;
 bool covered(vec2 p) {   // an exact chunk is drawn at this local position
   ivec2 ch = uNodeChunk + ivec2(floor(p / 16.0)), dd = abs(ch - uCamChunk);
   return max(dd.x, dd.y) < ${COV_RANGE} && texelFetch(uCov, ch & 127, 0).r > 0.5;
 }
 void main() {
+  vec2 dx = dFdx(vUV), dy = dFdy(vUV), f = fract(vUV);
+  vec4 t = textureGrad(uTex, vec3(f, vLayer.x), dx, dy);
+  vec3 c = t.rgb * vTintA;
+  if (vLayer.y >= 0.0) { vec4 ov = textureGrad(uTex, vec3(f, vLayer.y), dx, dy); c = mix(c, ov.rgb * vTintB, ov.a); }   // grass sides' overlay
   if (uCover == 1) {
     if (covered(vLocal)) discard;
     if (vSkirt == 1 && !covered(vLocal + vNrm)) discard;   // a skirt only closes the seam with an exact chunk
   } else if (vSkirt == 1) discard;
-  o = vec4(mix(mix(vColor, uTint.rgb, uTint.a), uFogColor, vFog), 1.0);
+  // a cutout texel (leaves): nothing is meshed behind a leaf voxel's faces, so they are solid, as the game's fast leaves draw
+  // them: the texture's average colour (its 1 x 1 mip level), darker, where the leaves have holes
+  if (uPass == 0 && t.a < 0.5) c = textureLod(uTex, vec3(0.5, 0.5, vLayer.x), 4.0).rgb * vTintA * 0.8;
+  o = vec4(mix(mix(c * vLight, uTint.rgb, uTint.a), uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
 }`;
 
 /** gl: the page's WebGL 2 context; program(vs, fs) → {p, u}; covUnit: the texture unit of the chunk coverage texture;
- *  split: a node splits while the eye is nearer than split x its size. */
-export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
+ *  px: a node splits while its voxels would be bigger than this on screen (CSS pixels); faceUnit: the face table's texture unit. */
+export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}) {
     const prog = program(LOD_VS, LOD_FS), U = prog.u;
+    // the block states' faces (assets.js stateFace): RGBA16UI, 1536 texels (256 states) a row
+    const faceTex = gl.createTexture(), sampler = gl.createSampler();
+    gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, gl.REPEAT);
     const nodes = new Map(), pending = new Set();
     let bytes = 0, frameNo = 0, drawList = [], want = 0, have = 0, wantAll = 0, haveAll = 0, gaps = 0, nearGap = false, quads = 0, made = 0, cached = 0, genMs = [], meshMs = [];
     const keyOf = (L, nx, nz) => L * 2 ** 42 + (nx + 2 ** 20) * 2 ** 21 + nz + 2 ** 20;   // a number: |nx|, |nz| < 2^20 inside the world border
-    function free(key) { const n = nodes.get(key); if (!n) return; if (n.vao) { gl.deleteVertexArray(n.vao); gl.deleteBuffer(n.buf); } bytes -= n.bytes; quads -= n.count; nodes.delete(key); }
+    function free(key) { const n = nodes.get(key); if (!n) return; if (n.buf) { gl.deleteVertexArray(n.vao); gl.deleteVertexArray(n.wvao); gl.deleteBuffer(n.buf); } bytes -= n.bytes; quads -= n.count + n.water; nodes.delete(key); }
     const api = {
         get bytes() { return bytes; }, get nodes() { return nodes; },
         get progress() { return {have, want}; }, get nearReady() { return !nearGap; },
         stats() { const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; return {nodes: nodes.size, drawn: drawList.length, have, want, haveAll, wantAll, gaps, quads, made, cached, genMs: avg(genMs), meshMs: avg(meshMs), MB: bytes / 1048576}; },
+        /** The game data's per-state face table (assets.js gpu.stateFace) and the filtering: mipmaps blended between levels (no
+         *  shimmer far away), nearest within a texture when magnified, as the exact chunks. */
+        setFaces(table) {
+            const texels = table.length / 4, rows = Math.ceil(texels / 1536), data = new Uint16Array(rows * 1536 * 4); data.set(table);
+            gl.activeTexture(gl.TEXTURE0 + faceUnit); gl.bindTexture(gl.TEXTURE_2D, faceTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, 1536, rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, data);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            api.hasFaces = true;
+        },
+        setMips(on) { gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, on ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST); },
         clear() { [...nodes.keys()].forEach(free); pending.clear(); drawList = []; want = have = wantAll = haveAll = gaps = 0; nearGap = true; },
         /** A finished job's mesh on the GPU. */
         upload(L, nx, nz, d) {
             const key = keyOf(L, nx, nz); pending.delete(key); free(key);
-            const n = {L, nx, nz, count: d.count, bytes: d.quads.byteLength, hgrid: d.hgrid, bgrid: d.bgrid, y0: d.y0, y1: d.y1, used: frameNo, vao: null, buf: null};
-            if (d.count) {
-                n.vao = gl.createVertexArray(); n.buf = gl.createBuffer();
-                gl.bindVertexArray(n.vao); gl.bindBuffer(gl.ARRAY_BUFFER, n.buf); gl.bufferData(gl.ARRAY_BUFFER, d.quads, gl.STATIC_DRAW);
-                gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, 0); gl.vertexAttribDivisor(0, 1);
+            const water = d.water ?? 0, n = {L, nx, nz, count: d.count - water, water, bytes: d.quads.byteLength, hgrid: d.hgrid, bgrid: d.bgrid, y0: d.y0, y1: d.y1, used: frameNo, vao: null, wvao: null, buf: null};
+            if (d.count) {   // one buffer: the opaque quads, then the water's (a second vertex array starts there)
+                n.buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, n.buf); gl.bufferData(gl.ARRAY_BUFFER, d.quads, gl.STATIC_DRAW);
+                for (const [k, off] of [['vao', 0], ['wvao', n.count * 8]]) {
+                    n[k] = gl.createVertexArray(); gl.bindVertexArray(n[k]);
+                    gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, off); gl.vertexAttribDivisor(0, 1);
+                }
                 gl.bindVertexArray(null);
             }
-            nodes.set(key, n); bytes += n.bytes; quads += n.count; made++; if (d.cached) cached++;
+            nodes.set(key, n); bytes += n.bytes; quads += d.count; made++; if (d.cached) cached++;
             genMs.push(d.genMs); meshMs.push(d.meshMs); if (genMs.length > 60) { genMs.shift(); meshMs.shift(); }
             if ((api.log ??= []).length > 300) api.log.shift();   // the last jobs' timings (debugging: __demo.lodView.log)
             api.log.push({L, ms: Math.round(d.genMs), db: Math.round(d.dbMs), mesh: Math.round(d.meshMs), ...(d.parts ? Object.fromEntries(Object.entries(d.parts).map(([k, v]) => [k, Math.round(v)])) : {}), cached: d.cached});
@@ -95,11 +140,12 @@ export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
         },
         /** Pick this frame's nodes (draw list) and push jobs for the missing ones. o: {c (camera), far (blocks), covered(cx, cz),
          *  coverR (blocks round the target where exact chunks can be), visible(x0, y0, z0, x1, y1, z1) (camera-relative box test),
-         *  epoch, onDone, viewR (blocks around the target that must be covered before the 3D view shows)}.
+         *  epoch, onDone, viewR (blocks around the target that must be covered before the 3D view shows), pxScale (CSS pixels per
+         *  radian of the view's height: H / 2 / tan(fov / 2))}.
          *  Jobs: nodes in view before the exact chunks' jobs (a gap first: no coarser node stands in), nodes out of view after them. */
         schedule(jobs, o) {
             frameNo++;
-            const ex = o.c.pos[0], ey = o.c.pos[1], ez = o.c.pos[2], far = o.far, Lmax = LOD_LEVELS - 1, Smax = lodSize(Lmax);
+            const ex = o.c.pos[0], ey = o.c.pos[1], ez = o.c.pos[2], far = o.far, Lmax = LOD_LEVELS - 1, Smax = lodSize(Lmax), splitK = o.pxScale / px;
             const draws = [], tx = o.target[0], tz = o.target[1];
             want = 0; have = 0; wantAll = 0; haveAll = 0; gaps = 0; nearGap = false;
             const covered = (L, nx, nz) => {   // every chunk of the node is drawn by the exact renderer
@@ -126,7 +172,7 @@ export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
                 const n = nodes.get(keyOf(L, nx, nz)), y1 = n ? n.y1 : 200, y0 = n ? n.y0 : 0;
                 const d = Math.hypot(dxz, Math.max(0, ey - y1, y0 - ey));
                 const vis = o.visible(x0 - ex, (n ? y0 : -64) - ey, z0 - ez, x0 + S - ex, (n ? y1 : 320) - ey, z0 + S - ez);
-                if (L > 0 && d < split * S) {   // wants its children
+                if (L > 0 && d < splitK * lodVoxel(L)) {   // its voxels would look bigger than px pixels: wants its children
                     const parts = [], ready_ = !!n;
                     let all = true;
                     for (let c = 0; c < 4; c++) { const p = visit(L - 1, nx * 2 + (c & 1), nz * 2 + (c >> 1), hasParent || ready_); if (p) parts.push(...p); else all = false; }
@@ -160,16 +206,21 @@ export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
             }
             drawList = draws.filter(n => n.vao);
         },
-        /** Draw the picked nodes. u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, visible} */
+        /** Draw the picked nodes: pass 0 the opaque faces (near first), pass 1 the water, blended over them (far first).
+         *  u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, visible, range, tick, pass} */
         draw(u) {
-            if (!drawList.length) return {calls: 0, tris: 0};
-            const c = u.c, ex = c.pos[0], ey = c.pos[1], ez = c.pos[2];
+            if (!drawList.length || !api.hasFaces) return {calls: 0, tris: 0};
+            const c = u.c, ex = c.pos[0], ey = c.pos[1], ez = c.pos[2], water = u.pass === 1;
             gl.useProgram(prog.p);
             gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...u.tgt); gl.uniform2f(U.uFog, ...u.fog); gl.uniform1f(U.uDay, u.day);
             gl.uniform3f(U.uFogColor, ...u.skyCol); gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uCover, u.cover ? 1 : 0);
+            gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
+            gl.uniform1f(U.uTick, u.tick); gl.uniform1i(U.uPass, water ? 1 : 0);
             gl.uniform2i(U.uCamChunk, Math.floor(ex / 16), Math.floor(ez / 16));
-            gl.enable(gl.CULL_FACE);
-            const list = drawList.map(n => { const S = lodSize(n.L); return [n, Math.hypot(n.nx * S + S / 2 - ex, n.nz * S + S / 2 - ez)]; }).sort((a, b) => a[1] - b[1]);
+            gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE);
+            if (water) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+            const list = drawList.filter(n => water ? n.water : n.count).map(n => { const S = lodSize(n.L); return [n, Math.hypot(n.nx * S + S / 2 - ex, n.nz * S + S / 2 - ez)]; })
+                .sort((a, b) => water ? b[1] - a[1] : a[1] - b[1]);
             let calls = 0, tris = 0;
             for (const [n] of list) {
                 const S = lodSize(n.L), s = lodVoxel(n.L), x0 = n.nx * S, z0 = n.nz * S;
@@ -182,10 +233,12 @@ export function createLodView(gl, program, covUnit, {split = 2.6} = {}) {
                 gl.uniform3f(U.uOrigin, x0 - ex, u.yBase - ey, z0 - ez); gl.uniform1f(U.uScale, s);
                 gl.uniform1f(U.uFluid, u.fluidY - u.yBase); gl.uniform2i(U.uNodeChunk, x0 / 16, z0 / 16);
                 gl.uniform4f(U.uTint, ...TINT[n.L], u.tint ? 0.45 : 0);
-                gl.bindVertexArray(n.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n.count);
-                calls++; tris += n.count * 2;
+                const k = water ? n.water : n.count;
+                gl.bindVertexArray(water ? n.wvao : n.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, k);
+                calls++; tris += k * 2;
             }
-            gl.bindVertexArray(null); gl.disable(gl.CULL_FACE);
+            gl.bindVertexArray(null); gl.disable(gl.CULL_FACE); gl.bindSampler(0, null);
+            if (water) { gl.depthMask(true); gl.disable(gl.BLEND); }
             return {calls, tris};
         },
     };

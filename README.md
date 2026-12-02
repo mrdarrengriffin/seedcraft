@@ -196,19 +196,25 @@ You supply the server jar and accept Mojang's EULA yourself. None of it is commi
 
 <br>
 
-Beyond the exact chunks the terrain is faked the way Distant Horizons and Voxy do it: coarse voxels, out to the **Far view**
-distance (View panel, or `#far=`). They come straight from the world generator, without generating chunks:
+Beyond the exact chunks the terrain is drawn the way [Voxy](https://github.com/MCRcortex/voxy) does it: coarse voxels of real
+block states, out to the **Far view** distance (View panel, or `#far=`). They come straight from the world generator, without
+generating chunks:
 
 - The dimension's final density is read at the noise-cell corners every few blocks (where the game's interpolation needs no
   work), blended in between, and every voxel is solid, the sea (the Nether's lava sea) or air. Cliffs, overhangs, arches and
-  the End's floating islands keep their shape; caves the sky can't reach are filled in.
-- Six detail levels, voxels of 2 to 64 blocks, in a quadtree around the camera: each level covers about four times the area of
-  the one below. A node is 32 × 32 voxel columns, meshed into merged rectangles and coloured from the blocks' averaged
-  textures, with each column's surface biome tint.
+  the End's floating islands keep their shape (an End voxel is solid if any point inside it is, so small islands survive far
+  away); caves the sky can't reach are filled in.
+- Every voxel holds a block state: the column's top block (a per-biome stand-in for the surface rules), its under-layer, then
+  stone or deepslate; water, lava and ice; leaves over forests (trees close up, a canopy layer further out).
+- Six detail levels, voxels of 2 to 64 blocks, in a quadtree around the camera, picked by how big a voxel would look on screen.
+  A node is 32 × 32 voxel columns, meshed into merged rectangles of one block state.
+- The rectangles are drawn with the blocks' own textures and biome tints, tiled once per block, with the mip level taken from
+  the untiled coordinates (as Voxy's shader does), so distant faces fade to the texture's average instead of shimmering. Water
+  is translucent over its floor, as in the exact chunks.
 - A node takes 2–25 ms in a worker. Nodes in view load first, before the exact chunks; the rest after them. The voxels are kept
   in IndexedDB, so a revisit only meshes.
-- Exact chunks replace the far terrain where they are drawn, pixel by pixel; skirt faces close the seam where the exact ground
-  is lower.
+- Exact chunks replace the far terrain where they are drawn, pixel by pixel; skirt faces close the seams where the exact ground
+  is lower, and where a neighbouring node of another detail level is.
 
 </details>
 

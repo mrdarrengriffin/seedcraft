@@ -756,7 +756,7 @@ async function runJob0(world, m) {
     }
     if (m.type === 'lod') {   // far terrain: one voxel LOD node (lod-voxel.js), exact world only
         if (!world.exact) return {msg: {id: m.id, failed: true, error: 'lod: exact world only'}, transfer: []};
-        return lodJob(world, m, colorOf);
+        return lodJob(world, m, s => A.stateTopTint[s]);   // biome-tinted states: their faces merge per biome
     }
     if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     // (map jobs never wait for it: the 2D map comes first and needs none of it)

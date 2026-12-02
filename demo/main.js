@@ -308,7 +308,7 @@ void main() {
 }`;
 const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS);
 // far terrain: the voxel LOD (lod-view.js: quadtree, jobs, draw; lod-voxel.js in the workers); its cache keys carry its code's fingerprint
-const lod = createLodView(gl, program, 1, {split: phoneLike ? 2 : 2.6});   // phones: ~40 % fewer nodes
+const lod = createLodView(gl, program, 1, {px: phoneLike ? 16 : 12, faceUnit: 7});   // a node splits while its voxels would cover more than px pixels (phones: fewer nodes)
 let lodFp; lodFingerprint().then(f => { lodFp = f ?? 'nofp'; });
 /** Whether the far terrain is the voxel LOD (exact world, game data in, workers): else the heightfield tiles (approximate world). */
 const lodOn = () => exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
@@ -333,6 +333,7 @@ function applyFiltering() {
         // no anisotropic filtering: many drivers (ANGLE/D3D11 among them) then filter magnified texels linearly, blurring the pixels
         if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 1);
     }
+    lod.setMips(opts.mips);   // the far terrain: blended mip levels (its own sampler)
 }
 /** One texture array with hand-built mips, colour weighted by alpha, so cutout textures (leaves, grass) keep their colour at a
  *  distance. Cutout layers (alpha all 0 or 255) keep their coverage too: averaging alpha down the levels would leave fewer and
@@ -381,6 +382,7 @@ function uploadAssets(g) {
     uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
     uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
     applyFiltering();
+    lod.setFaces(g.stateFace);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.quads);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256 * 5, g.quadTex.length / (256 * 5 * 4), 0, gl.RGBA, gl.FLOAT, g.quadTex); nearest(gl.TEXTURE_2D);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tex.info);
@@ -633,7 +635,7 @@ function schedule(c, W, H) {
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
             const pl = frustumPlanes(c.VP), me = epoch, t0 = performance.now();
-            lod.schedule(jobs, {c, far: c.far, target: fly ? [fly.x, fly.z] : [cam.x, cam.z], viewR: fly ? 200 : cam.dist * c.tan * c.aspect, coverR: (opts.radius + 4) * 16, fp: lodFp, epoch: () => epoch,
+            lod.schedule(jobs, {c, far: c.far, pxScale: H / (2 * c.tan), target: fly ? [fly.x, fly.z] : [cam.x, cam.z], viewR: fly ? 200 : cam.dist * c.tan * c.aspect, coverR: (opts.radius + 4) * 16, fp: lodFp, epoch: () => epoch,
                 covered: (cx, cz) => opts.cover && chunks.has(cx + ',' + cz), visible: (...b) => boxVisible(pl, ...b),
                 onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }});
             nearTilesReady = lod.nearReady;
@@ -1106,11 +1108,11 @@ function draw3D(c) {
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
     const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
-    const lodArgs = (cc, range) => { const p = frustumPlanes(cc.VP); return {c: cc, range, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, visible: (...b) => boxVisible(p, ...b)}; };
+    const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, visible: (...b) => boxVisible(p, ...b)}; };
     if (lodDraw && c.zfar / c.near > 4000 && c.zfar > SPLIT_D * 1.3) {
         gpuEnd(); gpuBegin('lodFar');
-        const r = lod.draw(lodArgs({...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, SPLIT_D, c.zfar, c.tan)}, [SPLIT_D, Infinity]));
-        calls += r.calls; tris += r.tris;
+        const fc = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, SPLIT_D, c.zfar, c.tan)};
+        for (const pass of [0, 1]) { const r = lod.draw(lodArgs(fc, [SPLIT_D, Infinity], pass)); calls += r.calls; tris += r.tris; }
         gl.clear(gl.DEPTH_BUFFER_BIT);
         c = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, c.near, SPLIT_D, c.tan), zfar: SPLIT_D, split: true};
     }
@@ -1145,7 +1147,11 @@ function draw3D(c) {
     }
     gl.disable(gl.CULL_FACE);
     gpuEnd(); gpuBegin('surface');
-    if (lodDraw) { const t0 = performance.now(), r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null)); calls += r.calls; tris += r.tris; stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05; }
+    if (lodDraw) {   // opaque, then its water over it (before the exact chunks' water: both blend over what is behind)
+        const t0 = performance.now();
+        for (const pass of [0, 1]) { const r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null, pass)); calls += r.calls; tris += r.tris; }
+        stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
+    }
     else if (opts.surface && tiles.size && !underground) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);

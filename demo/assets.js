@@ -207,9 +207,11 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const N = keys.length;
     const stateFlags = new Uint8Array(N), stateEmit = new Uint8Array(N), stateQuadStart = new Uint32Array(N), stateQuadCount = new Uint16Array(N);
     const stateBlock = new Uint16Array(N), blockNames = [], blockIndex = new Map(), stateTopTex = new Int32Array(N).fill(-1), stateTopTint = new Uint8Array(N);
+    // per state and face (+X -X +Y -Y +Z -Z): texture + 1 (0: none), its tint, an overlay texture + 1 and its tint (far terrain)
+    const stateFace = new Uint16Array(N * 6 * 4), faceSet = new Uint8Array(N);
     const stateFluid = new Uint8Array(N), stateAmount = new Uint8Array(N);   // fluid inside the cell: 1 water, 2 lava; its amount 1..8 (+16 falling)
     const fullDirs = new Array(N), modelQuads = new Map();
-    let topSeen = null;
+    let topSeen = null, facesSeen = null;   // the primary model's top face; its full faces per direction (far terrain)
     // slots -> weighted options -> quad ranges (flattened for the workers)
     const stateSlot0 = new Uint32Array(N), stateSlotN = new Uint8Array(N), slotOpt0 = [], slotOptN = [], slotTotal = [], optQ0 = [], optQN = [], optW = [];
     const stateOffset = new Uint8Array(N);   // Minecraft's OffsetType: 0 none, 1 XZ, 2 XYZ
@@ -252,6 +254,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
             stateFlags[s] |= F.flag; stateFluid[s] = F.type; stateAmount[s] = lv === 0 ? 8 : lv >= 8 ? 8 | 16 : 8 - lv;
             stateSlot0[s] = slotOpt0.length; stateSlotN[s] = 0;
             stateTopTex[s] = texId(F.type === 1 ? 'water_still' : 'lava_still'); stateTopTint[s] = F.type === 1 ? TINT.water : 0;
+            for (let d = 0; d < 6; d++) stateFace.set([stateTopTex[s] + 1, stateTopTint[s], 0, 0], (s * 6 + d) * 4);
         } else if (name !== 'minecraft:structure_void' && name !== 'minecraft:jigsaw' && name !== 'minecraft:barrier' && name !== 'minecraft:light') {
             stateOffset[s] = OFF_XYZ.test(name) ? 2 : OFF_XZ.test(name) ? 1 : 0;
             if (props.half === 'upper' && /tall_grass|large_fern|sunflower|lilac|rose_bush|peony|pitcher_plant|tall_seagrass|_door$/.test(name)) stateFlags[s] |= 32;   // seeded from the lower half
@@ -266,13 +269,14 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
                     let m = modelQuads.get(mk);
                     if (!m) {
                         const q0 = quads.length, mfd = new Set();
-                        topSeen = null;
+                        topSeen = null; facesSeen = [];
                         emitModel(loadModel(ap.model), ap, tint, s, mfd, stateEmit[s] >= 10, i === 0);
-                        modelQuads.set(mk, m = {q0, qn: quads.length - q0, fd: [...mfd], top: topSeen});
+                        modelQuads.set(mk, m = {q0, qn: quads.length - q0, fd: [...mfd], top: topSeen, faces: facesSeen});
                     }
                     optQ0.push(m.q0); optQN.push(m.qn);
                     m.fd.forEach(e => fd.add(e));
                     if (m.top && stateTopTex[s] < 0) { stateTopTex[s] = m.top[0]; stateTopTint[s] = m.top[1]; }
+                    if (i === 0 && !faceSet[s]) { faceSet[s] = 1; m.faces.forEach((f, d) => { if (f) stateFace.set(f.slice(0, 4), (s * 6 + d) * 4); }); }
                 });
             }
             // block entities drawn by Java code in the game (chests, banners, skulls…): their vanilla models, as one more slot
@@ -319,6 +323,13 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
                 quads.push({c, uv: uvs, s, tex: texId(tex), tint: face.tintindex !== undefined && face.tintindex >= 0 ? tint : 0, shade, cull, full, ao: model.ao && !emissive, emissive,
                     nd: flat ? nd : -1, flush: on, axis: flat, fl: 0});
                 if (primary && nd === 2 && !topSeen) topSeen = [texId(tex), face.tintindex >= 0 ? tint : 0];
+                // far terrain (lod-voxel.js): each direction's first face (the whole side of the block best), and a second texture
+                // on top of it (grass_block's tinted side overlay)
+                if (primary && flat && nd >= 0 && facesSeen) {
+                    const f = facesSeen[nd], t = texId(tex) + 1, ti = face.tintindex !== undefined && face.tintindex >= 0 ? tint : 0;
+                    if (!f || (!f[4] && full)) facesSeen[nd] = [t, ti, 0, 0, full];
+                    else if (full && f[4] && !f[2] && f[0] !== t) { f[2] = t; f[3] = ti; }
+                }
             }
         }
     }
@@ -440,7 +451,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
             slotOpt0: Uint32Array.from(slotOpt0), slotOptN: Uint8Array.from(slotOptN), slotTotal: Uint16Array.from(slotTotal),
             optQ0: Uint32Array.from(optQ0), optQN: Uint16Array.from(optQN), optW: Uint16Array.from(optW), stateBlock, blockNames, stateRot, quadCull, quadInfo, quadAO, quadDir, terrain,
             stateTopColor, stateTopTint, tintTable, tintW, renderProps, templates, pools, processors},
-        gpu: {leafLayers: Uint8Array.from(leafLayer), quadTex, quadCount: Q, texData, layers: layers.length, hiData, hiLayers: Math.max(1, hiLayers.length), texInfo, animW, animRows: 1 + anims.length, tintTable, tintW, tintRows: TINT_ROWS},
+        gpu: {leafLayers: Uint8Array.from(leafLayer), quadTex, quadCount: Q, stateFace, texData, layers: layers.length, hiData, hiLayers: Math.max(1, hiLayers.length), texInfo, animW, animRows: 1 + anims.length, tintTable, tintW, tintRows: TINT_ROWS},
         stats: {states: N, quads: Q, textures: texNames.length, layers: layers.length, hiLayers: hiLayers.length, animated: anims.length, templates: Object.keys(templates).length,
             variants: optQ0.length, pools: Object.keys(pools).length, ms: Math.round(performance.now() - t0)},
     };
