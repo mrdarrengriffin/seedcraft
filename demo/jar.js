@@ -305,3 +305,27 @@ export async function loadBundle(id, onProgress = () => {}) {
     cachePut(key, {files, version});
     return {files, version, source: 'bundle'};
 }
+
+// ---- a few files from a version's jar (the site's tool pages) ------------------------------------
+/** Read only the files whose names pass `match` (a RegExp) from a version's client jar, with the same Range reads as above,
+ *  and keep them in IndexedDB under their own key (`tag` names the set: 'pick:<tag>:<sha1>', never read by the Explorer).
+ *  version: 'release', 'snapshot' or a version id. → {files: Map(name -> Uint8Array), version, source: 'cache' | 'mojang'}.
+ *  Used by the enchant-order tool (the enchantment definitions and their tags), which needs ~100 KB, not the Explorer's set. */
+export async function readJarFiles({version = 'release', match, tag, onProgress = () => {}} = {}) {
+    if (!(match instanceof RegExp) || !/^[a-z0-9_-]+$/.test(tag ?? '')) throw new Error('readJarFiles: match (RegExp) and tag ([a-z0-9_-]) needed');
+    onProgress('Asking Mojang for the version list…');
+    const manifest = await (await fetch(MANIFEST, {cache: 'no-store'})).json();
+    const id = version === 'snapshot' ? manifest.latest.snapshot : version === 'release' ? manifest.latest.release : String(version);
+    const entry = manifest.versions.find(v => v.id === id);
+    if (!entry) throw new Error(`Mojang lists no version ${id}`);
+    const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads?.client;
+    if (!client) throw new Error(`Mojang has no client jar for ${id}`);
+    const key = `pick:${tag}:${client.sha1}:v${CACHE_VERSION}`, cached = await cacheGet(key);
+    if (cached?.files) return {files: cached.files, version: id, source: 'cache'};
+    onProgress(`Reading the ${id} jar's table of contents…`);
+    const read = rangeReader(client.url), {entries} = await listZip(read, client.size);
+    const want = entries.filter(e => match.test(e.name) && !e.name.endsWith('/'));
+    const {files} = await readEntries(read, want, (l, t) => onProgress(`Reading ${want.length} files from the ${id} jar… ${(l / 1e3).toFixed(0)} / ${(t / 1e3).toFixed(0)} KB`));
+    cachePut(key, {files});
+    return {files, version: id, source: 'mojang'};
+}
