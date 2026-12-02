@@ -1,0 +1,142 @@
+---
+// src/pages/slime-chunks/index.astro — slime chunks for a seed: a pan-and-zoom map of chunks (src/lib/slime-map.ts), the
+// densest spots for a slime farm, and a seed finder for big clusters round the origin (src/lib/slime-seeds.worker.ts). The
+// slime test is the game's own (demo/slime.js, checked against the game's code by tools/vtest/slime-test.mjs).
+import Site from '@/layouts/Site.astro';
+import {SITE} from '@/data/tools';
+
+const slug = 'slime-chunks';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Slime chunks', url: `${SITE}/${slug}/`,
+  description: 'A map of the slime chunks in any seed, the best spots for a slime farm and seeds with big slime chunk clusters. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any', isAccessibleForFree: true,
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: `${SITE}/`}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+};
+---
+<Site
+  title="Slime chunk finder for Minecraft: Java Edition · Seedcraft"
+  description="Every slime chunk around you in any seed, on a map you can pan and zoom, plus the best spots for a slime farm and seeds with big slime clusters."
+  ogTitle="Slime chunks · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Slime chunks</h1>
+    <p class="lede">Every slime chunk around you, the best spots for a slime farm, and seeds with big clusters of slime chunks.</p>
+  </div>
+
+  <section class="panel" aria-labelledby="map-h">
+    <h2 id="map-h" class="visually-hidden">Slime chunk map</h2>
+    <form id="slimeForm" class="s-form" autocomplete="off">
+      <label class="field s-seed"><span class="label">Seed</span><input name="seed" type="text" spellcheck="false" placeholder="e.g. 20261130 or any text"></label>
+      <div class="s-grid">
+        <label class="field"><span class="label">Centre X</span><input name="x" type="number" inputmode="numeric" step="1" value="0"></label>
+        <label class="field"><span class="label">Z</span><input name="z" type="number" inputmode="numeric" step="1" value="0"></label>
+        <label class="field"><span class="label">Radius</span><select name="r">
+          <option value="256">256 blocks</option><option value="512" selected>512 blocks</option><option value="1024">1,024 blocks</option>
+          <option value="2048">2,048 blocks</option><option value="4096">4,096 blocks</option></select></label>
+      </div>
+      <div class="row">
+        <button class="btn primary" type="submit">Show slime chunks</button>
+        <button class="btn" type="button" id="findClusters">Find clusters</button>
+        <button class="btn" type="button" id="randomSeed">Random seed</button>
+      </div>
+    </form>
+    <p id="slimeStatus" class="note s-status" role="status" aria-live="polite"></p>
+    <div class="s-mapwrap">
+      <canvas id="slimeMap" class="s-map" tabindex="0" role="img" aria-label="Map of slime chunks. Drag to move, scroll or pinch to zoom, arrow keys to move, + and − to zoom."></canvas>
+      <div class="s-zoom">
+        <button class="btn square" type="button" id="zoomIn" aria-label="Zoom in">+</button>
+        <button class="btn square" type="button" id="zoomOut" aria-label="Zoom out">−</button>
+        <button class="btn square" type="button" id="recentre" aria-label="Back to the centre">⌖</button>
+      </div>
+      <p id="hover" class="s-hover" aria-live="polite"></p>
+    </div>
+    <p class="note s-legend"><span class="sw slime"></span> slime chunk <span class="sw centre"></span> centre <span class="sw ring"></span> radius <span class="sw spot"></span> cluster spot (128-block circle)</p>
+    <div id="clusters" class="s-clusters" hidden>
+      <h3>Densest spots</h3>
+      <p class="note">Spots within the radius with the most slime chunks whose centre is inside 128 blocks: the area round an AFK player where slimes can spawn. Stand at the spot, below y 40.</p>
+      <ol id="clusterList"></ol>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="seeds-h">
+    <h2 id="seeds-h">Find seeds with slime clusters</h2>
+    <p class="note">Search seeds, one after another from a starting seed, for ones with many slime chunks in a square of chunks at the origin (X 0, Z 0). It runs in the background on your device.</p>
+    <form id="seedForm" class="s-form" autocomplete="off">
+      <div class="s-grid">
+        <label class="field"><span class="label">Square</span><select name="size"><option value="3">3 × 3 chunks</option><option value="4">4 × 4 chunks</option></select></label>
+        <label class="field"><span class="label">At least</span><input name="min" type="number" inputmode="numeric" min="1" max="16" step="1" value="5"></label>
+        <label class="field"><span class="label">Start at</span><input name="start" type="text" inputmode="numeric" spellcheck="false" value="0"></label>
+      </div>
+      <div class="row">
+        <button class="btn primary" type="submit" id="seedGo">Search seeds</button>
+        <button class="btn" type="button" id="seedStop" disabled>Stop</button>
+        <span id="seedRate" class="note" aria-live="polite"></span>
+      </div>
+    </form>
+    <p class="note">The 3 × 3 square is chunks −1 to 1 on both axes (centred on the origin's chunk); the 4 × 4 square is chunks −2 to 1, centred on the point X 0, Z 0.</p>
+    <ol id="seedList" class="s-seeds"></ol>
+  </section>
+
+  <section class="panel about" aria-labelledby="about-h">
+    <h2 id="about-h">About slime chunks</h2>
+    <h3>What they are</h3>
+    <p>One chunk in ten, chosen by the world seed, is a slime chunk. Below y 40, slimes can spawn in a slime chunk in any light level and almost any biome
+      (mushroom fields and the deep dark spawn no monsters at all), which makes these chunks the place for a slime farm. Slimes also spawn in swamps
+      and mangrove swamps at night, whether or not the chunk is a slime chunk.</p>
+    <h3>How the game picks them</h3>
+    <p>The game mixes the world seed with the chunk's X and Z, uses that to seed Java's random number generator and asks it for a number from 0 to 9:
+      a 0 means a slime chunk. This page does exactly the same sum, and we've checked it against the game's own code chunk by chunk. It doesn't depend on
+      the game version, the biomes or the terrain: only the seed.</p>
+    <h3>Reading the map</h3>
+    <p>Each square is a chunk (16 × 16 blocks). Hover over or tap a chunk to see its chunk coordinates and the blocks it covers. In the game, F3 shows
+      the chunk you're standing in. Chunk coordinates are block coordinates divided by 16, rounded down.</p>
+    <h3>Building a farm</h3>
+    <p>Slimes spawn at least 24 blocks from the player and despawn beyond 128, so a farm wants as many slime chunks as possible inside a 128-block
+      circle round the AFK spot. "Find clusters" ranks spots by exactly that.</p>
+  </section>
+</Site>
+
+<style>
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .panel { max-width: 900px; }
+  .panel > h2 { margin-bottom: var(--s3); }
+  .s-form { display: flex; flex-direction: column; gap: var(--s2); }
+  .s-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  @media (min-width: 640px) { .s-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .field input, .field select { font-size: 16px; }
+  @media (min-width: 720px) { .field input, .field select { font-size: inherit; } }
+  .s-status { margin: var(--s3) 0 var(--s2); min-height: var(--lh-meta); }
+  .s-mapwrap { position: relative; }
+  .s-map { display: block; width: 100%; height: min(70vh, 560px); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius);
+    touch-action: none; cursor: grab; }
+  .s-map:active { cursor: grabbing; }
+  .s-map:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .s-zoom { position: absolute; top: var(--s2); right: var(--s2); display: flex; flex-direction: column; gap: var(--s1); }
+  .s-hover { position: absolute; left: var(--s2); top: var(--s2); max-width: calc(100% - 64px); padding: var(--s1) var(--s2); font-size: var(--fs-meta); line-height: var(--lh-meta);
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); pointer-events: none; }
+  .s-hover:empty { display: none; }
+  .s-legend { margin-top: var(--s2); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: middle; }
+  .sw.slime { background: #6fcf5a; } .sw.centre { background: #ffd75e; border-radius: 50%; } .sw.ring { border: 2px solid #9ec5ff; border-radius: 50%; }
+  .sw.spot { border: 2px dashed #ff8f85; border-radius: 50%; }
+  .s-clusters { margin-top: var(--s4); }
+  .s-clusters h3 { margin-bottom: var(--s1); }
+  .s-clusters ol, .s-seeds { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+  .s-seeds:empty { display: none; }
+  .about h3 { margin-top: var(--s4); }
+  .about p { max-width: 68ch; }
+</style>
+<style is:global>
+  .s-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); padding: var(--s1) var(--s2); background: var(--surface-raised);
+    border: 1px solid var(--border); border-radius: var(--radius); }
+  .s-item .n { color: var(--text-strong); font-weight: 600; min-width: 9ch; }
+  .s-item .xyz { font-family: var(--mono); }
+  .s-item .acts { display: flex; gap: var(--s2); margin-left: auto; }
+</style>
+
+<script>
+  import {startSlimePage} from '@/lib/slime-page';
+  startSlimePage();
+</script>
