@@ -206,7 +206,7 @@ It's verified against the official game, not by eye:
 | Noise, density functions | bit-exact | (same code paths, `upscale` added) |
 | Stored biomes | 100% | 100% |
 | Terrain + surface / + carvers | 99.99995% / 99.99965% of blocks | 99.99995% / 99.99965% of blocks |
-| Full pipeline with features | 99.7–99.998% of blocks | 99.78% (spawn), 99.86% (ice caves) |
+| Full pipeline with features | 99.7–99.998% of blocks | 99.78% (spawn), 99.89% (ice caves) |
 | Features + structures | 99.64% of blocks | 99.65% of blocks |
 | Structure starts and pieces | 100% | (unchanged code; checked through the block diffs) |
 

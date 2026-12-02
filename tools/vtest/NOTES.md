@@ -405,7 +405,7 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
 - Not needing code: structures (data only: ice_caves biome tags, 16 templates incl. the snowy shepherd house jigsaw fix);
   StraightTrunkPlacer `trunk_width` (unused by vanilla data; width 1 = 26.3 behaviour); corner_constraint (unused).
 - Verification (seed 20261130, 26.4-pre-2 worlds): stripped 99.99995%, carvers 99.99965% (256 chunks; the same fluid-tick
-  blocks as 26.3), stored biomes 100%, features (tick-frozen, 196 chunks) spawn 99.782% blocks / 98.05% feature blocks, ice
-  caves (-11..2, -227..-214) 99.861% / 98.49%, features + structures (64 chunks) 99.646%.
+  blocks as 26.3), stored biomes 100%, features (tick-frozen, 196 chunks) spawn 99.784% blocks / 98.06% feature blocks, ice
+  caves (-11..2, -227..-214) 99.888% / 98.83%, features + structures (64 chunks) 99.646%.
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
