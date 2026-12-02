@@ -335,6 +335,9 @@ addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
     paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
+    // the tab icon follows the heading's map icon: the game's own map texture once the visitor's game data is in
+    // (made in their browser, never shipped); the shipped favicon is the project's drawn look-alike
+    if (icons.map) { let l = document.querySelector('link[rel="icon"][data-game]'); if (!l) { l = document.createElement('link'); l.rel = 'icon'; l.dataset.game = ''; document.head.append(l); } l.href = icons.map; }
     const stand = /procedural/i.test(label);
     $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
