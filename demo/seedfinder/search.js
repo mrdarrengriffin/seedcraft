@@ -179,6 +179,20 @@ export class Searcher {
         const cands = this.candidates(n, lay);
         if (cands.length < n.n) return F;
         if (n.t === 'q' && !cluster(cands, n.n, n.span, this.anchors48(n), n.r)) return F;
+        // measured from another Overworld structure condition: its starts can only be at its candidates, so at least n of this
+        // node's candidates must be within reach of one of them (a ruined portal near a village near 0, 0: most layouts end here)
+        if (n.t === 's' && typeof n.at === 'string' && n.at[0] === '#') {
+            const ref = this.byId.get(n.at.slice(1));
+            if (ref && (ref.t === 's' || ref.t === 'q') && ref._dim === 'overworld') {
+                const rc = this.candidates(ref, lay);
+                let k = 0;
+                for (const c of cands) {
+                    const reach = n.r + (c.ring !== undefined ? RING_MOVE : 0);
+                    if (rc.some(a => dist([a.lx, a.lz], c) <= reach + (a.ring !== undefined ? RING_MOVE : 0)) && ++k >= n.n) break;
+                }
+                if (k < n.n) return F;
+            }
+        }
         return M;
     }
     /** Fixed anchor points for the 48-bit stage, or null when they aren't known yet (spawn, another structure). */
