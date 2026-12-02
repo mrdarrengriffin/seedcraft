@@ -3,7 +3,7 @@
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
 import {NAME, VERSION, REPO} from './brand.js';
-import {applyGameGui, loadFallbackFont, drawnIcon} from './gui-assets.js';
+import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 
@@ -331,6 +331,13 @@ addEventListener('keydown', e => {
 }, true);
 
 // ---- game data: dress the GUI in the jar's sprites and font -----------------------------------------------------------
+// the map's structure icons as soon as any game files are in (the GUI's sprites and font follow with the rest)
+addEventListener('app-early-icons', e => {
+    if (icons['deco/plains_village'] || icons.campfire) return;   // already in
+    const got = gameIcons(e.detail.files);
+    if (!Object.keys(got).length) return;
+    icons = {...icons, ...got}; paintIcons(); dispatchEvent(new Event('ui-icons'));
+});
 addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));

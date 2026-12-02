@@ -64,6 +64,14 @@ async function panelSprite(files) {
     return u;
 }
 
+/** Just the icons (items and the explorer-map markers): the map shows them before the rest of the game data is in. */
+export function gameIcons(files) {
+    const icons = {};
+    if (!files) return icons;
+    for (const [name, p] of Object.entries(ITEMS)) { const b = files.get(T + p + '.png'); if (b) icons[name] = blobUrl(b); }
+    for (const [p, b] of files) { const m = /^assets\/minecraft\/textures\/map\/decorations\/([a-z_]+)\.png$/.exec(p); if (m) icons['deco/' + m[1]] = blobUrl(b); }
+    return icons;
+}
 /** Dress the GUI from game files (or undress it: files = null). Returns {icons: {name: url}} for the icons it found. */
 export async function applyGameGui(files) {
     for (const u of urls) URL.revokeObjectURL(u);
@@ -92,8 +100,7 @@ export async function applyGameGui(files) {
     }
     const panel = await panelSprite(files).catch(() => null);
     if (panel) style.setProperty('--spr-panel', `url("${panel}")`);
-    for (const [name, p] of Object.entries(ITEMS)) { const b = files.get(T + p + '.png'); if (b) icons[name] = blobUrl(b); }
-    for (const [p, b] of files) { const m = /^assets\/minecraft\/textures\/map\/decorations\/([a-z_]+)\.png$/.exec(p); if (m) icons['deco/' + m[1]] = blobUrl(b); }
+    Object.assign(icons, gameIcons(files));
     root.classList.add('gui-jar');
     // the bitmap font: the default font's bitmap providers, built into a web font
     const glyphs = await gameGlyphs(files, decode).catch(() => null);

@@ -132,7 +132,7 @@ async function readEntries(readRange, entries, onProgress) {
 }
 
 /** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
-export const EARLY = /^data\/minecraft\/(worldgen|tags)\//;
+export const EARLY = /^(data\/minecraft\/(worldgen|tags)\/|assets\/minecraft\/textures\/(map\/decorations|item)\/)/;   // + the map's structure icons (a few KB)
 /** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
  *  Returns {files: Map(name -> Uint8Array), version, source, stats, key} (key: where IndexedDB keeps them).
  *  onEarly(files, version, key): the world generator's data (EARLY), as soon as it is read, before the rest. */
