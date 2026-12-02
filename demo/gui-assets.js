@@ -55,7 +55,7 @@ async function panelSprite(files) {
     const b = files.get(T + 'gui/container/generic_54.png'); if (!b) return null;
     const {bmp} = await decode(b);
     if (bmp.width < 176 || bmp.height < 222) return null;
-    const c = new OffscreenCanvas(12, 12), x = c.getContext('2d');
+    const c = new OffscreenCanvas(12, 12), x = c.getContext('2d', {willReadFrequently: true});   // CPU-backed: a GPU canvas here stalled the page ~0.5 s
     const cp = (sx, sy, dx, dy) => x.drawImage(bmp, sx, sy, 4, 4, dx, dy, 4, 4);
     cp(0, 0, 0, 0); cp(172, 0, 8, 0); cp(0, 218, 0, 8); cp(172, 218, 8, 8);   // corners
     cp(40, 0, 4, 0); cp(40, 218, 4, 8); cp(0, 40, 0, 4); cp(172, 40, 8, 4);   // edges
@@ -104,9 +104,10 @@ export async function applyGameGui(files) {
 export const loadFallbackFont = () => installFallbackFont('GuiFallback').then(ok => { if (ok) root.classList.add('font-fallback'); return ok; });
 
 // ---- fallback icons, drawn here (16x16) ---------------------------------------------------------------------------------
+let drawCanvas = null;   // one canvas (CPU-backed) for every icon: a GPU canvas per icon cost several ms each in read-backs
 function draw(fn) {
-    const c = document.createElement('canvas'); c.width = c.height = 16;
-    const x = c.getContext('2d'); const r = (col, ...a) => { x.fillStyle = col; for (let i = 0; i < a.length; i += 4) x.fillRect(a[i], a[i + 1], a[i + 2], a[i + 3]); };
+    const c = drawCanvas ??= Object.assign(document.createElement('canvas'), {width: 16, height: 16});
+    const x = c.getContext('2d', {willReadFrequently: true}); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, 16, 16); x.globalAlpha = 1; const r = (col, ...a) => { x.fillStyle = col; for (let i = 0; i < a.length; i += 4) x.fillRect(a[i], a[i + 1], a[i + 2], a[i + 3]); };
     fn(r, x); return c.toDataURL();
 }
 const DRAWN = {

@@ -117,6 +117,10 @@ function elementRotate(p, rot) {
 const dirIndex = v => DIRV.findIndex(d => d[0] === Math.round(v[0]) && d[1] === Math.round(v[1]) && d[2] === Math.round(v[2]));
 
 // ---- the compiler -------------------------------------------------------------------------------
+// It runs on the main thread while the map is already drawing: every ~40 ms of work it gives the page a task boundary (and so
+// a frame), instead of one long task of a second or more.
+let lastYield = 0;
+const yieldTask = () => new Promise(r => setTimeout(() => { lastYield = performance.now(); r(); }, 0));
 /** src: {json(path) -> object|null, image(name) -> Promise<{w,h,data}|null>, mcmeta(name) -> object|null,
  *        structures: Map(name -> nbt bytes) | null}. Returns {worker payload, gpu data, stats}. */
 export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worldgenKeys = [], biomes = []} = {}) {
@@ -129,9 +133,11 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const templates = {}, pools = {}, processors = {};
     if (src.structures) {
         for (const [name, bytes] of src.structures) {
+            if (performance.now() - lastYield > 40) await yieldTask();
             try { templates[name] = compactTemplate(parseNBT(await gunzip(bytes))); } catch (e) { console.warn('template', name, e.message); }
         }
         for (const [name, p] of Object.entries(src.pools ?? {})) {
+            if (performance.now() - lastYield > 40) await yieldTask();
             pools[name] = {fallback: (p.fallback ?? '').replace('minecraft:', ''), elements: (p.elements ?? []).map(e => {
                 const el = e.element, type = el.element_type.replace('minecraft:', '');
                 const list = type === 'list_pool_element' ? el.elements : [el];
@@ -150,11 +156,11 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         const pred = p => !p ? {t: 'always'} : {t: (p.predicate_type ?? '').replace('minecraft:', ''), block: p.block, p: p.probability ?? 1};
         for (const [name, list] of Object.entries(src.processors ?? {})) processors[name] = rulesOf(list);
         for (const pool of Object.values(pools)) for (const e of pool.elements) if (e.inlineProc) { const n = '#inline' + Object.keys(processors).length; processors[n] = rulesOf(e.inlineProc); e.proc = n; }
-        for (const t of Object.values(templates)) { t.ids = Uint16Array.from(t.palette, k => id(k)); t.jigsaws.forEach(j => { j.final = id(j.finalState); }); }
+        for (const t of Object.values(templates)) { if (performance.now() - lastYield > 40) await yieldTask(); t.ids = Uint16Array.from(t.palette, k => id(k)); t.jigsaws.forEach(j => { j.final = id(j.finalState); }); }
     }
     extraKeys.forEach(id);
     // every state in every rotation, so a rotated piece's blocks exist too
-    for (let i = 1; i < keys.length; i++) for (let r = 1; r < 4; r++) id(rotateKey(keys[i], r));
+    for (let i = 1; i < keys.length; i++) { if ((i & 63) === 0 && performance.now() - lastYield > 40) await yieldTask(); for (let r = 1; r < 4; r++) id(rotateKey(keys[i], r)); }
     // the exact generator's states (no rotations needed), each reduced to the properties that change how it looks
     // (the blockstates file's selectors + fluid/light ones): leaves of every distance share one state here.
     // Workers map any vanilla state onto this registry the same way (renderKey with payload.renderProps).
@@ -167,7 +173,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         for (const part of bs?.multipart ?? []) walk(part.when);
         return (renderProps[name] = [...used].sort());
     };
-    for (const k of worldgenKeys) { const name = parseKey(k).name; propsOf(name); id(renderKey(k, renderProps)); }
+    for (const [n, k] of worldgenKeys.entries()) { if ((n & 63) === 0 && performance.now() - lastYield > 40) await yieldTask(); const name = parseKey(k).name; propsOf(name); id(renderKey(k, renderProps)); }
 
     // ---- models ----
     const modelCache = new Map();
@@ -242,6 +248,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     }
 
     for (let s = 1; s < N; s++) {
+        if ((s & 31) === 0 && performance.now() - lastYield > 40) await yieldTask();
         const {name, props} = parseKey(keys[s]);
         let b = blockIndex.get(name); if (b === undefined) { b = blockNames.length; blockNames.push(name); blockIndex.set(name, b); } stateBlock[s] = b;
         stateEmit[s] = EMIT[name.slice(10)] ?? (props.lit === 'true' && /furnace|smoker|campfire|redstone_ore|candle/.test(name) ? 9 : 0);
@@ -336,12 +343,19 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
 
     // ---- textures ----
     // block textures: one 16x16 layer per frame; "hi" textures (entities, flowing fluids): one 64x64 layer per frame
-    const images = await Promise.all(texNames.map(async (n, i) => (await src.image(texHi[i] && !n.startsWith('entity/') ? n : (texHi[i] ? '../' : '') + n))
-        ?? (texHi[i] && /_flow$/.test(n) ? await src.image(n.replace(/_flow$/, '_still')) : null)));
+    const decodeTex = async (n, i) => (await src.image(texHi[i] && !n.startsWith('entity/') ? n : (texHi[i] ? '../' : '') + n))
+        ?? (texHi[i] && /_flow$/.test(n) ? await src.image(n.replace(/_flow$/, '_still')) : null);
+    const images = [];   // decoded 64 at a time: starting all ~1500 decodes at once was one long task
+    for (let i = 0; i < texNames.length; i += 64) {
+        images.push(...await Promise.all(texNames.slice(i, i + 64).map((n, k) => decodeTex(n, i + k))));
+        if (performance.now() - lastYield > 40) await yieldTask();
+    }
     const layerOf = [], anims = [], layers = [], hiLayers = [], texScale = new Float32Array(texNames.length).fill(1);
     const leafLayer = [];   // per 16 x 16 layer: 1 for leaves (main.js: their distant mip levels are drawn solid)
     const opaqueTex = new Uint8Array(texNames.length), semiTex = new Uint8Array(texNames.length), avgColor = new Uint8Array(texNames.length * 3);
-    texNames.forEach((name, i) => {
+    for (let i = 0; i < texNames.length; i++) {
+        const name = texNames[i];
+        if (performance.now() - lastYield > 40) await yieldTask();
         let img = images[i] ?? missing();
         const hi = texHi[i], S = hi ? 64 : 16, list = hi ? hiLayers : layers, square = !hi || /_flow$|_still$/.test(name);
         const frameCount = square ? Math.max(1, Math.floor(img.h / img.w)) : 1, meta = square ? src.mcmeta(name)?.animation : null;
@@ -364,7 +378,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
                 for (let q = 0; q < time; q++) seq.push(base + Math.min(idx, nFrames - 1)); }
             anims.push(seq); layerOf.push([base, anims.length, seq.length]);
         } else layerOf.push([base, 0, 0]);
-    });
+    }
     function missing() { const d = new Uint8Array(16 * 16 * 4); for (let p = 0; p < 256; p++) { const m = ((p & 15) < 8) !== ((p >> 4) < 8); d.set(m ? [248, 0, 248, 255] : [0, 0, 0, 255], p * 4); } return {w: 16, h: 16, data: d}; }
     function resample(img, y0, size, S) {
         const out = new Uint8Array(S * S * 4);
@@ -379,6 +393,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
 
     // per-state flags that depend on textures: a full opaque cube hides its neighbours' faces
     for (let s = 1; s < N; s++) {
+        if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask();
         let full = 0; for (let d = 0; d < 6; d++) if ([...fullDirs[s]].some(e => { const [dd, tex] = e.split(':'); return +dd === d && opaqueTex[texIndex.get(tex)]; })) full++;
         if (full === 6 && !(stateFlags[s] & (2 | 16))) stateFlags[s] |= 1;
     }
@@ -388,8 +403,9 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     //   flags: 1 emissive | 2,4 offset type | 8 hi texture array | 16 fluid | 32 fluid side | 64 fluid top, flowing
     if (quads.length > 32767) console.warn('More than 32767 quads: the instance format holds a 15-bit quad index');
     const Q = quads.length, quadTex = new Float32Array(Math.ceil(Q / 256) * 256 * 5 * 4), quadCull = new Int8Array(Q), quadInfo = new Uint8Array(Q), quadAO = new Uint8Array(Q), quadDir = new Int8Array(Q);
-    quads.forEach((q, i) => {
-        const o = i * 20, k = texScale[q.tex];
+    for (let i = 0; i < quads.length; i++) {
+        const q = quads[i], o = i * 20, k = texScale[q.tex];
+        if ((i & 1023) === 0 && performance.now() - lastYield > 40) await yieldTask();
         for (let c = 0; c < 4; c++) quadTex.set([q.c[c][0], q.c[c][1], q.c[c][2], Math.round(q.uv[c][0] * k * 32) * 1024 + Math.round(q.uv[c][1] * k * 32)], o + c * 4);
         const semi = semiTex[q.tex] || (q.tint === TINT.water);
         quadTex.set([q.tex, q.tint, q.shade, (q.emissive ? 1 : 0) + 2 * stateOffset[q.s] + (texHi[q.tex] ? 8 : 0) + q.fl], o + 16);
@@ -398,7 +414,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
             q.c.forEach((p, c) => { if (p[A_] > 0.5) bits |= 1 << (c * 2); if (p[B_] > 0.5) bits |= 2 << (c * 2); }); quadAO[i] = bits; }
         quadCull[i] = q.cull; quadDir[i] = q.axis || q.fl ? q.nd : -1;
         quadInfo[i] = (q.full ? 1 : 0) | (semi ? 2 : 0) | (q.ao ? 4 : 0) | (q.emissive ? 8 : 0) | (q.flush ? 16 : 0) | (q.axis ? 32 : 0);
-    });
+    }
     const animW = Math.max(texNames.length, 1, ...anims.map(a => Math.min(a.length, 2048)));
     const texInfo = new Float32Array(animW * (1 + anims.length) * 4);
     layerOf.forEach(([base, row, len], i) => {
@@ -443,7 +459,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const stateTopColor = new Uint8Array(N * 3);
     for (let s = 1; s < N; s++) if (stateTopTex[s] >= 0) stateTopColor.set(avgColor.subarray(stateTopTex[s] * 3, stateTopTex[s] * 3 + 3), s * 3);
     const stateRot = new Uint16Array(N * 4);
-    for (let s = 0; s < N; s++) for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = index.get(rotateKey(keys[s], r)) ?? s;
+    for (let s = 0; s < N; s++) { if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask(); for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = index.get(rotateKey(keys[s], r)) ?? s; }
     const terrain = Object.fromEntries(Object.entries(T).map(([k, v]) => [k, index.get(canonical(v))]));
 
     return {

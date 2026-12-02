@@ -132,7 +132,22 @@ class Pool {
         this.inline = true; this.cbs.clear(); this.workers = [{busy: 0}];
         try { clearAll(); updateExact(); } catch { /* start-up */ }
     }
-    broadcast(msg) { if (this.inline) { if (msg.type === 'setup') setAssets(msg.payload); } else this.workers.forEach(w => w.postMessage(msg)); }
+    broadcast(msg) {
+        if (this.inline) { if (msg.type === 'setup') setAssets(msg.payload); return; }
+        if (msg.type !== 'setup') { this.workers.forEach(w => w.postMessage(msg)); return; }
+        // the game data (block states, models, templates…) is copied once per worker, ~20-30 ms each: one worker per task, so
+        // the copies don't add up to one long frame; a worker takes no job until its copy is on its way
+        const gen = this.setupGen = (this.setupGen ?? 0) + 1, list = [...this.workers];
+        list.forEach(w => { w.setupWait = true; });
+        let i = 0;
+        const next = () => {
+            if (gen !== this.setupGen) return;
+            const w = list[i++]; if (!w) return;
+            if (this.workers.includes(w)) w.postMessage(msg);
+            w.setupWait = false; if (pool === this) pump(); setTimeout(next, 0);
+        };
+        next();
+    }
     get size() { return this.workers.length; }
     get inflight() { return this.workers.reduce((s, w) => s + w.busy, 0); }
     run(msg, cb) {
@@ -148,11 +163,11 @@ class Pool {
             }, 0);
             return true;
         }
-        let w = this.workers[0];
-        for (const x of this.workers) if (x.busy < w.busy) w = x;
+        let w = null;
+        for (const x of this.workers) if (!x.setupWait && (!w || x.busy < w.busy)) w = x;
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
-        if (pref && pref.busy < 2) w = pref;
-        if (w.busy >= 2) return false;
+        if (pref && pref.busy < 2 && !pref.setupWait) w = pref;
+        if (!w || w.busy >= 2) return false;
         w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
         return true;
     }
@@ -341,9 +356,9 @@ function applyFiltering() {
  *  levels' alpha is scaled so the share of texels over the threshold matches level 0 ("alpha to coverage" mip scaling; stained
  *  glass, water and other translucent layers are left as they are). Leaves go further, as the game's fast leaves: from mip level 2
  *  on (a block a few pixels across) they are solid, so distant canopies never turn see-through. solid: per layer, 1 = leaves. */
-function uploadArray(unit, t, size, count, data, solid = null) {
-    gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, size, size, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+async function uploadArray(unit, old, size, count, data, solid = null) {
+    let tick = performance.now();   // the mips are made in slices of ~30 ms, a task each (no long frame while the map draws)
+    const levels = [data];
     const px0 = size * size, cover = new Float32Array(count).fill(-1);   // cutout layers: the share of texels over the threshold
     for (let l = 0; l < count; l++) {
         let over = 0, mid = 0;
@@ -353,12 +368,15 @@ function uploadArray(unit, t, size, count, data, solid = null) {
     let w = size, src = data, lvl = 0;
     while (w > 1 && lvl < 4) {
         const nw = w >> 1, out = new Uint8Array(nw * nw * 4 * count); lvl++;
-        for (let l = 0; l < count; l++) for (let y = 0; y < nw; y++) for (let x = 0; x < nw; x++) {
+        for (let l = 0; l < count; l++) {
+          if (performance.now() - tick > 30) { await new Promise(r => setTimeout(r, 0)); tick = performance.now(); }
+          for (let y = 0; y < nw; y++) for (let x = 0; x < nw; x++) {
             let r = 0, gg = 0, b = 0, a = 0;
             for (let k = 0; k < 4; k++) { const i = ((l * w + y * 2 + (k >> 1)) * w + x * 2 + (k & 1)) * 4, al = src[i + 3]; r += src[i] * al; gg += src[i + 1] * al; b += src[i + 2] * al; a += al; }
             const o = ((l * nw + y) * nw + x) * 4;
             if (a) { out[o] = r / a; out[o + 1] = gg / a; out[o + 2] = b / a; }
             out[o + 3] = a / 4;
+          }
         }
         // the uploaded level: cutout layers' alpha scaled to level 0's coverage (the next level is averaged from the unscaled one)
         const up = out.slice(), n = nw * nw, al = new Uint8Array(n);
@@ -372,15 +390,25 @@ function uploadArray(unit, t, size, count, data, solid = null) {
             const k = 128 / ref;
             for (let p = 0; p < n; p++) up[o + p * 4 + 3] = solid?.[l] && lvl >= 2 && out[o + p * 4 + 3] ? 255 : Math.min(255, Math.round(out[o + p * 4 + 3] * k));
         }
-        gl.texImage3D(gl.TEXTURE_2D_ARRAY, lvl, gl.RGBA8, nw, nw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, up);
-        src = out; w = nw;
+        levels.push(up); src = out; w = nw;
     }
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, lvl);
+    // into a new texture, one level per task (the old texture stays bound until the new one is complete)
+    const t = gl.createTexture();
+    for (let k = 0, lw = size; k < levels.length; k++, lw >>= 1) {
+        gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+        gl.texImage3D(gl.TEXTURE_2D_ARRAY, k, gl.RGBA8, lw, lw, count, 0, gl.RGBA, gl.UNSIGNED_BYTE, levels[k]);
+        gl.flush(); await new Promise(r => setTimeout(r, 0));
+    }
+    gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.activeTexture(unit); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
+    if (old) gl.deleteTexture(old);
+    return t;
 }
 /** Upload compiled assets: texture array (every frame of every animation), quad table, animation table, biome tints. */
-function uploadAssets(g) {
-    uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
-    uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
+async function uploadAssets(g) {
+    tex.array = await uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
+    tex.hi = await uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
     applyFiltering();
     lod.setFaces(g.stateFace);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, tex.quads);
@@ -428,7 +456,7 @@ async function install(src, label) {
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json);
-    uploadAssets(compiled.gpu);
+    await uploadAssets(compiled.gpu);
     warmUp();
     await loadClouds(src.files);
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
@@ -768,7 +796,7 @@ function pump() {
         const job = jobQueue[k];
         if (e !== epoch || job.set.has(job.key)) { jobQueue.splice(k, 1); continue; }
         // a relight waits for the worker that has the chunk's volume cached (it skips regenerating it), unless nothing else is left
-        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && w.busy >= 2 && k < jobQueue.length - 1) { k++; continue; } }
+        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && k < jobQueue.length - 1) { k++; continue; } }
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};

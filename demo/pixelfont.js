@@ -125,16 +125,20 @@ function rects(rows) {
     return out;
 }
 
-/** Build a TrueType font from glyph bitmaps. glyphs: Map(codepoint -> {rows, unit, asc, adv}). Returns an ArrayBuffer. */
-export function buildFont(glyphs, family) {
+/** Build a TrueType font from glyph bitmaps. glyphs: Map(codepoint -> {rows, unit, asc, adv}). Resolves to an ArrayBuffer.
+ *  (A few thousand glyphs take 100+ ms: it lets the page draw a frame every ~30 ms of it.) */
+export async function buildFont(glyphs, family) {
+    let tick = performance.now();
+    const breathe = async () => { if (performance.now() - tick > 30) { await new Promise(r => setTimeout(r, 0)); tick = performance.now(); } };
     const cps = [...glyphs.keys()].filter(cp => cp > 32 && cp < 0xffff).sort((a, b) => a - b);
     const list = [{adv: 0, rects: [], unit: PX, asc: ASC}, {adv: 4, rects: [], unit: PX, asc: ASC}];   // .notdef, space (4 px, as the game's space provider)
     const cmap = [[32, 1]];
-    for (const cp of cps) { const g = glyphs.get(cp); cmap.push([cp, list.length]); list.push({adv: g.adv, rects: rects(g.rows), unit: g.unit, asc: g.asc}); }
+    for (const cp of cps) { await breathe(); const g = glyphs.get(cp); cmap.push([cp, list.length]); list.push({adv: g.adv, rects: rects(g.rows), unit: g.unit, asc: g.asc}); }
     // glyf + loca + hmtx
     const glyf = new Buf(), loca = [], hmtx = new Buf();
     let maxPts = 0, maxCont = 0, xMin = 0, yMin = 0, xMax = 0, yMax = 0, advMax = 0;
     for (const g of list) {
+        await breathe();
         loca.push(glyf.length);
         const adv = Math.round(g.adv * PX); advMax = Math.max(advMax, adv);
         if (!g.rects.length) { hmtx.u16(adv).i16(0); continue; }
@@ -195,7 +199,7 @@ export function buildFont(glyphs, family) {
 /** Register a pixel font under `family` (replacing an earlier one). Resolves true when the browser accepted it. */
 export async function installFont(family, glyphs) {
     try {
-        const face = new FontFace(family, buildFont(glyphs, family));
+        const face = new FontFace(family, await buildFont(glyphs, family));
         await face.load();
         for (const f of [...document.fonts]) if (f.family.replace(/"/g, '') === family) document.fonts.delete(f);
         document.fonts.add(face);
