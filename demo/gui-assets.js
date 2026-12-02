@@ -93,6 +93,7 @@ export async function applyGameGui(files) {
     const panel = await panelSprite(files).catch(() => null);
     if (panel) style.setProperty('--spr-panel', `url("${panel}")`);
     for (const [name, p] of Object.entries(ITEMS)) { const b = files.get(T + p + '.png'); if (b) icons[name] = blobUrl(b); }
+    for (const [p, b] of files) { const m = /^assets\/minecraft\/textures\/map\/decorations\/([a-z_]+)\.png$/.exec(p); if (m) icons['deco/' + m[1]] = blobUrl(b); }
     root.classList.add('gui-jar');
     // the bitmap font: the default font's bitmap providers, built into a web font
     const glyphs = await gameGlyphs(files, decode).catch(() => null);

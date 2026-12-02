@@ -596,13 +596,13 @@ function drawStructures(ctx, v) {
             if (!matches(s, st)) continue;
             const p = scr(st.x, st.z);
             if (!inView(p, boxes ? 400 * dpr : 20)) continue;
-            if (boxes && detailBudget > 0) {
+            if (boxes && layers.outlines !== false && detailBudget > 0) {
                 const d = detailOf(st, -0.9e7 + Math.hypot(p[0] - W / 2, p[1] - H / 2) / dpr);
                 if (d === undefined) detailBudget--;
                 else if (d) drawBox(ctx, scr, d, s.color, dpr, pieces);
             }
             if (!inView(p)) continue;
-            marker(ctx, p, s, dpr);
+            marker(ctx, p, s, dpr, st);
             if (zc > 0.25 && layers.labels) labels.push([label(st), p[0], p[1]]);
         }
     }
@@ -638,7 +638,36 @@ function drawStructures(ctx, v) {
         placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy);
     }
 }
-function marker(ctx, [sx, sy], s, dpr) {
+// The game's own explorer-map markers (textures/map/decorations in the visitor's jar) where it has one for the structure;
+// otherwise the set's item icon on a disc in the set's colour; a coloured dot until the game data is in.
+const DECO = {village_plains: 'plains_village', village_desert: 'desert_village', village_savanna: 'savanna_village', village_snowy: 'snowy_village',
+    village_taiga: 'taiga_village', mansion: 'woodland_mansion', monument: 'ocean_monument', ancient_city: 'ancient_city', trial_chambers: 'trial_chambers',
+    desert_pyramid: 'desert_pyramid', jungle_pyramid: 'jungle_temple', swamp_hut: 'swamp_hut', mineshaft: 'mineshaft', mineshaft_mesa: 'mineshaft',
+    ocean_ruin_warm: 'warm_ocean_ruins', ocean_ruin_cold: 'warm_ocean_ruins', buried_treasure: 'red_x'};
+const decoOf = id => { const n = String(id).replace('minecraft:', ''); return DECO[n] ?? (n.startsWith('abandoned_camp') ? 'abandoned_camp' : null); };
+const images = new Map();
+function imageOf(url) {
+    if (!url) return null;
+    let im = images.get(url);
+    if (!im) { im = new Image(); im.src = url; images.set(url, im); }
+    return im.complete && im.naturalWidth ? im : null;
+}
+addEventListener('ui-icons', () => images.clear());
+function marker(ctx, [sx, sy], s, dpr, st) {
+    const game = ui()?.gameIcon, d = st && decoOf(st.id), deco = d && game?.('deco/' + d), item = !deco && game?.(s.icon);
+    const im = imageOf(deco || item);
+    if (im) {
+        ctx.save(); ctx.imageSmoothingEnabled = false;
+        if (deco) {   // 8x8 pixel art with its own outline, at a whole multiple so its pixels stay crisp
+            const k = Math.max(2, Math.round(2.25 * dpr)), w = im.naturalWidth * k, h = im.naturalHeight * k;
+            ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - h / 2), w, h);
+        } else {   // a 16x16 item on a disc in the set's colour
+            ctx.beginPath(); ctx.arc(sx, sy, 10 * dpr, 0, Math.PI * 2); ctx.fillStyle = 'rgba(17,22,27,.85)'; ctx.fill();
+            ctx.lineWidth = 2 * dpr; ctx.strokeStyle = s.color; ctx.stroke();
+            const w = Math.round(14 * dpr); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
+        }
+        ctx.restore(); return;
+    }
     ctx.beginPath(); ctx.arc(sx, sy, 5.5 * dpr, 0, Math.PI * 2); ctx.fillStyle = s.color; ctx.fill();
     ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke();
     if (s.under) { ctx.beginPath(); ctx.arc(sx, sy, 2 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#11161b'; ctx.fill(); }   // underground: a hollow dot

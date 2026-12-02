@@ -53,7 +53,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
   ${section('data', 'Game data', `
@@ -294,14 +294,14 @@ document.addEventListener('click', e => { if (e.detail > 0 && e.target.closest('
 $('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
-const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerGrid = $('layerGrid');
-layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerGrid.checked = store.get('seedx-grid') !== '0';
+const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerOutlines = $('layerOutlines'), layerGrid = $('layerGrid');
+layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerOutlines.checked = store.get('seedx-outlines') !== '0'; layerGrid.checked = store.get('seedx-grid') !== '0';
 function applyLayers() {
     const L = app()?.mapLayers; if (!L) return;
-    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.grid = layerGrid.checked;
-    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked;
+    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
 }
-layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
+layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerOutlines.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 
 // ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------
@@ -409,4 +409,4 @@ function tick(now) {
 }
 requestAnimationFrame(tick);
 // sliders: let the thumb's position show in the label colour on keyboard use, nothing else to sync; main.js fills values
-globalThis.__ui = {say, setPanel, showSection, iconFor};
+globalThis.__ui = {say, setPanel, showSection, iconFor, gameIcon: name => icons[name]};

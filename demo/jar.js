@@ -33,6 +33,7 @@ export const WANTED = [
     new RegExp('^assets/minecraft/textures/item/(' + ['map', 'filled_map', 'spyglass', 'elytra', 'feather', 'compass_16', 'recovery_compass_16', 'name_tag', 'painting', 'chest_minecart',
         'comparator', 'writable_book', 'written_book', 'knowledge_book', 'book', 'bell', 'crossbow_standby', 'brush', 'flint_and_steel', 'snowball', 'oak_boat', 'heart_of_the_sea',
         'bone', 'cauldron', 'totem_of_undying', 'ender_eye', 'echo_shard', 'emerald', 'clock_00', 'bundle', 'sniffer_egg', 'trial_key', 'nautilus_shell', 'prismarine_shard'].join('|') + ')\\.png$'),
+    /^assets\/minecraft\/textures\/map\/decorations\/[a-z_]+\.png$/,   // the explorer-map markers: villages, mansions, monuments…
     /^assets\/minecraft\/font\/(default|include\/default|include\/space)\.json$/,
     /^assets\/minecraft\/textures\/font\/(ascii|accented|nonlatin_european)\.png$/,
 ];
