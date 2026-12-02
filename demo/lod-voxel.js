@@ -106,8 +106,8 @@ function voxelize(world, L, nx, nz) {
         const a = D[b00] + (D[b00 + 1] - D[b00]) * fy, b = D[b10] + (D[b10 + 1] - D[b10]) * fy, cc = D[b01] + (D[b01 + 1] - D[b01]) * fy, d = D[b11] + (D[b11 + 1] - D[b11]) * fy;
         const fx = FX[c], u = a + (b - a) * fx; return u + (cc + (d - cc) * fx - u) * FZ[c];
     };
-    if (end) {   // the most solid of the voxel's grid points (and its centre)
-        const span = (lo, n) => { const a = Math.ceil(lo / n.G), b = Math.floor((lo + s) / n.G); return [Math.max(0, a), Math.min(n.cnt - 1, b)]; };
+    if (end) {   // the most solid of the grid points inside the voxel (not on its faces: a neighbour's), and its centre
+        const span = (lo, n) => { const a = Math.floor(lo / n.G) + 1, b = Math.ceil((lo + s) / n.G) - 1; return [Math.max(0, a), Math.min(n.cnt - 1, b)]; };   // the points strictly inside
         const XS = Array.from({length: P}, (_, k) => span(x0 + (k - 1) * s - gx0, {G, cnt: gn})), ZS = Array.from({length: P}, (_, k) => span(z0 + (k - 1) * s - gz0, {G, cnt: gn}));
         const YS = Array.from({length: ny}, (_, j) => span(j * s, {G: Gy, cnt: gyn})), centre = den;
         den = (c, j) => {
