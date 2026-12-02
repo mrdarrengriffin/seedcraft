@@ -6,7 +6,8 @@
 // material rules (surface blocks, bedrock, deepslate, ore veins), which don't change solid/fluid/air classes.
 // Output: tools/server-<seed>-stripped/world/dimensions/minecraft/overworld/region
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
-const tools = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')), '..');
+import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
+const tools = TOOLS;
 const [seed, cx0, cz0, cx1, cz1] = process.argv.slice(2, 7).map(Number);
 const strip = (process.argv[7] ?? 'carvers,features,structures').split(',');
 const dir = path.join(tools, process.argv[7] ? `server-${seed}-no-${strip.join('-')}` : `server-${seed}-stripped`);
@@ -17,15 +18,14 @@ fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'on
 const pack = path.join(dir, 'world/datapacks/strip');
 const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');
 fs.mkdirSync(biomeDst, { recursive: true });
-fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip carvers+features', min_format: 121, max_format: 121 } }));
+fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip carvers+features', min_format: packFormat(), max_format: packFormat() } }));
 for (const f of fs.readdirSync(biomeSrc).filter(f => f.endsWith('.json'))) {
   const b = JSON.parse(fs.readFileSync(path.join(biomeSrc, f), 'utf8'));
   if (strip.includes('carvers')) b.carvers = [];
   if (strip.includes('features')) b.features = [];
   fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
 }
-const jdk = fs.readdirSync(tools).find(n => n.startsWith('jdk-25'));
-const p = spawn(path.join(tools, jdk, 'bin/java.exe'), ['-Xmx2G', '-jar', path.join(tools, 'server-26.3.jar'), '--nogui'], { cwd: dir });
+const p = spawn(jdkJava(), ['-Xmx2G', '-jar', serverJar(), '--nogui'], { cwd: dir });
 let buf = '', stage = 0; const t0 = Date.now();
 const send = c => { p.stdin.write(c + '\n'); };
 p.stdout.on('data', d => {

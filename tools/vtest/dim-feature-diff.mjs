@@ -13,6 +13,7 @@ import { defaultState } from '../../demo/vanilla/block-defaults.js';
 import { STATES } from '../../demo/vanilla/surface.js';
 import { fileLoader } from './loader.mjs';
 import { regionDir, parseRects } from './dims-common.mjs';
+import { toolsUrl } from './tools-dir.mjs';
 
 export const FEAT_RECTS = { nether: ['-7,-7,6,6', '11,11,20,20', '41,-59,46,-54'], end: ['-6,-6,6,6', '63,-7,76,6', '-199,101,-194,106'] };
 const args = process.argv.slice(2), opts = Object.fromEntries(args.filter(a => a.startsWith('--')).map(a => { const [k, v = 'true'] = a.slice(2).split('='); return [k, v]; }));
@@ -23,7 +24,7 @@ const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader, { dimension: dim });
 const deco = createDecorator(cg, loader, { mode: opts.mode ?? 'shared' });
 if (opts.structures) {
-  const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+  const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
   const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates, dimension: dim });
   deco.setStructures({ sg, placer: createPlacer(sg, deco.B) });
 }

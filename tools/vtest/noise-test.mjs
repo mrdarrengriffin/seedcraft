@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Xoroshiro } from '../../demo/vanilla/random.js';
 import { NormalNoise, makeVolume } from '../../demo/vanilla/noise.js';
+import { refUrl, toolsUrl } from './tools-dir.mjs';
 
 const seed = BigInt(process.argv[2] ?? '20261130');
-const root = new URL('../vanilla/data/minecraft/worldgen/noise/', import.meta.url);
-const lines = fs.readFileSync(new URL(`./ref/noise-${seed}.txt`, import.meta.url), 'utf8').trim().split(/\r?\n/);
+const root = toolsUrl('vanilla/data/minecraft/worldgen/noise/');
+const lines = fs.readFileSync(refUrl(`noise-${seed}.txt`), 'utf8').trim().split(/\r?\n/);
 const POINTS = [[0, 0, 0], [0.5, 0.25, 0.125], [123.456, -45.5, 678.9], [-1000.25, 70, 2000.75], [12345.6, 200.2, -54321.1],
   [-0.001, 63.999, 1e-9], [3e6, -60, -2.5e6], [-17.3, 13.7, 99.1]];
 const rs = Xoroshiro.fromSeed(seed).forkPositional();

@@ -9,12 +9,13 @@ import { readChunk } from '../anvil.mjs';
 import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
 import { defaultState } from '../../demo/vanilla/block-defaults.js';
 import { fileLoader } from './loader.mjs';
+import { regionPath } from './tools-dir.mjs';
 
 const [seed = '20261130', world = 'no-features-structures', mode = 'carvers', ...rectArgs] = process.argv.slice(2);
 let rects = rectArgs.length ? rectArgs : ['-8,-8,7,7'];
 if (rects[0]?.startsWith('@')) rects = fs.readFileSync(new URL(rects[0].slice(1), import.meta.url), 'utf8').trim().split(/\s+/);
 rects = rects.map(r => r.split(',').map(Number));
-const dir = decodeURIComponent(new URL(`../server-${seed}-${world}/world/dimensions/minecraft/overworld/region`, import.meta.url).pathname).replace(/^\/([A-Z]:)/, '$1');
+const dir = regionPath(`server-${seed}-${world}`);
 const cg = createChunkGenerator(seed, fileLoader(), { carvers: mode !== 'surface' });
 const norm = new Map();
 const refName = n => { let v = norm.get(n); if (v === undefined) norm.set(n, v = n.includes('[') ? n : defaultState(n)); return v; };

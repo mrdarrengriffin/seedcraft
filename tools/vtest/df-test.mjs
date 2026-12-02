@@ -3,12 +3,13 @@
 import fs from 'node:fs';
 import { createDensityContext, SamplerContext, makeVolume } from '../../demo/vanilla/density.js';
 import { fileLoader } from './loader.mjs';
+import { refUrl } from './tools-dir.mjs';
 
 const seed = BigInt(process.argv[2] ?? '20261130');
 const loader = fileLoader();
 const dc = createDensityContext(seed, loader);
 const settings = loader.json('minecraft/worldgen/noise_settings/overworld.json');
-const lines = fs.readFileSync(new URL(`./ref/df-${seed}.txt`, import.meta.url), 'utf8').trim().split(/\r?\n/);
+const lines = fs.readFileSync(refUrl(`df-${seed}.txt`), 'utf8').trim().split(/\r?\n/);
 const PTS = [[0, 0, 0], [13, 64, -7], [-1000, 70, 2000], [12345, 200, -54321], [5, -60, 5], [-17, 13, 99], [1024, 100, 1024], [-333, -20, 777], [100, 320, -100], [8, 0, 8]];
 const VOLS = [makeVolume(3, 4, 2, -37, -64, 1001, 4, 8, 4), makeVolume(2, 3, 2, 30, 61, -5, 1, 1, 1), makeVolume(5, 1, 5, -16, 0, 32, 4, 1, 4)];
 const memo = new Map();

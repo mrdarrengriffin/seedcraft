@@ -9,10 +9,11 @@ import { createDecorator } from '../../demo/vanilla/decorate.js';
 import { defaultState } from '../../demo/vanilla/block-defaults.js';
 import { STATES } from '../../demo/vanilla/surface.js';
 import { fileLoader } from './loader.mjs';
+import { regionPath, refUrl } from './tools-dir.mjs';
 
 const [seed = '20261130', world = 'nostruct', rect = '-6,-6,5,5'] = process.argv.slice(2);
 const [x0, z0, x1, z1] = rect.split(',').map(Number);
-const dir = decodeURIComponent(new URL(`../server-${seed}-${world}/world/dimensions/minecraft/overworld/region`, import.meta.url).pathname).replace(/^\/([A-Z]:)/, '$1');
+const dir = regionPath(`server-${seed}-${world}`);
 const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader);
 const deco = createDecorator(cg, loader, { mode: 'shared' });
@@ -67,4 +68,4 @@ console.log(`pairs: ${pairs.size}, consistent ${consistent}, with conflicting vo
 const dirStat = new Map();
 for (const [a, b] of strong) { const [ax, az] = a.split(',').map(Number), [bx, bz] = b.split(',').map(Number); const k = `${ax - bx},${az - bz}`; dirStat.set(k, (dirStat.get(k) ?? 0) + 1); }
 console.log('later-minus-earlier offsets:', [...dirStat].sort((p, q) => q[1] - p[1]).map(([k, v]) => k + ':' + v).join(' '));
-fs.writeFileSync(new URL('./ref/deco-order-strong.json', import.meta.url), JSON.stringify(strong));
+fs.writeFileSync(refUrl('deco-order-strong.json'), JSON.stringify(strong));

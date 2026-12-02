@@ -14,13 +14,13 @@
 import { readChunk } from '../anvil.mjs';
 import { createGenerator, AIR, SOLID, WATER, LAVA } from '../../demo/vanilla/terrain.js';
 import { fileLoader } from './loader.mjs';
+import { regionPath } from './tools-dir.mjs';
 import fs from 'node:fs';
 
 const args = process.argv.slice(2).map(Number);
 const seed = process.argv[2] ?? '20261130';
 const [cx0, cz0, cx1, cz1] = args.length >= 5 ? args.slice(1, 5) : [-8, -8, 7, 7];
-const tools = new URL('../', import.meta.url);
-const regionDir = name => decodeURIComponent(new URL(`${name}/world/dimensions/minecraft/overworld/region`, tools).pathname).replace(/^\/([A-Z]:)/, '$1');
+const regionDir = name => regionPath(name);
 const IGN = 4;
 const NAMES = ['air', 'solid', 'water', 'lava'];
 

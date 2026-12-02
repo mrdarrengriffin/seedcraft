@@ -13,17 +13,18 @@ import { createDecorator } from '../../demo/vanilla/decorate.js';
 import { defaultState } from '../../demo/vanilla/block-defaults.js';
 import { STATES } from '../../demo/vanilla/surface.js';
 import { fileLoader } from './loader.mjs';
+import { toolsUrl, regionPath } from './tools-dir.mjs';
 
 const args = process.argv.slice(2), opts = Object.fromEntries(args.filter(a => a.startsWith('--')).map(a => { const [k, v = 'true'] = a.slice(2).split('='); return [k, v]; }));
 const [seed = '20261130', world = 'nostruct', ...rectArgs] = args.filter(a => !a.startsWith('--'));
 let rects = rectArgs.length ? rectArgs : ['-7,-7,6,6'];
 if (rects[0]?.startsWith('@')) rects = fs.readFileSync(new URL(rects[0].slice(1), import.meta.url), 'utf8').trim().split(/\s+/);
 rects = rects.map(r => r.split(',').map(Number));
-const dir = decodeURIComponent(new URL(`../server-${seed}${world === 'full' ? '' : '-' + world}/world/dimensions/minecraft/overworld/region`, import.meta.url).pathname).replace(/^\/([A-Z]:)/, '$1');
+const dir = regionPath(`server-${seed}${world === 'full' ? '' : '-' + world}`);
 const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader);
 // structure templates (fossils, desert wells use them as features); --structures also places structure pieces + beardifier
-const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
 const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates });
 const deco = createDecorator(cg, loader, { mode: opts.mode ?? 'shared', ...(opts.cache ? { cacheChunks: +opts.cache } : {}), ...(opts.hot ? { hot: +opts.hot } : {}), ...(opts.finals ? { finalsCache: +opts.finals } : {}) });
 const placer = createPlacer(sg, deco.B);

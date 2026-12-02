@@ -6,12 +6,13 @@ import { createGenerator } from '../../demo/vanilla/terrain.js';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from './loader.mjs';
+import { refUrl, toolsUrl } from './tools-dir.mjs';
 
 const seed = process.argv[2] ?? '20261130';
 const [x0, z0, x1, z1] = (process.argv[3] ?? '-32,-32,31,31').split(',').map(Number);
 const filter = new RegExp(process.argv[4] ?? '.');
 const here = new URL('.', import.meta.url);
-const refFile = new URL(`ref/starts-${seed}_${x0}_${z0}_${x1}_${z1}.txt`, here);
+const refFile = refUrl(`starts-${seed}_${x0}_${z0}_${x1}_${z1}.txt`);
 if (!fs.existsSync(refFile)) {
   console.log('running probe…');
   const out = execFileSync('sh', ['probe/runs.sh', 'starts', seed, x0, z0, x1, z1].map(String), { cwd: here, maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -28,7 +29,7 @@ export async function loadBiomeSource(seed, generator) {
     const m = await import('../../demo/vanilla/biomes.js');
     return m.createBiomeSource(generator);
   }
-  const buf = fs.readFileSync(new URL(`ref/biomes-${seed}.bin`, here));
+  const buf = fs.readFileSync(refUrl(`biomes-${seed}.bin`));
   const nl = buf.indexOf(10), head = buf.subarray(0, nl).toString().split(' ');
   const [qx0, qz0, qx1, qz1, qy0, qy1] = head.slice(1, 7).map(Number), pal = head.slice(7), data = buf.subarray(nl + 1);
   const W = qx1 - qx0 + 1, D = qz1 - qz0 + 1;
@@ -42,7 +43,7 @@ export async function loadBiomeSource(seed, generator) {
 }
 
 const loader = fileLoader();
-const templateRoot = new URL('../vanilla/data/', here);
+const templateRoot = toolsUrl('vanilla/data/');
 const tcache = new Map();
 const templates = id => {
   let t = tcache.get(id);

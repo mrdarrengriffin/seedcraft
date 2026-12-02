@@ -11,10 +11,11 @@ import { createLocator } from '../../demo/vanilla/structures/locate.js';
 import { searchRange, spiralLength, locateBiomeDist, LOCATE_BIOME } from '../../demo/vanilla/biome-locate.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from './loader.mjs';
+import { toolsUrl } from './tools-dir.mjs';
 
 const [seed, file] = process.argv.slice(2);
 const here = new URL('.', import.meta.url);
-const dataRoot = process.env.VANILLA_DATA ? new URL('file:///' + process.env.VANILLA_DATA.replace(/\\/g, '/').replace(/\/?$/, '/')) : new URL('../vanilla/data/', here);
+const dataRoot = process.env.VANILLA_DATA ? new URL('file:///' + process.env.VANILLA_DATA.replace(/\\/g, '/').replace(/\/?$/, '/')) : toolsUrl('vanilla/data/');
 const loader = fileLoader(dataRoot);
 const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`${ns}/structure/${p}.nbt`, dataRoot)))); };
 // DIM=nether|end: answers locate-ref.mjs got in that dimension (its generator, biome source and structure sets)

@@ -6,16 +6,17 @@ import { createStructureGenerator } from '../../demo/vanilla/structures/index.js
 import { makeVolume } from '../../demo/vanilla/density.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from './loader.mjs';
+import { toolsUrl, refUrl } from './tools-dir.mjs';
 
 const seed = process.argv[2] ?? '20261130';
 const loader = fileLoader();
-const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
 const generator = createGenerator(BigInt(seed), loader);
 const sg = createStructureGenerator({ seed, loader, generator, biomeSource: createBiomeSource(generator), templates });
 let total = 0, exact = 0, nonzero = 0, maxErr = 0;
-for (const f of fs.readdirSync(new URL('ref/beard/', import.meta.url))) {
+for (const f of fs.readdirSync(refUrl('beard/'))) {
   const [cx, cz] = f.replace('.bin', '').split('_').map(Number);
-  const buf = fs.readFileSync(new URL('ref/beard/' + f, import.meta.url));
+  const buf = fs.readFileSync(refUrl('beard/' + f));
   const ref = new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4);
   const vol = makeVolume(16, 384, 16, cx * 16, -64, cz * 16);
   const out = new Float32Array(vol.size);

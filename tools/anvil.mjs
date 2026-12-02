@@ -49,12 +49,15 @@ export function readChunk(dir, cx, cz) {
         const bs = s.block_states, bi = s.biomes;
         const bpal = (bs?.palette ?? []).map(key), bbits = bpal.length > 1 ? Math.max(4, Math.ceil(Math.log2(bpal.length))) : 0;
         const ipal = (bi?.palette ?? []).map(key), ibits = ipal.length > 1 ? Math.ceil(Math.log2(ipal.length)) : 0;
-        sections.set(s.Y, {bpal, b: unpack(bs?.data, bbits, 4096), ipal, i: unpack(bi?.data, ibits, 64)});
+        // biomes: 4×4×4 per section up to 26.3; 26.4 stores the zoomed biome of every block (16×16×16)
+        const icount = bi?.data && ibits && bi.data.length * Math.floor(64 / ibits) >= 4096 ? 4096 : 64;
+        sections.set(s.Y, {bpal, b: unpack(bs?.data, bbits, 4096), ipal, i: unpack(bi?.data, ibits, icount), ifull: icount === 4096});
     }
     return {
-        status: nbt.Status, raw: nbt, minY: (nbt.yPos ?? -4) * 16,
+        status: nbt.Status ?? nbt.status, raw: nbt, minY: (nbt.yPos ?? -4) * 16,
         blockAt(x, y, z) { const s = sections.get(y >> 4); if (!s || !s.bpal.length) return 'minecraft:air'; return s.bpal[s.b[((y & 15) * 16 + (z & 15)) * 16 + (x & 15)]]; },
-        biomeAt(x, y, z) { const s = sections.get(y >> 4); if (!s || !s.ipal.length) return null; return s.ipal[s.i[(((y & 15) >> 2) * 4 + ((z & 15) >> 2)) * 4 + ((x & 15) >> 2)]]; },
+        // the stored biome: per quart (≤ 26.3; any block of the quart) or per block (26.4: already zoomed)
+        biomeAt(x, y, z) { const s = sections.get(y >> 4); if (!s || !s.ipal.length) return null; return s.ipal[s.ifull ? s.i[((y & 15) * 16 + (z & 15)) * 16 + (x & 15)] : s.i[(((y & 15) >> 2) * 4 + ((z & 15) >> 2)) * 4 + ((x & 15) >> 2)]]; },
     };
 }
 export const REF = seed => path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')), `server-${seed}/world/dimensions/minecraft/overworld/region`);

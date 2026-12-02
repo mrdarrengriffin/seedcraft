@@ -3,9 +3,10 @@
 import fs from 'node:fs';
 import { createGenerator } from '../../demo/vanilla/terrain.js';
 import { fileLoader } from './loader.mjs';
+import { refUrl } from './tools-dir.mjs';
 
 const seed = process.argv[2] ?? '20261130';
-const dir = new URL('./ref/chunks/', import.meta.url);
+const dir = refUrl('chunks/');
 const gen = createGenerator(BigInt(seed), fileLoader());
 let totD = 0, badD = 0, totB = 0, badB = 0, ms = 0;
 for (const f of fs.readdirSync(dir).filter(f => f.startsWith(seed + '_'))) {

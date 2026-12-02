@@ -6,6 +6,7 @@ import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from './loader.mjs';
+import { toolsUrl, refUrl } from './tools-dir.mjs';
 
 const dim = process.argv[2] ?? 'nether', seed = process.argv[3] ?? '20261130';
 const def = dim === 'end' ? '-64,-64,127,63' : '-64,-64,63,63';
@@ -13,7 +14,7 @@ const range = process.argv[4] ?? def;
 const [x0, z0, x1, z1] = range.split(',').map(Number);
 const filter = new RegExp(process.argv[5] ?? '.');
 const here = new URL('.', import.meta.url);
-const refFile = new URL(`ref/dims-starts-${dim}-${seed}${range === def ? '' : '_' + range.replace(/,/g, '_')}.txt`, here);
+const refFile = refUrl(`dims-starts-${dim}-${seed}${range === def ? '' : '_' + range.replace(/,/g, '_')}.txt`);
 if (!fs.existsSync(refFile)) {
   console.log('running probe…');
   const out = execFileSync('sh', ['probe/runs.sh', 'starts', seed, x0, z0, x1, z1].map(String), { cwd: here, maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, DIM: dim } });
@@ -28,7 +29,7 @@ const loader = fileLoader();
 const tcache = new Map();
 const templates = id => {
   let t = tcache.get(id);
-  if (!t) { const [ns, p] = id.split(':'); t = parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, here)))); tcache.set(id, t); }
+  if (!t) { const [ns, p] = id.split(':'); t = parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); tcache.set(id, t); }
   return t;
 };
 const cg = createChunkGenerator(seed, loader, { dimension: dim });

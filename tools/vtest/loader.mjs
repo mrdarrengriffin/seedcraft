@@ -1,6 +1,7 @@
 // Node-side worldgen data loader for tests: json("minecraft/worldgen/...json") from tools/vanilla/data.
 import fs from 'node:fs';
-export function fileLoader(root = new URL('../vanilla/data/', import.meta.url)) {
+import { toolsUrl } from './tools-dir.mjs';
+export function fileLoader(root = toolsUrl('vanilla/data/')) {
   const cache = new Map();
   return {
     json(path) {

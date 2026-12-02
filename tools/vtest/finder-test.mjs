@@ -10,12 +10,13 @@ import { createStructureGenerator, OVERWORLD_SETS } from '../../demo/vanilla/str
 import { createLocator } from '../../demo/vanilla/structures/locate.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from './loader.mjs';
+import { refUrl, toolsUrl } from './tools-dir.mjs';
 
 const seed = process.argv[2] ?? '20261130';
 const [x0, z0, x1, z1] = (process.argv[3] ?? '-128,-128,127,127').split(',').map(Number);
 const here = new URL('.', import.meta.url);
-const dataRoot = process.env.VANILLA_DATA ? new URL('file:///' + process.env.VANILLA_DATA.replace(/\\/g, '/').replace(/\/?$/, '/')) : new URL('../vanilla/data/', here);
-const refDir = process.env.REF_DIR ? new URL('file:///' + process.env.REF_DIR.replace(/\\/g, '/').replace(/\/?$/, '/')) : new URL('ref/', here);
+const dataRoot = process.env.VANILLA_DATA ? new URL('file:///' + process.env.VANILLA_DATA.replace(/\\/g, '/').replace(/\/?$/, '/')) : toolsUrl('vanilla/data/');
+const refDir = process.env.REF_DIR ? new URL('file:///' + process.env.REF_DIR.replace(/\\/g, '/').replace(/\/?$/, '/')) : refUrl('');
 const refFile = new URL(`starts-${seed}_${x0}_${z0}_${x1}_${z1}.txt`, refDir);
 if (!fs.existsSync(refFile)) {
   console.log('running probe…');

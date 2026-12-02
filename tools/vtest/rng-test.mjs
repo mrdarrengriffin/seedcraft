@@ -1,9 +1,10 @@
 // Compare demo/vanilla/random.js against Probe "rng" output (tools/vtest/ref/rng-<seed>.txt).
 import fs from 'node:fs';
 import { Xoroshiro, Legacy, seedFromHashOf, getSeed, toLong } from '../../demo/vanilla/random.js';
+import { refUrl } from './tools-dir.mjs';
 
 const seed = BigInt(process.argv[2] ?? '20261130');
-const ref = new Map(fs.readFileSync(new URL(`./ref/rng-${seed}.txt`, import.meta.url), 'utf8').trim().split(/\r?\n/)
+const ref = new Map(fs.readFileSync(refUrl(`rng-${seed}.txt`), 'utf8').trim().split(/\r?\n/)
   .map(l => { const p = l.split(' '); return [p[0] + ' ' + p[1], p.slice(2).join(' ')]; }));
 const got = new Map();
 const put = (k, i, v) => got.set(k + ' ' + i, String(v));

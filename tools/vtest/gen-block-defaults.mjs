@@ -1,7 +1,8 @@
 // node gen-block-defaults.mjs — default block-state properties from the datagen blocks report, for blocks that have any,
 // written to demo/vanilla/block-defaults.js as { "minecraft:name": "k=v,k=v" } (keys sorted, like tools/anvil.mjs keys).
 import fs from 'node:fs';
-const rep = JSON.parse(fs.readFileSync(new URL('../datagen/gen/reports/blocks.json', import.meta.url), 'utf8'));
+import { toolsUrl } from './tools-dir.mjs';
+const rep = JSON.parse(fs.readFileSync(toolsUrl('datagen/gen/reports/blocks.json'), 'utf8'));
 const out = {};
 for (const [name, b] of Object.entries(rep)) {
   const s = b.states.find(s => s.default);

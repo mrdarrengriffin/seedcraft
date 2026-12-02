@@ -14,13 +14,14 @@ import { readChunk } from '../anvil.mjs';
 import { fileLoader } from './loader.mjs';
 import { regionDir } from './dims-common.mjs';
 import { defaultState } from '../../demo/vanilla/block-defaults.js';
+import { toolsUrl } from './tools-dir.mjs';
 const canon = s => (s.includes('[') ? s : defaultState(s));
 
 const dim = process.argv[2] ?? 'nether', seed = process.argv[3] ?? '20261130', name = process.argv[4] ?? 'dims-sf';
 const rects = process.argv.slice(5).map(r => r.split(',').map(Number));
 const region = regionDir(seed, name, dim);
 const loader = fileLoader();
-const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
 const cg = createChunkGenerator(seed, loader, { dimension: dim });
 const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates, dimension: dim });
 const B = createBlocks(loader);

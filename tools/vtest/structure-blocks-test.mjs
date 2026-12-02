@@ -12,13 +12,14 @@ import { parseNBT } from '../../demo/nbt.js';
 import { readChunk } from '../anvil.mjs';
 import { fileLoader } from './loader.mjs';
 import { defaultState } from '../../demo/vanilla/block-defaults.js';
+import { toolsUrl, regionPath } from './tools-dir.mjs';
 const canon = s => (s.includes('[') ? s : defaultState(s));
 
 const seed = process.argv[2] ?? '20261130', name = process.argv[3] ?? 'struct';
 const rects = process.argv.slice(4).map(r => r.split(',').map(Number));
-const region = new URL(`../server-${seed}-${name}/world/dimensions/minecraft/overworld/region`, import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1');
+const region = regionPath(`server-${seed}-${name}`);
 const loader = fileLoader();
-const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`../vanilla/data/${ns}/structure/${p}.nbt`, import.meta.url)))); };
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
 const cg = createChunkGenerator(seed, loader);
 const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates });
 const B = createBlocks(loader);

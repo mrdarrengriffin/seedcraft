@@ -5,7 +5,8 @@
 //   INFO[name] = tuple | [[prop, …], { "v1,v2…": tuple }]   tuple = "flags sturdy" with flags a=air r=replaceable s=legacy solid
 //   o=solid render c=full collision e=block entity l=liquid, sturdy = base-36 of 24 bits: (D,U,N,S,W,E)×(FULL,CENTER,RIGID) then collision-shape full face per direction, MSB first.
 import fs from 'node:fs';
-const lines = fs.readFileSync(new URL('./ref/block-flags.txt', import.meta.url), 'utf8').trim().split('\n');
+import { refUrl } from './tools-dir.mjs';
+const lines = fs.readFileSync(refUrl('block-flags.txt'), 'utf8').trim().split('\n');
 const blocks = new Map();
 for (const l of lines) {
   const [state, flags, sturdy, fluid] = l.trim().split(' ');
@@ -54,7 +55,7 @@ fs.writeFileSync(new URL('../../demo/vanilla/features/block-info.js', import.met
 console.log(blocks.size, 'blocks,', src.length, 'bytes; fluid mismatches', bad);
 // block classes (FeatProbe classes): CLASSES[name] = "Class Super …" up to (excluding) Block; plain Block omitted
 const cls = {};
-for (const l of fs.readFileSync(new URL('./ref/block-classes.txt', import.meta.url), 'utf8').trim().split('\n')) {
+for (const l of fs.readFileSync(refUrl('block-classes.txt'), 'utf8').trim().split('\n')) {
   const [name, ...chain] = l.trim().split(' ');
   const i = chain.indexOf('Block');
   const c = chain.slice(0, i < 0 ? chain.length : i);
