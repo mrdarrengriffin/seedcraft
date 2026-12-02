@@ -804,8 +804,11 @@ function lodPick(c, H) {
         onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }};
 }
 function schedule(c, W, H) {
-    const holding = mode === '2d' && enterAskedAt > 0 && lodOn();   // waiting to go into 3D: the far view's jobs, not more map
-    const jobs = [], mapOn = fade < 1 && !fly && !holding;
+    // waiting to go into 3D: the far view's jobs (and the exact chunks), not more map — unless the map in view isn't drawn at all
+    // yet (a first visit: the hold can last a while, never over a black map)
+    const mapBlank = !stats.mapWant || (stats.mapHave ?? 0) + (stats.mapFallback ?? 0) < stats.mapWant;
+    const holding = mode === '2d' && enterAskedAt > 0 && lodOn();
+    const jobs = [], mapOn = fade < 1 && !fly && (!holding || mapBlank);
     if (mapOn || (mapLayers.minimap && !holding)) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
@@ -972,7 +975,7 @@ function schedule(c, W, H) {
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
-    if (holding && targets.length) for (const [key, r] of mapSent) { pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
+    if (holding && !mapBlank && targets.length) for (const [key, r] of mapSent) { pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
     cancelStale();
     if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
     else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
@@ -990,13 +993,14 @@ function cancelStale() {
     }
 }
 // exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
-const conductor = new Conductor({maxRecs: phoneLike ? 360 : 800});
+const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
 const NEAR_BLOCKS = 6.5 * 16;   // the hand-off into 3D waits for every final chunk this close to the target (centres)
 let nearExact = {have: 0, want: 0}, exactInAt = 0;
 const LENT_TYPES = new Set(['proto', 'deco', 'final']);
-const useConductor = () => exact && FEATURES && !!pool && !pool.inline && pool.workers.length > 0 && !!pool.reg;
+// (not waiting for the workers to have started: the entry gate and the hand-off distance must not change when they do)
+const useConductor = () => exact && FEATURES && !!pool && !pool.inline && !!pool.reg;
 // finished chunks an earlier visit saved (IndexedDB): read back by 'gen' jobs instead of being made again
 let idbPrefix = null, idbKnown = null;
 let idbPack = null, idbSeed = null, idbDim = null, idbId = null;

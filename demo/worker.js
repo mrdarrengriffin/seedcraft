@@ -14,9 +14,12 @@ let world = null, genPack = null, before = null;   // before: the world the game
 let ctl = null, pageEpoch = 0;
 const cancelled = new Set();
 const CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod', 'biome']);
+// map tiles ('biome') outlive the page's epoch (the map has its own: the same tiles stay valid when the assets arrive); only a
+// cancel stops them
 const staleFn = m => () => {
-    if (ctl) return Atomics.load(ctl, 0) !== m.ep || Atomics.load(ctl, 1 + (m.id & 4095)) === m.id || cancelled.has(m.id);
-    return pageEpoch !== m.ep || cancelled.has(m.id);
+    const ep = m.type === 'biome' ? false : ctl ? Atomics.load(ctl, 0) !== m.ep : pageEpoch !== m.ep;
+    if (ctl) return ep || Atomics.load(ctl, 1 + (m.id & 4095)) === m.id || cancelled.has(m.id);
+    return ep || cancelled.has(m.id);
 };
 // Jobs run one after another: a job's async part (exact: reading finished chunks from IndexedDB) must not interleave with
 // another job's synchronous part, which could evict the chunks just read and regenerate them.
