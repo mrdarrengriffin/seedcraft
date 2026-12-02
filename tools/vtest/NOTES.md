@@ -319,6 +319,37 @@ run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8
   Game data whose overworld density functions this port doesn't implement (exact.js unsupportedWorldgen, e.g. 26.4 `upscale`)
   gets the approximate generator with a status line.
 
+## The 3D pipeline: one proto-chunk store (2026-12-02) — `demo/conductor.js`
+```
+node pipeline-bench.mjs [seed] [cx] [cz] [r] [workers]    # the pool simulated on one thread, per-stage times (PIPE=conductor: the store)
+node pipeline-threads.mjs [seed] [cx] [cz] [r] [threads]  # the store with real worker threads; CHECK=2 replays the job order (must be 100%)
+node lent-test.mjs [seed] [cx] [cz] [n] [--structures]    # decorate.js lent records vs shared mode, same order (identical)
+node ab-bench.mjs <old vanilla dir> [seed] [cx] [cz] [n]  # an old copy of the generator vs this one, interleaved per chunk (noisy machines)
+browser/entry-shots.mjs <label>                            # the way into 3D: zoom in on the map, screenshot + progress every SHOT ms
+browser/load-timing.mjs: CLEARCHUNKS=1 forgets the finished-chunk cache (a first visit to the spot)
+```
+- Before: each worker decorated its own 8x8-chunk regions on its own proto-chunk world. A radius-10 view (317 chunks, 405 with the
+  mesh ring) made 2331 proto chunks for 605 distinct ones (3.9x), 1159 decorations for 501, 317 terrain-stage previews on top,
+  and left workers idle (regions hash unevenly; one worker had 0 of them). A mesh job whose chunk had left a worker's 64-chunk
+  cache rebuilt it in isolation (25 proto chunks + 9 decorations).
+- Now the main thread keeps the records (conductor.js) and lends the 3x3 around a decoration to whichever worker is idle (buffers
+  transferred). Proto chunk once, decoration once; finals once their 9 decorations ran; stored biomes handed round; one shared
+  block-state registry (surface.js STATES.share over a SharedArrayBuffer: the records' ids mean the same in every worker; needs a
+  cross-origin isolated page, else the old path). The view's outer ring of chunks is meshed with its own edge standing in for the
+  neighbours outside the view (re-meshed when those come): 501 proto chunks, 405 decorations, 317 finals for the view.
+- Order: the decorator's shared mode in the page's order (dispatch order); pipeline-threads CHECK=2 shows the threaded result is
+  exactly a sequential replay of that order. Decorations/finals are picked before proto chunks, nearest target first; a lent
+  job only goes to an idle worker (one queued behind a map tile or far-view node held its records for seconds).
+- Records and decorations start once the world generator data with all structure templates is in (before the block assets);
+  zoomed in under 1800 on the map the target's chunks are made ahead. The 3D view opens (at 500 or closer) once every final
+  chunk within 6.5 chunks of the target is on the GPU; meanwhile the map shows "Loading 3D... n%". Map tiles are cancellable
+  mid-run and called off while it waits; far-view nodes only on idle workers (none while waiting, two in 3D).
+- Node, seed 20261130, chunk (9, 1), r10, 8 simulated workers: CPU 88 s -> 28 s, slowest worker 43 s (10.7 s without the
+  cache-miss rebuilds) -> 3.6 s. Browser (this shared, loaded machine): link into 3D, done 43.5 s -> 15.4 s from navigation;
+  done - assets 35.8 s -> 1.7 s; the way in from the map: complete view 50 s -> 17 s after the zoom began.
+- Left: the per-worker structure starts (each worker generates the village jigsaw etc. for the area: ~20% of CPU with 8 workers),
+  JIT warm-up per worker, and the proto chunk itself (noise ~40%, material rules ~25%, carvers + aquifer ~25%).
+
 ## Generator integrity + far-coordinate sweep (2026-12-01, the "desert disk" report)
 - Report: seed 20261130 at x −2,490,822 z 11,496,765 showed a circular desert inside forest. Not reproducible with the current
   generator: Node, the browser workers (fresh profile, reload from IndexedDB) and the server all give forest/plains/river there

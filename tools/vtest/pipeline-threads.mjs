@@ -28,7 +28,7 @@ if (isMainThread) {
     const k = (cx + dx) + ',' + (cz + dz), p = d + (dx || dz ? 8 : 0);
     if (!seen.has(k) || seen.get(k).pri > p) seen.set(k, { cx: cx + dx, cz: cz + dz, pri: p });
   }
-  const targets = [...seen.values()].sort((a, b) => a.pri - b.pri), nearKeys = new Set(want.filter(w => w[2] < 6.5 * 16).map(w => w[0] + ',' + w[1]));
+  const targets = (process.env.RING === '1' ? [...seen.values()] : want.map(([cx, cz, pri]) => ({ cx, cz, pri }))).sort((a, b) => a.pri - b.pri), nearKeys = new Set(want.filter(w => w[2] < 6.5 * 16).map(w => w[0] + ',' + w[1]));
   const threads = [];
   const tInit = performance.now();
   await Promise.all(Array.from({ length: W }, (_, i) => new Promise((res, rej) => {

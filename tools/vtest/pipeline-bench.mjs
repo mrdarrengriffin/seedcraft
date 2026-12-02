@@ -76,7 +76,8 @@ if (process.env.PIPE === 'conductor') {
   const worlds = [], free = new Array(W).fill(0), busyMs = new Array(W).fill(0), jobsN = new Array(W).fill(0);
   for (let wi = 0; wi < W; wi++) { const w = new ExactWorld(seed, pack, A, { features: true, structures: true, persist: false }); instrument(w); await instrumentDeco(w); worlds.push(w); }
   const C = new Conductor({ maxRecs: +(process.env.MAXRECS ?? 800) }), finals = new Set();
-  const targets = gens.map(g => ({ cx: g.cx, cz: g.cz, pri: g.p })).sort((a, b) => a.pri - b.pri);
+  // the page's targets: the view's chunks only (its meshes' outer neighbours stand in with their own edge; RING=1: also those)
+  const targets = (process.env.RING === '1' ? gens.map(g => ({ cx: g.cx, cz: g.cz, pri: g.p })) : want.map(([cx, cz, d]) => ({ cx, cz, pri: d }))).sort((a, b) => a.pri - b.pri);
   C.want(targets, k => finals.has(k));
   const pend = [];   // {t, job, d}
   let nearAt = null, firstAt = null;
@@ -104,7 +105,7 @@ if (process.env.PIPE === 'conductor') {
   const end = Math.max(...free);
   allMs = busyMs.reduce((a, b) => a + b, 0);
   for (let wi = 0; wi < W; wi++) perWorker.push({ wi, init: 0, terrain: 0, gen: busyMs[wi] | 0, mesh: 0, finals: jobsN[wi], total: busyMs[wi] | 0, counters: worlds[wi].counters });
-  console.log(`conductor: ${JSON.stringify(C.stats)}; first final ${(firstAt / 1000).toFixed(2)} s, near (6.5 chunks) ${(nearAt / 1000).toFixed(2)} s, all ${finals.size}/${gens.length} finals ${(end / 1000).toFixed(2)} s (simulated, ${W} workers)`);
+  console.log(`conductor: ${JSON.stringify(C.stats)}; first final ${(firstAt / 1000).toFixed(2)} s, near (6.5 chunks) ${(nearAt / 1000).toFixed(2)} s, all ${finals.size}/${targets.length} finals ${(end / 1000).toFixed(2)} s (simulated, ${W} workers)`);
 } else for (let wi = 0; wi < W; wi++) {
   const t0 = performance.now();
   const w = new ExactWorld(seed, pack, A, { features: true, structures: true, persist: false });

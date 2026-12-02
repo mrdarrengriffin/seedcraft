@@ -462,13 +462,16 @@ function tick(now) {
                 if (lp.structures > 0 && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
             } else {
                 // the surface first (no caves), then the exact chunks: trees and plants, buildings and the caves come with them
-                if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain ${pct(lp.terrain, lp.chunks)}`);
-                if (lp.chunks && lp.detail < lp.chunks) segs.push(`${lp.terrain < lp.chunks ? 'then trees & plants, buildings and caves' : 'Trees & plants, buildings and caves'} ${pct(lp.detail, lp.chunks)}`);
+                // (the exact pipeline in one stage: a chunk comes complete, terrain, caves, plants and buildings at once)
+                if (lp.near && lp.chunks && lp.detail < lp.chunks) segs.push(`Chunks ${pct(lp.detail, lp.chunks)}`);
+                if (!lp.near && lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain ${pct(lp.terrain, lp.chunks)}`);
+                if (!lp.near && lp.chunks && lp.detail < lp.chunks) segs.push(`${lp.terrain < lp.chunks ? 'then trees & plants, buildings and caves' : 'Trees & plants, buildings and caves'} ${pct(lp.detail, lp.chunks)}`);
                 if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant land ${pct(lp.far.have, lp.far.want)}`);
             }
             // while the 3D view can't show much yet, say so plainly in the middle of the screen; once its ground is in, the small pill
             if (lp.entering) segs.unshift(`Loading 3D… ${lp.near ? pct(lp.near.have, lp.near.want || 1) : pct(lp.far.have, lp.far.want || 1)}`);
-            big = lp.entering || (mode !== '2d' && ((lp.chunks && lp.terrain < lp.chunks * 0.8) || (lp.far.want && lp.far.have < lp.far.want * 0.6)));
+            // (with the exact pipeline the 3D view opens once the chunks near the target are in: then the small pill only)
+            big = lp.entering || (mode !== '2d' && !lp.near && ((lp.chunks && lp.terrain < lp.chunks * 0.8) || (lp.far.want && lp.far.have < lp.far.want * 0.6)));
             if (big && !lp.entering && mode !== '2d') segs.unshift('Still loading the 3D view:');
         } else segs.push('Loading game data…');
         $('maploading').hidden = !segs.length;

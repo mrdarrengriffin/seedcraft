@@ -994,7 +994,7 @@ const conductor = new Conductor({maxRecs: phoneLike ? 360 : 800});
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
 const NEAR_BLOCKS = 6.5 * 16;   // the hand-off into 3D waits for every final chunk this close to the target (centres)
-let nearExact = {have: 0, want: 0};
+let nearExact = {have: 0, want: 0}, exactInAt = 0;
 const LENT_TYPES = new Set(['proto', 'deco', 'final']);
 const useConductor = () => exact && FEATURES && !!pool && !pool.inline && pool.workers.length > 0 && !!pool.reg;
 // finished chunks an earlier visit saved (IndexedDB): read back by 'gen' jobs instead of being made again
@@ -1071,9 +1071,9 @@ function pump() {
     // the conductor's jobs come after the 2D map's tiles and the meshes (pri < -5e5), before everything else (the far view's
     // nodes: once in 3D they keep one worker of their own, so the distance fills in alongside)
     let conducted = false;
-    // while the conductor has chunks to make, everything after it (the far view's nodes, ~1 s each) gets at most two workers in
-    // 3D and none while the 3D view waits to open: a long job ahead of a conductor job would hold its records
-    const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? (mode === '3d' ? 2 : 0) : Infinity;
+    // while the conductor has chunks to make, everything after it (the far view's nodes) gets at most two idle workers: a long
+    // job ahead of a conductor job would hold its records, and the far view still comes up around the exact chunks
+    const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? 2 : Infinity;
     for (let k = 0; k < jobQueue.length;) {
         if (pool.inflight >= pool.size * 2) break;
         const job = jobQueue[k];
@@ -2053,7 +2053,12 @@ function frame(now) {
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
-            const ready = useConductor() && opts.exact ? (nearExact.want > 0 && nearExact.have >= nearExact.want) || now - enterAskedAt > 45000
+            if (!assets) enterAskedAt = now;   // (the safety timeout below counts from when the block assets are in)
+            // exact: every chunk near the target in, and the far view's nodes around it (or 3 s more), so the 3D view never opens
+            // on coarse voxels near the camera nor as an island in an empty sky
+            const exactIn = nearExact.want > 0 && nearExact.have >= nearExact.want;
+            if (!exactIn) exactInAt = 0; else exactInAt ||= now;
+            const ready = useConductor() && opts.exact ? (exactIn && (nearTilesReady || !opts.surface || now - exactInAt > 3000)) || now - enterAskedAt > 45000
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
             if (assets && ready) {
                 mode = '3d'; enterAskedAt = 0; mark('enter3d');
