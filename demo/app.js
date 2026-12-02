@@ -12,3 +12,11 @@ if (window.claude?.use && !new URLSearchParams(location.hash.slice(1)).has('data
     }
 }
 await import('./main.js');
+
+// the app shell from Cache Storage on the next visits (../sw.js): on the site, and locally only with #sw (a cached shell would
+// hide edits to the code); #nosw removes it
+const h = new URLSearchParams(location.hash.slice(1)), local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+if ('serviceWorker' in navigator) {
+    if (h.has('nosw')) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+    else if (!local || h.has('sw')) navigator.serviceWorker.register(new URL('../sw.js', import.meta.url), {scope: new URL('../', import.meta.url).pathname}).catch(() => {});
+}
