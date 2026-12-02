@@ -421,7 +421,7 @@ function tick(now) {
         $('sunOut').textContent = $('sun').value + '%';
         if (!$('f3').hidden) {
             const yaw = a.fly ? a.fly.yaw : a.cam.yaw, dir = FACING[((Math.round(yaw / (Math.PI / 2)) % 4) + 4) % 4];
-            const lines = [`${NAME} ${VERSION} (${a.exact ? 'exact 26.3 terrain' : 'approximate terrain'})`, a.assetLabel, '',
+            const lines = [`${NAME} ${VERSION} (${a.exact ? `exact ${a.genVersion ?? '26.3'} terrain` : 'approximate terrain'})`, a.assetLabel, '',
                 `XYZ: ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}`, `Chunk: ${Math.floor(p.x / 16)} ${Math.floor(p.z / 16)}`,
                 `Facing: ${dir} (${(((yaw * 180 / Math.PI) % 360) + 360) % 360 | 0}°)`, `Biome: ${a.biomeAt(p.x, p.z) ?? '…'}`, '',
                 `Seed: ${a.seed}`, `Camera: ${mode === 'fly' ? 'flying' : mode === '3d' ? '3D orbit' : '2D map'} · distance ${a.cam.dist.toFixed(0)} · FOV ${a.fovDeg}°`,

@@ -1811,7 +1811,7 @@ globalThis.__app = {
         const to = DIMENSION === 'nether' ? 'overworld' : 'nether', [ox, oz] = convertXZ(Math.round(x), Math.round(z), DIMENSION, to);
         return {dim: to, label: DIMENSION_INFO[to].label, x: ox, z: oz};
     },
-    get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
+    get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; }, get genVersion() { return genVersion(); },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
     /** The 2D map's epoch: changes only when the world generator does (seed, data, dimension), not with the 3D view. */
