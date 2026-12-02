@@ -8,3 +8,5 @@ wrangler.jsonc
 .assetsignore
 *.md
 LICENSE
+# the tool page template (copied to /<slug>/index.html, not served itself)
+site/page-template.html

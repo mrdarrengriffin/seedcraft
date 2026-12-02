@@ -1,0 +1,96 @@
+// site/tools.js — the one list of Seedcraft's tools. The landing page's grid, the tools menu in every top bar, the search box
+// and sitemap.xml (tools/sitemap.mjs) are all built from it.
+//
+// To add a tool:
+//   1. copy site/page-template.html to /<slug>/index.html and build the tool there;
+//   2. set `live: true` on its entry below (until then it shows as "Coming soon" and isn't linked);
+//   3. run `node tools/sitemap.mjs` to add it to sitemap.xml.
+//
+// Fields:
+//   slug      the tool's folder: the page is /<slug>/ (/<slug>/index.html). Lower case, words joined by hyphens.
+//   name      short name, sentence case ("Slime chunks"). Never put "Minecraft" in a name.
+//   category  one of CATEGORIES[].id
+//   blurb     one plain sentence for the card and the menu (British English)
+//   icon      a 16x16 icon drawn by demo/gui-assets.js (drawnIcon): map spyglass elytra compass name_tag painting
+//             chest_minecart comparator writable_book book
+//   live      true once /<slug>/index.html exists and works
+//   keywords  extra words the landing page's search box matches (lower case)
+//   route     optional: a link template the search box fills with what was typed, {q} URL-encoded
+//             (e.g. '/player/{q}'). Only used when `live`.
+//   accepts   optional: what the search box hands to `route`: 'player' (a Java player name) or 'server' (host[:port])
+//   priority  sitemap.xml priority (default 0.6)
+
+export const CATEGORIES = [
+    {id: 'seeds', name: 'Seeds and worlds', icon: 'map', blurb: 'Exact 26.x world generation, running in your browser.'},
+    {id: 'players', name: 'Players', icon: 'name_tag', blurb: 'Look up a player, their skin and their cape.'},
+    {id: 'servers', name: 'Servers', icon: 'comparator', blurb: 'Check a Java server: is it up, and is it blocked?'},
+    {id: 'more', name: 'Calculators and more', icon: 'writable_book', blurb: 'Handy calculators and references.'},
+];
+
+export const TOOLS = [
+    // seeds and worlds
+    {slug: 'explorer', name: 'Explorer', category: 'seeds', icon: 'map', live: true, priority: 1.0,
+        blurb: 'The whole world on one map and in 3D, down to single blocks, caves, the Nether and the End.',
+        keywords: ['map', 'seed map', '3d', 'biomes', 'structures', 'world', 'viewer', 'caves', 'nether', 'end']},
+    {slug: 'seed-finder', name: 'Seed finder', category: 'seeds', icon: 'spyglass', live: false,
+        blurb: 'Search millions of seeds for the structures and biomes you want, together.',
+        keywords: ['find seed', 'search seeds', 'seed search', 'filter']},
+    {slug: 'finder', name: 'Structure finders', category: 'seeds', icon: 'compass', live: false,
+        blurb: 'The nearest village, stronghold, monument or trial chamber to any spot in a seed.',
+        keywords: ['village', 'stronghold', 'monument', 'mansion', 'temple', 'trial chamber', 'ancient city', 'locate', 'biome finder']},
+    {slug: 'slime-chunks', name: 'Slime chunks', category: 'seeds', icon: 'chest_minecart', live: false,
+        blurb: 'Every slime chunk around you, and seeds with big clusters of them.',
+        keywords: ['slime', 'slimes', 'slime finder', 'slime farm']},
+    {slug: 'spawn', name: 'Spawn and strongholds', category: 'seeds', icon: 'compass', live: false,
+        blurb: 'World spawn, spawn chunks, stronghold rings and an eye of ender triangulator.',
+        keywords: ['spawn', 'spawn chunks', 'stronghold', 'eye of ender', 'triangulate', 'end city', 'end portal']},
+    {slug: 'speedrun', name: 'Speedrun seeds', category: 'seeds', icon: 'elytra', live: false,
+        blurb: 'Practice seeds for 26.x speedruns, filtered for a fast start.',
+        keywords: ['speedrun', 'practice', 'fsg', 'filtered seed']},
+    {slug: 'seed-cracker', name: 'Seed cracker', category: 'seeds', icon: 'book', live: false,
+        blurb: 'Enter structures you have seen in game and get the world seed back.',
+        keywords: ['crack', 'cracker', 'find my seed', 'server seed', 'recover seed']},
+    {slug: 'loot', name: 'Seed-aware loot', category: 'seeds', icon: 'chest_minecart', live: false,
+        blurb: 'The exact contents of the chests in a seed, enchanted golden apples and all.',
+        keywords: ['loot', 'chest', 'chests', 'golden apple', 'treasure']},
+    // players
+    {slug: 'player', name: 'Player lookup', category: 'players', icon: 'name_tag', live: false, route: '/player/{q}', accepts: 'player',
+        blurb: 'A player\'s UUID, skin and cape, and a /give command for their head.',
+        keywords: ['uuid', 'username', 'name', 'profile', 'head', 'cape']},
+    {slug: 'skin', name: '3D skin viewer', category: 'players', icon: 'painting', live: false,
+        blurb: 'Turn a skin around in 3D, from a player name or your own file.',
+        keywords: ['skin', 'skins', 'skin viewer', 'cape']},
+    // servers
+    {slug: 'server', name: 'Server status', category: 'servers', icon: 'comparator', live: false, route: '/server/{q}', accepts: 'server',
+        blurb: 'Is a Java server online? Its MOTD, version, player count and icon.',
+        keywords: ['status', 'ping', 'online', 'players online', 'server check']},
+    {slug: 'blocked', name: 'Blocked check', category: 'servers', icon: 'comparator', live: false,
+        blurb: 'Find out whether Mojang has blocked a server address.',
+        keywords: ['blocked', 'blocklist', 'banned server', 'blacklist']},
+    {slug: 'motd', name: 'MOTD preview', category: 'servers', icon: 'writable_book', live: false,
+        blurb: 'Write a server MOTD with colours and formatting, and see it as players will.',
+        keywords: ['motd', 'colour codes', 'color codes', 'formatting', 'server list']},
+    // calculators and more
+    {slug: 'nether-portal', name: 'Nether portal', category: 'more', icon: 'compass', live: false,
+        blurb: 'Where to build a portal in the Nether so it links to the right one in the Overworld.',
+        keywords: ['portal', 'nether', 'coordinates', 'link', 'calculator']},
+    {slug: 'enchant-order', name: 'Enchant order', category: 'more', icon: 'book', live: false,
+        blurb: 'The cheapest order to combine enchanted books on an anvil.',
+        keywords: ['enchant', 'enchanting', 'anvil', 'books', 'too expensive']},
+    {slug: 'circles', name: 'Circles and spheres', category: 'more', icon: 'map', live: false,
+        blurb: 'Block-by-block plans for circles, ovals, spheres and domes.',
+        keywords: ['circle', 'sphere', 'dome', 'oval', 'pixel circle', 'generator']},
+    {slug: 'versions', name: 'Versions and notes', category: 'more', icon: 'writable_book', live: false,
+        blurb: 'Every Java Edition release and snapshot, with its patch notes.',
+        keywords: ['version', 'versions', 'patch notes', 'changelog', 'snapshot', 'release']},
+    {slug: 'schematic', name: 'Schematic viewer', category: 'more', icon: 'painting', live: false,
+        blurb: 'Open a schematic, Litematica or level.dat file in 3D.',
+        keywords: ['schematic', 'litematica', 'litematic', 'nbt', 'structure file', 'level.dat']},
+];
+
+export const SITE = 'https://seedcraft.app';
+export const REPO = 'https://github.com/mrdarrengriffin/seedcraft-explorer';
+/** A tool's page: /<slug>/ */
+export const toolUrl = t => `/${t.slug}/`;
+export const toolBySlug = slug => TOOLS.find(t => t.slug === slug);
+export const toolsIn = category => TOOLS.filter(t => t.category === category);

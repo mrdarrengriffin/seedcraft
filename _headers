@@ -1,5 +1,6 @@
 # Cloudflare (Workers static assets) response headers. Cross-origin isolation (the same headers serve.py sends locally) unlocks
 # SharedArrayBuffer and WebAssembly threads. Mojang's jar is fetched with CORS, which these headers allow.
+# /* is every page: the landing page, /explorer/ and each tool at /<slug>/.
 /*
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Embedder-Policy: require-corp
@@ -7,4 +8,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
 
 /demo/*
+  Cache-Control: public, max-age=300, must-revalidate
+
+/site/*
   Cache-Control: public, max-age=300, must-revalidate
