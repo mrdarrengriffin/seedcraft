@@ -35,6 +35,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
   <span class="grow only-wide"></span>
   <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
+  <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
   <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
   ${REPO ? `<a class="btn ghost square gh" id="repoLink" href="${esc(REPO)}" target="_blank" rel="noopener" aria-label="Source code on GitHub" data-tip="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>` : ''}
 </header>
@@ -87,7 +88,8 @@ document.body.insertAdjacentHTML('afterbegin', `
     <p class="note strong" id="benchOut" aria-live="polite"></p>`)}
   ${section('about', 'About', `
     <p class="note"><b>${esc(NAME)}</b> ${VERSION} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
-    <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>`)}
+    <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>
+    <button class="btn wide" id="reportBtn2" type="button">Report a problem…</button>`)}
 </aside>
 
 <div id="toasts" class="chrome" aria-live="polite"></div>
@@ -137,6 +139,14 @@ document.body.insertAdjacentHTML('afterbegin', `
       <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>
+</dialog>
+<dialog id="reportDlg" class="surface dialog" aria-labelledby="reportH">
+  <h2 id="reportH">Report a problem</h2>
+  <div class="prose">
+    <p id="reportStatus" aria-live="polite"></p>
+    <p>Reports go to the project's issues on GitHub, so you'll need a GitHub account. Nothing is sent until you submit it there, and you can edit or remove anything first.</p>
+  </div>
+  <form method="dialog"><a class="btn primary" id="reportGo" target="_blank" rel="noopener" hidden>Open the issue on GitHub</a><button class="btn">Close</button></form>
 </dialog>
 `);
 
@@ -232,6 +242,37 @@ function showSection(id) {
 $('dataChip').addEventListener('click', () => showSection('data'));
 $('jarPick').addEventListener('click', () => $('jarFile').click());
 for (const b of [$('aboutBtn'), $('aboutBtn2')]) b.addEventListener('click', () => { hideTip(); $('about').showModal(); });
+
+// ---- report a problem: a screenshot on the clipboard (and saved), then GitHub's issue form filled in with the details.
+// GitHub can't take an attachment from another site, so the visitor pastes it; nothing goes anywhere until they submit. ----
+function gpuName() {
+    try { const gl = document.createElement('canvas').getContext('webgl2'), ext = gl?.getExtension('WEBGL_debug_renderer_info'); return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : ''; }
+    catch { return ''; }
+}
+async function report() {
+    hideTip();
+    const a = app(), dlg = $('reportDlg'), status = $('reportStatus'), go = $('reportGo');
+    go.hidden = true; status.textContent = 'Taking a screenshot…'; dlg.showModal();
+    const blob = a?.ready ? await a.screenshot().catch(() => null) : null;
+    const p = a?.fly ?? a?.cam ?? {x: 0, z: 0}, view = a?.fly ? 'fly' : (a?.mode ?? 'map');
+    let copied = false, saved = '';
+    if (blob) {
+        try { await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]); copied = true; } catch { /* not allowed here: the download still has it */ }
+        saved = `${NAME.toLowerCase().replace(/\s+/g, '-')}_report_${a.seed}_${Math.round(p.x)}_${Math.round(p.z)}.png`;
+        const l = document.createElement('a'); l.href = URL.createObjectURL(blob); l.download = saved;
+        document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(l.href), 5000);
+    }
+    const where = `${a?.dimension ?? 'overworld'} · x ${Math.round(p.x)}${p.y != null && a?.fly ? `, y ${Math.round(p.y)}` : ''}, z ${Math.round(p.z)} · ${view} view`;
+    const q = new URLSearchParams({template: 'explorer-problem.yml', title: '[Explorer] ', link: location.href, seed: String(a?.seed ?? ''), where,
+        version: $('dataChipTxt')?.textContent?.trim() ?? '', device: `${navigator.userAgent}\nGPU: ${gpuName() || 'unknown'}\nWindow: ${innerWidth}×${innerHeight} at ${devicePixelRatio}×`});
+    go.href = `${REPO}/issues/new?${q}`; go.hidden = false;
+    status.textContent = !blob ? "There's nothing on screen to capture yet, so the issue opens without a screenshot."
+        : copied ? `The screenshot is on your clipboard, and saved as ${saved}. Open the issue, click in the Screenshot box and paste it (Ctrl+V or Cmd+V).`
+        : `The screenshot is saved as ${saved}. Open the issue and drag it into the Screenshot box.`;
+    go.focus();
+}
+for (const b of [$('reportBtn'), $('reportBtn2')]) b?.addEventListener('click', report);
+$('reportGo').addEventListener('click', () => setTimeout(() => $('reportDlg').close(), 0));
 
 // ---- tooltips: extra information only, on hover or keyboard focus -------------------------------------------------------
 const tip = $('tooltip');

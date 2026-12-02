@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Seedcraft
+    url: https://seedcraft.app/
+    about: The tools themselves. Problems in the Explorer are easiest to report with its own Report button, which fills in the details.

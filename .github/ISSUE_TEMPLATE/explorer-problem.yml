@@ -1,0 +1,54 @@
+name: Explorer problem
+description: Something looks wrong or broke in the Explorer (the map, 3D or fly view). The Report button in the Explorer fills most of this in for you.
+title: "[Explorer] "
+labels: ["explorer", "report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If you used the **Report** button in the Explorer, the details below are already filled in and the screenshot is on your clipboard: click in the Screenshot box and paste it (Ctrl+V or Cmd+V). It was saved to your downloads too, so you can drag it in instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What's wrong?
+      description: What did you see? If the world doesn't match the game, say what the game shows there.
+      placeholder: "The village at the top left is missing its bell; in the game there's a bell at …"
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Paste or drag the screenshot here.
+      placeholder: Paste the screenshot here (Ctrl+V / Cmd+V).
+  - type: input
+    id: link
+    attributes:
+      label: Link to the spot
+      description: The Explorer's address at the moment you reported it, which opens the same seed, place and view.
+  - type: input
+    id: seed
+    attributes:
+      label: Seed
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Dimension, coordinates and view (map, 3D or fly).
+  - type: input
+    id: version
+    attributes:
+      label: Game version and generator
+      description: The game data the page was using, e.g. "26.3 · exact".
+  - type: textarea
+    id: device
+    attributes:
+      label: Browser and device
+      description: Browser, operating system and graphics card, which helps with drawing problems.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I reloaded the page and it still happens.
