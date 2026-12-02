@@ -48,7 +48,7 @@ export const TOOLS: Tool[] = [
     {slug: 'seed-finder', name: 'Seed finder', category: 'seeds', icon: 'spyglass', live: false,
         blurb: 'Search millions of seeds for the structures and biomes you want, together.',
         keywords: ['find seed', 'search seeds', 'seed search', 'filter']},
-    {slug: 'finder', name: 'Structure finders', category: 'seeds', icon: 'compass', live: false,
+    {slug: 'finder', name: 'Structure finders', category: 'seeds', icon: 'compass', live: true,
         blurb: 'The nearest village, stronghold, monument or trial chamber to any spot in a seed.',
         keywords: ['village', 'stronghold', 'monument', 'mansion', 'temple', 'trial chamber', 'ancient city', 'locate', 'biome finder']},
     {slug: 'slime-chunks', name: 'Slime chunks', category: 'seeds', icon: 'chest_minecart', live: false,

@@ -1,0 +1,122 @@
+---
+// src/pages/finder/[structure].astro — one structure finder page per entry of src/data/structures.ts (/finder/village/, …):
+// the search (src/lib/finder-page.ts on the Explorer's engine) and what the structure is, for people searching for it.
+import Site from '@/layouts/Site.astro';
+import {STRUCTURES, FIXED_FILTER, DIM_NAMES, structureUrl, type Structure} from '@/data/structures';
+import {SITE} from '@/data/tools';
+
+export function getStaticPaths() {
+  return STRUCTURES.map(s => ({params: {structure: s.slug}, props: {s}}));
+}
+interface Props { s: Structure }
+const {s} = Astro.props;
+const fixed = FIXED_FILTER[s.slug] ?? null;
+const url = `${SITE}${structureUrl(s)}`;
+const dims = [s.dim, ...(s.alsoIn ?? []).map(a => a.dim)];
+const others = STRUCTURES.filter(o => o.slug !== s.slug);
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {'@type': 'WebApplication', name: `${s.name} finder`, url, description: s.description + ' Unofficial; not affiliated with Mojang or Microsoft.',
+      applicationCategory: 'GameApplication', operatingSystem: 'Any', isAccessibleForFree: true, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: `${SITE}/`}},
+    {'@type': 'BreadcrumbList', itemListElement: [
+      {'@type': 'ListItem', position: 1, name: 'Seedcraft', item: `${SITE}/`},
+      {'@type': 'ListItem', position: 2, name: 'Structure finders', item: `${SITE}/finder/`},
+      {'@type': 'ListItem', position: 3, name: s.name, item: url}]},
+  ],
+};
+---
+<Site
+  title={`${s.name} finder for Minecraft: Java Edition · Seedcraft`}
+  description={s.description}
+  ogTitle={`${s.name} finder · Seedcraft`}
+  tool="finder"
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <p class="crumbs"><a href="/finder/">Structure finders</a> <span aria-hidden="true">›</span> {DIM_NAMES[s.dim]}</p>
+    <h1>{s.name} finder</h1>
+    <p class="lede">{s.lede}</p>
+  </div>
+
+  <section class="panel" id="finder" data-structure={JSON.stringify(s)} data-fixed={JSON.stringify(fixed)} aria-labelledby="search-h">
+    <h2 id="search-h">Search a seed</h2>
+    <form class="f-form" autocomplete="off">
+      <label class="field f-seed"><span class="label">Seed</span><input name="seed" type="text" inputmode="text" spellcheck="false" placeholder="e.g. 20261130 or any text"></label>
+      <div class="f-grid">
+        <label class="field"><span class="label">Version</span><select name="v"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+        {dims.length > 1 && <label class="field"><span class="label">Dimension</span><select name="dim">{dims.map(d => <option value={d}>{DIM_NAMES[d]}</option>)}</select></label>}
+        {(s.variants?.length && !fixed) ? <label class="field"><span class="label">Type</span><select name="type"><option value="any">Any</option></select></label> : null}
+        <label class="field"><span class="label">From X</span><input name="x" type="number" inputmode="numeric" step="1" value="0"></label>
+        <label class="field"><span class="label">Z</span><input name="z" type="number" inputmode="numeric" step="1" value="0"></label>
+        <label class="field"><span class="label">Show</span><select name="n"><option value="5">5 nearest</option><option value="10" selected>10 nearest</option><option value="20">20 nearest</option><option value="50">50 nearest</option></select></label>
+      </div>
+      <div class="row">
+        <button class="btn primary" type="submit">Find {s.plural}</button>
+        <button class="btn" type="button" data-random>Random seed</button>
+      </div>
+    </form>
+    <p class="f-status note" role="status" aria-live="polite">Type your seed and press Find. The first search reads the game's world generation data from Mojang into your browser (a few MB); later searches are instant to start.</p>
+    <ol class="f-results" aria-label="Results"></ol>
+    <p class="f-locate note"></p>
+  </section>
+
+  <section class="panel about" aria-labelledby="about-h">
+    <h2 id="about-h">About {s.plural}</h2>
+    <h3>Where they generate</h3>
+    <p>{s.where}</p>
+    <h3>Biomes</h3>
+    <p>{s.biomes}</p>
+    <h3>How rare they are</h3>
+    <p>{s.rarity}</p>
+    <h3>What's inside</h3>
+    <p>{s.contains}</p>
+    {s.tip && <><h3>Good to know</h3><p>{s.tip}</p></>}
+    <h3>How this finder works</h3>
+    <p>It runs the game's own structure placement for Minecraft: Java Edition 26.3 and 26.4 in your browser, with the game's data read from Mojang: the same
+      placement grid, biome checks and variant choices the game uses, checked against the game's <code>/locate</code> answers. Distances are
+      straight lines from your spot to where each {s.name.toLowerCase()} starts. Nothing is sent to us.</p>
+  </section>
+
+  <nav class="panel others" aria-labelledby="others-h">
+    <h2 id="others-h">Other structure finders</h2>
+    <ul>{others.map(o => <li><a href={structureUrl(o)}>{o.name}</a></li>)}</ul>
+  </nav>
+</Site>
+
+<style>
+  .crumbs { font-size: var(--fs-meta); color: var(--text-muted); }
+  .crumbs a { color: var(--text-muted); }
+  .panel { max-width: 760px; }
+  .panel > h2 { margin-bottom: var(--s3); }
+  .f-form { display: flex; flex-direction: column; gap: var(--s2); }
+  .f-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  @media (min-width: 640px) { .f-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .field input, .field select { font-size: 16px; }
+  @media (min-width: 720px) { .field input, .field select { font-size: inherit; } }
+  .f-status { margin-top: var(--s3); }
+  .f-results { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  .f-results:empty { display: none; }
+  .f-locate:empty { display: none; }
+  .f-locate { margin-top: var(--s3); }
+  .about h3 { margin-top: var(--s4); }
+  .about p { max-width: 68ch; }
+  .others ul { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
+</style>
+<style is:global>
+  .f-row { display: grid; grid-template-columns: auto 1fr; gap: var(--s1) var(--s3); align-items: center; padding: var(--s2) var(--s3);
+    background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); }
+  .f-n { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+  .f-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s3); min-width: 0; }
+  .f-name { color: var(--text-strong); font-weight: 600; }
+  .f-xyz { font-family: var(--mono); }
+  .f-act { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--s2); }
+  @media (min-width: 640px) { .f-row { grid-template-columns: auto 1fr auto; } .f-act { grid-column: auto; } }
+</style>
+
+<script>
+  import {startFinder} from '@/lib/finder-page';
+  const root = document.getElementById('finder')!;
+  startFinder(root, JSON.parse(root.dataset.structure!), JSON.parse(root.dataset.fixed!));
+</script>
