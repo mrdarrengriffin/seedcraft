@@ -226,6 +226,11 @@ body.panel-open #panel { transform: none; visibility: visible; }
 #readout .scale { display: flex; align-items: center; gap: var(--s2); }
 #scaleBar { height: 4px; flex: none; border: 1px solid var(--text-muted); border-top: 0; }
 #readout.noscale .scale { display: none; }
+/* minimap: the whole world (inside the border), the view marked; top right, under the bar */
+#minimapBox { display: none; position: fixed; top: calc(var(--bar-h) + var(--edge)); right: var(--edge); z-index: 10; padding: 0; line-height: 0; overflow: hidden; }
+body.minimap-on #minimapBox { display: block; }
+#minimap { display: block; width: var(--mini); height: var(--mini); cursor: crosshair; touch-action: none; }
+:root { --mini: 136px; }
 #maploading { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(50% + var(--off, 0px) / 2); transform: translateX(-50%); z-index: 10; pointer-events: none;
   display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: var(--s1) var(--s3); color: var(--text-muted);
   max-width: calc(100vw - var(--off, 0px) - 4 * var(--edge)); font-variant-numeric: tabular-nums; }
@@ -281,6 +286,9 @@ html.narrow #readout { top: calc(var(--bar-h) + var(--edge)); bottom: auto; left
 html.narrow #maploading { top: auto; bottom: calc(var(--bar-h) + var(--h-zoom) * 2 + 2 * var(--edge)); }
 html.narrow #toasts { top: auto; bottom: calc(var(--bar-h) + var(--h-zoom) * 2 + 2 * var(--edge)); }
 html.narrow body.panel-open #mapctl, html.narrow body.panel-open #readout, html.narrow body.panel-open #viewbar, html.narrow body.panel-open #maploading { display: none; }
+html.narrow { --mini: 88px; }
+html.narrow body.panel-open #minimapBox { display: none; }
+html.narrow body.minimap-on #readout { max-width: calc(100vw - 3 * var(--edge) - var(--mini)); }
 html.narrow #f3 { flex-direction: column; gap: var(--s2); right: var(--edge); top: calc(var(--bar-h) + 80px); }
 html.narrow .f3col { max-width: 100%; }
 html.narrow #stats > div { align-self: flex-start; text-align: left; }
@@ -300,3 +308,4 @@ html.narrow #stats > div { align-self: flex-start; text-align: left; }
 #flypad .updown .btn { width: auto; padding: 0 var(--s3); font-size: var(--fs-meta); }
 html.narrow #flypad .dpad, html.narrow #flypad .updown { bottom: calc(var(--bar-h) + 2 * var(--edge) + var(--h)); }
 html.narrow body.panel-open #flypad { display: none; }
+html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge)); }

@@ -143,19 +143,30 @@ export function mapKeyOf(pack, seed, dim = 'overworld') {
 export const mapKeyFrom = (code, mapFp, seed, dim = 'overworld') => `m|${GENERATOR_VERSION}|${code ?? 'nocode'}|${mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
 /** A saved map tile (ExactWorld.mapTile: biome ids, then the coarse height grid as f32) back to what mapTile returns; null if
  *  it isn't one. The page reads saved tiles itself too (main.js), with the same code. */
-export function decodeMapTile(b, S, dim = 'overworld') {
+export function decodeMapTile(b, S, dim = 'overworld', bpp = 0) {
     const HG = S / 8 + 1;
     if (!b || b.length !== S * S + HG * HG * 4) return null;
     const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
-    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000), ids, heights, hg: HG, cached: true};
+    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000, bpp), ids, heights, hg: HG, cached: true};
 }
-/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). */
-export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA) {
-    const px = new Uint8ClampedArray(S * S * 4);
+/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). Zoomed far out
+ *  (bpp ≥ 512 blocks a pixel) biomes are smaller than a pixel: each pixel's colour is then the mean of its neighbourhood's
+ *  (3 x 3, 5 x 5 from 4096), so the map shows the regions' tones (oceans, deserts, snow) rather than speckle. */
+export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0) {
+    const px = new Uint8ClampedArray(S * S * 4), r = bpp >= 4096 ? 2 : bpp >= 512 ? 1 : 0;
     for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
         const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]], s = mapShade(h, sea), o = (j * S + i) * 4;
+        let c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]];
+        if (r) {
+            let R = 0, G = 0, B = 0, n = 0;
+            for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+                const q = BIOME_COLORS[ids[Math.min(S - 1, Math.max(0, j + dj)) * S + Math.min(S - 1, Math.max(0, i + di))]];
+                R += q[0]; G += q[1]; B += q[2]; n++;
+            }
+            c = [R / n, G / n, B / n];
+        }
+        const s = r ? 1 : mapShade(h, sea), o = (j * S + i) * 4;
         px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
     }
     return px;
@@ -555,18 +566,29 @@ export class ExactWorld {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
         const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
         const ids = new Uint8Array(S * S);
+        // zoomed far out a pixel covers more than one biome: the coarse levels show the most common one of sub × sub samples
+        // spread over the pixel (a point sample there reads as noise)
+        const sub = bpp >= 512 ? 4 : bpp >= 128 ? 3 : 1, votes = new Uint16Array(256), seen = [];
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
             const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
             const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-            ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h);
+            if (sub === 1) { ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h); continue; }
+            let best = 0, bestN = 0;
+            for (let sj = 0; sj < sub; sj++) for (let si = 0; si < sub; si++) {
+                const id = this.biomeAt(x0 + i * bpp + Math.floor((si + 0.5) * bpp / sub), z0 + j * bpp + Math.floor((sj + 0.5) * bpp / sub), h);
+                if (!votes[id]) seen.push(id);
+                if (++votes[id] > bestN) { bestN = votes[id]; best = id; }
+            }
+            ids[j * S + i] = best;
+            for (const id of seen) votes[id] = 0; seen.length = 0;
         }
-        const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea);
+        const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea, bpp);
         return {px, ids, heights: Hc, hg: HG};
     }
     /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
     async mapTile(tx, tz, bpp, S) {
         const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
-        if (key) { const t = decodeMapTile(await cacheGet(key), S, this.dim); if (t) return t; }
+        if (key) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
         if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
         return r;

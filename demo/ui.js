@@ -53,7 +53,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerGrid', 'Coordinate grid')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerGrid', 'Coordinate grid')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
   ${section('data', 'Game data', `
@@ -94,6 +94,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 <div id="maploading" class="surface chrome" role="status" aria-live="polite" hidden><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
 <div id="viewbar" class="seg surface chrome" role="group" aria-label="View mode">${VIEWS.map(([id, ic, name, tip]) =>
     `<button class="btn" id="${id}" type="button" data-view="${id}" aria-pressed="false" data-tip="${esc(name)}\n${esc(tip)}">${icon(ic)}${name}</button>`).join('')}</div>
+<div id="minimapBox" class="surface chrome"><canvas id="minimap" role="img" aria-label="Minimap of the whole world, with your view marked. Click to go there"></canvas></div>
 <div id="mapctl" class="chrome">
   <button class="btn" id="zoomIn" type="button" aria-label="Zoom in" data-tip="Zoom in · wheel or +">+</button>
   <button class="btn" id="zoomOut" type="button" aria-label="Zoom out" data-tip="Zoom out · wheel or −">−</button>
@@ -295,13 +296,19 @@ $('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
 const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerOutlines = $('layerOutlines'), layerGrid = $('layerGrid');
-layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerOutlines.checked = store.get('seedx-outlines-v2') === '1';   // off by default layerGrid.checked = store.get('seedx-grid') !== '0';
+layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerOutlines.checked = store.get('seedx-outlines-v2') === '1';   // off by default
+layerGrid.checked = store.get('seedx-grid') !== '0';
+const layerMini = $('layerMini');
+layerMini.checked = store.get('seedx-minimap') !== '0';
 function applyLayers() {
+    document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
-    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked;
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked;
     store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
+    store.set('seedx-minimap', layerMini.checked ? '1' : '0');
 }
-layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerOutlines.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
+for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini]) el.addEventListener('change', applyLayers);
+applyLayers();
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 
 // ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------

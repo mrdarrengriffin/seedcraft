@@ -290,7 +290,7 @@ function readSavedTiles(prefix, keys) {
         const got = await cacheGetRaw(keys.map(k => prefix + k));
         await Promise.all(keys.map(async k => {
             try {
-                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION);
+                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION, Number(k.split(',')[0]));
                 if (!t) savedMissed();
                 if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
                 const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
@@ -551,7 +551,7 @@ async function installWorldgen(files, version, stage) {
     if (unsupportedWorldgen(files, json)) return;
     const pack = {...packWorldgen(files), code: await generatorFingerprint(), templates: level};
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
-    genPack = pack; mapOnly = true; exactSets = setsOf(json);
+    genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
     pool.broadcast({type: 'worldgen', gen: genPack});
     updateExact(); checkSavedMap();
@@ -750,8 +750,8 @@ function exitFly() {
 const strideFor = d => d < 260 ? 2 : d < 640 ? 4 : d < 1400 ? 8 : 16;
 let desiredChunkKeys = [], desiredTileCount = 0, nearTilesReady = false, jobQueue = [], jobEpoch = 0;
 function schedule(c, W, H) {
-    const jobs = [];
-    if (fade < 1 && !fly) {
+    const jobs = [], mapOn = fade < 1 && !fly;
+    if (mapOn || mapLayers.minimap) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
         const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 16), Math.min(MAX_BPP, fine * 4), fine])];
@@ -772,11 +772,13 @@ function schedule(c, W, H) {
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         } };
-        levels.forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        if (mapOn) levels.forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        // the minimap: the whole world in the coarsest level's 2 x 2 tiles
+        if (mapLayers.minimap) want(MAX_BPP, [[-1, -1], [0, -1], [-1, 0], [0, 0]], -1.6e7);
         // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
         // depth finds a map already made, and a thin margin around the view at 4x, for panning
-        for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
-        want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
+        if (mapOn) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
+        if (mapOn) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
         // tiles sent to the workers that have left the view (a pan, a zoom) are called off: nothing offscreen holds up what's on it
         for (const [key, r] of mapSent) if (!wanted.has(key)) { pool.cancel(r); mapSent.delete(key); }
         for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
@@ -975,7 +977,7 @@ function visibleMapTiles(W, H, bpp, grow = 1) {
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: false, grid: true, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, hidden: new Set()};
 /** 1, 2 or 5 times a power of ten, at least v. */
 const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
 // (not toLocaleString: a few dozen labels a frame made it one of the map's costliest calls)
@@ -989,9 +991,9 @@ function drawMap(W, H, dpr) {
     const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
     let fallback = 0, mapHave = 0, mapWant = 0;
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
-    // zoomed far out a pixel stands for kilometres and the biomes turn to noise: the map steps back so the grid, the border and
-    // the size of the world read first
-    ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
+    // zoomed far out a pixel stands for kilometres: the coarse levels show each pixel's most common biome (exact.js biomeTile),
+    // a little stepped back so the grid, the border and the size of the world read first
+    ctx.globalAlpha = Math.max(0.6, Math.min(1, 1 - Math.log2(bpp / 1024) * 0.05));
     for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
         const x = tx * span - cam.x, y = tz * span - cam.z;
         let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
@@ -1116,6 +1118,55 @@ function drawMap(W, H, dpr) {
         for (const [t, sx, sy] of labels) {
             if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue; placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy); }
     }
+}
+
+// ---- minimap: the whole world (inside the border) from the map's coarsest tiles, the view marked; click to go there --------
+const mini = $('minimap'), mctx = mini?.getContext('2d');
+let miniAt = 0;
+function drawMinimap(now, W, H, dpr) {
+    if (!mctx || !mapLayers.minimap || !mini.offsetWidth || now - miniAt < 120) return;
+    miniAt = now;
+    const S = Math.round(mini.offsetWidth * dpr); if (mini.width !== S) { mini.width = S; mini.height = S; }
+    const k = S / (2 * BORDER), m = w => (w + BORDER) * k, span = MAP_TILE * MAX_BPP;
+    mctx.setTransform(1, 0, 0, 1, 0, 0); mctx.globalAlpha = 1; mctx.fillStyle = '#0b0d11'; mctx.fillRect(0, 0, S, S);
+    mctx.imageSmoothingEnabled = true;
+    for (const tz of [-1, 0]) for (const tx of [-1, 0]) {
+        const key = MAX_BPP + ',' + tx + ',' + tz, b = mapTiles.get(key);
+        if (b) mctx.drawImage(b, m(tx * span), m(tz * span), span * k, span * k);
+    }
+    mctx.fillStyle = 'rgba(8,10,14,0.25)'; mctx.fillRect(0, 0, S, S);   // the biomes stay quiet under the marker
+    // the view: the map's footprint in 2D (turned with it), else the camera's spot and heading
+    const p = fly ?? cam, cx = m(p.x), cz = m(p.z), yaw = fly ? fly.yaw : cam.yaw;
+    let quad = null;
+    if (mode === '2d' && !fly) {
+        const zc = zoomOf(H), c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+        quad = [[-W / 2, -H / 2], [W / 2, -H / 2], [W / 2, H / 2], [-W / 2, H / 2]].map(([u, v]) => [m(cam.x + (c * u - s * v) / zc), m(cam.z + (s * u + c * v) / zc)]);
+    }
+    const size = quad ? Math.hypot(quad[2][0] - quad[0][0], quad[2][1] - quad[0][1]) : 0;
+    mctx.lineWidth = Math.max(1, dpr);
+    if (size < 8 * dpr) {   // smaller than the marker: crosshairs through the minimap, so the spot is easy to find
+        mctx.strokeStyle = 'rgba(255,255,255,0.35)'; mctx.beginPath(); mctx.moveTo(cx, 0); mctx.lineTo(cx, S); mctx.moveTo(0, cz); mctx.lineTo(S, cz); mctx.stroke();
+        if (mode !== '2d' || fly) {   // which way the 3D camera looks
+            const dx = Math.sin(yaw), dz = -Math.cos(yaw);
+            mctx.beginPath(); mctx.moveTo(cx, cz); mctx.lineTo(cx + dx * 11 * dpr, cz + dz * 11 * dpr); mctx.strokeStyle = '#ffffff'; mctx.lineWidth = 2 * dpr; mctx.stroke();
+            mctx.lineWidth = Math.max(1, dpr);
+        }
+        mctx.beginPath(); mctx.arc(cx, cz, 3.5 * dpr, 0, Math.PI * 2); mctx.fillStyle = '#ffffff'; mctx.fill(); mctx.strokeStyle = '#11161b'; mctx.stroke();
+    } else {
+        mctx.beginPath(); quad.forEach(([x, y], i) => i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)); mctx.closePath();
+        mctx.fillStyle = 'rgba(255,255,255,0.12)'; mctx.fill(); mctx.strokeStyle = '#ffffff'; mctx.stroke();
+    }
+    mctx.strokeStyle = '#ff5a4f'; mctx.strokeRect(0.5 * dpr, 0.5 * dpr, S - dpr, S - dpr);   // the world border
+}
+if (mini) {
+    let down = null;
+    mini.addEventListener('pointerdown', e => { down = {x: e.offsetX, y: e.offsetY}; e.stopPropagation(); });
+    mini.addEventListener('pointerup', e => {
+        if (!down || Math.hypot(e.offsetX - down.x, e.offsetY - down.y) > 6) { down = null; return; }
+        down = null;
+        const k = 2 * BORDER / mini.offsetWidth, x = Math.round(e.offsetX * k - BORDER), z = Math.round(e.offsetY * k - BORDER);
+        globalThis.__app.goto(x, z); say(`Going to X ${fmtCoord(x)}, Z ${fmtCoord(z)}`);
+    });
 }
 
 // ---- clouds ------------------------------------------------------------------------------------------------
@@ -1775,6 +1826,7 @@ function frame(now) {
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
+    drawMinimap(now, W, H, dpr);
     if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
         stats.benchResult = `${desiredChunkKeys.length} chunks in ${ms.toFixed(0)} ms with ${stats.bench.workers} worker${stats.bench.workers > 1 ? 's' : ''} → ${(desiredChunkKeys.length / ms * 1000).toFixed(0)} chunks/s`;
