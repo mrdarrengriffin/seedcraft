@@ -106,7 +106,27 @@ function checkGenerator(data) {
     // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
     // mode from a worker running other generator code would be a real mix
     const w = want.split('|'), g = data.gen.split('|');
-    if (exact && g.length === w.length && g[2] === w[2] && g[3] === w[3] && g[4] === w[4]) console.error('exact: worker', data.worker, 'runs generator', data.gen, 'but the page expects', want);
+    if (exact && g.length === w.length && g[2] === w[2] && g[3] === w[3] && g[4] === w[4]) {
+        if (g[0] !== w[0] || g[1] !== w[1]) return mixedVersions(data.worker, data.gen, want);
+        console.error('exact: worker', data.worker, 'runs generator', data.gen, 'but the page expects', want);
+    }
+}
+/** The page and its workers loaded different deploys of the generator (an update landed mid-load, through a cache). Nothing
+ *  they make can be used, so: say so once, clear the site's cached files and reload once from the network. */
+let mixedSeen = false;
+function mixedVersions(worker, got, want) {
+    if (mixedSeen) return; mixedSeen = true;
+    console.warn('exact: worker', worker, 'runs generator', got, 'but the page expects', want, '(two versions of the site mixed: reloading)');
+    let tried = false;
+    try { tried = sessionStorage.getItem('seedx-mixed-reload') === '1'; sessionStorage.setItem('seedx-mixed-reload', '1'); } catch { /* no storage: reload anyway, once per page */ }
+    if (tried) { say('Part of the site is out of date in this browser. Please reload the page (Ctrl+Shift+R).'); return; }
+    say('The site was updated while it loaded. Reloading…');
+    const reload = () => location.reload();
+    const sw = navigator.serviceWorker?.controller;
+    if (!sw) return void setTimeout(reload, 300);
+    navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'shell-reset') reload(); });
+    sw.postMessage({type: 'reset-shell'});
+    setTimeout(reload, 2000);   // in case the service worker doesn't answer
 }
 function exactUnavailable(reason, worker) {
     console.error(`exact generator unavailable in worker ${worker}:`, reason);
