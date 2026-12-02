@@ -1,5 +1,6 @@
 // Mineshaft block placement (MineshaftPieces.*.postProcess) on a PieceWriter. Installs place(w, random) on the piece classes.
 import { MSPiece, Corridor, Crossing, Stairs, Room } from './mineshaft.js';
+import { LOOT } from '../loot-hook.js';
 
 const CAVE_AIR = 'minecraft:cave_air';
 const MST_BLOCKS = [
@@ -51,7 +52,8 @@ Corridor.prototype.place = function (w, r) {
     const [X, Y, Z] = w.pos(x, y, z);
     if (w.bb.isInside(X, Y, Z) && e.isAir(w.w.get(X, Y, Z)) && !e.isAir(w.w.get(X, Y - 1, Z))) {
       w.placeBlock('minecraft:rail[shape=' + (r.nextBoolean() ? 'north_south' : 'east_west') + ',waterlogged=false]', x, y, z);
-      r.nextLong();   // chest minecart loot seed
+      const seed = r.nextLong();   // chest minecart loot seed
+      if (LOOT.on) LOOT.on({ kind: 'minecart', x: X, y: Y, z: Z, seed, piece: this });   // reporting only
     }
   };
   for (let section = 0; section < this.numSections; section++) {

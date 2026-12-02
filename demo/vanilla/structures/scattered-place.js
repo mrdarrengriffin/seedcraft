@@ -4,6 +4,8 @@ import { ScatteredPiece, BuriedTreasurePiece } from './simple.js';
 import { canonical } from './blockstate.js';
 import { Legacy } from '../random.js';
 import { BB } from './util.js';
+import { LOOT } from '../loot-hook.js';
+
 
 const f = Math.fround;
 const S = s => canonical(s.includes(':') ? s : 'minecraft:' + s);
@@ -183,7 +185,13 @@ export function desertPyramidAfterPlace(w, st, chunkBB, seed) {
   const uniq = new Map();
   let roof = null;
   for (const p of st.pieces) { if (!p.sandPositions) continue; for (const q of p.sandPositions) uniq.set(q.join(','), q); roof = p.collapsedRoof; }
-  const put = (q, s) => { if (chunkBB.isInside(q[0], q[1], q[2])) w.set(q[0], q[1], q[2], s); };
+  const put = (q, s) => {
+    if (!chunkBB.isInside(q[0], q[1], q[2])) return;
+    w.set(q[0], q[1], q[2], s);
+    // reporting only (loot-hook.js): the brushable block's loot seed is its position, BlockPos.asLong
+    if (LOOT.on && s.startsWith('minecraft:suspicious_sand')) LOOT.on({ kind: 'brushable', x: q[0], y: q[1], z: q[2], seed: BigInt.asIntN(64, (BigInt(q[0] & 0x3ffffff) << 38n) | (BigInt(q[2] & 0x3ffffff) << 12n) | BigInt(q[1] & 0xfff)),
+      table: 'minecraft:archaeology/desert_pyramid', block: 'minecraft:suspicious_sand' });
+  };
   if (roof) put(roof, 'minecraft:suspicious_sand[dusted=0]');
   const list = [...uniq.values()].sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);   // Vec3i order: y, z, x
   const bb = BB.encapsulating(st.pieces.map(p => p.bb)), c = bb.center();

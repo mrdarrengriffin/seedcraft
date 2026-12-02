@@ -19,6 +19,7 @@ import { canonical, transformState, blockOf, parseState, stateString } from './b
 import { JigsawPiece } from './jigsaw.js';
 import { Legacy, getSeed } from '../random.js';
 import { STATES, getBlock, setBlock } from '../surface.js';
+import { LOOT } from '../loot-hook.js';
 
 const f32 = Math.fround;
 export const STEPS = ['raw_generation', 'lakes', 'local_modifications', 'underground_structures', 'surface_structures', 'strongholds',
@@ -178,7 +179,7 @@ export function createPlacer(sg, B) {
           for (const rule of rules) {
             if (rule.input(info.state, r) && rule.loc(world.get(info.pos[0], info.pos[1], info.pos[2]), r) && rule.pos(tplPos, info.pos, ref, r)) {
               let nbt = info.nbt;
-              if (rule.loot) { nbt = { ...(nbt ?? {}), LootTable: rule.loot }; r.nextLong(); }
+              if (rule.loot) { nbt = { ...(nbt ?? {}), LootTable: rule.loot }; nbt.LootTableSeed = r.nextLong(); }   // AppendLoot (the seed: reported only)
               return { pos: info.pos, state: rule.out, nbt };
             }
           }
@@ -258,7 +259,10 @@ export function createPlacer(sg, B) {
       }
       world.set(x, y, z, s);
       placed.push(x, y, z);
-      if (info.nbt && st.random && LOOT_CONTAINERS.test(blockOf(s))) st.random.nextLong();   // RandomizableContainer: LootTableSeed
+      if (info.nbt && st.random && LOOT_CONTAINERS.test(blockOf(s))) {   // RandomizableContainer: LootTableSeed
+        const seed = st.random.nextLong();
+        if (LOOT.on && info.nbt.LootTable) LOOT.on({ kind: 'template', x, y, z, seed, table: info.nbt.LootTable, block: blockOf(s), template: tpl.id });   // reporting only
+      } else if (LOOT.on && info.nbt?.LootTableSeed !== undefined) LOOT.on({ kind: 'brushable', x, y, z, seed: info.nbt.LootTableSeed, table: info.nbt.LootTable, block: blockOf(s), template: tpl.id });
     }
     if (st.knownShape === false && placed.length) shapeUpdates(world, placed);
     return true;
@@ -346,6 +350,21 @@ export function createPlacer(sg, B) {
     }
     return true;
   }
+  // Data markers (this chunk's, as StructureTemplate.filterBlocks keeps them) that give a container its loot seed with the
+  // piece's random (setBlockEntityLootTable / setLootTable): the chest 'below' the marker when one is there, or 'at' it (an ocean
+  // ruin's marker places the chest itself)
+  const SHIPWRECK_LOOT = { map_chest: 'minecraft:chests/shipwreck_map', treasure_chest: 'minecraft:chests/shipwreck_treasure', supply_chest: 'minecraft:chests/shipwreck_supply' };
+  function markerLoot(handler, w, chunkBB, p, lootOf) {
+    return (m, q) => {
+      if (handler) handler(m, q);
+      const l = lootOf(m), random = p.placeRandom;
+      if (!l || !random) return;
+      const y = l[0] === 'below' ? q[1] - 1 : q[1];
+      if (!LOOT_CONTAINERS.test(blockOf(w.get(q[0], y, q[2])))) return;
+      const seed = random.nextLong();
+      if (LOOT.on) LOOT.on({ kind: 'marker', x: q[0], y, z: q[2], seed, table: l[1], piece: p });   // reporting only
+    };
+  }
   const PIECE_PLACERS = {
     'minecraft:iglu': (w, p, bb, ref) => {
       const id = p.templateId, off = { 'minecraft:igloo/top': [0, 0, 0], 'minecraft:igloo/middle': [2, -3, 4], 'minecraft:igloo/bottom': [0, -3, -2] }[id];
@@ -353,7 +372,8 @@ export function createPlacer(sg, B) {
       const e = rel(3 - off[0], 0, -off[2]);
       const h = w.height('WORLD_SURFACE_WG', p.tpos[0] + e[0], p.tpos[2] + e[2]);
       const tpos = [p.tpos[0], p.tpos[1] + h - 90 - 1, p.tpos[2]];
-      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_BLOCK], false, tpos, (m, q) => { if (m === 'chest') w.set(q[0], q[1], q[2], 'minecraft:air'); });
+      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_BLOCK], false, tpos, markerLoot((m, q) => { if (m === 'chest') w.set(q[0], q[1], q[2], 'minecraft:air'); },
+        w, bb, p, m => m === 'chest' ? ['below', 'minecraft:chests/igloo_chest'] : null));
       if (id === 'minecraft:igloo/top') {
         const t = rel(3, 0, 5), tx = tpos[0] + t[0], ty = tpos[1] + t[1], tz = tpos[2] + t[2];
         const below = w.get(tx, ty - 1, tz);
@@ -364,7 +384,7 @@ export function createPlacer(sg, B) {
     'minecraft:rupo': (w, p, chunkBB, ref, random) => placeRuinedPortal(w, p, chunkBB, ref, random),
     // EndCityPiece: template (OW: keep air) + data markers; 'Chest…' rolls the chest below's loot seed (shulkers / elytra frames are entities)
     'minecraft:ecp': (w, p, chunkBB, ref, random) => placeTemplatePiece(w, p, chunkBB, ref, [p.overwrite ? IGNORE_STRUCTURE_BLOCK : IGNORE_STRUCTURE_AND_AIR], true, p.tpos,
-      (m, q) => { if (m.startsWith('Chest') && chunkBB.isInside(q[0], q[1] - 1, q[2])) random?.nextLong(); }),
+      (m, q) => { if (m.startsWith('Chest') && chunkBB.isInside(q[0], q[1] - 1, q[2]) && random) { const seed = random.nextLong(); if (LOOT.on) LOOT.on({ kind: 'marker', x: q[0], y: q[1] - 1, z: q[2], seed, table: 'minecraft:chests/end_city_treasure', piece: p }); } }),
     // NetherFossilPiece: the whole fossil (chunk box grown to the template box), then maybe a dried ghast on its floor
     'minecraft:nefos': (w, p, chunkBB, ref) => {
       const fbb = templateBB(p.tpos, p.rot, p.pivot, p.mirrorT, p.size), bb = chunkBB.copy().encapsulate(fbb);
@@ -383,7 +403,7 @@ export function createPlacer(sg, B) {
           if (!bb.isInside(q[0], q[1], q[2]) || blockOf(w.get(q[0], q[1], q[2])) === 'minecraft:chest') return;
           const f = { ChestWest: 'west', ChestEast: 'east', ChestSouth: 'south', ChestNorth: 'north' }[m];
           w.set(q[0], q[1], q[2], 'minecraft:chest[facing=' + (f ? rotd(f) : 'north') + ',type=single,waterlogged=false]');
-          if (random) random.nextLong();
+          if (random) { const seed = random.nextLong(); if (LOOT.on) LOOT.on({ kind: 'marker', x: q[0], y: q[1], z: q[2], seed, table: 'minecraft:chests/woodland_mansion', piece: p }); }
         } else if (m === 'Mage' || m === 'Warrior') w.set(q[0], q[1], q[2], 'minecraft:air');
         else if (m === 'Group of Allays') { const n = w.env?.regionRandom ? w.env.regionRandom.nextIntBound(3) + 1 : 1; if (n > 0) w.set(q[0], q[1], q[2], 'minecraft:air'); }
       });
@@ -402,7 +422,7 @@ export function createPlacer(sg, B) {
         p.tpos[1] = p.isBeached ? minY - (p.size[1] / 2 | 0) - (random ? random.nextIntBound(3) : 0) : mean;
         p.heightAdjusted = true;
       }
-      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_AND_AIR], true);
+      placeTemplatePiece(w, p, bb, ref, [IGNORE_STRUCTURE_AND_AIR], true, p.tpos, markerLoot(null, w, bb, p, m => SHIPWRECK_LOOT[m] ? ['below', SHIPWRECK_LOOT[m]] : null));
       return true;
     },
     'minecraft:orp': (w, p, bb, ref) => {
@@ -422,12 +442,12 @@ export function createPlacer(sg, B) {
       const cold = p.biomeType === 'cold';
       const archy = compileProcessor({ processor_type: 'minecraft:capped', limit: 5, delegate: { processor_type: 'minecraft:rule', rules: [{
         input_predicate: { predicate_type: 'minecraft:block_match', block: cold ? 'minecraft:gravel' : 'minecraft:sand' }, location_predicate: { predicate_type: 'minecraft:always_true' },
-        output_state: cold ? 'minecraft:suspicious_gravel' : 'minecraft:suspicious_sand', block_entity_modifier: { type: 'minecraft:append_loot', loot_table: 'x' } }] } });
+        output_state: cold ? 'minecraft:suspicious_gravel' : 'minecraft:suspicious_sand', block_entity_modifier: { type: 'minecraft:append_loot', loot_table: cold ? 'minecraft:archaeology/ocean_ruin_cold' : 'minecraft:archaeology/ocean_ruin_warm' } }] } });
       const procs = [{ process: (world, info) => (posRandom(info.pos[0], info.pos[1], info.pos[2]).nextFloat() <= p.integrity ? info : null) }, IGNORE_STRUCTURE_AND_AIR, archy];
-      placeTemplatePiece(w, p, bb, ref, procs, true, tpos, (m, q) => {
+      placeTemplatePiece(w, p, bb, ref, procs, true, tpos, markerLoot((m, q) => {
         if (m === 'chest') w.set(q[0], q[1], q[2], 'minecraft:chest[facing=north,type=single,waterlogged=' + (fluidS(w.get(q[0], q[1], q[2])) === 1 || fluidS(w.get(q[0], q[1], q[2])) === 2) + ']');
         else if (m === 'drowned') w.set(q[0], q[1], q[2], q[1] > sg.seaLevel ? 'minecraft:air' : 'minecraft:water[level=0]');
-      });
+      }, w, bb, p, m => m === 'chest' ? ['at', p.isLarge ? 'minecraft:chests/underwater_ruin_big' : 'minecraft:chests/underwater_ruin_small'] : null));
       return true;
     },
   };
@@ -526,6 +546,7 @@ export function createPlacer(sg, B) {
     structuresInStep(step).forEach((id, index) => {
       deco.random.setFeatureSeed(deco.seed, index, stepIndex);
       for (const st of refs.get(id) ?? []) {
+        if (LOOT.on) LOOT.start = st;   // reporting only (loot-hook.js)
         const c = st.pieces[0].bb.center(), ref = [c[0], st.pieces[0].bb.minY, c[2]];
         for (const p of st.pieces) if (p.bb.intersects(chunkBB) && postProcess(world, p, chunkBB, ref, deco.random, env) !== false) placed++;
         if (st.def.type === 'minecraft:desert_pyramid') desertPyramidAfterPlace(world, st, chunkBB, sg.seed);
@@ -538,6 +559,7 @@ export function createPlacer(sg, B) {
         }
       }
     });
+    LOOT.start = null;
     return placed;
   }
   // Chunk post-processing of marked blocks (fences/bars/torches/ladders; Block.updateFromNeighbourShapes when the chunk becomes full)

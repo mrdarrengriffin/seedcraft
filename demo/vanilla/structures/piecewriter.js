@@ -1,5 +1,6 @@
 // StructurePiece block-writing helpers (placeBlock / getBlock / generateBox / ...) for code-built pieces, over a place.js world.
 import { transformState, blockOf } from './blockstate.js';
+import { LOOT } from '../loot-hook.js';
 
 const SHAPE_CHECK = new Set(['nether_brick_fence', 'torch', 'wall_torch', 'oak_fence', 'spruce_fence', 'dark_oak_fence', 'pale_oak_fence', 'acacia_fence',
   'birch_fence', 'jungle_fence', 'ladder', 'iron_bars'].map(n => 'minecraft:' + n));
@@ -66,14 +67,16 @@ export class PieceWriter {
     else if (one !== null) facing = OPP[one];
     else { let d = 'north'; if (solid(d)) d = OPP[d]; if (solid(d)) d = CW[d]; if (solid(d)) d = OPP[d]; facing = d; }
     this.w.set(X, Y, Z, 'minecraft:chest[facing=' + facing + ',type=single,waterlogged=false]');
-    r.nextLong();   // loot table seed
+    const seed = r.nextLong();   // loot table seed
+    if (LOOT.on) LOOT.on({ kind: 'chest', x: X, y: Y, z: Z, seed, piece: this.p });   // reporting only
     return true;
   }
   createDispenser(r, x, y, z, facing) {
     const [X, Y, Z] = this.pos(x, y, z);
     if (!this.bb.isInside(X, Y, Z) || blockOf(this.w.get(X, Y, Z)) === 'minecraft:dispenser') return false;
     this.placeBlock('minecraft:dispenser[facing=' + facing + ',triggered=false]', x, y, z);
-    r.nextLong();
+    const seed = r.nextLong();
+    if (LOOT.on) LOOT.on({ kind: 'dispenser', x: X, y: Y, z: Z, seed, piece: this.p });   // reporting only
     return true;
   }
   maybeGenerateBlock(r, p, x, y, z, state) { if (r.nextFloat() < p) this.placeBlock(state, x, y, z); }

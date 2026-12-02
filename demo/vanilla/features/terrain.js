@@ -5,6 +5,7 @@ import { intProvider, stateProvider, blockPredicate, blockSetTest, ruleTest } fr
 import { DIRS, DOWN, UP, NORTH, SOUTH, WEST, EAST, HORIZONTAL, CLOCKWISE, OPPOSITE } from './blocks.js';
 import { HM } from './world.js';
 import { msin, mcos } from './basic.js';
+import { LOOT } from '../loot-hook.js';
 
 const fr = Math.fround;
 export const FEATURES = {};
@@ -142,7 +143,7 @@ FEATURES.monster_room = (K) => {
       let walls = 0;
       for (const d of HORIZONTAL) if (B.solid(L.getBlock(x + DIRS[d][0], y, z + DIRS[d][2]))) walls++;
       if (walls === 1) {
-        if (safeSet(L, x, y, z, reorient(L, x, y, z, CHEST))) r.nextLong();   // loot table seed
+        if (safeSet(L, x, y, z, reorient(L, x, y, z, CHEST))) { const seed = r.nextLong(); if (LOOT.on) LOOT.on({ kind: 'dungeon', x, y, z, seed, table: 'minecraft:chests/simple_dungeon' }); }   // loot table seed (reported only)
         else if (B.hasBlockEntity(L.getBlock(x, y, z))) r.nextLong();
         break;
       }
