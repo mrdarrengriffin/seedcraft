@@ -98,6 +98,8 @@ interface ServerStatus {
     version: {name: string; protocol: number | null} | null; players: {online: number; max: number; sample: {name: string; id: string}[]} | null;
     motd: {raw: unknown; text: string} | null; favicon: string | null; latency: number | null;
     enforcesSecureChat?: boolean; error?: string; fetchedAt: string;
+    /** Set when the answer came from mcstatus.io rather than our own ping. */
+    via?: string;
 }
 
 async function server(q: string, edition: 'java' | 'bedrock', ip: string, origin: string, env: Env, ctx: Ctx): Promise<Response> {
@@ -142,6 +144,10 @@ async function server(q: string, edition: 'java' | 'bedrock', ip: string, origin
                     };
                 } catch (e) {
                     out = {...base, online: false, port: target.port, srv, ip: ipAddr, error: e instanceof Error && /timed out/.test(e.message) ? 'No answer (timed out).' : 'The server didn\'t answer.', fetchedAt: ''};
+                    // Workers can't open sockets into Cloudflare's own address ranges, and many big networks (Hypixel and others
+                    // behind Cloudflare Spectrum or TCPShield) live there: ask mcstatus.io before calling the server offline.
+                    const alt = await javaViaMcstatus(t.host, t.port ?? 25565).catch(() => null);
+                    if (alt?.online) out = {...alt, srv: srv ?? alt.srv, ip: ipAddr};
                 }
             }
         }
@@ -152,6 +158,24 @@ async function server(q: string, edition: 'java' | 'bedrock', ip: string, origin
     out.fetchedAt = new Date().toISOString();
     store(ctx, origin, key, out, MIN);
     return json(out, 200, MIN);
+}
+
+/** Java status from mcstatus.io: the fallback when our own ping can't reach the server. The address was checked already. */
+async function javaViaMcstatus(host: string, port: number): Promise<ServerStatus> {
+    const r = await fetch(`https://api.mcstatus.io/v2/status/java/${encodeURIComponent(host)}:${port}`, {headers: {'user-agent': UA, accept: 'application/json'}, signal: AbortSignal.timeout(8000)});
+    if (!r.ok) throw new HttpError(502, `mcstatus.io answered ${r.status}`);
+    const j = await r.json() as {online: boolean; ip_address?: string; srv_record?: {host?: string; port?: number} | null; icon?: string | null;
+        version?: {name_raw?: string; name_clean?: string; protocol?: number}; players?: {online?: number; max?: number; list?: {uuid?: string; name_clean?: string}[]};
+        motd?: {raw?: string; clean?: string}};
+    const fav = typeof j.icon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(j.icon) && j.icon.length < 200_000 ? j.icon : null;
+    return {
+        online: !!j.online, edition: 'java', host, port, srv: j.srv_record?.host ? `${j.srv_record.host}:${j.srv_record.port ?? port}` : null,
+        ip: j.ip_address ?? null, latency: null, favicon: fav,
+        version: j.version ? {name: j.version.name_raw ?? j.version.name_clean ?? '', protocol: j.version.protocol ?? null} : null,
+        players: j.players ? {online: j.players.online ?? 0, max: j.players.max ?? 0,
+            sample: (j.players.list ?? []).slice(0, 12).map(x => ({name: String(x.name_clean ?? '').slice(0, 64), id: String(x.uuid ?? '')}))} : null,
+        motd: j.motd ? {raw: j.motd.raw ?? '', text: j.motd.clean ?? ''} : null, fetchedAt: '', via: 'mcstatus.io',
+    };
 }
 
 async function bedrock(host: string, port: number): Promise<ServerStatus> {
