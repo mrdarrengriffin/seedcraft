@@ -7,3 +7,6 @@
 #   /server/*  /server/  200
 # (astro dev doesn't apply these: open /player/#Notch-style links there, or test with `npm run build` + serve.py --prod.)
 # The page then reads the name from location.pathname. Rules are tried in order; the first match wins.
+
+# /versions/<id>/: one version's patch notes and jar (src/pages/versions/index.astro reads the id from the path)
+/versions/*  /versions/  200
