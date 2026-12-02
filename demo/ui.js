@@ -400,6 +400,7 @@ function tick(now) {
         } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
+        let big = false;
         const segs = [], pct = (have, want) => Math.min(99, Math.floor(100 * have / Math.max(1, want))) + '%';
         if (a.ready || a.mapReady) {
             const lp = a.loadProgress ?? {chunks: 0, structures: 0, far: {have: 0, want: 0}};
@@ -410,11 +411,16 @@ function tick(now) {
             } else {
                 // the surface first (no caves), then the exact chunks: trees and plants, buildings and the caves come with them
                 if (lp.chunks && lp.terrain < lp.chunks) segs.push(`Terrain ${pct(lp.terrain, lp.chunks)}`);
-                if (lp.chunks && lp.detail < lp.chunks) segs.push(`Trees & plants, buildings, caves ${pct(lp.detail, lp.chunks)}`);
-                if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant terrain ${pct(lp.far.have, lp.far.want)}`);
+                if (lp.chunks && lp.detail < lp.chunks) segs.push(`${lp.terrain < lp.chunks ? 'then trees & plants, buildings and caves' : 'Trees & plants, buildings and caves'} ${pct(lp.detail, lp.chunks)}`);
+                if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant land ${pct(lp.far.have, lp.far.want)}`);
             }
+            // while the 3D view can't show much yet, say so plainly in the middle of the screen; once its ground is in, the small pill
+            if (lp.entering) segs.unshift(`Loading 3D… ${pct(lp.far.have, lp.far.want || 1)}`);
+            big = lp.entering || (mode !== '2d' && ((lp.chunks && lp.terrain < lp.chunks * 0.8) || (lp.far.want && lp.far.have < lp.far.want * 0.6)));
+            if (big && !lp.entering && mode !== '2d') segs.unshift('Still loading the 3D view:');
         } else segs.push('Loading game data…');
         $('maploading').hidden = !segs.length;
+        $('maploading').classList.toggle('big', !!segs.length && big);
         if (segs.length) { const t = segs.join(' · '); if ($('maploadingTxt').textContent !== t) $('maploadingTxt').textContent = t; }
         if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len) + (ppb * 6e7 < innerWidth * 3 ? ' · world 60,000 km' : ''); $('readout').classList.remove('noscale'); }
         else $('readout').classList.add('noscale');

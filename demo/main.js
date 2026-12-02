@@ -50,6 +50,7 @@ let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) 
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
+let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
 const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
@@ -1863,7 +1864,7 @@ globalThis.__app = {
         const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
         for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
         const far = lodOn() ? lod.progress : {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount};
-        return {chunks: want, terrain, detail, far,
+        return {chunks: want, terrain, detail, far, entering: mode === '2d' && enterAskedAt > 0,
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
     get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
@@ -1933,8 +1934,17 @@ function frame(now) {
         cam.x = clampB(cam.x); cam.z = clampB(cam.z);
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
-        if (mode === '2d' && cam.dist < enterDist() && assets) { enterAskedAt ||= now; if (nearTilesReady || now - enterAskedAt > ENTRY_WAIT || !opts.surface) { mode = '3d'; enterAskedAt = 0; } }
-        else enterAskedAt = 0;
+        // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
+        // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
+        if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
+            enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
+            if (assets && (nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000)) {
+                mode = '3d'; enterAskedAt = 0;
+                if (entryWant < cam.dist - 1) flight = {t0: now, ms: 900, from: cam.dist, to: entryWant};
+                entryWant = null;
+            } else if (cam.dist < enterDist() - 1) { flight = null; cam.dist = enterDist() - 1; }
+        }
+        else { enterAskedAt = 0; entryWant = null; }
         if (mode === '3d' && cam.dist > exitDist()) mode = '2d';
     }
     fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));

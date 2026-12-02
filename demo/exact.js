@@ -439,7 +439,18 @@ export class ExactWorld {
     /** The mesher's input for a terrain-stage chunk: neighbours' terrain chunks this worker has, else its own edge repeated. */
     terrainPadded(cx, cz) {
         const c = this.terrain(cx, cz);
-        return this.padVolume(c, k => { const [dx, dz] = NB[k], f = this.tcache.get((cx + dx) + ',' + (cz + dz)); return f ? {s: f.sides[NB_SIDE[k]], L: f.L} : null; });
+        // a neighbour this worker hasn't made: its own edge stands in, lowered by 16 blocks (else, where the real neighbour is lower,
+        // neither chunk drew the step between them: thin cracks of sky along chunk borders until the final chunks came)
+        const low = k => {
+            if (NB[k][0] && NB[k][1]) return null;   // a corner column: its own, as before
+            const side = c.sides[NB[k][0] === 1 ? 1 : NB[k][0] === -1 ? 0 : NB[k][1] === 1 ? 3 : 2], s = side.slice(), L = c.L;
+            for (let i = 0; i < 16; i++) {
+                let top = L - 1; while (top >= 0 && !s[top * 16 + i]) top--;
+                for (let y = Math.max(0, top - 15); y <= top; y++) if (s[y * 16 + i] !== this.water) s[y * 16 + i] = 0;
+            }
+            return {s, L};
+        };
+        return this.padVolume(c, k => { const [dx, dz] = NB[k], f = this.tcache.get((cx + dx) + ',' + (cz + dz)); return f ? {s: f.sides[NB_SIDE[k]], L: f.L} : low(k); });
     }
     /** Whether the final chunk is already made (this worker's memory or the IndexedDB cache): no terrain stage needed. */
     async hasFinal(cx, cz) {
