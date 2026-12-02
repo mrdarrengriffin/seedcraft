@@ -1,0 +1,64 @@
+// node tools/seedfinder/logic-test.mjs [seeds] — the seed finder's answers (search.js: layouts, cheap pass, full engine) against
+// a plain evaluation of the same query with only the full engine (every candidate start generated, every biome read, the
+// spawn search without pruning) for random seeds. Any difference is a bug in the shortcuts.
+import { nodeSearcher } from './node-searcher.mjs';
+import { createGenerator } from '../../demo/vanilla/terrain.js';
+import { createBiomeSource } from '../../demo/vanilla/biomes.js';
+import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
+import { createLocator } from '../../demo/vanilla/structures/locate.js';
+import { createDensityContext } from '../../demo/vanilla/density.js';
+import { findSpawnChunk } from '../../demo/seedfinder/spawn.js';
+import { lowerOf, upperOf } from '../../demo/seedfinder/rng.js';
+import { gridStep } from '../../demo/seedfinder/search.js';
+const S = nodeSearcher(), N = +(process.argv[2] ?? 60);
+const Q = {t: 'any', c: [
+  {t: 'all', c: [{t: 's', id: 'v', s: 'village', n: 1, r: 500, at: 's'}, {t: 'none', c: [{t: 's', s: 'desert_pyramid', n: 1, r: 700, at: 's'}]}, {t: 's', s: 'ruined_portal', n: 1, r: 600, at: '#v'}]},
+  {t: 'b', b: ['cherry_grove', 'meadow'], m: 'near', r: 400, at: 's'},
+  {t: 'all', c: [{t: 'b', b: ['jungle', 'bamboo_jungle', 'sparse_jungle'], m: 'at', at: 's'}, {t: 's', s: 'jungle_pyramid', n: 1, r: 1500, at: 's'}]},
+]};
+const q = S.setQuery(Q);
+function plain(seed) {
+  const gen = createGenerator(seed, S.loader), bs = createBiomeSource(gen);
+  const sg = createStructureGenerator({seed, loader: S.loader, generator: gen, biomeSource: bs, templates: S.templates}), L = createLocator(sg);
+  const spawn = findSpawnChunk(createDensityContext(seed, S.loader, {}), S.settings).map(c => c * 16);
+  const starts = new Map();
+  const startsOf = n => {
+    if (starts.has(n.id)) return starts.get(n.id);
+    const set = n._set, p = set.placement, out = [], R = 4000;
+    const anchor = n.at === 's' ? spawn : [0, 0];
+    for (let gx = Math.floor((anchor[0] - R) / 16 / p.spacing); gx <= Math.floor((anchor[0] + R) / 16 / p.spacing); gx++)
+      for (let gz = Math.floor((anchor[1] - R) / 16 / p.spacing); gz <= Math.floor((anchor[1] + R) / 16 / p.spacing); gz++) {
+        const [cx, cz] = p.potentialChunk(seed, gx * p.spacing, gz * p.spacing), st = L.startAt(set.id, cx, cz);
+        if (st && n._ids.has(st.id)) out.push(st);
+      }
+    starts.set(n.id, out); return out;
+  };
+  const anchors = n => n.at === 's' ? [spawn] : n.at === 'o' ? [[0, 0]] : Array.isArray(n.at) ? [n.at] : ev(S.byId.get(n.at.slice(1))).list.map(s => [s.lx, s.lz]);
+  const surf = (x, z) => bs.getNoiseBiome(x >> 2, 64, z >> 2).slice(10);
+  const memo = new Map();
+  function ev(n) {
+    if (memo.has(n.id)) return memo.get(n.id);
+    let r;
+    if (n.t === 'all') r = {v: n.c.every(c => ev(c).v)};
+    else if (n.t === 'any') r = {v: n.c.some(c => ev(c).v)};
+    else if (n.t === 'none') r = {v: !n.c.some(c => ev(c).v)};
+    else if (n.t === 's') { const A = anchors(n), list = startsOf(n).filter(s => A.some(a => Math.hypot(s.lx - a[0], s.lz - a[1]) <= n.r)); r = {v: list.length >= n.n, list}; }
+    else {
+      const A = anchors(n);
+      if (n.m === 'at') r = {v: A.some(a => n.b.includes(surf(a[0], a[1])))};
+      else { const st = gridStep(n.r), k = Math.floor(n.r / st); r = {v: A.some(a => { for (let j = -k; j <= k; j++) for (let i = -k; i <= k; i++) if (i * i + j * j <= k * k && n.b.includes(surf(a[0] + i * st, a[1] + j * st))) return true; return false; })}; }
+    }
+    memo.set(n.id, r); return r;
+  }
+  return ev(q).v;
+}
+let agree = 0, yes = 0;
+const t0 = performance.now();
+for (let i = 0; i < N; i++) {
+  const seed = BigInt.asIntN(64, BigInt(Math.floor(Math.random() * 2 ** 32)) << 32n | BigInt(Math.floor(Math.random() * 2 ** 32)));
+  const lay = S.layout(lowerOf(seed)), mine = !!(lay && S.evalSeed(lay, upperOf(seed))), ref = plain(seed);
+  if (mine === ref) agree++; else console.log('DIFFERENT', seed, 'finder', mine, 'plain', ref);
+  if (ref) yes++;
+}
+console.log(`finder = plain engine for ${agree} / ${N} random seeds (${yes} match the query) in ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+process.exitCode = agree === N ? 0 : 1;

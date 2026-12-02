@@ -45,7 +45,7 @@ export const TOOLS: Tool[] = [
     {slug: 'explorer', name: 'Explorer', category: 'seeds', icon: 'map', live: true, priority: 1.0,
         blurb: 'The whole world on one map and in 3D, down to single blocks, caves, the Nether and the End.',
         keywords: ['map', 'seed map', '3d', 'biomes', 'structures', 'world', 'viewer', 'caves', 'nether', 'end']},
-    {slug: 'seed-finder', name: 'Seed finder', category: 'seeds', icon: 'spyglass', live: false,
+    {slug: 'seed-finder', name: 'Seed finder', category: 'seeds', icon: 'spyglass', live: true,
         blurb: 'Search millions of seeds for the structures and biomes you want, together.',
         keywords: ['find seed', 'search seeds', 'seed search', 'filter']},
     {slug: 'finder', name: 'Structure finders', category: 'seeds', icon: 'compass', live: false,

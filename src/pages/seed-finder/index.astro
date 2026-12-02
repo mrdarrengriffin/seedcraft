@@ -1,0 +1,478 @@
+---
+// src/pages/seed-finder/index.astro — the seed finder: search seeds for structures and biomes, with all / any / none logic,
+// using the exact 26.x generator (demo/vanilla) in workers. The search itself is demo/seedfinder/ (search.js, run by
+// worker.js); this page builds the query, loads the game data (demo/jar.js) and hands out work. Everything is in the link.
+import Site from '@/layouts/Site.astro';
+
+const slug = 'seed-finder';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Seed finder', url: `https://seedcraft.app/${slug}/`,
+  description: 'Search seeds for villages, witch huts, biomes, fortresses and more, with exact 26.x world generation. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Seed finder for Minecraft: Java Edition · Seedcraft"
+  description="Find seeds with the structures and biomes you want: villages at spawn, quad witch huts, fortresses near 0, 0. Exact 26.x generation, free, no ads."
+  ogTitle="Seed finder · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Seed finder</h1>
+    <p class="lede">Describe the world you want and search seeds for it in your browser. Every match is checked with the game's own world generation for 26.x.</p>
+  </div>
+
+  <div class="layout">
+    <div class="stack">
+      <section class="panel stack" aria-labelledby="h-presets">
+        <h2 id="h-presets">Start from a preset</h2>
+        <div class="row" id="presets"></div>
+      </section>
+
+      <section class="panel stack" aria-labelledby="h-conds">
+        <div class="row between">
+          <h2 id="h-conds">Conditions</h2>
+          <button class="btn ghost" type="button" id="clear">Clear all</button>
+        </div>
+        <div id="builder"></div>
+        <p class="note">Distances are flat (x and z), to the spot <code>/locate</code> reports. Nether coordinates are nether blocks.
+          Biomes are the surface biome, as on the map. Spawn is the game's own spawn search: on dry land the world spawn is that
+          chunk's north-west corner (in water the game can move it up to five chunks).</p>
+        <p class="note warn" id="problems" role="alert" hidden></p>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="panel stack" aria-labelledby="h-search">
+        <h2 id="h-search">Search</h2>
+        <label class="field" for="version"><span class="label">Game version</span><select id="version"><option value="release">Latest release</option><option value="snapshot">Latest snapshot</option></select></label>
+        <p class="note" id="dataStatus" aria-live="polite">Game data: not loaded yet.</p>
+        <label class="field" for="from"><span class="label">Start at seed</span><input id="from" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="0"></label>
+        <label class="field" for="threads"><span class="label">Threads</span><select id="threads"></select></label>
+        <div class="row">
+          <button class="btn primary" type="button" id="go">Search</button>
+          <button class="btn" type="button" id="stop" disabled>Stop</button>
+          <button class="btn ghost" type="button" id="share">Copy link</button>
+        </div>
+        <dl class="stats" aria-live="off">
+          <div><dt>Speed</dt><dd id="rate">–</dd></div>
+          <div><dt>Seeds checked</dt><dd id="checked">0</dd></div>
+          <div><dt>Matches</dt><dd id="count">0</dd></div>
+          <div class="wide"><dt>Resume from</dt><dd id="cursor">–</dd></div>
+        </dl>
+        <p class="note" id="searchStatus" aria-live="polite"></p>
+      </section>
+
+      <section class="panel stack" aria-labelledby="h-results">
+        <h2 id="h-results">Matches</h2>
+        <ol id="results" class="results"></ol>
+        <p class="note" id="noResults">Matches appear here as they are found.</p>
+      </section>
+    </div>
+  </div>
+</Site>
+
+<style>
+  .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); margin-bottom: var(--s8); }
+  @media (min-width: 960px) { .layout { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: start; } }
+  .panel h2 { font-size: var(--fs-title); line-height: var(--lh-title); margin: 0; }
+  .between { justify-content: space-between; }
+  .warn { color: var(--warn); }
+  code { font-family: var(--mono); }
+  .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); margin: 0; }
+  .stats div { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s2); min-width: 0; }
+  .stats .wide { grid-column: 1 / -1; }
+  .stats dt { font-size: var(--fs-meta); color: var(--text-muted); }
+  .stats dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+  .results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  @media (min-width: 960px) { .results { max-height: 70vh; overflow-y: auto; padding-right: var(--s1); } }
+  @media (max-width: 600px) { :global(.field input), :global(.field select) { font-size: 16px; } }
+</style>
+
+<style is:global>
+  /* the condition builder (built by the script below) */
+  .cond { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); background: var(--surface-solid); }
+  .cond.group { background: transparent; border-style: dashed; }
+  .cond legend { padding: 0 var(--s1); color: var(--text-muted); font-size: var(--fs-meta); }
+  .cond .fields { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 560px) { .cond .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cond .fields .full { grid-column: 1 / -1; } }
+  .cond .children { display: flex; flex-direction: column; gap: var(--s2); }
+  .cond .summary { color: var(--text-muted); font-size: var(--fs-meta); }
+  .cond .tools { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .chips { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  .chip { display: inline-flex; align-items: center; gap: var(--s1); padding: 0 0 0 var(--s2); border: 1px solid var(--border); border-radius: 999px; background: var(--surface-raised); }
+  .chip button { background: none; border: 0; color: var(--text-muted); cursor: pointer; min-width: 28px; height: 28px; border-radius: 999px; }
+  .chip button:hover { color: var(--text); }
+  .result { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); background: var(--surface-solid); display: flex; flex-direction: column; gap: var(--s2); }
+  .result .seed { font-family: var(--mono); font-size: var(--fs-title); color: var(--text-strong); overflow-wrap: anywhere; }
+  .result ul { margin: 0; padding-left: var(--s4); display: flex; flex-direction: column; gap: 2px; }
+  .result a { color: var(--focus); }
+  .preset-btn { white-space: normal; height: auto; min-height: var(--h); padding: var(--s1) var(--s3); text-align: left; }
+</style>
+
+<script>
+  // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
+  const load = (u: string) => import(/* @vite-ignore */ u);
+  main();
+  async function main() {
+  const Q: any = await load('/demo/seedfinder/query.js');
+  const $ = (id: string) => document.getElementById(id)!;
+  const h = (tag: string, attrs: Record<string, any> = {}, ...kids: any[]) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'text') el.textContent = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) el.append(c);
+    return el;
+  };
+  const nf = new Intl.NumberFormat('en-GB');
+
+  // ---- state (all of it in the link: #q=<query>&v=<version>&from=<seed>&w=<threads>)
+  const params = new URLSearchParams(location.hash.slice(1));
+  let query: any = (params.get('q') && Q.decodeQuery(params.get('q'))) || Q.preset('village-spawn');
+  let version = /^(release|snapshot|[\w.-]{2,40})$/.test(params.get('v') ?? '') ? params.get('v')! : 'release';
+  const cores = Math.max(1, navigator.hardwareConcurrency || 4);
+  let threads = Math.min(cores, Math.max(1, Number(params.get('w')) || Math.min(4, Math.max(1, cores - 1))));
+  ($('from') as HTMLInputElement).value = params.get('from') ?? '';
+  function writeLink() {
+    const p = new URLSearchParams();
+    p.set('q', Q.encodeQuery(query));
+    if (version !== 'release') p.set('v', version);
+    const from = ($('from') as HTMLInputElement).value.trim();
+    if (from) p.set('from', from);
+    if (params.get('w') || threads !== Math.min(4, Math.max(1, cores - 1))) p.set('w', String(threads));
+    history.replaceState(null, '', '#' + p);
+  }
+
+  // ---- presets
+  for (const p of Q.PRESETS) $('presets').append(h('button', {class: 'btn preset-btn', type: 'button', title: p.blurb, onclick: () => { stopSearch(); query = Q.preset(p.key); render(); }}, p.label));
+  $('clear').onclick = () => { stopSearch(); query = {t: 'all', id: 'root', c: []}; query = Q.normalise(query); render(); };
+
+  // ---- the condition builder
+  let available: Set<string> | null = null;   // structure keys the loaded data has
+  let biomes: string[] = ['plains', 'mushroom_fields', 'desert', 'jungle', 'badlands', 'ice_spikes', 'cherry_grove', 'dark_forest', 'pale_garden', 'swamp', 'savanna', 'taiga', 'snowy_plains', 'forest', 'flower_forest', 'meadow', 'ocean', 'deep_ocean', 'warm_ocean', 'river', 'beach', 'stony_peaks', 'jagged_peaks'];
+  const byId = () => new Map(Q.nodes(query).map((n: any) => [n.id, n]));
+  const structNumber = () => { const m = new Map(); let i = 0; for (const n of Q.nodes(query)) if (n.t === 's') m.set(n.id, ++i); return m; };
+  let scope = 'x';   // the node whose fields are being built: field ids are stable across re-renders (focus stays put)
+  function field(label: string, control: HTMLElement, cls = '') {
+    const id = control.id || (control.id = `c-${scope}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
+    return h('label', {class: 'field ' + cls, for: id}, h('span', {class: 'label'}, label), control);
+  }
+  function num(value: number, min: number, max: number, onchange: (v: number) => void, step = 1) {
+    return h('input', {type: 'number', inputmode: 'numeric', min, max, step, value, onchange: (e: any) => { const v = Math.round(Number(e.target.value)); onchange(Number.isFinite(v) ? v : min); }});
+  }
+  function structSelect(n: any) {
+    const sel = h('select', {onchange: (e: any) => { n.s = e.target.value; if (Q.STRUCTURE_BY_KEY[n.s].dim !== 'overworld' && n.at === 's') n.at = 'o'; changed(); }});
+    for (const dim of ['overworld', 'nether', 'end']) {
+      const g = h('optgroup', {label: Q.DIM_LABEL[dim]});
+      for (const S of Q.STRUCTURES) if (S.dim === dim && (!available || available.has(S.key) || S.key === n.s)) g.append(h('option', {value: S.key, selected: S.key === n.s}, S.label + (available && !available.has(S.key) ? ' (not in this version)' : '')));
+      sel.append(g);
+    }
+    return sel;
+  }
+  function anchorFields(n: any, dim: string) {
+    const nums = structNumber(), ids = byId(), out: HTMLElement[] = [];
+    const v = Array.isArray(n.at) ? 'xz' : n.at;
+    const sel = h('select', {onchange: (e: any) => { const x = e.target.value; n.at = x === 'xz' ? [0, 0] : x; changed(); }});
+    if (dim === 'overworld') sel.append(h('option', {value: 's', selected: v === 's'}, 'spawn'));
+    sel.append(h('option', {value: 'o', selected: v === 'o'}, dim === 'nether' ? 'nether 0, 0' : '0, 0'));
+    sel.append(h('option', {value: 'xz', selected: v === 'xz'}, 'coordinates…'));
+    for (const [id, k] of nums) {
+      const r: any = ids.get(id);
+      if (id === n.id || Q.dimOf(r) !== dim) continue;
+      sel.append(h('option', {value: '#' + id, selected: v === '#' + id}, `the ${Q.STRUCTURE_BY_KEY[r.s].label.toLowerCase()} of condition ${k}`));
+    }
+    if (typeof n.at === 'string' && n.at.startsWith('#') && ![...sel.querySelectorAll('option')].some((o: any) => o.value === n.at)) sel.append(h('option', {value: n.at, selected: true}, 'a missing condition'));
+    out.push(field('of', sel));
+    if (Array.isArray(n.at)) {
+      out.push(field('x', num(n.at[0], -30000000, 30000000, x => { n.at[0] = x; changed(); })));
+      out.push(field('z', num(n.at[1], -30000000, 30000000, z => { n.at[1] = z; changed(); })));
+    }
+    return out;
+  }
+  function leafFields(n: any) {
+    scope = n.id;
+    const f: HTMLElement[] = [];
+    const kind = h('select', {onchange: (e: any) => { const t = e.target.value; const keep = {id: n.id, at: n.at};
+      Object.keys(n).forEach(k => delete n[k]);
+      Object.assign(n, Q.normalise(t === 'b' ? {t: 'b', b: ['plains'], m: 'near', r: 500, ...keep} : t === 'q' ? {t: 'q', s: 'swamp_hut', n: 4, span: 128, r: 3000, ...keep} : {t: 's', s: 'village', n: 1, r: 500, ...keep}));
+      changed(); }},
+      h('option', {value: 's', selected: n.t === 's'}, 'Structures near a spot'),
+      h('option', {value: 'q', selected: n.t === 'q'}, 'Structures close together (quad)'),
+      h('option', {value: 'b', selected: n.t === 'b'}, 'Biome'));
+    f.push(field('Kind', kind, 'full'));
+    if (n.t === 's' || n.t === 'q') {
+      const dim = Q.STRUCTURE_BY_KEY[n.s].dim;
+      f.push(field('Structure', structSelect(n), 'full'));
+      f.push(field('How many', num(n.n, n.t === 'q' ? 2 : 1, 8, v => { n.n = v; changed(); })));
+      if (n.t === 'q') f.push(field('All within', num(n.span, 16, 1000, v => { n.span = v; changed(); }, 8)));
+      f.push(field(n.t === 'q' ? 'Spot within' : 'Within', num(n.r, 0, 30000, v => { n.r = v; changed(); }, 50)));
+      f.push(...anchorFields(n, dim));
+    } else {
+      const chips = h('div', {class: 'chips full', role: 'list', 'aria-label': 'Biomes'});
+      for (const b of n.b) chips.append(h('span', {class: 'chip', role: 'listitem'}, Q.biomeLabel(b),
+        h('button', {type: 'button', 'aria-label': 'Remove ' + Q.biomeLabel(b), onclick: () => { n.b = n.b.filter((x: string) => x !== b); if (!n.b.length) n.b = ['plains']; changed(); }}, '×')));
+      const add = h('select', {onchange: (e: any) => { if (e.target.value && !n.b.includes(e.target.value)) n.b.push(e.target.value); changed(); }},
+        h('option', {value: ''}, n.b.length ? 'add another (any of them counts)…' : 'choose…'), ...biomes.filter(b => !n.b.includes(b)).map(b => h('option', {value: b}, Q.biomeLabel(b))));
+      f.push(h('div', {class: 'full stack'}, chips, field('Biome', add)));
+      const mode = h('select', {onchange: (e: any) => { n.m = e.target.value; Object.assign(n, Q.normalise(n)); changed(); }},
+        h('option', {value: 'at', selected: n.m === 'at'}, 'right at'), h('option', {value: 'near', selected: n.m === 'near'}, 'somewhere within'),
+        h('option', {value: 'area', selected: n.m === 'area'}, 'an area within'));
+      f.push(field('Where', mode));
+      if (n.m !== 'at') f.push(field('Within', num(n.r, 16, n.m === 'area' ? 2048 : 30000, v => { n.r = v; changed(); }, 50)));
+      if (n.m === 'area') f.push(field('At least (blocks²)', num(n.a, 256, 4000000, v => { n.a = v; changed(); }, 256)));
+      f.push(...anchorFields(n, 'overworld'));
+    }
+    return f;
+  }
+  function nodeEl(n: any, parent: any, depth: number): HTMLElement {
+    const nums = structNumber();
+    const remove = parent && h('button', {class: 'btn ghost', type: 'button', onclick: () => { parent.c = parent.c.filter((x: any) => x !== n); changed(); }}, 'Remove');
+    if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
+      const mode = h('select', {onchange: (e: any) => { n.t = e.target.value; changed(); }},
+        h('option', {value: 'all', selected: n.t === 'all'}, 'all of these'), h('option', {value: 'any', selected: n.t === 'any'}, 'any of these'),
+        h('option', {value: 'none', selected: n.t === 'none'}, 'none of these'));
+      const kids = h('div', {class: 'children'}, ...n.c.map((c: any) => nodeEl(c, n, depth + 1)));
+      if (!n.c.length) kids.append(h('p', {class: 'note'}, 'No conditions yet.'));
+      const add = (x: any) => () => { n.c.push(Q.normalise(x)); changed(); };
+      scope = n.id;
+      return h('fieldset', {class: 'cond group'}, h('legend', {}, depth ? 'Group' : 'Find seeds with'),
+        field('Match', mode), kids,
+        h('div', {class: 'tools'},
+          h('button', {class: 'btn', type: 'button', onclick: add({t: 's', s: 'village', n: 1, r: 500, at: 's'})}, '+ Structure'),
+          h('button', {class: 'btn', type: 'button', onclick: add({t: 'b', b: ['plains'], m: 'near', r: 500, at: 's'})}, '+ Biome'),
+          depth < 3 && h('button', {class: 'btn', type: 'button', onclick: add({t: 'any', c: []})}, '+ Group'),
+          remove));
+    }
+    const label = n.t === 's' ? `Condition ${nums.get(n.id)}` : n.t === 'q' ? 'Cluster' : 'Biome';
+    return h('fieldset', {class: 'cond'}, h('legend', {}, label),
+      h('div', {class: 'fields'}, ...leafFields(n)),
+      h('p', {class: 'summary'}, Q.describe(n, byId())),
+      h('div', {class: 'tools'}, remove));
+  }
+  function render() {
+    const focusId = (document.activeElement as HTMLElement)?.id;
+    $('builder').replaceChildren(nodeEl(query, null, 0));
+    const probs = Q.problems(query);
+    $('problems').hidden = !probs.length; $('problems').textContent = probs.join(' ');
+    writeLink();
+    if (focusId && document.getElementById(focusId)) document.getElementById(focusId)!.focus();
+  }
+  function changed() { stopSearch(); query = Q.normalise(query) ?? query; render(); }
+
+  // ---- threads
+  for (let i = 1; i <= cores; i++) $('threads').append(h('option', {value: i, selected: i === threads}, i === 1 ? '1' : String(i)));
+  $('threads').onchange = (e: any) => { threads = Number(e.target.value); stopSearch(); workers.forEach(w => w.terminate()); workers = []; writeLink(); };
+  $('from').oninput = () => writeLink();
+
+  // ---- game data: read from Mojang (or this browser's cache) by demo/jar.js; the workers get the world generator's part
+  const J: any = await load('/demo/jar.js'), X: any = await load('/demo/exact.js');
+  let pack: any = null, packFor = '', loading: Promise<any> | null = null, info: any = null;
+  async function listVersions() {
+    try {
+      const m = await (await fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-store'})).json();
+      const first = m.versions.find((v: any) => v.id === '26.3');
+      const sel = $('version') as HTMLSelectElement;
+      for (const v of m.versions) {
+        if (!first || v.releaseTime < first.releaseTime) continue;
+        sel.append(h('option', {value: v.id}, (v.type === 'release' ? '' : 'Snapshot ') + v.id));
+      }
+    } catch { /* offline: latest release / snapshot still work */ }
+    const sel = $('version') as HTMLSelectElement;
+    if (![...sel.options].some(o => o.value === version)) sel.append(h('option', {value: version}, version));
+    sel.value = version;
+  }
+  $('version').onchange = (e: any) => { version = e.target.value; stopSearch(); pack = null; packFor = ''; info = null; workers.forEach(w => w.terminate()); workers = []; writeLink(); ensureData(); };
+  function ensureData(): Promise<any> {
+    if (pack && packFor === version) return Promise.resolve(pack);
+    if (loading) return loading;
+    const want = version;
+    const status = (t: string) => { $('dataStatus').textContent = t; };
+    loading = new Promise((resolve, reject) => {
+      let done = false;
+      const ready = (files: Map<string, Uint8Array>, v: string) => {
+        if (done || want !== version) return;
+        const json = (p: string) => { const b = files.get(p); return b ? JSON.parse(new TextDecoder().decode(b)) : null; };
+        if (!J.hasWorldgen(files)) return;
+        const bad = X.unsupportedWorldgen(files, json);
+        const gv = X.worldgenVersionOf(json);
+        done = true;
+        if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }
+        pack = X.packWorldgen(files); packFor = want;
+        status(`Game data: ${v} (world generation ${gv}), read in your browser from Mojang.`);
+        resolve(pack);
+      };
+      J.loadGameFiles({wantVersion: want, onProgress: (t: any) => { if (!done && typeof t === 'string') status(t); },
+        onEarly: (files: any, v: string, _key: string, stage: string) => { if (stage !== 'worldgen') ready(files, v); }})
+        .then((r: any) => ready(r.files, r.version))
+        .catch((e: any) => { if (!done) { done = true; status('Could not read the game data: ' + (e?.message ?? e)); reject(e); } });
+    }).finally(() => { loading = null; });
+    return loading;
+  }
+
+  // ---- workers
+  let workers: Worker[] = [];
+  function startWorkers(): Promise<void> {
+    if (workers.length === threads) return Promise.resolve();
+    workers.forEach(w => w.terminate());
+    workers = Array.from({length: threads}, () => new Worker('/demo/seedfinder/worker.js', {type: 'module'}));
+    return Promise.all(workers.map(w => new Promise<void>((res, rej) => {
+      w.onmessage = (e: any) => { if (e.data.op === 'ready') { info ??= e.data.info; res(); } else if (e.data.op === 'error') rej(new Error(e.data.error)); };
+      w.onerror = (e: any) => rej(new Error(e.message || 'worker failed to start'));
+      w.postMessage({op: 'init', pack});
+    }))).then(() => {
+      available = new Set(info.structures); biomes = info.biomes; render();
+    });
+  }
+
+  // ---- the search: structure layouts (lower 48 bits) first, then the 65,536 seeds of each one that can match
+  const TWO48 = 281474976710656;
+  let run: any = null;
+  const parseFrom = (t: string) => { t = t.trim(); if (!t) return 0n; try { return BigInt.asIntN(64, BigInt(t)); } catch { return null; } };
+  const lowerOf = (s: bigint) => Number(BigInt.asUintN(48, s)), upperOf = (s: bigint) => Number(BigInt.asUintN(64, s) >> 48n);
+  const seedOf = (L: number, U: number) => BigInt.asIntN(64, (BigInt(U) << 48n) | BigInt(L)).toString();
+  const fmtRate = (r: number) => r >= 1e9 ? (r / 1e9).toFixed(1) + ' billion/s' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million/s' : nf.format(Math.round(r)) + '/s';
+  const fmtBig = (r: number) => r >= 1e12 ? (r / 1e12).toFixed(2) + ' trillion' : r >= 1e9 ? (r / 1e9).toFixed(2) + ' billion' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million' : nf.format(Math.round(r));
+
+  async function startSearch() {
+    if (run) return;
+    const probs = Q.problems(query);
+    if (probs.length) { $('searchStatus').textContent = probs.join(' '); return; }
+    const from = parseFrom(($('from') as HTMLInputElement).value);
+    if (from === null) { $('searchStatus').textContent = 'The start seed must be a whole number.'; return; }
+    const me = run = {stop: false, families: [] as any[], cursor: lowerOf(from), firstU: upperOf(from), inflight: new Map(), checked: 0, t0: performance.now(), hist: [] as number[][], results: 0, nextId: 1, lowerN: 2048, upperN: 64};
+    ($('go') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
+    $('searchStatus').textContent = 'Loading the game data…';
+    try { await ensureData(); $('searchStatus').textContent = 'Starting workers…'; await startWorkers(); }
+    catch (e: any) { $('searchStatus').textContent = 'Could not start: ' + (e?.message ?? e); stopSearch(); return; }
+    if (me.stop) return;
+    await Promise.all(workers.map(w => new Promise<void>(res => { w.onmessage = () => res(); w.postMessage({op: 'query', q: query}); })));
+    if (me.stop) return;
+    $('searchStatus').textContent = 'Searching…';
+    // the first family starts at the start seed's upper bits
+    me.families.push({L: me.cursor, u: me.firstU, retry: [], pending: 0}); me.cursor = (me.cursor + 1) % TWO48;
+    me.lowerPending = false;
+    workers.forEach(w => { w.onmessage = (e: any) => onDone(me, w, e.data); feed(me, w); });
+    me.timer = setInterval(() => stats(me), 500);
+  }
+  function feed(me: any, w: Worker) {
+    if (me.stop) return;
+    const id = me.nextId++;
+    // the seeds of kept layouts first (several workers can share one layout's 65,536), then more layouts
+    const fam = me.families.find((f: any) => f.retry.length || f.u < 65536);
+    if (fam) {
+      const [u0, u1] = fam.retry.length ? fam.retry.shift() : [fam.u, Math.min(65536, fam.u + me.upperN)];
+      if (u1 > fam.u) fam.u = u1;
+      fam.pending++;
+      me.inflight.set(id, {kind: 'upper', fam, L: fam.L, u: u0, u1, start: [fam.L, u0]});
+      w.postMessage({op: 'upper', id, L: fam.L, u0, u1, budget: 400});
+      return;
+    }
+    if (me.families.length > 4 * workers.length) { setTimeout(() => feed(me, w), 50); return; }   // enough queued: wait for a family to free up
+    const n = me.lowerN, L = me.cursor;
+    me.cursor = (me.cursor + n) % TWO48;
+    me.inflight.set(id, {kind: 'lower', L, n, start: [L, 0]});
+    w.postMessage({op: 'lower', id, L, n, budget: 400});
+  }
+  function onDone(me: any, w: Worker, m: any) {
+    if (me !== run || me.stop) return;
+    if (m.op === 'error') { $('searchStatus').textContent = 'A worker failed: ' + m.error.split('\n')[0]; stopSearch(); return; }
+    const job = me.inflight.get(m.id); me.inflight.delete(m.id);
+    if (!job) return;
+    if (job.kind === 'lower') {
+      // rejected layouts: all 65,536 seeds of each are done
+      const kept = new Set(m.survivors);
+      me.checked += (m.scanned - kept.size) * 65536;
+      for (const L of m.survivors) me.families.push({L, u: 0, retry: [], pending: 0});
+      if (m.scanned < job.n) {   // ran out of time: the rest goes back as its own job (first, to keep the order)
+        const rest = {L: (job.L + m.scanned) % TWO48, n: job.n - m.scanned};
+        me.retry = me.retry ?? []; me.retry.push(rest);
+      }
+      me.lowerN = Math.max(64, Math.min(1 << 20, Math.round(me.lowerN * Math.min(4, Math.max(0.25, 200 / Math.max(1, m.ms))))));
+      me.families.sort((a: any, b: any) => a.L - b.L);
+    } else {
+      const fam = job.fam;
+      me.checked += m.next - job.u;
+      fam.pending--;
+      if (m.next < job.u1) fam.retry.unshift([m.next, job.u1]);   // cut short: the rest goes out again
+      if (fam.u >= 65536 && !fam.pending && !fam.retry.length) me.families = me.families.filter((f: any) => f !== fam);
+      me.upperN = Math.max(8, Math.min(65536, Math.round(me.upperN * Math.min(4, Math.max(0.25, 200 / Math.max(1, m.ms))))));
+      for (const r of m.results) addResult(me, r);
+    }
+    if (me.retry?.length) {   // a lower job cut short: send its remainder next
+      const r = me.retry.shift(), id = me.nextId++;
+      me.inflight.set(id, {kind: 'lower', L: r.L, n: r.n, start: [r.L, 0]});
+      w.postMessage({op: 'lower', id, L: r.L, n: r.n, budget: 400});
+      return;
+    }
+    feed(me, w);
+  }
+  /** Where to resume: the first seed (in search order: layout, then upper bits) not yet done. */
+  function resumePoint(me: any) {
+    let best: number[] = [me.cursor, 0];
+    const less = (a: number[], b: number[]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+    for (const j of me.inflight.values()) if (less(j.start, best)) best = j.start;
+    for (const f of me.families) { if (less([f.L, f.u], best)) best = [f.L, f.u]; for (const r of f.retry) if (less([f.L, r[0]], best)) best = [f.L, r[0]]; }
+    for (const r of me.retry ?? []) if (less([r.L, 0], best)) best = [r.L, 0];
+    return seedOf(best[0], best[1]);
+  }
+  function stats(me: any) {
+    const now = performance.now();
+    me.hist.push([now, me.checked]);
+    while (me.hist.length > 2 && now - me.hist[0][0] > 6000) me.hist.shift();
+    const [t0, c0] = me.hist[0], rate = now > t0 + 400 ? (me.checked - c0) / ((now - t0) / 1000) : 0;
+    $('rate').textContent = rate ? fmtRate(rate) : '…';
+    $('checked').textContent = fmtBig(me.checked);
+    const at = resumePoint(me);
+    $('cursor').textContent = at;
+    if (now - (me.lastLink ?? 0) > 2000) { me.lastLink = now; ($('from') as HTMLInputElement).value = at; writeLink(); }
+  }
+  function stopSearch() {
+    const me = run;
+    if (!me) return;
+    me.stop = true; clearInterval(me.timer);
+    stats(me);
+    ($('from') as HTMLInputElement).value = resumePoint(me); writeLink();
+    run = null;
+    // a running job can't be interrupted: start fresh workers next time (they keep their data)
+    workers.forEach(w => { w.onmessage = null; w.terminate(); }); workers = [];
+    ($('go') as HTMLButtonElement).disabled = false; ($('stop') as HTMLButtonElement).disabled = true;
+    $('searchStatus').textContent = `Stopped. Searching again carries on from seed ${$('cursor').textContent}.`;
+  }
+  $('go').onclick = () => { clearResults(); startSearch(); };
+  $('stop').onclick = () => stopSearch();
+  $('share').onclick = async () => { writeLink(); try { await navigator.clipboard.writeText(location.href); $('searchStatus').textContent = 'Link copied.'; } catch { $('searchStatus').textContent = 'Copy the address bar to share this search.'; } };
+
+  // ---- results
+  const seen = new Set<string>(), MAX_RESULTS = 200;
+  function clearResults() { seen.clear(); $('results').replaceChildren(); $('count').textContent = '0'; $('noResults').hidden = false; }
+  const explorer = (seed: string, x: number, z: number, dim = 'overworld') => `/explorer/#seed=${seed}&x=${x}&z=${z}${dim !== 'overworld' ? '&dim=' + dim : ''}${version !== 'release' ? '&version=' + encodeURIComponent(version) : ''}`;
+  function addResult(me: any, r: any) {
+    if (seen.has(r.seed) || seen.size >= MAX_RESULTS) return;
+    seen.add(r.seed); me.results++;
+    if (seen.size >= MAX_RESULTS) setTimeout(() => { if (run === me) { stopSearch(); $('searchStatus').textContent = `Stopped at ${MAX_RESULTS} matches. Search again to carry on from seed ${$('cursor').textContent}.`; } });
+    $('count').textContent = nf.format(seen.size); $('noResults').hidden = true;
+    const ow = r.items.find((i: any) => i.dim === 'overworld');
+    const lines = r.items.map((i: any) => {
+      const S = i.id && Q.STRUCTURES.find((s: any) => s.ids?.length === 1 && 'minecraft:' + s.ids[0] === i.id);
+      const what = i.kind === 'biome' ? Q.biomeLabel(i.biome) : S ? S.label : i.label;
+      const dist = i.area ? ` · ${nf.format(i.area)} blocks²` : i.d != null ? ` · ${nf.format(i.d)} blocks away` : '';
+      return h('li', {}, `${what} at `, h('a', {href: explorer(r.seed, i.x, i.z, i.dim)}, `${i.x}, ${i.z}`), (i.dim !== 'overworld' ? ` (${Q.DIM_LABEL[i.dim]})` : '') + dist);
+    });
+    lines.unshift(h('li', {}, 'Spawn at ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
+    const copy = h('button', {class: 'btn', type: 'button', onclick: async (e: any) => { try { await navigator.clipboard.writeText(r.seed); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select the seed to copy'; } setTimeout(() => { e.target.textContent = 'Copy seed'; }, 1500); }}, 'Copy seed');
+    $('results').append(h('li', {class: 'result'},
+      h('div', {class: 'seed'}, r.seed), h('ul', {}, ...lines),
+      h('div', {class: 'row'}, h('a', {class: 'btn primary', href: explorer(r.seed, (ow ?? {x: r.spawn[0]}).x, (ow ?? {z: r.spawn[1]}).z)}, 'Open in Explorer'), copy)));
+  }
+
+  render();
+  listVersions();
+  }
+</script>

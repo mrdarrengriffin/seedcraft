@@ -110,6 +110,9 @@ export function problems(q) {
     return [...new Set(out)];
 }
 
+/** Biome conditions over an area read one biome per step x step blocks: 16 within 256 blocks, 32 within 512, 48 within 768… */
+export const gridStep = r => 16 * Math.max(1, Math.ceil(r / 256));
+
 // ---- words
 const plural = (n, one, many = one + 's') => n === 1 ? one : many;
 export function atWords(at, byId, dim = 'overworld') {
@@ -123,17 +126,19 @@ export function atWords(at, byId, dim = 'overworld') {
 export function describe(n, byId) {
     if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
         const w = {all: 'All of', any: 'Any of', none: 'None of'}[n.t];
-        return `${w}: ${n.c.map(c => describe(c, byId)).join('; ') || 'nothing yet'}`;
+        const low = t => /^(A|An) /.test(t) ? t[0].toLowerCase() + t.slice(1) : t;
+        return `${w}: ${n.c.map(c => low(describe(c, byId))).join('; ') || 'nothing yet'}`;
     }
     if (n.t === 's' || n.t === 'q') {
-        const S = STRUCTURE_BY_KEY[n.s], lbl = S.label.toLowerCase(), many = n.n > 1 ? `${n.n} ${lbl === 'ocean ruins' || lbl === 'trial chambers' || lbl === 'trail ruins' ? lbl : plural(n.n, lbl, lbl.replace(/(ch|sh|s)$/, '$1e') + 's')}` : `A ${lbl}`.replace(/^A ([aeiou])/i, 'An $1');
+        const S = STRUCTURE_BY_KEY[n.s], lbl = S.label.toLowerCase(), already = /(chambers|ruins)$/.test(lbl);   // trial chambers, ocean ruins…
+        const many = n.n > 1 ? `${n.n} ${already ? lbl : lbl.replace(/(ss)$/, '$1e') + 's'}` : already ? S.label : `A ${lbl}`.replace(/^A ([aeiou])/i, 'An $1');
         if (n.t === 'q') return `${n.n} ${lbl}s within ${n.span} blocks of one spot, within ${n.r} blocks of ${atWords(n.at, byId, S.dim)}`;
         return `${many} within ${n.r} blocks of ${atWords(n.at, byId, S.dim)}`;
     }
     const names = n.b.map(biomeLabel).join(' or ');
     if (n.m === 'at') return `${names} at ${atWords(n.at, byId)}`;
-    if (n.m === 'near') return `${names} within ${n.r} blocks of ${atWords(n.at, byId)}`;
-    return `At least ${n.a.toLocaleString('en-GB')} blocks² of ${names} within ${n.r} blocks of ${atWords(n.at, byId)}`;
+    if (n.m === 'near') return `${names} within ${n.r} blocks of ${atWords(n.at, byId)} (looked at every ${gridStep(n.r)} blocks)`;
+    return `At least ${n.a.toLocaleString('en-GB')} blocks² of ${names} within ${n.r} blocks of ${atWords(n.at, byId)} (one biome per ${gridStep(n.r)} × ${gridStep(n.r)} blocks)`;
 }
 
 // ---- links: the tree as compact JSON, base64url

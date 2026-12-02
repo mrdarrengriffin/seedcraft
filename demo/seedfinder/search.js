@@ -29,7 +29,7 @@ import { largeFeatureRandom } from '../vanilla/structures/util.js';
 import { createTags } from '../vanilla/structures/tags.js';
 import { setLower, potential, OUT, seedOf } from './rng.js';
 import { findSpawnChunk, spawnBlock } from './spawn.js';
-import { STRUCTURE_BY_KEY, CAVE_BIOMES, normalise, nodes, dimOf } from './query.js';
+import { STRUCTURE_BY_KEY, CAVE_BIOMES, normalise, nodes, gridStep } from './query.js';
 
 const F = 0, T = 1, M = 2;                     // no, yes, maybe
 const SPAWN_REACH = 2600;                      // the spawn search ends within 2048 + 512 blocks of 0, 0 (+ the chunk)
@@ -263,7 +263,7 @@ export class Searcher {
         return near.length >= n.n ? {v: yes, items: near.map(x => this.item(n, x.s, x.at, x.d)), starts: near.map(x => x.s)} : {v: F, items: [], starts: []};
     }
     item(n, s, at, d = dist(at, s)) {
-        return {node: n.id, kind: 'structure', label: n._S.label, id: s.id, dim: n._dim, x: s.lx, z: s.lz, d: Math.round(d), y: s.y, from: at};
+        return {node: n.id, kind: 'structure', label: n._S.label, id: s.id, dim: n._dim, x: s.lx, z: s.lz, d: Math.floor(d), y: s.y, from: at};
     }
 
     /** The anchor points of a node in a context: {points, sure} (sure: every point certainly exists). */
@@ -443,8 +443,7 @@ export class Searcher {
 }
 
 const ANY_BIOME = 'minecraft:the_void';
-/** Biome conditions over an area read one biome per step x step blocks: 16 within 256 blocks, 32 within 512, 48 within 768… */
-export const gridStep = r => 16 * Math.max(1, Math.ceil(r / 256));
+export { gridStep };
 const dist = (a, s) => Math.hypot((s.lx ?? s[0]) - a[0], (s.lz ?? s[1]) - a[1]);
 
 /** n of `list` (starts with lx, lz) inside one circle of radius `span` whose centre (the smallest circle round them) is within
