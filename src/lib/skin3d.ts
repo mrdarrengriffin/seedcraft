@@ -1,14 +1,62 @@
 // src/lib/skin3d.ts — a small WebGL2 player model: the skin's two layers (classic 4 px or slim 3 px arms), a cape and an
-// elytra (both from the cape image), drag to turn, a few poses. No libraries. The skin and cape images come from the caller
-// (loaded in the visitor's browser from textures.minecraft.net with crossorigin, or from a file they picked).
+// elytra (from the cape image, or the game's own elytra texture when the caller has one), orbit / zoom / pan with a mouse,
+// touch (one finger turns, two pinch and pan) or the keyboard, poses, and a PNG snapshot at any size. No libraries. The
+// images come from the caller (loaded in the visitor's browser from textures.minecraft.net with crossorigin, from Mojang's
+// jar, or from a file they picked). Used by the Player lookup (/player/) and the 3D skin viewer (/skin/).
 //
 // Model space: 1 unit = 1 skin pixel, feet at y = 0, the player faces +z, their right arm is at -x.
 // Boxes are textured the game's way: a box at (u, v) of size (w, h, d) has top and bottom in the row above, then right side,
 // front, left side, back.
 
-export type Pose = 'stand' | 'walk' | 'run' | 'wave' | 'crouch';
+export type Pose = 'stand' | 'walk' | 'run' | 'wave' | 'crouch' | 'sit' | 'fly' | 'swim';
+export type PartName = 'head' | 'body' | 'rightArm' | 'leftArm' | 'rightLeg' | 'leftLeg';
 type V3 = [number, number, number];
-interface Part { pivot: V3; rot: V3; verts: Float32Array; tex: 'skin' | 'cape'; count: number; buf?: WebGLBuffer; vao?: WebGLVertexArrayObject; outer: boolean; show: () => boolean; offset?: V3 }
+interface Part { pivot: V3; joint: number; tex: 'skin' | 'cape' | 'wing'; count: number; buf: WebGLBuffer; vao: WebGLVertexArrayObject; outer: boolean; show: () => boolean }
+
+/** Where each body part sits on a 64×64 skin: the inner box at `inner`, its second layer at `outer`, size (w, h, d).
+ *  Shared by the 3D model and the skin viewer's labelled 2D layout. */
+export interface PartUV { name: PartName; label: string; outerLabel: string; inner: [number, number]; outer: [number, number]; size: V3 }
+export function skinParts(slim: boolean): PartUV[] {
+    const aw = slim ? 3 : 4;
+    return [
+        {name: 'head', label: 'Head', outerLabel: 'Hat', inner: [0, 0], outer: [32, 0], size: [8, 8, 8]},
+        {name: 'body', label: 'Body', outerLabel: 'Jacket', inner: [16, 16], outer: [16, 32], size: [8, 12, 4]},
+        {name: 'rightArm', label: 'Right arm', outerLabel: 'Right sleeve', inner: [40, 16], outer: [40, 32], size: [aw, 12, 4]},
+        {name: 'leftArm', label: 'Left arm', outerLabel: 'Left sleeve', inner: [32, 48], outer: [48, 48], size: [aw, 12, 4]},
+        {name: 'rightLeg', label: 'Right leg', outerLabel: 'Right trouser leg', inner: [0, 16], outer: [0, 32], size: [4, 12, 4]},
+        {name: 'leftLeg', label: 'Left leg', outerLabel: 'Left trouser leg', inner: [16, 48], outer: [0, 48], size: [4, 12, 4]},
+    ];
+}
+/** A box's six faces on the texture: [face, u, v, w, h]. "Right" is the wearer's right (the model's -x side). */
+export function boxFaces(u: number, v: number, w: number, h: number, d: number): [string, number, number, number, number][] {
+    return [['top', u + d, v, w, d], ['bottom', u + d + w, v, w, d], ['right', u, v + d, d, h], ['front', u + d, v + d, w, h],
+        ['left', u + d + w, v + d, d, h], ['back', u + 2 * d + w, v + d, w, h]];
+}
+
+/** The skin as the game reads it: 64×64, with a legacy 64×32 skin converted (the right arm and leg mirrored onto the left,
+ *  and the "Notch hack": an old skin's hat layer with no transparent pixel at all counts as empty). */
+export function normaliseSkin(img: CanvasImageSource & {width: number; height: number}): HTMLCanvasElement {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    const x = c.getContext('2d', {willReadFrequently: true})!;
+    const legacy = img.height * 2 === img.width;
+    x.drawImage(img, 0, 0, 64, legacy ? 32 : 64);
+    if (legacy) {
+        const copy = (sx: number, sy: number, w: number, h: number, dx: number, dy: number) => {
+            const d = x.getImageData(sx, sy, w, h), o = x.createImageData(w, h);
+            for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) for (let k = 0; k < 4; k++) o.data[(yy * w + xx) * 4 + k] = d.data[(yy * w + (w - 1 - xx)) * 4 + k];
+            x.putImageData(o, dx, dy);
+        };
+        for (const [ox, dx] of [[0, 16], [40, 32]] as const) {   // leg (0,16) → (16,48); arm (40,16) → (32,48)
+            copy(ox + 4, 16, 4, 4, dx + 4, 48); copy(ox + 8, 16, 4, 4, dx + 8, 48);
+            copy(ox + 0, 20, 4, 12, dx + 8, 52); copy(ox + 4, 20, 4, 12, dx + 4, 52); copy(ox + 8, 20, 4, 12, dx + 0, 52); copy(ox + 12, 20, 4, 12, dx + 12, 52);
+        }
+        const hat = x.getImageData(32, 0, 32, 16);
+        let opaque = true;
+        for (let i = 3; i < hat.data.length; i += 4) if (hat.data[i] < 128) { opaque = false; break; }
+        if (opaque) x.clearRect(32, 0, 32, 16);
+    }
+    return c;
+}
 
 const VS = `#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) in float shade;
@@ -30,6 +78,7 @@ const trans = (x: number, y: number, z: number): M => { const m = ident(); m[12]
 function rotX(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; }
 function rotY(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; }
 function rotZ(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; }
+const rotYXZ = (r: V3) => mul(rotY(r[1]), mul(rotX(r[0]), rotZ(r[2])));
 function persp(fov: number, asp: number, n: number, f: number): M {
     const t = 1 / Math.tan(fov / 2), m = new Float32Array(16);
     m[0] = t / asp; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f); return m;
@@ -63,7 +112,16 @@ function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number
     return out;
 }
 
-export interface Options { slim: boolean; outer: boolean; cape: boolean; elytra: boolean; pose: Pose; spin: boolean }
+export type Layers = Record<PartName, boolean>;
+export interface Options {
+    slim: boolean;
+    /** the second layer as a whole; `layers` turns it off part by part */
+    outer: boolean; layers: Layers;
+    cape: boolean; elytra: boolean; pose: Pose; spin: boolean;
+    /** false freezes the pose where it is (and the view only redraws when something changes) */
+    animate: boolean;
+}
+const ZOOM_MIN = 0.5, ZOOM_MAX = 4;
 
 export class SkinViewer {
     readonly canvas: HTMLCanvasElement;
@@ -71,15 +129,19 @@ export class SkinViewer {
     private prog: WebGLProgram;
     private parts: Part[] = [];
     private skinTex: WebGLTexture | null = null;
-    /** The skin as the model uses it (64×64, legacy skins converted). */
+    /** The skin as the model uses it (64×64, legacy skins converted). Edit it and call refreshSkin() to see the change. */
     skinCanvas: HTMLCanvasElement | null = null;
     private capeTex: WebGLTexture | null = null;
-    opts: Options = {slim: false, outer: true, cape: true, elytra: false, pose: 'stand', spin: false};
-    yaw = -0.45; pitch = 0.12; zoom = 1;
-    private t0 = performance.now();
+    private wingTex: WebGLTexture | null = null;
+    opts: Options = {slim: false, outer: true, layers: {head: true, body: true, rightArm: true, leftArm: true, rightLeg: true, leftLeg: true},
+        cape: true, elytra: false, pose: 'stand', spin: false, animate: true};
+    yaw = -0.45; pitch = 0.12; zoom = 1; panX = 0; panY = 0;
+    private t = 0;
+    private last = performance.now();
     private raf = 0;
     private dirty = true;
     private visible = true;
+    private size: [number, number] | null = null;   // a fixed drawing-buffer size (snapshot), else the element's
     private loc: Record<string, WebGLUniformLocation | null> = {};
 
     constructor(canvas: HTMLCanvasElement) {
@@ -102,6 +164,7 @@ export class SkinViewer {
 
     set(o: Partial<Options>) {
         const rebuild = o.slim !== undefined && o.slim !== this.opts.slim;
+        if (o.layers) o = {...o, layers: {...this.opts.layers, ...o.layers}};
         Object.assign(this.opts, o);
         if (rebuild) this.build();
         this.invalidate();
@@ -109,42 +172,34 @@ export class SkinViewer {
 
     invalidate() { this.dirty = true; }
 
+    /** Back to the starting angle, zoom and position. */
+    resetView() { this.yaw = -0.45; this.pitch = 0.12; this.zoom = 1; this.panX = this.panY = 0; this.invalidate(); this.emitView(); }
+
     /** The skin image: 64×64, or a legacy 64×32 (converted as the game does). */
-    setSkin(img: TexImageSource & {width: number; height: number}) {
-        const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-        const x = c.getContext('2d')!;
-        const legacy = img.height * 2 === img.width;
-        x.drawImage(img as CanvasImageSource, 0, 0, 64, legacy ? 32 : 64);
-        if (legacy) {   // copy the right arm and leg to the left ones, mirrored
-            const copy = (sx: number, sy: number, w: number, h: number, dx: number, dy: number) => {
-                const d = x.getImageData(sx, sy, w, h), o = x.createImageData(w, h);
-                for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) for (let k = 0; k < 4; k++) o.data[(yy * w + xx) * 4 + k] = d.data[(yy * w + (w - 1 - xx)) * 4 + k];
-                x.putImageData(o, dx, dy);
-            };
-            for (const [ox, dx] of [[0, 16], [40, 32]] as const) {   // leg (0,16) → (16,48); arm (40,16) → (32,48)
-                copy(ox + 4, 16, 4, 4, dx + 4, 48); copy(ox + 8, 16, 4, 4, dx + 8, 48);
-                copy(ox + 0, 20, 4, 12, dx + 8, 52); copy(ox + 4, 20, 4, 12, dx + 4, 52); copy(ox + 8, 20, 4, 12, dx + 0, 52); copy(ox + 12, 20, 4, 12, dx + 12, 52);
-            }
-        }
-        // the game's "Notch hack" for old skins: a hat layer with no transparent pixel at all is treated as empty
-        if (legacy) {
-            const hat = x.getImageData(32, 0, 32, 16);
-            let opaque = true;
-            for (let i = 3; i < hat.data.length; i += 4) if (hat.data[i] < 128) { opaque = false; break; }
-            if (opaque) x.clearRect(32, 0, 32, 16);
-        }
-        this.skinCanvas = c;
-        this.skinTex = this.texture(c, this.skinTex);
+    setSkin(img: CanvasImageSource & {width: number; height: number}) {
+        this.skinCanvas = normaliseSkin(img);
+        this.refreshSkin();
+    }
+    /** Upload skinCanvas again after drawing on it. */
+    refreshSkin() {
+        if (!this.skinCanvas) return;
+        this.skinTex = this.texture(this.skinCanvas, this.skinTex);
         this.invalidate();
     }
 
     setCape(img: (TexImageSource & {width: number; height: number}) | null) {
         if (!img) { if (this.capeTex) this.gl.deleteTexture(this.capeTex); this.capeTex = null; this.invalidate(); return; }
         this.capeTex = this.texture(img, this.capeTex);
-        this.build();
         this.invalidate();
     }
     get hasCape() { return !!this.capeTex; }
+    /** The elytra's own texture (the game's entity/equipment/wings/elytra.png, 64×32), used when there's no cape. */
+    setElytraTexture(img: TexImageSource | null) {
+        if (!img) { if (this.wingTex) this.gl.deleteTexture(this.wingTex); this.wingTex = null; this.invalidate(); return; }
+        this.wingTex = this.texture(img, this.wingTex);
+        this.invalidate();
+    }
+    get hasWings() { return !!(this.capeTex || this.wingTex); }
 
     private texture(src: TexImageSource, old: WebGLTexture | null) {
         const gl = this.gl, t = old ?? gl.createTexture()!;
@@ -160,37 +215,41 @@ export class SkinViewer {
 
     private build() {
         const gl = this.gl;
-        for (const p of this.parts) { if (p.buf) gl.deleteBuffer(p.buf); if (p.vao) gl.deleteVertexArray(p.vao); }
+        for (const p of this.parts) { gl.deleteBuffer(p.buf); gl.deleteVertexArray(p.vao); }
         this.parts = [];
-        const aw = this.opts.slim ? 3 : 4;
-        const add = (pivot: V3, inner: number[], outer: number[] | null, tex: Part['tex'] = 'skin', show: () => boolean = () => true) => {
-            this.parts.push(this.part(pivot, inner, tex, false, show));
-            if (outer) this.parts.push(this.part(pivot, outer, tex, true, () => this.opts.outer && show()));
+        const aw = this.opts.slim ? 3 : 4, S = 64;
+        // per part: its joint (see posed()), pivot, and the box relative to the pivot
+        const geo: Record<PartName, {joint: number; pivot: V3; a: V3; b: V3; inf: number}> = {
+            head: {joint: 0, pivot: [0, 24, 0], a: [-4, 0, -4], b: [4, 8, 4], inf: 0.5},
+            body: {joint: 1, pivot: [0, 24, 0], a: [-4, -12, -2], b: [4, 0, 2], inf: 0.25},
+            rightArm: {joint: 2, pivot: [-5, 22, 0], a: [-aw + 1, -12, -2], b: [1, 0, 2], inf: 0.25},
+            leftArm: {joint: 3, pivot: [5, 22, 0], a: [-1, -12, -2], b: [aw - 1, 0, 2], inf: 0.25},
+            rightLeg: {joint: 4, pivot: [-1.9, 12, 0], a: [-2.1, -12, -2], b: [1.9, 0, 2], inf: 0.25},
+            leftLeg: {joint: 5, pivot: [1.9, 12, 0], a: [-1.9, -12, -2], b: [2.1, 0, 2], inf: 0.25},
         };
-        const S = 64;
-        // head, body: local to the pivot
-        add([0, 24, 0], box([-4, 0, -4], [4, 8, 4], 0, 0, 8, 8, 8, S, S), box([-4, 0, -4], [4, 8, 4], 32, 0, 8, 8, 8, S, S, 0.5));
-        add([0, 24, 0], box([-4, -12, -2], [4, 0, 2], 16, 16, 8, 12, 4, S, S), box([-4, -12, -2], [4, 0, 2], 16, 32, 8, 12, 4, S, S, 0.25));
-        // right arm (-x) and left arm
-        add([-5, 22, 0], box([-aw + 1, -12, -2], [1, 0, 2], 40, 16, aw, 12, 4, S, S), box([-aw + 1, -12, -2], [1, 0, 2], 40, 32, aw, 12, 4, S, S, 0.25));
-        add([5, 22, 0], box([-1, -12, -2], [aw - 1, 0, 2], 32, 48, aw, 12, 4, S, S), box([-1, -12, -2], [aw - 1, 0, 2], 48, 48, aw, 12, 4, S, S, 0.25));
-        // legs
-        add([-1.9, 12, 0], box([-2.1, -12, -2], [1.9, 0, 2], 0, 16, 4, 12, 4, S, S), box([-2.1, -12, -2], [1.9, 0, 2], 0, 32, 4, 12, 4, S, S, 0.25));
-        add([1.9, 12, 0], box([-1.9, -12, -2], [2.1, 0, 2], 16, 48, 4, 12, 4, S, S), box([-1.9, -12, -2], [2.1, 0, 2], 0, 48, 4, 12, 4, S, S, 0.25));
+        for (const pu of skinParts(this.opts.slim)) {
+            const g = geo[pu.name], [w, h, d] = pu.size;
+            this.parts.push(this.part(g.pivot, g.joint, box(g.a, g.b, pu.inner[0], pu.inner[1], w, h, d, S, S), 'skin', false, () => true));
+            this.parts.push(this.part(g.pivot, g.joint, box(g.a, g.b, pu.outer[0], pu.outer[1], w, h, d, S, S, g.inf), 'skin', true,
+                () => this.opts.outer && this.opts.layers[pu.name]));
+        }
         // cape: (0, 0) 10×16×1 on a 64×32 texture; its "front" faces backwards
         const capeBox = box([-5, -16, 0], [5, 0, 1], 0, 0, 10, 16, 1, 64, 32).map((v, i) => {
             const k = i % 6;   // turn it round: x → -x, z → -z
             return k === 0 || k === 2 ? -v : v;
         });
-        add([0, 24, -2], capeBox, null, 'cape', () => this.opts.cape && !this.opts.elytra && this.hasCape);
+        this.parts.push(this.part([0, 24, -2], 6, capeBox, 'cape', false, () => this.opts.cape && !this.wingsShown() && this.hasCape));
         // elytra: (22, 0) 10×20×2 per wing, the right wing mirrored
         const wing = (mirror: boolean) => box([-10, -20, 0], [0, 0, 2], 22, 0, 10, 20, 2, 64, 32, 0, mirror);
         const flip = (a: number[]) => a.map((v, i) => i % 6 === 2 ? -v : v);   // outer side faces backwards
-        add([5, 24, -2], flip(wing(false)), null, 'cape', () => this.opts.elytra && this.hasCape);
-        add([-5, 24, -2], flip(wing(true)), null, 'cape', () => this.opts.elytra && this.hasCape);
+        this.parts.push(this.part([5, 24, -2], 7, flip(wing(false)), 'wing', false, () => this.wingsShown()));
+        this.parts.push(this.part([-5, 24, -2], 8, flip(wing(true)), 'wing', false, () => this.wingsShown()));
+        // inner parts first, then outer layers (their transparent pixels are discarded)
+        this.parts.sort((a, b) => Number(a.outer) - Number(b.outer));
     }
+    private wingsShown() { return this.opts.elytra && this.hasWings; }
 
-    private part(pivot: V3, data: number[], tex: Part['tex'], outer: boolean, show: () => boolean): Part {
+    private part(pivot: V3, joint: number, data: number[], tex: Part['tex'], outer: boolean, show: () => boolean): Part {
         const gl = this.gl, verts = new Float32Array(data);
         const vao = gl.createVertexArray()!, buf = gl.createBuffer()!;
         gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
@@ -198,16 +257,19 @@ export class SkinViewer {
         gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12);
         gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 20);
         gl.bindVertexArray(null);
-        return {pivot, rot: [0, 0, 0], verts, tex, count: verts.length / 6, buf, vao, outer, show};
+        return {pivot, joint, tex, count: verts.length / 6, buf, vao, outer, show};
     }
 
-    /** Joint rotations (x, y, z radians; +x swings a part's lower end backwards) and offsets for the pose at time t (s).
+    /** Joint rotations (x, y, z radians, applied z, x, then y; +x swings a part's lower end backwards) and offsets for the pose
+     *  at time t (s), and the whole body's turn about `root.pivot` (lying flat to fly or swim).
      *  Joints: head, body, right arm, left arm, right leg, left leg, cape, left wing, right wing. */
-    private posed(t: number): {rot: V3; off: V3}[] {
+    private posed(t: number): {joints: {rot: V3; off: V3}[]; root: {pivot: V3; rot: V3; off: V3}} {
         const P = this.opts.pose, breathe = Math.sin(t * 1.6) * 0.04;
         let head: V3 = [Math.sin(t * 0.7) * 0.04, Math.sin(t * 0.5) * 0.15, 0], body: V3 = [0, 0, 0];
         let ra: V3 = [0, 0, -0.06 - breathe], la: V3 = [0, 0, 0.06 + breathe], rl: V3 = [0, 0, 0], ll: V3 = [0, 0, 0], cape: V3 = [0.12 + breathe, 0, 0];
         let upper: V3 = [0, 0, 0], legs: V3 = [0, 0, 0], back: V3 = [0, 0, 0];
+        let wingL: V3 = [0.2, 0, 0.2], wingR: V3 = [0.2, 0, -0.2];
+        const root = {pivot: [0, 16, 0] as V3, rot: [0, 0, 0] as V3, off: [0, 0, 0] as V3};
         if (P === 'walk' || P === 'run') {
             const run = P === 'run', sw = Math.sin(t * (run ? 11 : 6.5)) * (run ? 1.1 : 0.6);
             ra = [sw, 0, -0.05]; la = [-sw, 0, 0.05]; rl = [-sw, 0, 0]; ll = [sw, 0, 0];
@@ -218,80 +280,137 @@ export class SkinViewer {
         } else if (P === 'crouch') {   // as the game's sneaking: the body leans 0.5 rad, the upper body drops 3.2 px, the legs move back
             body = [0.5, 0, 0]; ra = [0.4, 0, -0.05]; la = [0.4, 0, 0.05]; head = [0.15, 0, 0]; cape = [0.85, 0, 0];
             upper = [0, -3.2, 0]; legs = [0, 0, -4]; back = [0, -3.2, 0];
+            wingL = [0.7, 0, 0.35]; wingR = [0.7, 0, -0.35];
+        } else if (P === 'sit') {   // as the game's riding pose: legs forward and splayed by π/10, arms forward
+            rl = [-1.4137, 0.3142, 0]; ll = [-1.4137, -0.3142, 0]; ra = [-0.6283, 0, -0.05]; la = [-0.6283, 0, 0.05];
+            cape = [0.05, 0, 0]; root.off = [0, -6, 0];
+        } else if (P === 'fly') {   // gliding: the body nearly flat, head up to look ahead, wings spread
+            const bob = Math.sin(t * 1.4);
+            root.rot = [1.35 + bob * 0.04, 0, Math.sin(t * 0.7) * 0.06];
+            head = [-1.15, Math.sin(t * 0.5) * 0.1, 0]; ra = [0.12, 0, -0.1]; la = [0.12, 0, 0.1]; rl = [0.05, 0, -0.04]; ll = [0.05, 0, 0.04];
+            cape = [0.05 + bob * 0.03, 0, 0];
+            wingL = [0.45, 0, 0.8 + bob * 0.05]; wingR = [0.45, 0, -0.8 - bob * 0.05];
+        } else if (P === 'swim') {   // the game's swimming pose: flat, head up, a breaststroke and a flutter kick
+            const p = (t * 0.9) % 1, s = (1 - Math.cos(p * Math.PI * 2)) / 2, k = Math.sin(t * 9) * 0.3;
+            root.rot = [Math.PI / 2, 0, 0];
+            head = [-1.25, 0, 0];
+            ra = [-Math.PI + Math.PI * s, 0, -0.15 - 1.1 * Math.sin(Math.PI * s)]; la = [ra[0], 0, -ra[2]];
+            rl = [k, 0, -0.05]; ll = [-k, 0, 0.05]; cape = [0.05, 0, 0];
         }
-        const wing = 0.2;
-        return [{rot: head, off: upper}, {rot: body, off: upper}, {rot: ra, off: upper}, {rot: la, off: upper}, {rot: rl, off: legs}, {rot: ll, off: legs},
-            {rot: cape, off: back}, {rot: [wing, 0, wing], off: back}, {rot: [wing, 0, -wing], off: back}];
+        return {root, joints: [{rot: head, off: upper}, {rot: body, off: upper}, {rot: ra, off: upper}, {rot: la, off: upper}, {rot: rl, off: legs},
+            {rot: ll, off: legs}, {rot: cape, off: back}, {rot: wingL, off: back}, {rot: wingR, off: back}]};
     }
+
+    private emitView() { this.canvas.dispatchEvent(new CustomEvent('viewchange')); }
 
     private bindInput() {
         const c = this.canvas;
-        let drag: {x: number; y: number; yaw: number; pitch: number} | null = null;
-        c.addEventListener('pointerdown', e => { drag = {x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch}; c.setPointerCapture(e.pointerId); this.opts.spin = false; c.dispatchEvent(new CustomEvent('spinchange')); });
-        c.addEventListener('pointermove', e => {
-            if (!drag) return;
-            this.yaw = drag.yaw + (e.clientX - drag.x) * 0.012;
-            this.pitch = Math.max(-1.2, Math.min(1.2, drag.pitch + (e.clientY - drag.y) * 0.008));
-            this.invalidate();
+        // one pointer turns the model (or pans: right / middle button, or Shift); two pointers pinch to zoom and pan together
+        const pts = new Map<number, {x: number; y: number}>();
+        let mode: 'turn' | 'pan' | 'pinch' | null = null, pinch0 = 0, zoom0 = 1, mid0 = {x: 0, y: 0}, pan0 = {x: 0, y: 0};
+        const mid = () => { const a = [...pts.values()]; return {x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2}; };
+        const spread = () => { const a = [...pts.values()]; return Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y); };
+        const panScale = () => (68 / this.zoom) * 2 * Math.tan(0.31) / Math.max(1, c.clientHeight);   // px → model units at the target
+        c.addEventListener('contextmenu', e => e.preventDefault());
+        c.addEventListener('pointerdown', e => {
+            pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+            try { c.setPointerCapture(e.pointerId); } catch { /* */ }
+            if (this.opts.spin) { this.opts.spin = false; c.dispatchEvent(new CustomEvent('spinchange')); }
+            if (pts.size === 2) { mode = 'pinch'; pinch0 = spread(); zoom0 = this.zoom; mid0 = mid(); pan0 = {x: this.panX, y: this.panY}; }
+            else if (pts.size === 1) { mode = e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'turn'; mid0 = {x: e.clientX, y: e.clientY}; pan0 = {x: this.panX, y: this.panY}; zoom0 = this.yaw; pinch0 = this.pitch; }
         });
-        const end = () => { drag = null; };
+        c.addEventListener('pointermove', e => {
+            if (!pts.has(e.pointerId)) return;
+            pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+            if (mode === 'turn') {
+                this.yaw = zoom0 + (e.clientX - mid0.x) * 0.012;
+                this.pitch = Math.max(-1.4, Math.min(1.4, pinch0 + (e.clientY - mid0.y) * 0.008));
+            } else if (mode === 'pan') {
+                const k = panScale(); this.panX = pan0.x + (e.clientX - mid0.x) * k; this.panY = pan0.y - (e.clientY - mid0.y) * k;
+            } else if (mode === 'pinch' && pts.size === 2) {
+                this.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom0 * spread() / Math.max(1, pinch0)));
+                const m = mid(), k = panScale(); this.panX = pan0.x + (m.x - mid0.x) * k; this.panY = pan0.y - (m.y - mid0.y) * k;
+            } else return;
+            this.invalidate(); this.emitView();
+        });
+        const end = (e: PointerEvent) => {
+            pts.delete(e.pointerId);
+            if (pts.size === 1) {   // one finger left after a pinch: carry on turning from here
+                const [p] = [...pts.values()]; mode = 'turn'; mid0 = p; zoom0 = this.yaw; pinch0 = this.pitch;
+            } else if (!pts.size) mode = null;
+        };
         c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
-        c.addEventListener('wheel', e => { e.preventDefault(); this.zoom = Math.max(0.6, Math.min(2.2, this.zoom * Math.exp(-e.deltaY * 0.001))); this.invalidate(); }, {passive: false});
+        c.addEventListener('wheel', e => { e.preventDefault(); this.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, this.zoom * Math.exp(-e.deltaY * 0.001))); this.invalidate(); this.emitView(); }, {passive: false});
+        c.addEventListener('dblclick', () => this.resetView());
         c.addEventListener('keydown', e => {
-            const k = e.key;
-            if (k === 'ArrowLeft') this.yaw -= 0.2; else if (k === 'ArrowRight') this.yaw += 0.2;
-            else if (k === 'ArrowUp') this.pitch = Math.max(-1.2, this.pitch - 0.15); else if (k === 'ArrowDown') this.pitch = Math.min(1.2, this.pitch + 0.15);
-            else if (k === '+' || k === '=') this.zoom = Math.min(2.2, this.zoom * 1.1); else if (k === '-') this.zoom = Math.max(0.6, this.zoom / 1.1);
+            const k = e.key, step = 2 / this.zoom;
+            if (e.shiftKey && k.startsWith('Arrow')) {   // Shift + arrows pan
+                if (k === 'ArrowLeft') this.panX -= step; else if (k === 'ArrowRight') this.panX += step;
+                else if (k === 'ArrowUp') this.panY += step; else this.panY -= step;
+            }
+            else if (k === 'ArrowLeft') this.yaw -= 0.2; else if (k === 'ArrowRight') this.yaw += 0.2;
+            else if (k === 'ArrowUp') this.pitch = Math.max(-1.4, this.pitch - 0.15); else if (k === 'ArrowDown') this.pitch = Math.min(1.4, this.pitch + 0.15);
+            else if (k === '+' || k === '=') this.zoom = Math.min(ZOOM_MAX, this.zoom * 1.1); else if (k === '-') this.zoom = Math.max(ZOOM_MIN, this.zoom / 1.1);
+            else if (k === '0' || k === 'Home') { this.resetView(); }
             else return;
-            e.preventDefault(); this.invalidate();
+            e.preventDefault(); this.invalidate(); this.emitView();
         });
     }
 
     private loop() {
-        const frame = () => {
+        const frame = (now: number) => {
             this.raf = requestAnimationFrame(frame);
-            if (this.visible) this.draw();   // every pose moves a little (breathing), so draw each frame while on screen
+            const dt = Math.min(0.1, (now - this.last) / 1000); this.last = now;
+            if (this.opts.animate) this.t += dt;
+            if (this.opts.spin) { this.yaw += dt * 0.5; this.dirty = true; }
+            // the pose moves (breathing at least) while animating; otherwise draw only when something changed
+            if (this.visible && (this.opts.animate || this.dirty) && !this.size) this.draw();
         };
         this.raf = requestAnimationFrame(frame);
     }
 
     destroy() { cancelAnimationFrame(this.raf); }
 
-    /** Draw one frame now (also used for the PNG download). */
+    /** The view drawn now at w×h device pixels, with a transparent background (the stage's background is the page's). */
+    snapshot(w: number, h: number): HTMLCanvasElement {
+        this.size = [Math.round(w), Math.round(h)];
+        try {
+            this.draw();
+            const out = document.createElement('canvas'); out.width = this.size[0]; out.height = this.size[1];
+            out.getContext('2d')!.drawImage(this.canvas, 0, 0);
+            return out;
+        } finally { this.size = null; this.draw(); }
+    }
+
+    /** Draw one frame now (also used for snapshots). */
     draw() {
         this.dirty = false;
         const gl = this.gl, c = this.canvas, dpr = Math.min(2, devicePixelRatio || 1);
-        const w = Math.max(1, Math.round(c.clientWidth * dpr)), h = Math.max(1, Math.round(c.clientHeight * dpr));
+        const [w, h] = this.size ?? [Math.max(1, Math.round(c.clientWidth * dpr)), Math.max(1, Math.round(c.clientHeight * dpr))];
         if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-        const t = (performance.now() - this.t0) / 1000;
-        if (this.opts.spin) this.yaw += 0.008;
         gl.viewport(0, 0, w, h);
         gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         if (!this.skinTex) return;
         gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
         gl.useProgram(this.prog);
         const dist = 68 / this.zoom;
-        const view = mul(trans(0, 0, -dist), mul(rotX(this.pitch), mul(rotY(this.yaw), trans(0, -16, 0))));
+        const view = mul(trans(this.panX, this.panY, -dist), mul(rotX(this.pitch), mul(rotY(this.yaw), trans(0, -16, 0))));
         const mvp = mul(persp(0.62, w / h, 1, 400), view);
         gl.uniformMatrix4fv(this.loc.mvp, false, mvp);
         gl.uniform1i(this.loc.tex, 0);
         gl.activeTexture(gl.TEXTURE0);
-        const pose = this.posed(t);
-        // each skin part has two entries (inner, outer); cape and wings have one
-        const jointOf = [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8];
-        // inner parts first, then outer layers (their transparent pixels are discarded)
-        const order = [...this.parts.keys()].sort((a, b) => Number(this.parts[a].outer) - Number(this.parts[b].outer));
-        for (const i of order) {
-            const p = this.parts[i];
+        const {joints, root} = this.posed(this.t);
+        const rp = root.pivot, rootM = mul(trans(rp[0] + root.off[0], rp[1] + root.off[1], rp[2] + root.off[2]), mul(rotYXZ(root.rot), trans(-rp[0], -rp[1], -rp[2])));
+        for (const p of this.parts) {
             if (!p.show()) continue;
-            const tex = p.tex === 'skin' ? this.skinTex : this.capeTex;
+            const tex = p.tex === 'skin' ? this.skinTex : p.tex === 'cape' ? this.capeTex : this.capeTex ?? this.wingTex;
             if (!tex) continue;
-            const j = pose[jointOf[i]], [rx, ry, rz] = j.rot;
-            const model = mul(trans(p.pivot[0] + j.off[0], p.pivot[1] + j.off[1], p.pivot[2] + j.off[2]), mul(rotY(ry), mul(rotX(rx), rotZ(rz))));
+            const j = joints[p.joint];
+            const model = mul(rootM, mul(trans(p.pivot[0] + j.off[0], p.pivot[1] + j.off[1], p.pivot[2] + j.off[2]), rotYXZ(j.rot)));
             gl.uniformMatrix4fv(this.loc.model, false, model);
-            gl.uniform1i(this.loc.outer, p.outer || p.tex === 'cape' ? 1 : 0);
+            gl.uniform1i(this.loc.outer, p.outer || p.tex !== 'skin' ? 1 : 0);
             gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.bindVertexArray(p.vao!);
+            gl.bindVertexArray(p.vao);
             gl.drawArrays(gl.TRIANGLES, 0, p.count);
         }
         gl.bindVertexArray(null);
