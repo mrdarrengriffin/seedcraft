@@ -1726,7 +1726,7 @@ $('bench').onclick = () => {
     stats.bench = {t0: performance.now(), workers: pool.size}; stats.benchResult = 'running…';
 };
 $('loadMojang').onclick = () => loadJar(null);
-if (/^(release|snapshot|[w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
+if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
