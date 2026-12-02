@@ -111,16 +111,35 @@ const jsonLd = {
   .notes :global(pre) { overflow-x: auto; background: var(--sunken); border: 1px solid var(--border); padding: var(--s2); }
   .notes :global(pre code) { background: none; padding: 0; }
   .notes :global(blockquote) { margin: 0 0 var(--s3); padding-left: var(--s3); border-left: 3px solid var(--border-strong); color: var(--text-muted); }
-  .notes :global(img) { display: block; max-width: 100%; height: auto; margin: var(--s3) 0; border-radius: var(--radius); }
-  .notes :global(.hero) { width: 160px; float: right; margin: 0 0 var(--s3) var(--s3); }
-  @media (max-width: 559px) { .notes :global(.hero) { float: none; margin: 0 0 var(--s3); } }
-  .notes :global(.img-link) { display: inline-block; margin: var(--s1) 0 var(--s3); }
+  /* pictures (src/lib/shots.ts): a dark inset frame, like the game's screenshots and menu backgrounds, sized to the column */
+  .notes :global(.shot) { margin: var(--s3) 0 var(--s4); max-width: 100%; }
+  .notes :global(.shot-btn) { display: block; width: 100%; padding: 4px; margin: 0; cursor: zoom-in; line-height: 0;
+    background: #0b0d11; border: 2px solid; border-color: #000 #3a4049 #3a4049 #000; border-radius: 0;
+    box-shadow: 0 0 0 1px #5c6470, 0 6px 16px rgba(0, 0, 0, 0.45); }
+  .notes :global(.shot-btn:hover) { box-shadow: 0 0 0 1px #a0a8b3, 0 6px 16px rgba(0, 0, 0, 0.45); }
+  .notes :global(.shot-btn:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .notes :global(.shot img) { display: block; width: 100%; height: auto; margin: 0; background: #1a1d22; }
+  .notes :global(.shot figcaption) { margin-top: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .notes :global(.shot.hero) { width: 172px; float: right; margin: 0 0 var(--s3) var(--s4); }
+  @media (max-width: 559px) { .notes :global(.shot.hero) { float: none; width: 100%; max-width: 320px; margin: 0 0 var(--s3); } }
+  .notes :global(.img-link) { display: inline-flex; align-items: center; gap: var(--s2); margin: var(--s1) 0 var(--s3); padding: var(--s2) var(--s3);
+    background: #0b0d11; border: 2px solid; border-color: #000 #3a4049 #3a4049 #000; box-shadow: 0 0 0 1px #5c6470; text-decoration: none; }
+  .notes :global(.img-link::before) { content: ""; width: 16px; height: 12px; flex: none; border: 2px solid currentColor; border-radius: 1px;
+    background: linear-gradient(135deg, transparent 55%, currentColor 55% 70%, transparent 70%); }
+  .notes :global(.img-link:hover) { box-shadow: 0 0 0 1px #a0a8b3; }
+  :global(dialog.lightbox) { padding: 0; max-width: min(96vw, 1600px); max-height: 94vh; color: var(--text); background: #0b0d11;
+    border: 2px solid; border-color: #3a4049 #000 #000 #3a4049; box-shadow: 0 0 0 1px #5c6470, 0 12px 40px rgba(0, 0, 0, 0.7); }
+  :global(dialog.lightbox::backdrop) { background: rgba(5, 6, 8, 0.82); }
+  :global(dialog.lightbox .lb-bar) { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s2) var(--s2) var(--s3); margin: 0; }
+  :global(dialog.lightbox .lb-cap) { flex: 1; min-width: 0; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  :global(dialog.lightbox .lb-img) { display: block; max-width: min(96vw, 1600px); max-height: calc(94vh - 56px); width: auto; height: auto; margin: 0 auto; }
   .notes :global(table) { border-collapse: collapse; display: block; overflow-x: auto; }
   .notes :global(td), .notes :global(th) { border: 1px solid var(--border); padding: 2px var(--s2); }
 </style>
 
 <script>
   import {sanitise} from '../../lib/sanitise';
+  import {frameImages} from '../../lib/shots';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
 
   const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
@@ -232,6 +251,7 @@ const jsonLd = {
         if (hero) { hero.classList.add('hero'); notesEl.append(hero); }
       }
       notesEl.append(frag);
+      frameImages(notesEl, body);
     } catch (e) { notesEl.innerHTML = `<p class="muted">Couldn't load the patch notes: ${esc((e as Error).message)}.</p>`; }
   }
 </script>
