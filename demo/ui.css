@@ -172,6 +172,9 @@ a.btn { text-decoration: none; }
   border-width: 0 0 1px; border-radius: 0; }
 .brand { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2) 0 var(--s1); white-space: nowrap; }
 .brand canvas { display: block; flex: none; }
+button.brand { height: var(--h); margin: 0; border: 0; background: none; border-radius: var(--radius); color: var(--text-muted); cursor: pointer; }
+button.brand:hover, button.brand[aria-expanded="true"] { background: var(--surface-hover); color: var(--text); }
+.brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 #seedForm { width: 248px; flex: 0 1 auto; }
 #gotoForm { width: 160px; flex: 0 1 auto; }
 #dataChip { max-width: 240px; }
