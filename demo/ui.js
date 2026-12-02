@@ -272,22 +272,28 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     sel.closest('.sel').dataset.tip = 'Overworld, Nether or End. Nether x/z are overworld x/z ÷ 8; switching keeps your place.';
     sel.addEventListener('change', () => app()?.switchDimension(sel.value));
     // the nether's cut height: everything above it is left out, so the roof doesn't hide the caverns
-    if (sel.value === 'nether') {
-        const cut = $('cut'), out = $('cutOut'), v = Number(new URLSearchParams(location.hash.slice(1)).get('cut')) || 100;
-        $('cutRow').hidden = false; cut.value = v; out.textContent = cut.value;
-        cut.closest('.slider, .field, label, div').dataset.tip = 'Leave out everything above this height. The roof is at Y 127; lower it to look into lower caverns.';
-        cut.addEventListener('input', () => { out.textContent = cut.value; });
-        cut.addEventListener('change', () => app()?.setNetherCut(Number(cut.value)));
-    }
+    const cut = $('cut'), out = $('cutOut');
+    cut.value = Number(new URLSearchParams(location.hash.slice(1)).get('cut')) || 100; out.textContent = cut.value;
+    cut.closest('.slider, .field, label, div').dataset.tip = 'Leave out everything above this height. The roof is at Y 127; lower it to look into lower caverns.';
+    cut.addEventListener('input', () => { out.textContent = cut.value; app()?.setNetherCut?.(Number(cut.value), true); });
+    cut.addEventListener('change', () => app()?.setNetherCut(Number(cut.value)));
+    const showCut = d => { $('cutRow').hidden = d !== 'nether'; };
+    showCut(sel.value);
+    addEventListener('app-dimension', e => { sel.value = e.detail.dimension; showCut(e.detail.dimension); });
 }
+// "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
     form.addEventListener('submit', e => {
         e.preventDefault();
-        const n = input.value.split(/[\s,]+/).filter(Boolean).map(Number);
-        if (n.length < 2 || n.some(isNaN)) { say('Type two numbers: x, z', 'warn'); return; }
-        const [x, z] = n.length >= 3 ? [n[0], n[2]] : n;
-        app()?.goto(x, z); input.blur();
+        const m = /^\s*(o|ow|overworld|n|nether)\s*:?\s*(?=[-\d])/i.exec(input.value), from = m ? (m[1][0].toLowerCase() === 'o' ? 'overworld' : 'nether') : null;
+        const n = input.value.slice(m ? m[0].length : 0).split(/[\s,]+/).filter(Boolean).map(Number);
+        if (n.length < 2 || n.some(isNaN)) { say('Type two numbers: x, z (o: or n: in front for an overworld or nether position)', 'warn'); return; }
+        const [x, z] = n.length >= 3 ? [n[0], n[2]] : n, a = app(); if (!a) return;
+        const [hx, hz] = a.toHere(x, z, from);
+        if (from && from !== a.dimension) say(a.dimension === 'end' ? 'The End has no matching coordinates: going to the numbers as they are.' : `${from === 'overworld' ? 'Overworld' : 'Nether'} X ${x}, Z ${z} is X ${hx}, Z ${hz} here.`);
+        a.goto(hx, hz); input.blur();
     });
+    input.title = 'x, z in this dimension; o: x, z for an overworld position, n: x, z for a nether one';
 }
 
 // ---- view mode, map controls ---------------------------------------------------------------------------------------------
@@ -384,10 +390,12 @@ function tick(now) {
         }
         // cursor readout (main.js writes "x, z · biome · surface Y≈h" into #hover), else the camera centre
         const parts = mouseIn && mode !== 'fly' ? hoverEl.textContent.split(' · ') : [];
+        // in the overworld and the nether the matching position in the other one too (overworld = nether × 8)
+        const other = (x, z) => { const o = a.otherXZ?.(x, z); return o ? ` · ${o.label} ${o.x}, ${o.z}` : ''; };
         if (parts.length >= 2) {
             const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
-            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome;
-        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = a.biomeAt(p.x, p.z) ?? ''; }
+            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome + other(Number(x), Number(z));
+        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
         const segs = [], pct = (have, want) => Math.min(99, Math.floor(100 * have / Math.max(1, want))) + '%';

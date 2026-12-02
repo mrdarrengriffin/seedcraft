@@ -3,7 +3,7 @@ import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SEC
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
-import {DIMENSION_INFO, dimensionFromParams, switchDimension} from './dimension.js';
+import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
 import {cacheGetRaw, inflateEntry} from './chunk-cache.js';
 import {createLodView} from './lod-view.js';
@@ -43,7 +43,8 @@ let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(stor
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 // #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
-const DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
+// it can change in place (switchDim): the workers rebuild their world when a job's `dim` changes
+let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
 let world = new World(seed);
@@ -66,7 +67,7 @@ const IDENT_PAL = Int32Array.from({length: 16}, (_, i) => i);
 // exact-mode map icons: structure sets placed by demo/vanilla/structures (random_spread sets seen from the surface)
 const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_portals: '#9b59b6', igloos: '#d6eaf8', shipwrecks: '#a0522d', ocean_ruins: '#48c9b0',
     desert_pyramids: '#e6c07b', jungle_temples: '#3fbf5f', swamp_huts: '#7d8a4a', woodland_mansions: '#8e5b3a', ocean_monuments: '#1abc9c', trail_ruins: '#c0874f'};
-let exactSets = [];
+let exactSets = [], worldJson = null;   // worldJson: the game data's JSON reader (the structure sets of another dimension)
 const exactStarts = new Map(), pendingStarts = new Set(), STARTS_BLOCK = 8;   // one job = 8x8 grid cells of one set
 function updateExact() {
     exact = !!genPack && !!pool && !pool.inline;
@@ -579,7 +580,7 @@ async function install(src, label) {
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
-    exactSets = !wg ? [] : setsOf(src.json);
+    exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
     checkSavedMap(); bootMap = null;
     await uploadAssets(compiled.gpu);
     warmUp();
@@ -1673,12 +1674,34 @@ function hover(px, py, W, H) {
 }
 
 // ---- UI --------------------------------------------------------------------------------------------
+/** Switch dimension in place (no reload): the camera's x/z converted (nether = overworld ÷ 8), the world, map, sky and
+ *  structure sets reset; the workers rebuild their generator for the new dimension with the next job. */
+function switchDim(to) {
+    if (!DIMENSION_INFO[to] || to === DIMENSION) return;
+    const from = DIMENSION, p = fly ?? cam, px = Math.round(p.x), pz = Math.round(p.z), [x, z] = convertXZ(px, pz, from, to);
+    DIMENSION = to; DIM = DIMENSION_INFO[to];
+    if (fly) { fly.x = x; fly.z = z; fly.y = to === 'nether' ? Math.min(fly.y, netherCut - 4) : fly.y; }
+    cam.x = x; cam.z = z; flight = null; ground = to === 'overworld' ? 70 : 64;
+    exactSets = worldJson ? setsOf(worldJson) : [];
+    clearAll(); mapStarts.clear();
+    try {
+        const q = new URLSearchParams(location.hash.slice(1));
+        q.set('x', x); q.set('z', z); q.delete('fly');
+        if (to === 'overworld') q.delete('dim'); else q.set('dim', to);
+        history.replaceState(null, '', '#' + q);
+    } catch { /* sandbox */ }
+    syncDimUI();
+    dispatchEvent(new CustomEvent('app-dimension', {detail: {dimension: to, from}}));
+    say(`${DIM.label} · X ${x}, Z ${z}${from !== 'end' && to !== 'end' ? ` (from X ${px}, Z ${pz} in the ${DIMENSION_INFO[from].label})` : ''}`);
+}
+/** Controls that depend on the dimension: clouds (overworld only). */
+function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
 const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION)); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => setSeed($('seed').value);
 $('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
-$('clouds').checked = opts.clouds; if (DIMENSION !== 'overworld') $('clouds').closest('label, .check, div').hidden = true;   // only the overworld has clouds
+$('clouds').checked = opts.clouds; syncDimUI();   // only the overworld has clouds
  $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
