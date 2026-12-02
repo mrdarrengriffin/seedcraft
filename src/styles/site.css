@@ -1,10 +1,10 @@
-/* site/site.css — the look of every Seedcraft page except the Explorer's own interface (demo/ui.css).
+/* src/styles/site.css — the look of every Seedcraft page except the Explorer's own interface (demo/ui.css).
    The tokens are the Explorer's (demo/ui.css :root), so tool pages and the Explorer look like one site: the same dark
    surfaces, one UI font at 12 / 13 / 15 px, one control height, a 2 px radius, the green accent, and the project's own pixel
-   font for the wordmark only (site.js draws it; never the game's logo or its logo font).
+   font for the wordmark only (src/lib/engine.ts draws it; never the game's logo or its logo font).
    Mobile first: one column, 16 px gutters; wider screens get more columns. No page may scroll sideways.
 
-   Building blocks for tool pages (see site/page-template.html):
+   Building blocks for tool pages (see src/pages/_template.astro):
      .wrap            centred content column (max 1080 px) with the side gutter
      .page-head       h1 + .lede at the top of a tool
      .panel           a surface box (the Explorer's panel look) with padding; .panel > h2 for a section title
@@ -114,23 +114,23 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .field input, .field select { flex: 1; min-width: 0; height: 100%; padding: 0; background: none; border: 0; outline: none; }
 .burger { width: 14px; height: 10px; flex: none; background: linear-gradient(currentColor 0 2px, transparent 2px 4px, currentColor 4px 6px, transparent 6px 8px, currentColor 8px 10px); }
 
-/* ---- top bar (site.js) ---- */
+/* ---- top bar (src/layouts/Site.astro) ---- */
 .site-bar { position: sticky; top: 0; z-index: 20; height: var(--bar-h); flex: none; border-width: 0 0 1px; border-radius: 0; }
 .site-bar .wrap { height: 100%; display: flex; align-items: center; gap: var(--s2); }
 .site-brand { display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s2) 0 var(--s1); margin-left: calc(-1 * var(--s1));
   color: var(--text-strong); text-decoration: none; border-radius: var(--radius); white-space: nowrap; }
 .site-brand:hover { background: var(--surface-hover); }
-.site-brand canvas { display: block; flex: none; }
-.site-brand .txt { font-weight: 700; }   /* until the pixel font is ready, and without JavaScript */
-.site-brand.drawn .txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.wordmark { display: inline-flex; align-items: center; }
+.wordmark canvas { display: block; flex: none; }
+.wordmark .txt { font-weight: 700; }   /* until the pixel font is drawn, and without JavaScript */
+.wordmark.drawn .txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .site-bar .here { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .site-bar .here::before { content: "/"; margin-right: var(--s2); color: var(--border-strong); }
 @media (max-width: 479px) { .site-bar .here { display: none; } }
 
-/* ---- tools menu (menu.js; also opened from the Explorer, which has the same tokens) ---- */
-/* its styles live in menu.js so the Explorer gets them without this file */
+/* the tools menu's styles are in src/components/ToolsMenu.astro (the Explorer uses it too) */
 
-/* ---- footer (site.js) ---- */
+/* ---- footer (src/layouts/Site.astro) ---- */
 .site-foot { flex: none; margin-top: var(--s12); padding: var(--s6) 0 calc(var(--s6) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border);
   background: var(--sunken); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .site-foot .wrap { display: flex; flex-direction: column; gap: var(--s3); }
@@ -152,6 +152,7 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .card .blurb { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 a.card:hover { color: var(--text); background: var(--surface-raised); border-color: var(--border-strong); }
 a.card:hover .name { color: var(--focus); }
+.card.feature { border-color: var(--accent); }
 .card.soon { border-style: dashed; box-shadow: none; background: transparent; }
 .card.soon .icon { opacity: 0.55; filter: grayscale(0.6); }
 .card.soon .name { color: var(--text); }

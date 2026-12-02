@@ -1,0 +1,84 @@
+---
+// The landing page's search box: a seed, a player name, a server address or a tool name (src/lib/search.ts decides).
+// Suggestions in a list under it; Enter (or Go) takes the highlighted one, else the first that works. ?q=… fills it
+// (the WebSite SearchAction in the landing page's JSON-LD).
+---
+<form class="search" id="search" role="search" action="/" autocomplete="off">
+  <label class="field" for="q">
+    <img class="icon" data-icon="spyglass" alt="">
+    <input id="q" name="q" type="search" placeholder="A seed, player, server or tool" spellcheck="false" enterkeyhint="go"
+      role="combobox" aria-label="Search: a seed, a player name, a server address or a tool" aria-autocomplete="list" aria-expanded="false" aria-controls="qOptions">
+  </label>
+  <button class="btn primary" type="submit">Go</button>
+  <ul class="options" id="qOptions" role="listbox" aria-label="Suggestions" hidden></ul>
+</form>
+
+<style>
+  .search { position: relative; width: 100%; max-width: 640px; display: flex; gap: var(--s2); }
+  .field { flex: 1; height: 44px; padding: 0 var(--s3); background: var(--sunken); border-color: var(--border-strong); }
+  input { font-size: 16px; }   /* 16 px: phones don't zoom in on focus */
+  input::-webkit-search-cancel-button { filter: invert(0.7); }
+  .btn { height: 44px; padding: 0 var(--s4); font-weight: 600; }
+  .options { position: absolute; z-index: 25; top: calc(100% + 4px); left: 0; right: 0; margin: 0; padding: var(--s1); list-style: none;
+    background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .options :global(li) { display: flex; align-items: center; gap: var(--s3); min-height: 40px; padding: var(--s1) var(--s2); border-radius: var(--radius); cursor: pointer; }
+  .options :global(li[aria-selected="true"]) { background: var(--surface-hover); }
+  .options :global(li[aria-disabled="true"]) { cursor: default; }
+  .options :global(li[aria-disabled="true"] .o-label) { color: var(--text-muted); }
+  .options :global(.o-text) { display: flex; flex-direction: column; min-width: 0; }
+  .options :global(.o-label) { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .options :global(.o-detail) { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+
+<script>
+  import {interpret, best, type Option} from '../lib/search';
+  import {loadParseSeed, paintIcons, type ParseSeed} from '../lib/engine';
+
+  const esc = (s: string) => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]!));
+  const form = document.getElementById('search') as HTMLFormElement, input = document.getElementById('q') as HTMLInputElement;
+  const list = document.getElementById('qOptions')!;
+  let parseSeed: ParseSeed | null = null, options: Option[] = [], active = -1;
+  const ready = loadParseSeed().then(p => { parseSeed = p; });
+
+  function render() {
+    if (!parseSeed) { ready.then(render); return; }
+    options = interpret(input.value, parseSeed);
+    const go = best(options);
+    active = go ? options.indexOf(go) : -1;
+    list.innerHTML = options.map((o, i) => `<li role="option" id="qo${i}" data-i="${i}" aria-selected="${i === active}"${o.enabled ? '' : ' aria-disabled="true"'}>`
+      + `<img class="icon" alt="" data-icon="${o.icon}"><span class="o-text"><span class="o-label">${esc(o.label)}</span><span class="o-detail">${esc(o.detail)}</span></span></li>`).join('');
+    paintIcons(list);
+    show(options.length > 0 && document.activeElement === input);
+  }
+  function show(on: boolean) {
+    list.hidden = !on; input.setAttribute('aria-expanded', String(on));
+    if (on && active >= 0) input.setAttribute('aria-activedescendant', 'qo' + active); else input.removeAttribute('aria-activedescendant');
+  }
+  function move(d: number) {
+    const n = options.length;
+    for (let k = 1; k <= n; k++) { const i = ((active + d * k) % n + n) % n; if (options[i].enabled) { active = i; break; } }
+    for (const li of list.children) li.setAttribute('aria-selected', String(Number((li as HTMLElement).dataset.i) === active));
+    show(n > 0);
+  }
+  const open = (o?: Option | null) => { if (o?.enabled && o.href) location.href = o.href; };
+
+  input.addEventListener('input', render);
+  input.addEventListener('focus', () => { if (input.value.trim()) render(); });
+  input.addEventListener('blur', () => setTimeout(() => show(false), 150));
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    else if (e.key === 'Escape') show(false);
+  });
+  list.addEventListener('pointerdown', e => e.preventDefault());   // keep the focus in the box
+  list.addEventListener('click', e => { const li = (e.target as Element).closest('li'); if (li) open(options[Number(li.dataset.i)]); });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    await ready;
+    if (!options.length) options = interpret(input.value, parseSeed!);
+    open(options[active]?.enabled ? options[active] : best(options));
+  });
+  for (const b of document.querySelectorAll<HTMLElement>('[data-try]')) b.addEventListener('click', () => { input.value = b.dataset.try!; input.focus(); render(); });
+  const q = new URLSearchParams(location.search).get('q');
+  if (q) { input.value = q; input.focus(); render(); }
+</script>

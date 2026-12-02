@@ -1,0 +1,7 @@
+---
+// The Seedcraft wordmark: plain bold text, redrawn in the project's own pixel font by src/lib/engine.ts drawWordmarks()
+// (Site.astro runs it). `scale`: CSS px per font pixel; `scaleWide`: the same at 720 px and wider.
+interface Props { text?: string; scale?: number; scaleWide?: number }
+const {text = 'Seedcraft', scale = 2, scaleWide} = Astro.props;
+---
+<span class="wordmark" data-wordmark={text} data-scale={scale} data-scale-wide={scaleWide}><canvas aria-hidden="true" width="0" height="0"></canvas><span class="txt">{text}</span></span>

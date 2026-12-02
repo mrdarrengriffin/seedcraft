@@ -9,7 +9,7 @@
 //   CPU    CPU slow-down factor (DevTools CPU throttling; default 1)
 //   PHONE=1 the phone preset: MOBILE=1, 412x915 at DSF 2.625, CPU=4, NET=fast4g (each still overridable)
 //   BRIEF=1 print one line per run (the map marks) instead of the full JSON
-//   For repeatable warm numbers serve the page like production (python serve.py <port> --prod: Cache-Control and 304s like
+//   For repeatable warm numbers serve the page like production (npm run build, then python serve.py <port> --prod: dist/ with Cache-Control and 304s like
 //   Cloudflare's), so module scripts come from the HTTP cache the way they do on seedcraft.app.
 // scenarios: map (2D map at the default zoom), 3d (the README's hero view, then orbiting), fly (a cave fly view), far (high above
 //            the hero view, tilted: far terrain only), horizon (fly camera high above the hero view, looking at the horizon),

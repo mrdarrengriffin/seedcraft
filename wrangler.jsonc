@@ -1,10 +1,11 @@
-// Cloudflare Workers (static assets only: no build, no server code). Deployed from GitHub on every push to main.
-// Response headers (cross-origin isolation) come from _headers.
+// Cloudflare Workers (static assets only: no server code). Deployed by Workers Builds on every push to main, which must run
+// the build first: build command `npm run build` (Astro writes dist/), deploy command `npx wrangler deploy`.
+// Response headers (cross-origin isolation, caching) come from dist/_headers (public/_headers in the repo).
 {
   "name": "seedcraft-explorer",
   "compatibility_date": "2026-11-01",
   "assets": {
-    "directory": ".",
+    "directory": "./dist",
     "not_found_handling": "404-page"
   }
 }

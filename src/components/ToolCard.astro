@@ -1,0 +1,9 @@
+---
+// One tool as a card: a link when it's live, a dashed "Coming soon" tile when it isn't.
+import {toolUrl, type Tool} from '../data/tools';
+interface Props { tool: Tool; feature?: boolean }
+const {tool: t, feature = false} = Astro.props;
+---
+{t.live
+  ? <a class:list={['card', {feature}]} href={toolUrl(t)}><img class="icon" data-icon={t.icon} alt="" /><span class="name">{t.name}</span><span class="blurb">{t.blurb}</span></a>
+  : <div class="card soon"><img class="icon" data-icon={t.icon} alt="" /><span class="name">{t.name} <span class="tag">Coming soon</span></span><span class="blurb">{t.blurb}</span></div>}

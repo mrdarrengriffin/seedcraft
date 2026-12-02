@@ -1,33 +1,46 @@
-// site/tools.js — the one list of Seedcraft's tools. The landing page's grid, the tools menu in every top bar, the search box
-// and sitemap.xml (tools/sitemap.mjs) are all built from it.
+// src/data/tools.ts — the one list of Seedcraft's tools. The landing page's grid, the tools menu in every top bar (the
+// Explorer's too), the search box and sitemap.xml are all built from it.
 //
-// To add a tool:
-//   1. copy site/page-template.html to /<slug>/index.html and build the tool there;
-//   2. set `live: true` on its entry below (until then it shows as "Coming soon" and isn't linked);
-//   3. run `node tools/sitemap.mjs` to add it to sitemap.xml.
-//
-// Fields:
-//   slug      the tool's folder: the page is /<slug>/ (/<slug>/index.html). Lower case, words joined by hyphens.
-//   name      short name, sentence case ("Slime chunks"). Never put "Minecraft" in a name.
-//   category  one of CATEGORIES[].id
-//   blurb     one plain sentence for the card and the menu (British English)
-//   icon      a 16x16 icon drawn by demo/gui-assets.js (drawnIcon): map spyglass elytra compass name_tag painting
-//             chest_minecart comparator writable_book book
-//   live      true once /<slug>/index.html exists and works
-//   keywords  extra words the landing page's search box matches (lower case)
-//   route     optional: a link template the search box fills with what was typed, {q} URL-encoded
-//             (e.g. '/player/{q}'). Only used when `live`.
-//   accepts   optional: what the search box hands to `route`: 'player' (a Java player name) or 'server' (host[:port])
-//   priority  sitemap.xml priority (default 0.6)
+// To add a tool (see src/pages/_template.astro and CONTRIBUTING.md):
+//   1. copy src/pages/_template.astro to src/pages/<slug>/index.astro and build the tool there;
+//   2. set `live: true` on its entry below. Until then it shows as "Coming soon", isn't linked and isn't in the sitemap.
+//      The build fails if a tool is live without its page.
 
-export const CATEGORIES = [
+/** A 16x16 icon drawn by demo/gui-assets.js (drawnIcon): the project's own pixel art, never the game's. */
+export type IconName = 'map' | 'spyglass' | 'elytra' | 'compass' | 'name_tag' | 'painting' | 'chest_minecart' | 'comparator' | 'writable_book' | 'book';
+export type CategoryId = 'seeds' | 'players' | 'servers' | 'more';
+
+export interface Category { id: CategoryId; name: string; icon: IconName; blurb: string }
+
+export interface Tool {
+    /** The tool's folder: the page is /<slug>/ (src/pages/<slug>/index.astro). Lower case, words joined by hyphens. */
+    slug: string;
+    /** Short name, sentence case ("Slime chunks"). Never put "Minecraft" in a name. */
+    name: string;
+    category: CategoryId;
+    /** One plain sentence for the card and the menu, British English. */
+    blurb: string;
+    icon: IconName;
+    /** true once src/pages/<slug>/index.astro exists and works. */
+    live: boolean;
+    /** Extra words the landing page's search box matches (lower case). */
+    keywords?: string[];
+    /** A link the search box fills with what was typed, {q} URL-encoded (e.g. '/player/{q}'). Only used when live. */
+    route?: string;
+    /** What the search box hands to `route`: a Java player name, or a server address (host[:port]). */
+    accepts?: 'player' | 'server';
+    /** sitemap.xml priority (default 0.6). */
+    priority?: number;
+}
+
+export const CATEGORIES: Category[] = [
     {id: 'seeds', name: 'Seeds and worlds', icon: 'map', blurb: 'Exact 26.x world generation, running in your browser.'},
     {id: 'players', name: 'Players', icon: 'name_tag', blurb: 'Look up a player, their skin and their cape.'},
     {id: 'servers', name: 'Servers', icon: 'comparator', blurb: 'Check a Java server: is it up, and is it blocked?'},
     {id: 'more', name: 'Calculators and more', icon: 'writable_book', blurb: 'Handy calculators and references.'},
 ];
 
-export const TOOLS = [
+export const TOOLS: Tool[] = [
     // seeds and worlds
     {slug: 'explorer', name: 'Explorer', category: 'seeds', icon: 'map', live: true, priority: 1.0,
         blurb: 'The whole world on one map and in 3D, down to single blocks, caves, the Nether and the End.',
@@ -89,8 +102,12 @@ export const TOOLS = [
 ];
 
 export const SITE = 'https://seedcraft.app';
-export const REPO = 'https://github.com/mrdarrengriffin/seedcraft-explorer';
+export const REPO = 'https://github.com/mrdarrengriffin/seedcraft';
+export const NAME = 'Seedcraft';
+export const DISCLAIMER = 'NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.';
+
 /** A tool's page: /<slug>/ */
-export const toolUrl = t => `/${t.slug}/`;
-export const toolBySlug = slug => TOOLS.find(t => t.slug === slug);
-export const toolsIn = category => TOOLS.filter(t => t.category === category);
+export const toolUrl = (t: Tool) => `/${t.slug}/`;
+export const toolBySlug = (slug: string) => TOOLS.find(t => t.slug === slug);
+/** A category's tools, live ones first (otherwise in the order above). */
+export const toolsIn = (category: CategoryId) => TOOLS.filter(t => t.category === category).sort((a, b) => Number(b.live) - Number(a.live));

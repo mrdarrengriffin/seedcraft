@@ -1,0 +1,73 @@
+---
+// src/pages/_template.astro — the starting point for a new Seedcraft tool. Files starting with _ aren't pages, so this one
+// is never built. Copy it to src/pages/<slug>/index.astro (the page is then /<slug>/). CONTRIBUTING.md has the full checklist.
+//
+//  1. <slug> is the tool's entry in src/data/tools.ts. Set `live: true` there once the page works: the landing page, the
+//     tools menu, the search box and sitemap.xml pick it up. (The build fails if a tool is live without its page.)
+//  2. Fill in title and description below. Title: "<Tool name> for Minecraft: Java Edition · Seedcraft" style; "Minecraft"
+//     never leads a tool's name. Description: one or two plain sentences, British English, under ~160 characters.
+//  3. State lives in the URL: what the user chose goes in the hash (#seed=…&x=…) or the query (?q=…), read back on load, so
+//     every result can be shared and bookmarked. history.replaceState while typing, not pushState.
+//  4. Use the building blocks in src/styles/site.css (.page-head .lede .panel .stack .row .btn .field .grid .card .note .tag)
+//     and its tokens (var(--accent), var(--s4)…). Page-only CSS goes in this file's <style> (scoped to the page).
+//  5. Client code: a <script> here (TypeScript, bundled by Astro), or modules under src/lib/. To use the Explorer's engine
+//     (/demo/…), import it at run time, not through Vite: see src/lib/engine.ts (`import(/* @vite-ignore */ '/demo/…')`).
+//  6. Mobile first: check at 360 px wide; nothing may scroll sideways. Text inputs at 16 px stop phones zooming.
+//  7. Every page is cross-origin isolated (COOP/COEP): images, scripts and fetches from other origins must send CORS or CORP
+//     headers (Mojang's piston-meta, piston-data and textures.minecraft.net do). Prefer fetch() for third-party data.
+//  8. Never host or proxy Mojang's files (textures, models, sounds, jars): read them in the browser, as the Explorer does.
+//  9. Server-side code (Cloudflare Workers) answers under /api/<tool>/…; the service worker never caches /api/.
+// 10. Pretty links such as /player/<name>: add a rewrite to public/_redirects (see the comment there).
+import Site from '@/layouts/Site.astro';   // @/ is src/ (tsconfig.json), so this line works from any folder
+
+const slug = 'SLUG';   // ← your tool's slug from src/data/tools.ts
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'TOOL NAME', url: `https://seedcraft.app/${slug}/`,
+  description: 'DESCRIPTION. Unofficial; not affiliated with Mojang or Microsoft.', applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="TOOL NAME for Minecraft: Java Edition · Seedcraft"
+  description="DESCRIPTION: what the tool does, in one or two plain sentences. Free, open source, no ads."
+  ogTitle="TOOL NAME · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>TOOL NAME</h1>
+    <p class="lede">One or two plain sentences: what this tool does and what you get.</p>
+  </div>
+
+  <section class="panel">
+    <h2>Example</h2>
+    <label class="field" for="example"><span class="label">Text</span><input id="example" type="text" spellcheck="false" autocomplete="off"></label>
+    <p id="exampleOut" class="note" aria-live="polite"></p>
+    <div class="row">
+      <button class="btn primary" type="button">Primary action</button>
+      <button class="btn" type="button">Secondary</button>
+      <a class="btn" href="/explorer/#seed=20261130">Open in the Explorer</a>
+    </div>
+  </section>
+</Site>
+
+<style>
+  /* page-only styles (scoped to this page) */
+  .panel { max-width: 640px; }
+</style>
+
+<script>
+  // The tool's own client code. Example: keep the state in the URL. Read it on load…
+  const input = document.getElementById('example') as HTMLInputElement, out = document.getElementById('exampleOut')!;
+  input.value = new URLSearchParams(location.hash.slice(1)).get('q') ?? '';
+  const show = () => { out.textContent = input.value ? `You typed “${input.value}”.` : 'Type something.'; };
+  show();
+  // …and write it back as it changes (replaceState: no new history entry per keystroke)
+  input.addEventListener('input', () => {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (input.value) p.set('q', input.value); else p.delete('q');
+    history.replaceState(null, '', p.size ? '#' + p : location.pathname + location.search);
+    show();
+  });
+</script>
