@@ -8,6 +8,7 @@
 //   NET    network throttling: fast4g (9 Mbps down, 1.5 up, 165 ms RTT: DevTools' "Fast 4G"), slow4g (1.6 Mbps, 563 ms), or off (default)
 //   CPU    CPU slow-down factor (DevTools CPU throttling; default 1)
 //   PHONE=1 the phone preset: MOBILE=1, 412x915 at DSF 2.625, CPU=4, NET=fast4g (each still overridable)
+//   CLEARCHUNKS=1 delete the finished-chunk cache (IndexedDB exact-chunks) before every measured load: a first visit to the spot
 //   BRIEF=1 print one line per run (the map marks) instead of the full JSON
 //   For repeatable warm numbers serve the page like production (npm run build, then python serve.py <port> --prod: dist/ with Cache-Control and 304s like
 //   Cloudflare's), so module scripts come from the HTTP cache the way they do on seedcraft.app.
@@ -178,6 +179,10 @@ for (const name of scenarios) {
             // then once more from an empty HTTP cache, quickly: the measured loads find the page's files fresh (demo/* max-age=300
             // with serve.py --prod, as on the site), not due for revalidation after a long first load
             if (MODE === 'warm' && k === 0) { await send('Network.clearBrowserCache'); await load(url, s, true); await send('Network.clearBrowserCache'); await load(url, s, 'light'); }
+        }
+        if (process.env.CLEARCHUNKS === '1') {   // a first visit to this spot: no finished chunks in IndexedDB (game data, map and far view kept)
+            await send('Page.navigate', {url: new URL('/favicon.ico', BASE).href}); await sleep(500);
+            await ev(`new Promise(r => { const q = indexedDB.deleteDatabase('exact-chunks'); q.onsuccess = q.onerror = q.onblocked = () => r(1); })`);
         }
         const marks = await load(url, s);
         const r = {marks};

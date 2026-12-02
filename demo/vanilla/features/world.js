@@ -41,8 +41,12 @@ export function createWorld(cg, B, { cacheChunks = 4096, beardifier = null, hot 
 
   function newRecord(cx, cz) {
     const c = cg.generateChunkNoFeatures(cx, cz, beardifier ? { keepChunk: false, beardifier: beardifier(cx, cz) } : { keepChunk: false });
-    const rec = { cx, cz, blocks: c.blocks, packed: null, t: 0, hm: new Int32Array(256 * 6), post: [], decorated: false, final: null };
-    const blocks = rec.blocks;
+    return recordOf(cx, cz, c.blocks, c.heightmap);
+  }
+  /** A chunk record from a no-features chunk's blocks and WORLD_SURFACE_WG heightmap (the six heightmaps primed from them). */
+  function recordOf(cx, cz, blocks, wsHeight) {
+    const c = { heightmap: wsHeight };
+    const rec = { cx, cz, blocks, packed: null, t: 0, hm: new Int32Array(256 * 6), post: [], decorated: false, final: null };
     for (let i = 0; i < 256; i++) {
       const x = i & 15, z = i >> 4;
       const found = [0, 0, 0, 0, 0, 0];
@@ -68,6 +72,10 @@ export function createWorld(cg, B, { cacheChunks = 4096, beardifier = null, hot 
     r.t = ++clock;
     return r;
   }
+  // Records owned by someone else (the page's shared proto-chunk store, exact.js): put() lends one to this world for a job,
+  // take() hands it back (the world forgets it; nothing is evicted or packed meanwhile: jobs put at most a 3×3).
+  function put(r) { r.t = ++clock; chunks.set(key(r.cx, r.cz), r); }
+  function take(cx, cz) { const k = key(cx, cz), r = chunks.get(k); chunks.delete(k); return r; }
   function peek(cx, cz) { const r = chunks.get(key(cx, cz)); if (r && r.blocks === null) unpack(r); return r; }
   function evict() {
     // A chunk is final once all 9 decorations around it ran; no decoration reads or writes it after that (decorations only
@@ -202,7 +210,7 @@ export function createWorld(cg, B, { cacheChunks = 4096, beardifier = null, hot 
     }
   }
 
-  return { chunk, peek, region, chunks, minY, maxY, height, bits, setInChunk, idle };
+  return { chunk, peek, put, take, recordOf, newRecord, region, chunks, minY, maxY, height, bits, setInChunk, idle };
 }
 
 export { DecoRandom, Xoroshiro };

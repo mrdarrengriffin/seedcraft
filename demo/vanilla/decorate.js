@@ -155,6 +155,21 @@ export function createDecorator(cg, loader, { placeStructuresForStep = null, str
     return out;
   }
 
+  // ---- decoration over records kept elsewhere (the page's proto-chunk store: exact.js / main.js). Every chunk's no-features
+  // record is made once (protoRecord), each decoration runs once (decorateLent, with the 3×3 records around its chunk lent to
+  // it) and a chunk is finished (finishLent, its 3×3 lent: post-processing reads the neighbours) once the 9 decorations around
+  // it have run: shared mode's semantics, the order being the page's. Records come back mutated; nothing is kept here.
+  let lent = null;
+  const lendWorld = () => lent ??= makeWorld();
+  function withLent(records, f) {
+    const W = lendWorld();
+    for (const r of records) W.put(r);
+    try { return f(W); } finally { W.chunks.clear(); }   // (and any record a stray read outside the lent ones made)
+  }
+  function protoRecord(cx, cz) { const r = lendWorld().newRecord(cx, cz); return r; }
+  function decorateLent(records, cx, cz) { withLent(records, W => decorate(W, cx, cz)); }
+  function finishLent(records, cx, cz) { return withLent(records, W => finish(W, cx, cz)); }
+
   function requiredChunks(cx, cz) {
     const out = [];
     for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) out.push([cx + dx, cz + dz]);
@@ -162,8 +177,8 @@ export function createDecorator(cg, loader, { placeStructuresForStep = null, str
   }
   return {
     decorateChunk, requiredChunks, K, B, stats, get world() { return world; }, steps,
-    setStructures(s) { structures = s; K.templatePlacer = K.templatePlacer ?? s?.placer ?? null; world = makeWorld(true); decorated.clear(); lost.clear(); },
+    setStructures(s) { structures = s; K.templatePlacer = K.templatePlacer ?? s?.placer ?? null; world = makeWorld(true); lent = null; decorated.clear(); lost.clear(); },
     setTemplatePlacer(p) { K.templatePlacer = p; },
-    newWorld: makeWorld, decorateOnly: decorate, finish,
+    newWorld: makeWorld, decorateOnly: decorate, finish, protoRecord, decorateLent, finishLent,
   };
 }
