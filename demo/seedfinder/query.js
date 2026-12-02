@@ -7,8 +7,9 @@
 //   {t: 'q', id, s, n, span, r, at}                             n of structure s all within `span` blocks of one spot, that
 //                                                               spot within r blocks of `at` (quad witch huts: n 4, span 128)
 //   {t: 'b', id, b: [biome…], m: 'at' | 'near' | 'area', r, a, at}   the biome at `at`; one within r; at least a blocks² within r
-// `at`: 'o' (0, 0), 's' (the world spawn), [x, z], or '#<id>' (a structure another condition found). Coordinates are the
-// structure's dimension's (a fortress: nether blocks). Distances are horizontal, to the position /locate reports.
+// `at`: 'o' (0, 0), 's' (the world spawn; for a Nether structure the spawn's Nether point, x and z ÷ 8: where a portal built
+// at spawn leads), [x, z], or '#<id>' (a structure another condition found). Coordinates are the structure's dimension's (a
+// fortress: nether blocks). Distances are horizontal, to the position /locate reports.
 
 /** The structures a condition can ask for. set: the structure set; ids: which of its structures count (null: all). */
 export const STRUCTURES = [
@@ -68,7 +69,7 @@ export function normalise(q, budget = {n: LIMITS.nodes}, seen = new Set()) {
     if (q.t === 's' || q.t === 'q') {
         const s = STRUCTURE_BY_KEY[q.s] ? q.s : 'village';
         const n = clamp(q.n, LIMITS.n, q.t === 'q' ? 4 : 1);
-        const out = {t: q.t, id, s, n, r: clamp(q.r, LIMITS.r, 500), at: STRUCTURE_BY_KEY[s].dim !== 'overworld' && at === 's' ? 'o' : at};
+        const out = {t: q.t, id, s, n, r: clamp(q.r, LIMITS.r, 500), at: STRUCTURE_BY_KEY[s].dim === 'end' && at === 's' ? 'o' : at};
         if (q.t === 'q') { out.span = clamp(q.span, LIMITS.span, 128); out.n = Math.max(2, out.n); }
         return out;
     }
@@ -116,7 +117,7 @@ export const gridStep = r => 16 * Math.max(1, Math.ceil(r / 256));
 // ---- words
 const plural = (n, one, many = one + 's') => n === 1 ? one : many;
 export function atWords(at, byId, dim = 'overworld') {
-    if (at === 's') return 'spawn';
+    if (at === 's') return dim === 'nether' ? 'spawn ÷ 8 (the Nether side of spawn)' : 'spawn';
     if (at === 'o') return dim === 'nether' ? 'nether 0, 0' : '0, 0';
     if (Array.isArray(at)) return `${at[0]}, ${at[1]}`;
     const ref = byId?.get(at.slice(1));

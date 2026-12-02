@@ -169,7 +169,7 @@ const jsonLd = {
     return h('input', {type: 'number', inputmode: 'numeric', min, max, step, value, onchange: (e: any) => { const v = Math.round(Number(e.target.value)); onchange(Number.isFinite(v) ? v : min); }});
   }
   function structSelect(n: any) {
-    const sel = h('select', {onchange: (e: any) => { n.s = e.target.value; if (Q.STRUCTURE_BY_KEY[n.s].dim !== 'overworld' && n.at === 's') n.at = 'o'; changed(); }});
+    const sel = h('select', {onchange: (e: any) => { n.s = e.target.value; if (Q.STRUCTURE_BY_KEY[n.s].dim === 'end' && n.at === 's') n.at = 'o'; changed(); }});
     for (const dim of ['overworld', 'nether', 'end']) {
       const g = h('optgroup', {label: Q.DIM_LABEL[dim]});
       for (const S of Q.STRUCTURES) if (S.dim === dim && (!available || available.has(S.key) || S.key === n.s)) g.append(h('option', {value: S.key, selected: S.key === n.s}, S.label + (available && !available.has(S.key) ? ' (not in this version)' : '')));
@@ -182,6 +182,7 @@ const jsonLd = {
     const v = Array.isArray(n.at) ? 'xz' : n.at;
     const sel = h('select', {onchange: (e: any) => { const x = e.target.value; n.at = x === 'xz' ? [0, 0] : x; changed(); }});
     if (dim === 'overworld') sel.append(h('option', {value: 's', selected: v === 's'}, 'spawn'));
+    if (dim === 'nether') sel.append(h('option', {value: 's', selected: v === 's'}, 'spawn ÷ 8 (the Nether side of spawn)'));
     sel.append(h('option', {value: 'o', selected: v === 'o'}, dim === 'nether' ? 'nether 0, 0' : '0, 0'));
     sel.append(h('option', {value: 'xz', selected: v === 'xz'}, 'coordinates…'));
     for (const [id, k] of nums) {
