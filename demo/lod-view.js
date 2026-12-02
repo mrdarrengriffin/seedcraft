@@ -109,6 +109,26 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
             api.hasFaces = true;
         },
+        /** Draw one quad of each pass into whatever 1 x 1 scissor the caller set: the GPU process (ANGLE) compiles a program's
+         *  shaders for the vertex layout and state of its first draw, a stall of 100-200 ms that would otherwise land on the
+         *  first 3D frame. */
+        warm() {
+            if (!api.hasFaces) return;
+            if (!api.warmVao) {
+                api.warmVao = gl.createVertexArray(); const b = gl.createBuffer(); gl.bindVertexArray(api.warmVao); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+                gl.bufferData(gl.ARRAY_BUFFER, new Uint32Array([2 << 20, 1 << 8]), gl.STATIC_DRAW);
+                gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, 0); gl.vertexAttribDivisor(0, 1); gl.bindVertexArray(null);
+            }
+            gl.useProgram(prog.p);
+            gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
+            gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE); gl.bindVertexArray(api.warmVao);
+            for (const pass of [0, 1]) {
+                gl.uniform1i(U.uPass, pass);
+                if (pass) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+            }
+            gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); gl.bindSampler(0, null);
+        },
         setMips(on) { gl.samplerParameteri(sampler, gl.TEXTURE_MIN_FILTER, on ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST); },
         clear() { [...nodes.keys()].forEach(free); pending.clear(); drawList = []; want = have = wantAll = haveAll = gaps = 0; nearGap = true; },
         /** A finished job's mesh on the GPU. */

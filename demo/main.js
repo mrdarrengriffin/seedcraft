@@ -429,6 +429,7 @@ async function install(src, label) {
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json);
     uploadAssets(compiled.gpu);
+    warmUp();
     await loadClouds(src.files);
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
@@ -943,6 +944,39 @@ void main() {
   o = vec4(uLight * vShade, a);
 }`;
 const cloudProg = program(CLOUD_VS, CLOUD_FS), cloudVao = gl.createVertexArray(), cloudBuf = gl.createBuffer();
+/** Every 3D program drawn once, into one scissored pixel of the (still hidden) 3D canvas, as soon as the game data is in: the GPU
+ *  process compiles a program's shaders at its first draw (ANGLE: per vertex layout and output), 100-200 ms that would
+ *  otherwise stall the first 3D frame of the hand-off from the map. Drawn with the same vertex arrays, textures and states
+ *  as the real passes. */
+let warmTex = null, warmQueue = [() => warmFaces(), () => warmClouds()];
+/** One program per frame (each compile is one GPU-process task of 50-100 ms: queued, they don't add up to one long frame). The
+ *  chunks' and the clouds' right from the start (the game data is still loading); the far terrain's once its face table is in. */
+function warmUp() { warmQueue.push(() => lod.warm()); }
+function warmStep() {
+    const f = warmQueue.shift(); if (!f) return;
+    gl.viewport(0, 0, 1, 1); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 1, 1);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    f();
+    gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST);
+}
+function warmFaces() {   // the chunks' faces: opaque (culled) and translucent (blended) passes over a one-face texture
+    if (!warmTex) { warmTex = gl.createTexture(); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, warmTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB32UI, 1, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGB_INTEGER, gl.UNSIGNED_INT, new Uint32Array(3)); nearest(gl.TEXTURE_2D); }
+    ensureFaceIndices(1);
+    const U = faceProg.u;
+    gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, warmTex);
+    gl.uniform1i(U.uFaces, 6); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
+    gl.enable(gl.CULL_FACE); gl.uniform1i(U.uPass, 0); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0); gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    gl.uniform1i(U.uPass, 1); gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0);
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+}
+function warmClouds() {   // depth, then blended colour
+    gl.useProgram(cloudProg.p); gl.bindVertexArray(cloudVao); gl.bindBuffer(gl.ARRAY_BUFFER, cloudBuf); gl.bufferData(gl.ARRAY_BUFFER, new Int16Array(3), gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribIPointer(0, 3, gl.SHORT, 6, 0); gl.vertexAttribDivisor(0, 1);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.colorMask(false, false, false, false); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+    gl.colorMask(true, true, true, true); gl.depthMask(false); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null); cloudKey = '';
+}
 let cloudMask = null, cloudKey = '', cloudCount = 0, cloudCell0 = [0, 0];
 /** clouds.png → which of its 256 x 256 cells hold cloud (alpha), or null without game data. */
 async function loadClouds(files) {
@@ -1450,7 +1484,7 @@ function buildWorkerSelect() {
 }
 
 // ---- main loop --------------------------------------------------------------------------------------
-let lastT = performance.now(), fpsAcc = [], statTimer = 0;
+let lastT = performance.now(), fpsAcc = [], statTimer = 0, lastSchedule = -1e9, lastMode = '';
 function resize() {
     const dpr = Math.min(2, devicePixelRatio || 1), [W, H] = sizeOf();
     for (const cv of [glCanvas, mapCanvas]) {
@@ -1463,6 +1497,7 @@ function resize() {
 function frame(now) {
     const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
     const dpr = resize(), [W, H] = sizeOf();
+    warmStep();
     if (!assets && !genPack) {   // game data still loading: a neutral screen (no stand-in world that would be swapped out)
         mapCanvas.style.opacity = '1';
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
@@ -1511,7 +1546,10 @@ function frame(now) {
     mapCanvas.style.opacity = String(1 - fade);
     document.body.dataset.mode = fly ? 'fly' : mode;
     const c = camera(W, H); lastCam = c;
-    schedule(c, W, H);
+    // the ranked job list (and the far terrain's node picks) every 4th frame or so, not every frame: rebuilding it makes
+    // thousands of short-lived job objects a second while the view loads, and their garbage cost 100+ ms collections
+    // mid-flight; workers finishing in between refill from the last list (pump)
+    if (now - lastSchedule >= 60 || mode !== lastMode) { lastSchedule = now; lastMode = mode; schedule(c, W, H); }
     uploads.sort((a, b) => a.pri - b.pri);
     const t0 = performance.now(); let up = 0;
     while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }
