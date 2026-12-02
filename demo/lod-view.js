@@ -94,16 +94,20 @@ void main() {
   // a node replacing another (a finer or coarser level) fades in over it, screen-door style: the two draw complementary pixels
   // of the same noise (uFade: share drawn, 1 = the pixels under it, 0 = the others), no blending, no popping
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+#ifndef PLAIN
   if (uFade.y > 0.5 ? n >= uFade.x : n < uFade.x) discard;
+#endif
   vec2 dx = dFdx(vUV), dy = dFdy(vUV), f = fract(vUV);
   vec4 t = textureGrad(uTex, vec3(f, vLayer.x), dx, dy);
   vec3 c = t.rgb * vTintA;
   if (vLayer.y >= 0.0) { vec4 ov = textureGrad(uTex, vec3(f, vLayer.y), dx, dy); c = mix(c, ov.rgb * vTintB, ov.a); }   // grass sides' overlay
+#ifndef PLAIN
   if (uCover == 1) {
     float cv = coverAt(vLocal);   // under an exact chunk: dissolves over 0.35 s as the chunk comes in
     if (cv > 0.5 && n < clamp((uTime - cv + 1.0) / 0.35, 0.0, 1.0)) discard;
     if (vSkirt == 1 && !covered(vLocal + vNrm)) discard;   // a skirt only closes the seam with an exact chunk
   } else if (vSkirt == 1) discard;
+#endif
   // a cutout texel (leaves): nothing is meshed behind a leaf voxel's faces, so they are solid, as the game's fast leaves draw
   // them: the texture's average colour (its 1 x 1 mip level), darker, where the leaves have holes
   if (uPass == 0 && t.a < 0.5) c = textureLod(uTex, vec3(0.5, 0.5, vLayer.x), 4.0).rgb * vTintA * 0.8;
@@ -130,7 +134,10 @@ void main() {
 /** gl: the page's WebGL 2 context; program(vs, fs) → {p, u}; covUnit: the texture unit of the chunk coverage texture;
  *  px: a node splits while its voxels would be bigger than this on screen (CSS pixels); faceUnit: the face table's texture unit. */
 export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}) {
-    const prog = program(LOD_VS, LOD_FS), U = prog.u, sky = program(SKY_VS, SKY_FS), skyVao = gl.createVertexArray();
+    // two builds of the fragment shader: with its discards (fades, the dissolve under exact chunks, skirts), and without them for
+    // the nodes that need none (most of the far view): a shader that can discard loses the GPU's early depth test, and the far
+    // view's trees and hills overdraw a lot
+    const prog = program(LOD_VS, LOD_FS), U = prog.u, progX = program(LOD_VS, LOD_FS.replace('\n', '\n#define PLAIN\n')), sky = program(SKY_VS, SKY_FS), skyVao = gl.createVertexArray();
     // the block states' faces (assets.js stateFace): RGBA16UI, 1536 texels (256 states) a row
     const faceTex = gl.createTexture(), sampler = gl.createSampler();
     gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, gl.REPEAT);
@@ -174,6 +181,11 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
             }
             gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); gl.bindSampler(0, null);
+            if (progX.ready()) {   // the far nodes' build too (opaque pass)
+                const X = progX.u; gl.useProgram(progX.p); gl.uniform1i(X.uCov, covUnit); gl.uniform1i(X.uTex, 0); gl.uniform1i(X.uTexInfo, 3); gl.uniform1i(X.uTints, 4); gl.uniform1i(X.uFaces, faceUnit);
+                gl.uniform2f(X.uFade, 1, 1); gl.uniform1i(X.uEdges, 31); gl.uniform1i(X.uPass, 0); gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE); gl.bindVertexArray(api.warmVao);
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1); gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); gl.bindSampler(0, null);
+            }
             if (sky.ready()) { gl.useProgram(sky.p); gl.bindVertexArray(skyVao); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.bindVertexArray(null); }
         },
         /** The sky gradient over the whole view (before anything else; no depth). c: the camera, col: the fog / horizon colour. */
@@ -316,12 +328,16 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
         draw(u) {
             if (!drawList.length || !api.hasFaces) return {calls: 0, tris: 0};
             const c = u.c, ex = c.pos[0], ey = c.pos[1], ez = c.pos[2], water = u.pass === 1;
-            gl.useProgram(prog.p);
-            gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...u.tgt); gl.uniform2f(U.uFog, ...u.fog); gl.uniform1f(U.uDay, u.day);
-            gl.uniform3f(U.uFogColor, ...u.skyCol); gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uCover, u.cover ? 1 : 0);
-            gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
-            gl.uniform1f(U.uTick, u.tick); gl.uniform1i(U.uPass, water ? 1 : 0); gl.uniform1f(U.uTime, performance.now() / 1000);
-            gl.uniform2i(U.uCamChunk, Math.floor(ex / 16), Math.floor(ez / 16));
+            let U = null, cur = null;
+            const use = P => {   // a program, with this pass's uniforms
+                if (cur === P) return; cur = P; U = P.u; gl.useProgram(P.p);
+                gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...u.tgt); gl.uniform2f(U.uFog, ...u.fog); gl.uniform1f(U.uDay, u.day);
+                gl.uniform3f(U.uFogColor, ...u.skyCol); gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uCover, u.cover ? 1 : 0);
+                gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
+                gl.uniform1f(U.uTick, u.tick); gl.uniform1i(U.uPass, water ? 1 : 0); gl.uniform1f(U.uTime, performance.now() / 1000);
+                gl.uniform2i(U.uCamChunk, Math.floor(ex / 16), Math.floor(ez / 16));
+            };
+            use(prog);
             gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE);
             if (water) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
             const now = performance.now(), fadeOf = new Map();
@@ -337,12 +353,16 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                     const fx = Math.max(Math.abs(x0 - ex), Math.abs(x0 + S - ex)), fz = Math.max(Math.abs(z0 - ez), Math.abs(z0 + S - ez)), fy = Math.max(Math.abs(n.y0 - ey), Math.abs(n.y1 - ey));
                     if (Math.hypot(gx, gy, gz) > u.range[1] || Math.hypot(fx, fy, fz) < u.range[0]) continue;
                 }
+                const fo = fadeOf.get(n), fin = Math.min(1, (now - (n.fadeIn ?? 0)) / FADE);
+                // nothing to discard: not fading, no exact chunk can be over it (the coverage test's range), no skirts
+                const plain = !water && progX.ready() && !fo && fin >= 1 && !((n.edges ?? 31) & 16)
+                    && Math.max(Math.abs(x0 + S / 2 - ex), Math.abs(z0 + S / 2 - ez)) - S / 2 > (COV_RANGE + 2) * 16;
+                use(plain ? progX : prog);
                 gl.uniform3f(U.uOrigin, x0 - ex, u.yBase - ey, z0 - ez); gl.uniform1f(U.uScale, s);
                 gl.uniform1f(U.uFluid, u.fluidY - u.yBase); gl.uniform1f(U.uClamp, (u.clampY ?? 1e9) - u.yBase); gl.uniform2i(U.uNodeChunk, x0 / 16, z0 / 16);
                 gl.uniform4f(U.uTint, ...TINT[n.L], u.tint ? 0.45 : 0);
                 gl.uniform1i(U.uEdges, fadeOf.has(n) ? 31 : n.edges ?? 31); gl.uniform2f(U.uSink, ...(n.sink ?? [0, 0]));
-                const fo = fadeOf.get(n);
-                if (fo) gl.uniform2f(U.uFade, fo[0], 0); else gl.uniform2f(U.uFade, Math.min(1, (now - (n.fadeIn ?? 0)) / FADE), 1);
+                if (fo) gl.uniform2f(U.uFade, fo[0], 0); else gl.uniform2f(U.uFade, fin, 1);
                 const k = water ? n.water : n.count;
                 gl.bindVertexArray(water ? n.wvao : n.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, k);
                 calls++; tris += k * 2;
