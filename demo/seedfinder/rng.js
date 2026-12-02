@@ -2,7 +2,7 @@
 // for random_spread structure placement (RandomSpreadStructurePlacement.getPotentialStructureChunk). It is only a fast
 // filter: every candidate it keeps is checked again by the exact engine (vanilla/structures/placement.js isStructureChunk,
 // locate.js startAt). The 48-bit Random state is held as two 24-bit halves in doubles, so every product stays below 2^53.
-// tools/seedfinder-test.mjs checks it against the engine's StructurePlacement.potentialChunk.
+// tools/seedfinder/rng-test.mjs checks it against the engine's StructurePlacement.potentialChunk.
 //
 //   setLower(L)                                         L: the seed's lower 48 bits, a Number in [0, 2^48)
 //   potential(spacing, separation, triangular, salt, gx, gz)   the candidate chunk of grid cell (gx, gz) → OUT[0], OUT[1]
