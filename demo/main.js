@@ -2065,6 +2065,7 @@ function frame(now) {
             const ready = useConductor() && opts.exact ? (exactIn && (nearTilesReady || !opts.surface || now - exactInAt > 3000)) || now - enterAskedAt > 45000
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
             if (assets && ready) {
+                globalThis.__enterWhy = {conductor: useConductor(), exact, reg: !!pool?.reg, exactIn, nearTilesReady, waited: Math.round(now - enterAskedAt), near: {...nearExact}};   // (load-timing / diagnostics)
                 mode = '3d'; enterAskedAt = 0; mark('enter3d');
                 if (entryWant < cam.dist - 1) flight = {t0: now, ms: 900, from: cam.dist, to: entryWant};
                 entryWant = null;
