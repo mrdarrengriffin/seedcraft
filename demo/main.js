@@ -119,7 +119,7 @@ class Pool {
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.jobs = new Set();
-        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
+        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; if (data.failed && !data.cancelled) console.error('worker job failed', data.error ?? data.exactUnavailable);
             checkGenerator(data);
             const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
         w.onerror = e => {
@@ -173,14 +173,19 @@ class Pool {
             }, 0);
             return true;
         }
+        // finder searches can run for seconds: they never get the last two workers, so map tiles (and everything else) always
+        // have a worker that isn't stuck behind one
         let w = null;
-        for (const x of this.workers) if (!x.setupWait && (!w || x.busy < w.busy)) w = x;
+        const n = msg.type === 'find' && this.workers.length > 2 ? this.workers.length - 2 : this.workers.length;
+        for (let i = 0; i < n; i++) { const x = this.workers[i]; if (!x.setupWait && (!w || x.busy < w.busy)) w = x; }
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2 && !pref.setupWait) w = pref;
         if (!w || w.busy >= 2) return false;
         w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
-        return true;
+        return {w, id};
     }
+    /** A job not wanted any more: if it hasn't started, its worker answers it at once (failed, cancelled) without doing it. */
+    cancel(r) { if (!this.inline && r?.w && this.workers.includes(r.w)) r.w.postMessage({type: 'cancel', id: r.id}); }
     terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
 }
 let inlineWorld = null;
@@ -229,13 +234,17 @@ const pickCached = versions => { const v = versions.filter(k => String(k).starts
 const mapFpKey = dataKey => 'seedx-mapfp:' + dataKey;
 let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved data; dataKey: the IndexedDB key of the game data in use
 const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
+/** Resolves true when this visit's map is probably saved (saved game data whose map fingerprint is remembered). */
 const bootMapP = (async () => {
-    if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || !PERSIST) return;
+    if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || !PERSIST) return false;
     const [code, versions] = await Promise.all([generatorFingerprint(), versionsP]);
     const key = pickCached(versions), mapFp = key && Number(store.get(mapFpKey(key)));
-    if (!code || !key || !Number.isFinite(mapFp) || genPack || assets) return;
-    bootMap = {code, mapFp}; mark('bootmap');
-})().catch(() => {});
+    if (!code || !key || !Number.isFinite(mapFp)) return false;
+    if (!genPack && !assets) { bootMap = {code, mapFp}; mark('bootmap'); }
+    return true;
+})().catch(() => false);
+let savedMissed;   // a map tile the page looked for in IndexedDB wasn't there: the workers have to make it
+const savedMiss = new Promise(r => { savedMissed = r; });
 /** The IndexedDB key prefix of this seed's exact map tiles: from the installed data, else from the saved data's remembered
  *  fingerprint (bootMap); null when the map isn't the exact generator's. */
 function savedMapPrefix() {
@@ -252,6 +261,7 @@ function readSavedTiles(prefix, keys) {
         await Promise.all(keys.map(async k => {
             try {
                 const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION);
+                if (!t) savedMissed();
                 if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
                 const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
                 if (me !== mapEpoch || savedMapPrefix() !== prefix) return bitmap.close();
@@ -710,20 +720,29 @@ function schedule(c, W, H) {
         const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 16), Math.min(MAX_BPP, fine * 4), fine])];
         // tiles saved by an earlier visit come straight from IndexedDB (no worker, no generator); only the rest become jobs,
         // and only once the game data is in (before it, the workers have no generator to make the exact map with)
-        const prefix = savedMapPrefix(), saved = levels.map(() => []);
-        for (const bpp of levels) for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
+        const prefix = savedMapPrefix(), saved = new Map();   // bpp → tile keys to look up in IndexedDB
+        const wanted = new Set();
+        const want = (bpp, tiles, pri) => { for (const [tx, tz] of tiles) {
             const key = bpp + ',' + tx + ',' + tz;
+            wanted.add(key);
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
-            if (prefix && !savedTried.has(prefix + key)) { saved[levels.indexOf(bpp)].push(key); continue; }
+            if (prefix && !savedTried.has(prefix + key)) { if (!saved.has(bpp)) saved.set(bpp, []); saved.get(bpp).push(key); continue; }
             if (!assets && !genPack) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
             const me = mapEpoch;
-            jobs.push({pri: -1e7 * (1 + levels.length - 1 - levels.indexOf(bpp)) + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
+            jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
                 done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); if (!stats.mapBuilt) mark('tile1'); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
-        }
-        for (const keys of saved) if (keys.length) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
+        } };
+        levels.forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
+        // depth finds a map already made, and a thin margin around the view at 4x, for panning
+        for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
+        want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
+        // tiles sent to the workers that have left the view (a pan, a zoom) are called off: nothing offscreen holds up what's on it
+        for (const [key, r] of mapSent) if (!wanted.has(key)) { pool.cancel(r); mapSent.delete(key); }
+        for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
     }
     if (fade < 1 && !fly && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
         const zc = zoomOf(H), R = Math.hypot(W, H) / 2 / zc;
@@ -871,6 +890,7 @@ function exactInfo(x, z) {
     }
     return null;
 }
+const mapSent = new Map();   // map tile key → the job sent for it ({w, id}), until it's answered
 /** Refill the pool from this frame's ranked list; also called the moment any worker finishes. */
 function pump() {
     const e = jobEpoch;
@@ -883,7 +903,12 @@ function pump() {
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
-        if (!pool.run(msg, d => d.failed ? job.set.delete(job.key) : job.done(d, e))) { if (typeof job.msg === 'function') relightWanted.add(job.key); break; }
+        const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? job.set.delete(job.key) : job.done(d, e); });
+        if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
+        if (!sent) {
+            if (msg.type === 'find') { k++; continue; }   // its workers are full; the two kept free can take what follows
+            if (typeof job.msg === 'function') relightWanted.add(job.key); break;
+        }
         job.set.add(job.key); jobQueue.splice(k, 1);
     }
 }
@@ -893,8 +918,8 @@ const zoomOf = H => H / (2 * cam.dist * TAN3);
 function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
  *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
-function visibleMapTiles(W, H, bpp) {
-    const zc = zoomOf(H), c = Math.abs(Math.cos(cam.yaw)), s = Math.abs(Math.sin(cam.yaw));
+function visibleMapTiles(W, H, bpp, grow = 1) {
+    const zc = zoomOf(H) / grow, c = Math.abs(Math.cos(cam.yaw)), s = Math.abs(Math.sin(cam.yaw));
     const RX = (W * c + H * s) / 2 / zc, RZ = (W * s + H * c) / 2 / zc, span = MAP_TILE * bpp, out = [];
     for (let tz = Math.floor((cam.z - RZ) / span); tz <= Math.floor((cam.z + RZ) / span); tz++)
         for (let tx = Math.floor((cam.x - RX) / span); tx <= Math.floor((cam.x + RX) / span); tx++) out.push([tx, tz]);
@@ -905,13 +930,17 @@ const mapStarts = new Map();
 const mapLayers = {structures: true, labels: true, outlines: true, grid: true, hidden: new Set()};
 /** 1, 2 or 5 times a power of ten, at least v. */
 const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
-const fmtCoord = v => Math.abs(v) >= 1e6 ? `${v / 1e6}M`.replace('-', '−') : v.toLocaleString('en-US').replace('-', '−');
+// (not toLocaleString: a few dozen labels a frame made it one of the map's costliest calls)
+const fmtCoord = v => Math.abs(v) >= 1e6 ? `${v / 1e6}M`.replace('-', '−') : (v < 0 ? '−' : '') + String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const tileKeyParts = new Map();   // map tile key 'bpp,tx,tz' → [bpp, tx, tz]
+const partsOf = k => { let p = tileKeyParts.get(k); if (!p) { p = k.split(',').map(Number); if (tileKeyParts.size > 20000) tileKeyParts.clear(); tileKeyParts.set(k, p); } return p; };
 function drawMap(W, H, dpr) {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
     const zc = zoomOf(H), z = zc * dpr, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), cxp = mapCanvas.width / 2, cyp = mapCanvas.height / 2;
     ctx.setTransform(c * z, -s * z, s * z, c * z, cxp, cyp); ctx.imageSmoothingEnabled = false;
     const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
     let fallback = 0, mapHave = 0, mapWant = 0;
+    const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
     // zoomed far out a pixel stands for kilometres and the biomes turn to noise: the map steps back so the grid, the border and
     // the size of the world read first
     ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
@@ -922,13 +951,31 @@ function drawMap(W, H, dpr) {
         if (bmp) { mapHave++; ctx.drawImage(bmp, x, y, span + pad, span + pad); continue; }
         const old = staleMap.get(bpp + ',' + tx + ',' + tz);
         if (old) { ctx.drawImage(old, x, y, span + pad, span + pad); continue; }
+        const m = {covered: false, n: new Map()};
+        missing.set(tx + ',' + tz, m);
         for (let pb = bpp * 2; pb <= MAX_BPP * 4; pb *= 2) {   // finest ready ancestor stands in
             const pspan = MAP_TILE * pb, ptx = Math.floor(tx * span / pspan), ptz = Math.floor(tz * span / pspan);
             bmp = mapTiles.get(pb + ',' + ptx + ',' + ptz); if (!bmp) continue;
             ctx.drawImage(bmp, (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
             if (opts.tint) { ctx.strokeStyle = 'rgba(255,80,80,.8)'; ctx.lineWidth = 2 / z; ctx.strokeRect(x, y, span, span); }
-            fallback++; break;
+            m.covered = true; break;
         }
+    }
+    // ... and finer tiles already made (the view before a zoom-out) over that, coarser first: after zooming out, the map that
+    // was on screen stays on screen, smaller, while the new level is made; nothing in view goes blank that was drawn before
+    if (missing.size) {
+        const finer = [];
+        for (const [k, b] of mapTiles) {
+            const [tb, tx, tz] = partsOf(k);
+            if (tb >= bpp || tb * 16 < bpp) continue;
+            const r = bpp / tb, m = missing.get(Math.floor(tx / r) + ',' + Math.floor(tz / r));
+            if (!m) continue;
+            finer.push([tb, tx, tz, b]); m.n.set(tb, (m.n.get(tb) ?? 0) + 1);
+            if (m.n.get(tb) === r * r) m.covered = true;
+        }
+        finer.sort((a, b) => b[0] - a[0]);
+        for (const [tb, tx, tz, b] of finer) { const ts = MAP_TILE * tb; ctx.drawImage(b, tx * ts - cam.x, tz * ts - cam.z, ts + pad, ts + pad); }
+        for (const m of missing.values()) if (m.covered) fallback++;
     }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
@@ -1338,7 +1385,10 @@ function draw3D(c) {
 // ---- input ----------------------------------------------------------------------------------------
 const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
-const sizeOf = () => [view.clientWidth, view.clientHeight];
+// read once per layout change, not every frame: clientWidth after the interface has touched the DOM forces a layout
+let viewSize = null;
+try { new ResizeObserver(() => { viewSize = null; }).observe(view); } catch { /* no ResizeObserver: measured every time */ }
+const sizeOf = () => viewSize ?? (typeof ResizeObserver === 'function' ? (viewSize = [view.clientWidth, view.clientHeight]) : [view.clientWidth, view.clientHeight]);
 view.addEventListener('contextmenu', e => e.preventDefault());
 // Mouse: drag pans, right/Shift-drag turns and tilts. Touch: one finger pans; two fingers pinch to zoom, twist to
 // turn, and slide together up or down to tilt. A two-finger gesture picks tilt or pinch/twist from its first ~12 px of
@@ -1737,7 +1787,12 @@ async function standIn() {
     // fingerprint's fetches and the saved map have the network and the CPU to themselves, and nothing needs a worker before
     // the game data is read
     pool = new Pool(Math.max(1, Math.min(Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1)), 32)), true);
-    Promise.race([generatorFingerprint(), new Promise(r => setTimeout(r, 1500))]).then(() => { if (pool.workers.length === 0) { pool.start(); mark('workers'); } });
+    // when this visit's map is saved, they also wait for it to be drawn (or for a tile it lacks): on a phone the page, its
+    // saved map and eight workers starting up share a few slow cores
+    const later = ms => new Promise(r => setTimeout(r, ms));
+    Promise.race([generatorFingerprint(), later(1500)]).then(() => Promise.race([bootMapP, later(500)]))
+        .then(saved => saved ? Promise.race([firstMap, savedMiss, later(2000)]) : null)
+        .then(() => { if (pool.workers.length === 0) { pool.start(); mark('workers'); } });
     buildWorkerSelect(); updateExact();
     if (params.has('procedural')) await standIn();
     if (params.get('fly')) {   // #fly=x,y,z,yaw,pitch: start in the fly camera (shareable cave views)

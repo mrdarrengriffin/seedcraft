@@ -9,8 +9,11 @@ let world = null, genPack = null;
 // Jobs run one after another: a job's async part (exact: reading finished chunks from IndexedDB) must not interleave with
 // another job's synchronous part, which could evict the chunks just read and regenerate them.
 let queue = Promise.resolve();
-self.onmessage = e => { queue = queue.then(() => handle(e)); };
+// 'cancel' (map tiles that left the view) is read at once, not queued: a cancelled job still waiting here is answered without work
+const cancelled = new Set();
+self.onmessage = e => { if (e.data.type === 'cancel') { cancelled.add(e.data.id); return; } queue = queue.then(() => handle(e)); };
 const handle = async ({data: m}) => {
+    if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }
     if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
     if (m.type === 'worldgen') { genPack = m.gen; world = null; return; }   // the world generator's data before the block assets: 2D map jobs only
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
@@ -20,5 +23,6 @@ const handle = async ({data: m}) => {
     let out;
     try { out = await runJob(world, m); }
     catch (e) { out = {msg: {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []}; }   // the job is dropped, not the worker
+    cancelled.delete(m.id);   // called off while it ran: answered anyway
     self.postMessage(out.msg, out.transfer);
 };
