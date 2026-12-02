@@ -635,7 +635,8 @@ function drawStructures(ctx, v) {
     const placed = [];
     for (const [t, sx, sy] of labels) {
         if (placed.some(([x, y]) => Math.abs(x - sx) < 130 * dpr && Math.abs(y - sy) < 16 * dpr)) continue;
-        placed.push([sx, sy]); ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, sx + 9 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, sx + 9 * dpr, sy);
+        placed.push([sx, sy]); const lx = sx + (ui()?.gameIcon?.('deco/plains_village') ? 18 : 9) * dpr;   // clear of the icon (game icons are bigger than the dots)
+        ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, lx, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, lx, sy);
     }
 }
 // The game's own explorer-map markers (textures/map/decorations in the visitor's jar) where it has one for the structure;
@@ -658,11 +659,11 @@ function marker(ctx, [sx, sy], s, dpr, st) {
     const im = imageOf(deco || item);
     if (im) {
         ctx.save(); ctx.imageSmoothingEnabled = false;
-        if (deco) {   // 8x8 pixel art with its own outline, at a whole multiple so its pixels stay crisp
-            const k = Math.max(2, Math.round(2.25 * dpr)), w = im.naturalWidth * k, h = im.naturalHeight * k;
+        if (deco) {   // 8x8 pixel art with its own outline, at a whole multiple (3x: 24 px) so its pixels stay crisp
+            const k = Math.max(3, Math.round(3 * dpr)), w = im.naturalWidth * k, h = im.naturalHeight * k;
             ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - h / 2), w, h);
-        } else {   // the 16x16 item, at a whole multiple
-            const w = 16 * Math.max(1, Math.round(1.25 * dpr)); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
+        } else {   // the 16x16 item, at a whole multiple (2x: 32 px)
+            const w = 16 * Math.max(2, Math.round(2 * dpr)); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
         }
         ctx.restore(); return;
     }

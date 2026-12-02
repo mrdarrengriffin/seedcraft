@@ -927,7 +927,7 @@ function visibleMapTiles(W, H, bpp, grow = 1) {
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: true, grid: true, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, hidden: new Set()};
 /** 1, 2 or 5 times a power of ten, at least v. */
 const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
 // (not toLocaleString: a few dozen labels a frame made it one of the map's costliest calls)

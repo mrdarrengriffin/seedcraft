@@ -295,11 +295,11 @@ $('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
 const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerOutlines = $('layerOutlines'), layerGrid = $('layerGrid');
-layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerOutlines.checked = store.get('seedx-outlines') !== '0'; layerGrid.checked = store.get('seedx-grid') !== '0';
+layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked = store.get('seedx-labels') !== '0'; layerOutlines.checked = store.get('seedx-outlines-v2') === '1';   // off by default layerGrid.checked = store.get('seedx-grid') !== '0';
 function applyLayers() {
     const L = app()?.mapLayers; if (!L) return;
     L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked;
-    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
+    store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
 }
 layerStructs.addEventListener('change', applyLayers); layerLabels.addEventListener('change', applyLayers); layerOutlines.addEventListener('change', applyLayers); layerGrid.addEventListener('change', applyLayers);
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
