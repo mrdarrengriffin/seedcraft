@@ -52,33 +52,36 @@ export class Conductor {
         const R = this.recs, home = (x, z) => ((Math.imul(x >> 2, 73856093) ^ Math.imul(z >> 2, 19349663)) >>> 0) % n;
         const avail = (x, z) => { const r = R.get(K(x, z)); return r && r.rec; };
         const hood = (x, z) => { for (const [dx, dz] of AROUND) if (!avail(x + dx, z + dz)) return false; return true; };
-        let first = null, seen = 0;
+        // within a window of priority after the first candidate: a decoration or final (what makes chunks final) before any proto
+        // chunk; among either kind, one whose chunk is this worker's before the first found
+        let first = null, seen = 0, job = null, homeJob = null, proto = null, homeProto = null;
         const protoSeen = new Set(), room = force || this.recs.size < this.maxRecs;
         const consider = (type, x, z, pri) => {
-            if (!first) first = {type, x, z, pri};
-            seen++;
-            return worker >= 0 && n > 1 && home(x, z) === worker ? {type, x, z, pri} : null;
+            const c = {type, x, z, pri}, home_ = worker >= 0 && n > 1 && home(x, z) === worker;
+            first ??= c; seen++;
+            if (type === 'proto') { proto ??= c; if (home_) homeProto ??= c; }
+            else { job ??= c; if (home_) homeJob ??= c; }
+            return homeJob;   // nothing better can come
         };
-        let pick = null;
         scan: for (const t of this.targets) {
             if (this.finalised.has(t.key) || this.finalPending.has(t.key)) continue;
-            if (first && (t.pri > first.pri + 48 || seen > 48)) break;
+            if (first && (t.pri > first.pri + 48 || seen > 64)) break;
             let allDone = true;
             for (const [dx, dz] of AROUND) {
                 const nx = t.cx + dx, nz = t.cz + dz, nk = K(nx, nz);
                 if (this.decorated.has(nk)) continue;
                 allDone = false;
-                if (hood(nx, nz)) { if ((pick = consider('deco', nx, nz, t.pri))) break scan; continue; }
-                if (room) for (const [ex, ez] of AROUND) {
+                if (hood(nx, nz)) { if (consider('deco', nx, nz, t.pri)) break scan; continue; }
+                if (room && !homeProto) for (const [ex, ez] of AROUND) {
                     const x = nx + ex, z = nz + ez, k = K(x, z);
                     if (R.has(k) || protoSeen.has(k)) continue;
                     protoSeen.add(k);
-                    if ((pick = consider('proto', x, z, t.pri))) break scan;
+                    consider('proto', x, z, t.pri);
                 }
             }
-            if (allDone && this.allowFinal !== false && hood(t.cx, t.cz) && (pick = consider('final', t.cx, t.cz, t.pri))) break;
+            if (allDone && this.allowFinal !== false && hood(t.cx, t.cz) && consider('final', t.cx, t.cz, t.pri)) break;
         }
-        pick ??= first;
+        let pick = homeJob ?? job ?? homeProto ?? proto;
         // over the record budget with nothing runnable and nothing out: one more proto chunk (never stall)
         if (!pick) return !room && !this.inflight && this.targets.length ? this.next(worker, n, true) : null;
         this.inflight++;

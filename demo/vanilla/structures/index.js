@@ -173,7 +173,18 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
   const adapts = st => !!st.def.terrain_adaptation && st.def.terrain_adaptation !== 'none';
   const startBox = st => st.adjustedBB ??= (adapts(st) ? st.bb.inflated(12) : st.bb);
   // ChunkGenerator.createReferences: starts within 8 chunks whose bounding box intersects this chunk
+  // memoised (a pure function of the chunk; asked by the beardifier and by every decoration step of the chunk). Callers only read it.
+  const refCache = new Map();
   function referencesForChunk(cx, cz) {
+    const key = cx * 4194304 + cz;
+    let r = refCache.get(key);
+    if (r) return r;
+    r = referencesForChunk0(cx, cz);
+    if (refCache.size >= 1024) refCache.delete(refCache.keys().next().value);
+    refCache.set(key, r);
+    return r;
+  }
+  function referencesForChunk0(cx, cz) {
     const out = new Map(), x0 = cx << 4, z0 = cz << 4;
     for (let sx = cx - 8; sx <= cx + 8; sx++) for (let sz = cz - 8; sz <= cz + 8; sz++) {
       for (const st of startsInChunk(sx, sz)) {

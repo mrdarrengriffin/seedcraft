@@ -4,6 +4,9 @@
 // time to the first final chunk, to every chunk within 6.5 chunks of the centre, and to all of them.
 // CHECK=1 also makes every final chunk on this thread with a single decorator in the same nearest-first order and compares the
 // blocks (by name): only decoration-order differences across chunk borders may remain (the jobs finish in timing order).
+// CHECK=2 replays the jobs in the order they were handed out, on this thread with one decorator over records kept here (its own
+// structure templates loader, no shared biomes): every final chunk must come out identical (what moving records between
+// threads, the shared block-state registry, shared biomes and the workers' template cache may not change).
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 
@@ -36,14 +39,14 @@ if (isMainThread) {
   const C = new Conductor({ maxRecs: +(process.env.MAXRECS ?? 800) }), finals = new Map();
   C.want(targets, k => finals.has(k));
   const t0 = performance.now();
-  let first = null, near = null, busyMs = 0;
+  let first = null, near = null, busyMs = 0; const seq = [];
   await new Promise(done => {
     const pump = () => {
       for (const t of threads) while (t.busy < +(process.env.INFLIGHT ?? 2)) {
         const j = C.next(t.idx, W); if (!j) break;
         t.busy++;
         const transfer = j.recs.flatMap(r => [r.blocks.buffer, r.hm.buffer]);
-        t.postMessage({ type: j.type, cx: j.cx, cz: j.cz, recs: j.recs, bio: j.bio }, transfer);
+        t.postMessage({ type: j.type, cx: j.cx, cz: j.cz, recs: j.recs, bio: j.bio }, transfer); seq.push(j);
         t.jobs ??= []; t.jobs.push(j);
       }
       if (finals.size === targets.length) done();
@@ -64,7 +67,7 @@ if (isMainThread) {
   console.log(`conductor ${JSON.stringify(C.stats)}; wall: first final ${(first / 1000).toFixed(2)} s, near (6.5 chunks) ${(near / 1000).toFixed(2)} s, all ${finals.size} ${(all / 1000).toFixed(2)} s; ` +
     `busy ${(busyMs / 1000).toFixed(1)} s (${(100 * busyMs / all / W).toFixed(0)}% of ${W} threads)`);
   for (const t of threads) t.terminate();
-  if (process.env.CHECK === '1') {
+  if (process.env.CHECK) {
     STATES.sync();
     const { fileLoader } = await import('./loader.mjs'), { createChunkGenerator } = await import('../../demo/vanilla/chunkgen.js'), { createDecorator } = await import('../../demo/vanilla/decorate.js');
     const { createStructureGenerator } = await import('../../demo/vanilla/structures/index.js'), { createPlacer } = await import('../../demo/vanilla/structures/place.js');
@@ -74,12 +77,21 @@ if (isMainThread) {
     const sg = createStructureGenerator({ seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates });
     d.setStructures({ sg, placer: createPlacer(sg, d.B) });
     let same = 0, total = 0, chunksSame = 0;
+    const refs = new Map();
+    if (process.env.CHECK === '2') {
+      const store = new Map(), K = (x, z) => x + ',' + z, around = (x, z) => { const o = []; for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) o.push(store.get(K(x + dx, z + dz))); return o; };
+      for (const j of seq) {
+        if (j.type === 'proto') store.set(K(j.cx, j.cz), d.protoRecord(j.cx, j.cz));
+        else if (j.type === 'deco') d.decorateLent(around(j.cx, j.cz), j.cx, j.cz);
+        else refs.set(K(j.cx, j.cz), d.finishLent(around(j.cx, j.cz), j.cx, j.cz));
+      }
+    }
     for (const t of targets) {
-      const ref = d.decorateChunk(t.cx, t.cz), got = finals.get(t.cx + ',' + t.cz);
+      const ref = refs.get(t.cx + ',' + t.cz) ?? d.decorateChunk(t.cx, t.cz), got = finals.get(t.cx + ',' + t.cz);
       let eq = 0; for (let i = 0; i < ref.blocks.length; i++) if (STATES.names[ref.blocks[i]] === STATES.names[got[i]]) eq++;
       same += eq; total += ref.blocks.length; if (eq === ref.blocks.length) chunksSame++;
     }
-    console.log(`check vs one decorator, nearest first: blocks ${same}/${total} = ${(100 * same / total).toFixed(4)}%, ${chunksSame}/${targets.length} chunks identical`);
+    console.log(`check vs one decorator, ${process.env.CHECK === '2' ? 'replaying the job order' : 'nearest first'}: blocks ${same}/${total} = ${(100 * same / total).toFixed(4)}%, ${chunksSame}/${targets.length} chunks identical`);
   }
   process.exit(0);
 } else {

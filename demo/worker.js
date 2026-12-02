@@ -13,7 +13,7 @@ let world = null, genPack = null, before = null;   // before: the world the game
 // 'cancel' and 'epoch' messages are taken at once (outside the job queue) and seen at the job's asynchronous stage boundaries.
 let ctl = null, pageEpoch = 0;
 const cancelled = new Set();
-const CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod']);
+const CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod', 'biome']);
 const staleFn = m => () => {
     if (ctl) return Atomics.load(ctl, 0) !== m.ep || Atomics.load(ctl, 1 + (m.id & 4095)) === m.id || cancelled.has(m.id);
     return pageEpoch !== m.ep || cancelled.has(m.id);

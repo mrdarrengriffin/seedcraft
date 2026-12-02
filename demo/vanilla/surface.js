@@ -566,8 +566,11 @@ export function setBlock(chunk, x, y, z, s) {
   }
 }
 function sectionEmpty(chunk, s) {
-  const o = s * 4096, b = chunk.blocks;
-  for (let i = 0; i < 4096; i++) if (!STATES.air[b[o + i]]) return false;
+  // the last non-air block found in the section, if it is still there, settles it (carvers ask again and again in the same
+  // sections; the scan below otherwise starts from the section's first block every time)
+  const o = s * 4096, b = chunk.blocks, seen = chunk.secNonAir ??= new Int32Array(chunk.height >> 4).fill(-1), k = seen[s];
+  if (k >= 0 && !STATES.air[b[k]]) return false;
+  for (let i = 0; i < 4096; i++) if (!STATES.air[b[o + i]]) { seen[s] = o + i; return false; }
   return true;
 }
 export function primeColumn(chunk, x, z) {

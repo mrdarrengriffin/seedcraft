@@ -122,7 +122,7 @@ function exactUnavailable(reason, worker) {
 // cleared): long jobs check between their stages (worker.js / world.js). Cross-origin isolated pages share an Int32Array with
 // every worker: slot 0 holds the page's epoch, slot 1 + (id & CANCEL_MASK) the id of a cancelled job, read with Atomics while
 // the job runs. Elsewhere a 'cancel' / 'epoch' message does the same, seen at the job's asynchronous stage boundaries.
-const CANCEL_MASK = 4095, CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod']);
+const CANCEL_MASK = 4095, CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod', 'biome']);   // biome: map tiles (a coarse one runs for a second or more)
 class Pool {
     /** defer: the workers start with start(): their ~70 module requests each would compete with the page's own start-up */
     constructor(n, defer = false) {
@@ -144,9 +144,10 @@ class Pool {
     }
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
-        w.busy = 0; w.jobs = new Set();
+        w.busy = 0; w.lent = 0; w.jobs = new Set();
         w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg} : {type: 'epoch', epoch});
         w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
+            if (LENT_TYPES.has(data.type)) w.lent--;
             if (data.finds) globalThis.__finder?.addFinds?.(data.finds, DIMENSION);   // wells, fossils, geodes, dungeons met while decorating
             if (data.cancelled) this.cancelled++;
             else if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
@@ -192,6 +193,13 @@ class Pool {
     get inflight() { return this.workers.reduce((s, w) => s + w.busy, 0); }
     /** Whether run() would find a worker now. */
     canRun() { return !this.inline && this.workers.some(w => !w.setupWait && w.busy < 2); }
+    /** A worker for a conductor job: idle, or busy with one conductor job only (a lent job never waits behind a long one: the
+     *  records it holds would stall every job around them). -1 if none. */
+    lentWorker() {
+        let wi = -1;
+        this.workers.forEach((w, i) => { if (!w.setupWait && (w.busy === 0 || (w.busy === 1 && w.lent === 1)) && (wi < 0 || w.busy < this.workers[wi].busy)) wi = i; });
+        return wi;
+    }
     run(msg, cb, transfer = []) {
         if (this.inline) {
             const w = this.workers[0];
@@ -213,7 +221,7 @@ class Pool {
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2 && !pref.setupWait) w = pref;
         if (!w || w.busy >= 2) return false;
-        w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id);
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id); if (LENT_TYPES.has(msg.type)) w.lent++;
         if (CANCELLABLE.has(msg.type)) this.running.set(id, {type: msg.type, cx: msg.cx, cz: msg.cz, worker: w});
         w.postMessage({...msg, id, ep: epoch, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut}, transfer);
         return {w, id};
@@ -710,11 +718,11 @@ function upload(job) {
         if (job.terrain) { if (chunks.has(key)) return; }   // a terrain stand-in never replaces anything
         else if (job.relit) { pendingRelight.delete(key); if (!hasFinal(key)) return; stats.relit++; }
         else pendingChunks.delete(key);   // pending until it is on the GPU, so it's never requested twice
-        const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now();
+        const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
         chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
-        chunks.get(key).covSince = covSince; setCoverage(cx, cz, true, covSince);
+        chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
         for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
@@ -886,14 +894,13 @@ function schedule(c, W, H) {
     if (((mode === '3d' && (cam.dist < EXACT_DIST || fly)) || pregen) && opts.exact && (assets || early)) {
         const R = opts.radius, cpl = frustumPlanes(c.VP), ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
         // exact, features: the page's proto-chunk store (conductor.js) makes the final chunks; chunks saved by an earlier visit
-        // (IndexedDB) are read back by 'gen' jobs. Until the saved keys are known nothing is generated (~10-50 ms).
+        // (IndexedDB) are read back by 'gen' jobs.
         const wantFinal = (cx, cz, pri) => {
             const key = cx + ',' + cz;
             if (edgeStore.has(key)) return true;
             if (!conducting) { wantGen(jobs, cx, cz, pri); return false; }
             if (!assets) { if (!idbHas(key) && conductor.owns(key) && !targetSeen.has(key)) { targetSeen.add(key); targets.push({cx, cz, pri, key}); } return false; }   // (saved chunks: once the assets are in)
-            const saved = idbHas(key);
-            if (saved === null) return false;
+            const saved = idbHas(key);   // null: the saved keys aren't read yet (then made here: never waiting on IndexedDB)
             if (saved || !conductor.owns(key)) wantGen(jobs, cx, cz, pri);
             else if (!targetSeen.has(key)) { targetSeen.add(key); targets.push({cx, cz, pri, key}); }
             return false;
@@ -904,7 +911,8 @@ function schedule(c, W, H) {
             desiredChunkKeys.push(key);
             const cur = chunks.get(key);
             if (Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) < NEAR_BLOCKS) { nearExact.want++; if (cur && !cur.terrain) nearExact.have++; }
-            if ((cur && !cur.terrain) || pendingChunks.has(key)) continue;
+            // a chunk meshed with stand-ins for neighbours outside the view (their own edge): again once those are made
+            if ((cur && !cur.terrain && !(cur.standIn && cur.standIn.every(k => edgeStore.has(k)))) || pendingChunks.has(key)) continue;
             // nearest first; in fly mode, what's in front of the camera before what's behind it; then what's in the view
             let d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
             if (fly) { const ahead = ((cx * 16 + 8 - fly.x) * c.d[0] + (cz * 16 + 8 - fly.z) * c.d[2]) / Math.max(1, d); d *= ahead < -0.2 ? 1.6 : 1; }
@@ -921,18 +929,25 @@ function schedule(c, W, H) {
             }
             // exact, two phases: 'gen' jobs make chunks (each once, by region owner) and report their edge strips; the
             // mesh job waits until the chunk and its 8 neighbours are made, then runs on the worker holding the chunk
+            // with the conductor, neighbours outside the view aren't made for the mesh's border: the chunk's own edge stands in
+            // there (a sixth less work for a view: two fewer rings of proto chunks and one of decorations)
+            const standIn = [];
             if (exact) {
                 let ready = wantFinal(cx, cz, d);
-                for (const [dx, dz] of NB_OFFSETS) if (!wantFinal(cx + dx, cz + dz, d + 8)) ready = false;
+                for (const [dx, dz] of NB_OFFSETS) {
+                    const nk = (cx + dx) + ',' + (cz + dz);
+                    if (conducting && (dx + cx - ccx) ** 2 + (dz + cz - ccz) ** 2 > R * R) { if (!edgeStore.has(nk)) standIn.push(nk); continue; }
+                    if (!wantFinal(cx + dx, cz + dz, d + 8)) ready = false;
+                }
                 if (!ready) continue;
             }
             const owner = exact ? edgeStore.get(key).worker : -1;
             // the meshes of finished chunks before anything else (they are what the view and its hand-off wait for)
-            jobs.push({pri: conducting ? d - 6e5 : d, key, set: pendingChunks, prefer: exact ? () => owner : null, strict: conducting, msg: {type: 'chunk', cx, cz, prefer: owner, ...showcaseMsg()},
+            jobs.push({pri: conducting ? d - 6e5 : d, key, set: pendingChunks, prefer: exact ? () => owner : null, strict: conducting, msg: {type: 'chunk', cx, cz, prefer: owner, ownEdges: conducting, ...showcaseMsg()},
                 done: (dd, e) => { if (e !== epoch) return pendingChunks.delete(key);
                     storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
                     stats.chunksBuilt++; stats.recent.push([dd.genMs, dd.meshMs]); if (stats.recent.length > 60) stats.recent.shift(); stats.done.push(performance.now());
-                    uploads.push({kind: 'chunk', cx, cz, d: dd, pri: d}); }});
+                    uploads.push({kind: 'chunk', cx, cz, d: dd, pri: d, standIn: standIn.length ? standIn : null}); }});
         }
         // second light pass: chunks whose edges see brighter light from a neighbour, rebuilt with that light seeded in
         const desiredSet = new Set(desiredChunkKeys);
@@ -947,7 +962,7 @@ function schedule(c, W, H) {
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
                 relightWanted.delete(key);
                 const sd = relightSeeds(cx, cz, chunkAt);
-                return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ...sd, ...showcaseMsg()};
+                return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
         if (conducting) { targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6); }
@@ -956,6 +971,8 @@ function schedule(c, W, H) {
         if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) edgeStore.delete(key);
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
+    // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
+    if (holding && targets.length) for (const [key, r] of mapSent) { pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
     cancelStale();
     if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
     else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
@@ -968,7 +985,7 @@ function cancelStale() {
     if (!pool || pool.inline || !pool.running.size) return;
     const want = desiredChunkKeys.length > 0, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16), R = opts.radius + 2;
     for (const [id, j] of pool.running) {
-        if (j.type === 'lod' || j.cancel) continue;   // the far view's nodes: only the epoch stops them (lod-view.js picks them)
+        if (j.type === 'lod' || j.type === 'biome' || j.cancel) continue;   // the far view's nodes: only the epoch stops them (lod-view.js picks them); map tiles: the map's own calls
         if (!want || (j.cx - ccx) ** 2 + (j.cz - ccz) ** 2 > R * R) pool.cancel(id);
     }
 }
@@ -994,9 +1011,9 @@ function idbHas(key) {
 function conduct() {
     if (!useConductor()) return;
     const spare = mode === '3d' && jobQueue.length && pool.size > 2 ? 2 : 0;
-    while (pool.inflight < pool.size * 2 - spare && pool.canRun()) {
-        // the least busy worker takes it (the conductor prefers a job of that worker's own regions)
-        let wi = -1; pool.workers.forEach((w, i) => { if (!w.setupWait && w.busy < 2 && (wi < 0 || w.busy < pool.workers[wi].busy)) wi = i; });
+    while (pool.inflight < pool.size * 2 - spare) {
+        // an idle worker takes it (the conductor prefers a job of that worker's own regions)
+        const wi = pool.lentWorker(); if (wi < 0) return;
         const j = conductor.next(wi, pool.size); if (!j) return;
         const g = conductorGen, transfer = j.recs.flatMap(r => [r.blocks.buffer, r.hm.buffer]);
         if (!stats.conducted++) mark('cond1');
@@ -1054,16 +1071,26 @@ function pump() {
     // the conductor's jobs come after the 2D map's tiles and the meshes (pri < -5e5), before everything else (the far view's
     // nodes: once in 3D they keep one worker of their own, so the distance fills in alongside)
     let conducted = false;
+    // while the conductor has chunks to make, everything after it (the far view's nodes, ~1 s each) gets at most two workers in
+    // 3D and none while the 3D view waits to open: a long job ahead of a conductor job would hold its records
+    const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? (mode === '3d' ? 2 : 0) : Infinity;
     for (let k = 0; k < jobQueue.length;) {
         if (pool.inflight >= pool.size * 2) break;
         const job = jobQueue[k];
         if (!conducted && job.pri > -5e5) { conducted = true; conduct(); continue; }
+        let idle = -1;
+        if (conducted && job.pri > -5e5 && busyConductor) {
+            if (pool.inflight - pool.workers.reduce((s, w) => s + w.lent, 0) >= others) break;
+            idle = pool.workers.findIndex(w => w.busy === 0 && !w.setupWait);   // and only on an idle worker
+            if (idle < 0) break;
+        }
         if (e !== epoch || job.set.has(job.key)) { jobQueue.splice(k, 1); continue; }
         // a relight waits for the worker that has the chunk's volume cached (it skips regenerating it), unless nothing else is left
-        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && (job.strict || k < jobQueue.length - 1)) { k++; continue; } }
+        if (job.prefer && !pool.inline && idle < 0) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && (job.strict || k < jobQueue.length - 1)) { k++; continue; } }
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+        if (idle >= 0) msg = {...msg, prefer: idle};
         const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
         if (!sent) {
@@ -2094,7 +2121,7 @@ function renderStats() {
 }
 
 // debugging/profiling hook (read-only use from the console)
-globalThis.__demo = {get assets() { return assets; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */

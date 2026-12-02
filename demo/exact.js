@@ -257,7 +257,13 @@ export class ExactWorld {
         return this.sgP ??= (async () => {
             const {createStructureGenerator} = await import('./vanilla/structures/index.js'), L = this.loader;
             // structure templates (.nbt, gzip) read synchronously: the generator asks for them mid-chunk
-            const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
+            // parsed once per worker (jigsaw elements are made per structure start; the template compilers key their caches by the parsed object)
+            const parsed = new Map();
+            const templates = id => {
+                let t = parsed.get(id);
+                if (t === undefined) { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; t = L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; parsed.set(id, t); }
+                return t;
+            };
             return this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
         })().catch(e => { this.sgP = null; throw e; });
     }
@@ -491,11 +497,14 @@ export class ExactWorld {
 
     /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
      *  nb[k] (optional, from the main thread): {L, s} = the strip NB_SIDE[k] of neighbour NB[k]. */
-    padded(cx, cz, nb = null) {
+    /** own: a neighbour without an edge strip from the main thread (outside the view: not made) repeats the chunk's own edge
+     *  instead of being generated here; the page meshes the chunk again once that neighbour is made. */
+    padded(cx, cz, nb = null, own = false) {
         const c = this.chunk(cx, cz);
         return this.padVolume(c, k => {
             if (nb?.[k]) { this.counters.fromMain++; return nb[k]; }
             const [dx, dz] = NB[k], key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key);
+            if (own && !had) return null;
             if (!had && this.stale?.()) throw STALE;   // a cancelled job (worker.js) stops before the next chunk it would make
             const f = this.chunk(cx + dx, cz + dz);
             this.counters[had ? 'fromCache' : 'neighbourGen']++;
@@ -644,6 +653,7 @@ export class ExactWorld {
         // spread over the pixel (a point sample there reads as noise)
         const sub = bpp >= 512 ? 4 : bpp >= 128 ? 3 : 1, votes = new Uint16Array(256), seen = [];
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+            if (i === 0 && (j & 7) === 0 && this.stale?.()) throw STALE;   // called off (worker.js): the map moved on, or the 3D view needs the workers
             const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
             const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
             if (sub === 1) { ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h); continue; }

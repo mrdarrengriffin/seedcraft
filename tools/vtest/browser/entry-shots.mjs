@@ -21,7 +21,7 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) 
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });
 const ev = async e => (await send('Runtime.evaluate', {expression: e, awaitPromise: true, returnByValue: true})).result?.result?.value;
 try {
-    await send('Page.enable'); await send('Runtime.enable');
+    await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable'); await send('Network.clearBrowserCache');   // the page's code as it is now
     await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: DSF, mobile: MOBILE});
     if (MOBILE) await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     if (process.env.CLEARCHUNKS === '1') {
@@ -40,11 +40,12 @@ try {
     for (const t0 = Date.now(); Date.now() - t0 < MAX; await sleep(SHOT)) {
         const s = await ev(`(() => { const d = __demo, lp = __app.loadProgress, fin = k => d.chunks.has(k) && !d.chunks.get(k).terrain;
             return {t: Math.round(performance.now() - __zoom0), mode: document.body.dataset.mode, dist: Math.round(__app.cam.dist), banner: document.getElementById('maploading').hidden ? '' : document.getElementById('maploadingTxt').textContent,
-              near: lp.near ? lp.near.have + '/' + lp.near.want : '-', view: d.desired.filter(fin).length + '/' + d.desired.length, done: d.desired.length > 0 && d.desired.every(fin)}; })()`);
+              near: lp.near ? lp.near.have + '/' + lp.near.want : '-', view: d.desired.filter(fin).length + '/' + d.desired.length, done: d.desired.length > 0 && d.desired.every(fin),
+              cond: d.conductor ? ['proto', 'deco', 'final'].map(k => d.conductor.stats[k]).join('/') + ' e' + d.edges + ' t' + d.conductor.targets.length + ' i' + d.idb + ' w' + d.pool.workers.map(w => w.busy + (w.lent ? 'L' : '')).join('') + ' ' + Object.entries([...d.pool.types.values()].reduce((m, t) => (m[t] = (m[t] ?? 0) + 1, m), {})).map(([k, v]) => k + v).join(',') : ''}; })()`);
         const sh = await send('Page.captureScreenshot', {format: 'jpeg', quality: 70});
         const f = `${OUT}/${label}-${String(k++).padStart(3, '0')}-${s.mode}-${s.t}ms.jpg`;
         fs.writeFileSync(f, Buffer.from(sh.result.data, 'base64'));
-        const line = `${String(s.t).padStart(6)} ms  ${s.mode}  dist ${String(s.dist).padStart(4)}  near ${s.near.padEnd(8)} view ${s.view.padEnd(8)} ${s.banner}`;
+        const line = `${String(s.t).padStart(6)} ms  ${s.mode}  dist ${String(s.dist).padStart(4)}  near ${s.near.padEnd(8)} view ${s.view.padEnd(8)} ${s.cond.padEnd(34)} ${s.banner}`;
         console.log(line); lines.push(line);
         if (s.mode === '3d' && entered === null) entered = s.t;
         if (s.done && doneAt === null) doneAt = s.t;

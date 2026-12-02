@@ -806,7 +806,7 @@ async function runJob0(world, m) {
         const key = (world.exact ? 'x' : '') + world.seedKey + ':' + m.cx + ',' + m.cz;
         let g = m.seeds ? volCacheGet(key) : null;
         const cached = !!g;
-        if (!g) { g = world.exact ? world.padded(m.cx, m.cz, m.nb) : generateChunk(world, m.cx, m.cz); volCachePut(key, g); }
+        if (!g) { g = world.exact ? world.padded(m.cx, m.cz, m.nb, !!m.ownEdges) : generateChunk(world, m.cx, m.cz); volCachePut(key, g); }
         if (m.showcase) for (const [x, y, z, id] of m.showcase) {   // #showcase test bench (debugging aid)
             const px = x - m.cx * 16 + 1, pz = z - m.cz * 16 + 1;
             if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
