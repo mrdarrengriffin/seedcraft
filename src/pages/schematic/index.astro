@@ -1,0 +1,480 @@
+---
+// /schematic/ — open a schematic, Litematica file, structure file, level.dat, region file or world, and see it in 3D with the
+// game's own textures (read in the visitor's browser from Mojang's jar or their own, never hosted), layer by layer, with a
+// materials list. Nothing is uploaded. The engine: demo/schematic.js (reading files), demo/schematic-view.js (game data,
+// workers, scene), demo/scene.js (WebGL2), meshing by the Explorer's own world.js in demo/schematic-worker.js.
+// Checks: node tools/schematic-test.mjs.
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+
+const slug = 'schematic';
+const tool = toolBySlug(slug);
+const description = 'Open .schem, .litematic and structure .nbt files in 3D with the game\'s own textures, layer by layer, with a materials list. Reads level.dat and worlds too. Nothing is uploaded.';
+const faq = [
+  ['Which files can it open?', 'Sponge schematics (.schem, versions 1 to 3, from WorldEdit, FAWE and Amulet), Litematica files (.litematic, every region), structure block files (.nbt), a world\'s level.dat, region files (.mca), a world folder and a zipped world. Old MCEdit .schematic files from before 1.13 use numeric block IDs and aren\'t supported: open them in WorldEdit or Amulet on a newer version and save them as .schem.'],
+  ['Is my file uploaded?', 'No. The file is read by your browser on your device and never leaves it. The game\'s textures and models are read from Mojang\'s own servers (or a .jar you pick) and kept in your browser for next time.'],
+  ['How do I get a materials list?', 'Open the file and scroll to Materials. It counts every block, with stacks of 64 (doors and beds count once, double slabs twice). Copy it, or download it as a CSV file for a spreadsheet.'],
+  ['Can I see inside a build?', 'Yes. Use the layer slider: “Up to” shows every layer up to the one you pick, “One layer” shows just that layer, like a floor plan in 3D.'],
+  ['Where is the seed in level.dat?', 'Before 26.1 it\'s in level.dat. Since 26.1 the game keeps it in data/minecraft/world_gen_settings.dat in the world folder: open the whole folder (or a zip of it), or pick level.dat and that file together.'],
+];
+const jsonLd = [{
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Schematic viewer', url: `https://seedcraft.app/${slug}/`,
+  description: description + ' Unofficial; not affiliated with Mojang or Microsoft.', applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true, browserRequirements: 'Requires WebGL 2',
+  featureList: ['Sponge .schem v1–v3', 'Litematica .litematic', 'Structure .nbt', 'level.dat', 'Region .mca and worlds', 'Layer slider', 'Materials list as CSV', 'Screenshots'],
+}, {
+  '@context': 'https://schema.org', '@type': 'FAQPage',
+  mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}})),
+}];
+---
+<Site
+  title="Schematic viewer for Minecraft: Java Edition · Seedcraft"
+  description={description}
+  ogTitle="Schematic viewer · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Schematic viewer</h1>
+    <p class="lede">Open a schematic, a Litematica file or a structure file and turn it round in 3D with the game's own textures.
+      Look at it layer by layer, point at any block to see its state, and get a materials list. Your file stays on your device.</p>
+  </div>
+
+  <section class="panel open" id="openPanel" aria-labelledby="openTitle">
+    <h2 id="openTitle" class="sr-only">Open a file</h2>
+    <div class="drop" id="drop">
+      <p class="drop-title">Drop a file or a world folder here</p>
+      <p class="note">.schem · .litematic · .nbt · level.dat · .mca · a zipped world</p>
+      <div class="row">
+        <label class="btn primary" for="file">Open a file<input id="file" type="file" class="sr-only" accept=".schem,.schematic,.litematic,.nbt,.dat,.dat_old,.mca,.zip"></label>
+        <label class="btn" for="folder">Open a world folder<input id="folder" type="file" class="sr-only" webkitdirectory multiple></label>
+        <label class="field example" for="example"><span class="label">Or try</span>
+          <select id="example"><option value="">a structure from the game…</option></select></label>
+      </div>
+    </div>
+    <p class="note" id="gameStatus">Nothing is uploaded. The game's textures and models are read from Mojang when you open something, as the Explorer does, and kept in your browser.</p>
+    <p class="note"><button class="linkish" type="button" id="jarBtn">Use your own .jar</button> for another version or offline.
+      <input id="jar" type="file" class="sr-only" accept=".jar" tabindex="-1" aria-hidden="true"></p>
+    <p class="error" id="error" role="alert" hidden></p>
+  </section>
+
+  <section class="panel viewer" id="viewer" hidden aria-labelledby="viewTitle">
+    <div class="row head">
+      <h2 id="viewTitle">Schematic</h2>
+      <span class="tag" id="dims"></span>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="resetView">Reset view</button>
+      <button class="btn" type="button" id="shot">Screenshot</button>
+      <button class="btn" type="button" id="full">Full screen</button>
+    </div>
+    <div class="stage" id="stage">
+      <canvas id="gl" tabindex="0" aria-label="The schematic in 3D. Drag to turn it, right-drag or Shift-drag to move, scroll or pinch to zoom; the arrow keys turn it, Shift with them moves it, + and - zoom."></canvas>
+      <div class="hover" id="hover" hidden></div>
+      <div class="progress" id="progress" hidden><span id="progressText"></span><span class="bar"><span id="progressBar"></span></span></div>
+    </div>
+    <div class="row layers" id="layerRow">
+      <div class="seg" role="radiogroup" aria-label="Layers">
+        <label><input type="radio" name="slice" value="all" checked /><span>All</span></label>
+        <label><input type="radio" name="slice" value="below" /><span>Up to</span></label>
+        <label><input type="radio" name="slice" value="only" /><span>One layer</span></label>
+      </div>
+      <button class="btn square" type="button" id="down" aria-label="Layer below">▼</button>
+      <label class="field layer" for="layer"><span class="label">Layer</span><input id="layer" type="range" min="0" max="0" value="0"></label>
+      <button class="btn square" type="button" id="up" aria-label="Layer above">▲</button>
+      <span class="layer-text" id="layerText" aria-live="polite"></span>
+    </div>
+    <p class="note">Drag to turn · right-drag or Shift-drag to move · scroll to zoom. On a phone: one finger turns, two move and zoom, a tap shows a block.</p>
+  </section>
+
+  <section class="panel" id="infoPanel" hidden aria-labelledby="infoTitle">
+    <h2 id="infoTitle">About this file</h2>
+    <dl class="facts" id="facts"></dl>
+    <ul class="warnings" id="warnings"></ul>
+    <div class="row" id="seedRow" hidden>
+      <a class="btn primary" id="explorerLink" href="/explorer/">Open this seed in the Explorer</a>
+      <button class="btn" type="button" id="copySeed">Copy the seed</button>
+    </div>
+    <details id="packs" hidden><summary>Data packs</summary><div id="packList"></div></details>
+    <details id="rules" hidden><summary>Game rules</summary><dl class="facts rules" id="ruleList"></dl></details>
+  </section>
+
+  <section class="panel" id="matPanel" hidden aria-labelledby="matTitle">
+    <div class="row head">
+      <h2 id="matTitle">Materials</h2>
+      <span class="tag" id="matTotal"></span>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="copyCsv">Copy list</button>
+      <button class="btn" type="button" id="saveCsv">Download CSV</button>
+    </div>
+    <p class="note" id="copied" aria-live="polite"></p>
+    <div class="table-wrap">
+      <table class="mats">
+        <thead><tr><th scope="col">Block</th><th scope="col" class="num">Count</th><th scope="col" class="num">Stacks of 64</th></tr></thead>
+        <tbody id="matBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel about">
+    <h2>A schematic viewer in your browser</h2>
+    <p>Builds shared online come as schematics: <b>.schem</b> files from WorldEdit, <b>.litematic</b> files from Litematica,{' '}
+      and <b>.nbt</b> files saved with a structure block. This viewer opens all three and shows the build in 3D with the same block
+      models and textures the game uses, so stairs, fences, glass panes, chests and banners look as they do in the game. It runs
+      entirely in your browser: nothing is uploaded, and big builds (256 blocks each way or so) are drawn in pieces by several
+      threads at once.</p>
+    <h3>Layer by layer</h3>
+    <p>The layer slider peels the build from the top. “Up to” shows every layer to the one you choose, “One layer” just that
+      layer, so you can copy a build floor by floor. Point at a block (or tap it on a phone) to see its full block state, such as{' '}
+      <code>oak_stairs[facing=east,half=bottom]</code>, and its position in the build.</p>
+    <h3>Worlds and level.dat</h3>
+    <p>Open a world's <b>level.dat</b> to see its seed, spawn point, game mode, version, data packs and game rules, with a button
+      to open the seed in the <a href="/explorer/">Explorer</a>. Open a whole world folder, a zipped world or a region file to see
+      the chunks around the player or the spawn in 3D.</p>
+    <h3>Questions</h3>
+    <dl class="faq">
+      {faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}
+    </dl>
+  </section>
+</Site>
+
+<style>
+  input, select { font-size: 16px; }
+  @media (min-width: 720px) { input, select { font-size: inherit; } }
+  .panel + .panel { margin-top: var(--s4); }
+  .head h2 { line-height: var(--h); }
+  .viewer, #infoPanel, #matPanel { scroll-margin-top: calc(var(--bar-h) + var(--s2)); }
+  .drop { display: flex; flex-direction: column; align-items: center; gap: var(--s3); padding: var(--s6) var(--s4); text-align: center;
+    border: 2px dashed var(--border-strong); border-radius: var(--radius); background: var(--sunken); }
+  .drop.over { border-color: var(--focus); background: var(--surface-raised); }
+  .drop-title { font-size: var(--fs-title); color: var(--text-strong); font-weight: 600; }
+  .drop .row { justify-content: center; }
+  .open > .note { margin-top: var(--s3); }
+  label.btn { cursor: pointer; }
+  label.btn:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .example { max-width: 100%; }
+  .example select { min-width: 0; max-width: 60vw; background: none; color: inherit; border: 0; }
+  .example select option { background: var(--surface-solid); }
+  .linkish { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; cursor: pointer; font: inherit; }
+  .error { margin-top: var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--danger); border-radius: var(--radius); color: var(--danger); background: rgba(255, 143, 133, 0.08); }
+  .stage { position: relative; margin: var(--s3) 0; height: min(70vh, 640px); min-height: 280px; background: #879fd0; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .stage:fullscreen { height: 100%; border: 0; }
+  #gl { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; outline: none; }
+  #gl:active { cursor: grabbing; }
+  #gl:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+  .hover { position: absolute; left: var(--s2); bottom: var(--s2); max-width: calc(100% - 2 * var(--s2)); padding: var(--s1) var(--s2); background: rgba(13, 17, 23, 0.86);
+    border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); pointer-events: none; overflow-wrap: anywhere; }
+  .hover b { font-family: var(--font); color: var(--text-strong); }
+  .progress { position: absolute; top: var(--s2); left: var(--s2); right: var(--s2); display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2);
+    background: rgba(13, 17, 23, 0.8); border-radius: var(--radius); font-size: var(--fs-meta); pointer-events: none; }
+  .progress .bar { flex: 1; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+  .progress .bar span { display: block; height: 100%; width: 0; background: var(--accent-hover); }
+  .layers { gap: var(--s2); }
+  .layer { flex: 1 1 160px; max-width: 360px; }
+  .layer input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .layer-text { color: var(--text-muted); white-space: nowrap; }
+  .seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; max-width: 100%; }
+  .seg label { position: relative; }
+  .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .seg span { display: inline-flex; align-items: center; height: calc(var(--h) - 4px); padding: 0 var(--s3); border-radius: var(--radius); color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+  .seg input:checked + span { background: var(--accent); color: var(--text-strong); }
+  .seg input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--s1) var(--s4); margin: var(--s3) 0; }
+  .facts :global(dt) { color: var(--text-muted); }
+  .facts :global(dd) { margin: 0; overflow-wrap: anywhere; }
+  .facts.rules { font-family: var(--mono); font-size: var(--fs-meta); }
+  .warnings { margin: 0 0 var(--s3); padding-left: var(--s4); color: var(--warn); }
+  details { margin-top: var(--s3); }
+  summary { cursor: pointer; color: var(--text-strong); }
+  #packList { margin-top: var(--s2); }
+  .table-wrap { max-height: 560px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); margin-top: var(--s2); }
+  .mats { width: 100%; border-collapse: collapse; }
+  .mats th, .mats :global(td) { padding: var(--s1) var(--s3); text-align: left; border-bottom: 1px solid var(--border); }
+  .mats th { position: sticky; top: 0; background: var(--surface-raised); color: var(--text-muted); font-weight: 600; }
+  .mats .num, .mats :global(td.num) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .mats :global(td small) { display: block; color: var(--text-muted); font-family: var(--mono); font-size: 11px; }
+  .about p, .about dd { max-width: 75ch; }
+  .about h3 { margin-top: var(--s4); font-size: var(--fs-title); }
+  .faq dt { margin-top: var(--s3); color: var(--text-strong); font-weight: 600; }
+  .faq dd { margin: var(--s1) 0 0; color: var(--text-muted); }
+  @media (max-width: 560px) {
+    .head .btn { flex: 1 1 auto; }
+    .stage { height: 62vh; }
+    .facts { grid-template-columns: 1fr; gap: 0; }
+    .facts :global(dd) { margin-bottom: var(--s2); }
+    .mats :global(td.num:last-child), .mats th.num:last-child { white-space: normal; }
+    .mats th, .mats :global(td) { padding: var(--s1) var(--s2); }
+  }
+</style>
+
+<script>
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+
+  type FileLike = {name: string; size: number; bytes: () => Promise<Uint8Array>; slice: (a: number, b: number) => Promise<Uint8Array>};
+  const load = (url: string) => import(/* @vite-ignore */ url);
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const fmt = (n: number) => n.toLocaleString('en-GB');
+
+  let S: any, V: any;
+
+  const canvas = $<HTMLCanvasElement>('gl'), errorEl = $('error'), hoverEl = $('hover');
+  let current: any = null, mats: any[] = [], view: any = null, gameP: Promise<unknown> | null = null, exampleName = '';
+  const h0 = readHash();
+  const state = {slice: h0.get('slice') ?? 'all', layer: Number(h0.get('layer') ?? -1)};
+
+  const showError = (msg: string | null) => { errorEl.hidden = !msg; errorEl.textContent = msg ?? ''; };
+  const setGame = (t: string) => { $('gameStatus').textContent = t; };
+
+  // ---- the 3D view and the game data ----
+  function ensureView() {
+    if (view) return view;
+    view = V.createSchematicView(canvas, {
+      onStatus: (s: any) => {
+        if (s.game) setGame(s.game);
+        if (s.compiling) progress('Preparing the block models…', 0, 0);
+        if (s.error) showError(s.error);
+        if (s.missing) missing(s.missing);
+      },
+      onProgress: (d: number, t: number) => progress('Building the 3D view…', d, t),
+      onHover: (x: number, y: number) => hover(x, y),
+    });
+    if (!view) throw new S.SchematicError('This browser can\'t show 3D graphics here (WebGL 2 is off or missing), so the view can\'t be drawn. The materials list still works.');
+    return view;
+  }
+  function loadGame(file: File | null = null) {
+    const v = ensureView();
+    setGame(file ? `Reading ${file.name}…` : 'Asking Mojang for the game\'s textures and models…');
+    gameP = v.loadGame({file}).then(() => { if (current?.kind === 'blocks') applySlice(); }, (e: Error) => {
+      console.error(e);
+      setGame(file ? `Couldn't read that .jar: ${e.message}` : `Couldn't reach Mojang for the game's textures (${e.message}). Pick your own Minecraft .jar (.minecraft/versions/<version>/<version>.jar) to see the blocks.`);
+    });
+    return gameP;
+  }
+  function progress(text: string, d: number, t: number) {
+    const el = $('progress');
+    if (t && d >= t) { el.hidden = true; return; }
+    el.hidden = false; $('progressText').textContent = t ? `${text} ${Math.round(100 * d / t)}%` : text;
+    $('progressBar').style.width = t ? `${100 * d / t}%` : '0';
+  }
+
+  // ---- opening ----
+  const fromFile = (f: File, name = (f as any).webkitRelativePath || f.name): FileLike => ({name, size: f.size,
+    bytes: async () => new Uint8Array(await f.arrayBuffer()), slice: async (a, b) => new Uint8Array(await f.slice(a, b).arrayBuffer())});
+  // a world folder: only what the viewer reads (not the thousands of other files a world has)
+  const worldFile = (p: string) => /(^|\/)level\.dat$/i.test(p) || /(^|\/)data\/minecraft\/(world_gen_settings|game_rules)\.dat$/i.test(p) || /\.mca$/i.test(p) && !/(^|\/)(entities|poi)\//i.test(p);
+  async function open(files: FileLike[], label?: string) {
+    showError(null);
+    if (!files.length) return;
+    const t = label ?? files[0].name.replace(/^.*\//, '');
+    document.body.classList.add('busy');
+    try {
+      const r = await S.openFiles(files);
+      current = r; exampleName = '';
+      present(r);
+    } catch (e: any) {
+      console.error(e);
+      showError(e instanceof S.SchematicError ? `${t}: ${e.message}` : `${t} couldn't be opened: ${e?.message ?? e}`);
+    } finally { document.body.classList.remove('busy'); }
+  }
+  async function present(r: any) {
+    $('infoPanel').hidden = false;
+    facts(r);
+    if (r.kind !== 'blocks') { $('viewer').hidden = true; $('matPanel').hidden = true; saveHash(); return; }
+    $('viewer').hidden = false; $('matPanel').hidden = false;
+    $('viewTitle').textContent = r.name || 'Schematic';
+    const [W, H, L] = r.size;
+    $('dims').textContent = `${W} × ${H} × ${L}`;
+    materialsList(r);
+    setupLayers(r);
+    const v = ensureView();
+    if (!v.hasGame() && !gameP) loadGame();
+    missing([]);
+    await v.show(r);
+    applySlice();
+    $('viewer').scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
+  function missing(list: string[]) {
+    const ul = $('warnings');
+    ul.querySelector('.missing')?.remove();
+    if (!list.length) return;
+    const li = document.createElement('li'); li.className = 'missing';
+    li.textContent = `Not in this game version, so not drawn: ${list.map(n => n.replace('minecraft:', '')).slice(0, 12).join(', ')}${list.length > 12 ? ` and ${list.length - 12} more` : ''}.`;
+    ul.append(li);
+  }
+
+  // ---- facts ----
+  function facts(r: any) {
+    const dl = $('facts'), rows: [string, string | number | null][] = [];
+    $('infoTitle').textContent = r.kind === 'level' ? (r.level?.name ? `World: ${r.level.name}` : 'World') : 'About this file';
+    if (r.kind === 'blocks') {
+      const [W, H, L] = r.size, solid = r.blocks.reduce((n: number, b: number) => n + (b ? 1 : 0), 0);
+      rows.push(['Size', `${W} wide (x) × ${H} high (y) × ${L} long (z)`], ['Blocks', `${fmt(solid)} of ${fmt(W * H * L)} spaces`], ['Block states', fmt(r.palette.length - 1)]);
+      for (const [k, v] of r.meta) if (v !== null && v !== undefined && v !== '') rows.push([k, v]);
+    }
+    const lv = r.level;
+    if (lv) {
+      rows.push(['Seed', lv.seed ?? (lv.dataVersion >= 4500 || !lv.seedWhere ? 'Not in this file. Since 26.1 it\'s in data/minecraft/world_gen_settings.dat: open the whole world folder, or that file with level.dat.' : 'Unknown')]);
+      rows.push(['Spawn', lv.spawn ? lv.spawn.join(', ') : null], ['Player', lv.player ? lv.player.join(', ') : null],
+        ['Game mode', lv.gameMode ? lv.gameMode + (lv.hardcore ? ' (hardcore)' : '') : null], ['Difficulty', lv.difficulty],
+        ['Cheats', lv.cheats === null ? null : lv.cheats ? 'On' : 'Off'],
+        ['Version', lv.version ? `${lv.version}${lv.snapshot ? ' (snapshot)' : ''}` : null], ['Data version', S.dataVersionText(lv.dataVersion)],
+        ['Last played', lv.lastPlayed], ['Structures', lv.structures === null ? null : lv.structures ? 'On' : 'Off'], ['Modded', lv.modded ? 'Yes' : null]);
+      if (r.kind === 'level' && lv.name) rows.unshift(['Name', lv.name]);
+    }
+    dl.innerHTML = rows.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `<dt>${esc(String(k))}</dt><dd>${esc(String(v))}</dd>`).join('');
+    $('warnings').innerHTML = (r.warnings ?? []).map((w: string) => `<li>${esc(w)}</li>`).join('');
+    // seed → the Explorer
+    $('seedRow').hidden = !lv?.seed;
+    if (lv?.seed) {
+      const at = lv.player ?? lv.spawn;
+      ($('explorerLink') as HTMLAnchorElement).href = `/explorer/#seed=${encodeURIComponent(lv.seed)}${at ? `&x=${at[0]}&z=${at[2]}` : ''}`;
+    }
+    const packs = lv?.dataPacks;
+    $('packs').hidden = !packs || !(packs.enabled.length || packs.disabled.length);
+    if (packs) $('packList').innerHTML = `<p><b>On:</b> ${esc(packs.enabled.join(', ') || 'none')}</p><p class="note">Off: ${esc(packs.disabled.join(', ') || 'none')}</p>`;
+    $('rules').hidden = !lv?.gameRules?.length;
+    if (lv?.gameRules) $('ruleList').innerHTML = lv.gameRules.map(([k, v]: [string, string]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  }
+
+  // ---- materials ----
+  function materialsList(r: any) {
+    mats = S.materials(r);
+    const total = mats.reduce((s: number, m: any) => s + m.count, 0);
+    $('matTotal').textContent = `${fmt(total)} items, ${fmt(mats.length)} kinds`;
+    $('matBody').innerHTML = mats.map((m: any) => `<tr><td>${esc(S.displayName(m.name))}<small>${esc(m.name.replace('minecraft:', ''))}</small></td>` +
+      `<td class="num">${fmt(m.count)}</td><td class="num">${esc(S.stacksText(m.count) || '–')}</td></tr>`).join('');
+  }
+  const csvName = () => `${(current?.name || 'schematic').replace(/[^\w.-]+/g, '_')}-materials.csv`;
+  $('copyCsv').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(S.materialsCSV(mats)); $('copied').textContent = 'Copied. Paste it into a spreadsheet or a note.'; }
+    catch { $('copied').textContent = 'Your browser didn\'t allow copying; use Download CSV instead.'; }
+  });
+  $('saveCsv').addEventListener('click', () => download(new Blob([S.materialsCSV(mats)], {type: 'text/csv'}), csvName()));
+  function download(blob: Blob, name: string) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  $('copySeed').addEventListener('click', async () => { try { await navigator.clipboard.writeText(current?.level?.seed ?? ''); ($('copySeed') as HTMLButtonElement).textContent = 'Copied'; } catch { /* no clipboard */ } });
+
+  // ---- layers ----
+  const layerIn = $<HTMLInputElement>('layer');
+  function setupLayers(r: any) {
+    const H = r.size[1];
+    $('layerRow').hidden = H < 2;
+    layerIn.max = String(H - 1);
+    const L = state.layer >= 0 && state.layer < H ? state.layer : H - 1;
+    layerIn.value = String(L);
+    (document.querySelector(`input[name="slice"][value="${state.slice}"]`) as HTMLInputElement ?? document.querySelector('input[name="slice"][value="all"]'))!.checked = true;
+    layerLabel();
+  }
+  function layerLabel() {
+    if (!current?.size) return;
+    const y = Number(layerIn.value), H = current.size[1], mode = sliceMode(), wy = current.origin[1] + y;
+    $('layerText').textContent = mode === 'all' ? `All ${H} layers` : `${mode === 'only' ? 'Layer' : 'Up to layer'} ${y + 1} of ${H}${current.world ? ` (y ${wy})` : ''}`;
+  }
+  const sliceMode = () => (document.querySelector('input[name="slice"]:checked') as HTMLInputElement)?.value ?? 'all';
+  let sliceTimer = 0;
+  function applySlice() {
+    layerLabel();
+    clearTimeout(sliceTimer);
+    sliceTimer = window.setTimeout(() => { view?.setSlice(sliceMode(), Number(layerIn.value)); }, 40);
+    state.slice = sliceMode(); state.layer = Number(layerIn.value); saveHash();
+  }
+  document.querySelectorAll('input[name="slice"]').forEach(el => el.addEventListener('change', applySlice));
+  layerIn.addEventListener('input', () => { if (sliceMode() === 'all') (document.querySelector('input[name="slice"][value="below"]') as HTMLInputElement).checked = true; applySlice(); });
+  const stepLayer = (d: number) => { layerIn.value = String(Math.max(0, Math.min(Number(layerIn.max), Number(layerIn.value) + d)));
+    if (sliceMode() === 'all') (document.querySelector('input[name="slice"][value="below"]') as HTMLInputElement).checked = true; applySlice(); };
+  $('down').addEventListener('click', () => stepLayer(-1)); $('up').addEventListener('click', () => stepLayer(1));
+  function saveHash() {
+    const blocks = current?.kind === 'blocks';
+    writeHash({example: exampleName || undefined, slice: blocks && state.slice !== 'all' ? state.slice : undefined, layer: blocks && state.slice !== 'all' ? state.layer : undefined});
+  }
+
+  // ---- hover ----
+  let hoverQueued: [number, number] | null = null;
+  function hover(x: number, y: number) {
+    if (!hoverQueued) requestAnimationFrame(() => { const q = hoverQueued!; hoverQueued = null; showHover(q[0], q[1]); });
+    hoverQueued = [x, y];
+  }
+  function showHover(x: number, y: number) {
+    const b = view?.pick(x, y);
+    if (!b) { hoverEl.hidden = true; return; }
+    const i = b.key.indexOf('['), props = i < 0 ? '' : b.key.slice(i + 1, -1).split(',').join(', ');
+    const o = current.origin, pos = current.world ? `${o[0] + b.x}, ${o[1] + b.y}, ${o[2] + b.z}` : `${b.x}, ${b.y}, ${b.z}`;
+    hoverEl.innerHTML = `<b>${esc(S.displayName(b.key))}</b> · ${esc(pos)}<br>${esc(i < 0 ? b.key : b.key.slice(0, i))}${props ? `<br>${esc(props)}` : ''}`;
+    hoverEl.hidden = false;
+  }
+
+  // ---- view buttons ----
+  $('resetView').addEventListener('click', () => { if (current?.size) view?.scene.frame([0, 0, 0], current.size); });
+  $('shot').addEventListener('click', async () => { const b = await view?.screenshot(); if (b) download(b, `${(current?.name || 'schematic').replace(/[^\w.-]+/g, '_')}.png`); });
+  $('full').addEventListener('click', () => { const s = $('stage'); if (document.fullscreenElement) document.exitFullscreen(); else s.requestFullscreen?.().catch(() => {}); });
+  if (!document.fullscreenEnabled) $('full').hidden = true;
+
+  // ---- inputs: file, folder, drop, examples, jar ----
+  $<HTMLInputElement>('file').addEventListener('change', e => { const f = (e.target as HTMLInputElement).files; if (f?.length) open([...f].map(x => fromFile(x, x.name))); (e.target as HTMLInputElement).value = ''; });
+  $<HTMLInputElement>('folder').addEventListener('change', e => {
+    const all = [...((e.target as HTMLInputElement).files ?? [])], picked = all.filter(f => worldFile((f as any).webkitRelativePath || f.name));
+    if (all.length && !picked.length) showError('That folder has no level.dat or region files in it. Pick a world\'s own folder (inside saves/).');
+    else open(picked.map(f => fromFile(f)), 'That folder');
+    (e.target as HTMLInputElement).value = '';
+  });
+  $('jarBtn').addEventListener('click', () => $('jar').click());
+  $<HTMLInputElement>('jar').addEventListener('change', e => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadGame(f); });
+  const drop = $('drop');
+  for (const t of ['dragenter', 'dragover']) document.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); });
+  document.addEventListener('dragleave', e => { if (!(e as DragEvent).relatedTarget) drop.classList.remove('over'); });
+  document.addEventListener('drop', async e => {
+    e.preventDefault(); drop.classList.remove('over');
+    const dt = (e as DragEvent).dataTransfer; if (!dt) return;
+    const entries = [...dt.items].map(i => (i as any).webkitGetAsEntry?.()).filter(Boolean);
+    if (entries.some((en: any) => en.isDirectory)) {
+      const out: FileLike[] = [];
+      const walk = async (en: any, path: string): Promise<void> => {
+        if (en.isFile) { if (worldFile(path + en.name)) out.push(fromFile(await new Promise<File>((res, rej) => en.file(res, rej)), path + en.name)); return; }
+        if (/^(entities|poi|playerdata|advancements|stats|datapacks|DIM-1|DIM1)$/i.test(en.name) && path) return;   // not read: skip big folders
+        const reader = en.createReader();
+        for (;;) { const batch: any[] = await new Promise((res, rej) => reader.readEntries(res, rej)); if (!batch.length) break; for (const c of batch) await walk(c, path + en.name + '/'); }
+      };
+      for (const en of entries) await walk(en, '');
+      if (!out.length) { showError('That folder has no level.dat or region files in it.'); return; }
+      open(out, 'That folder');
+    } else if (dt.files.length) open([...dt.files].map(f => fromFile(f, f.name)));
+  });
+
+  // the game's own structure templates, read from the jar in this browser (never hosted): the examples
+  const EXAMPLES: [string, string][] = [['village/plains/houses/plains_small_house_1', 'Plains village house'], ['village/plains/houses/plains_temple_3', 'Plains village temple'],
+    ['village/desert/houses/desert_temple_1', 'Desert village temple'], ['village/taiga/houses/taiga_large_farm_1', 'Taiga farm'], ['village/snowy/houses/snowy_library_1', 'Snowy library'],
+    ['igloo/top', 'Igloo'], ['shipwreck/with_mast', 'Shipwreck'], ['pillager_outpost/watchtower', 'Pillager outpost'], ['ruined_portal/giant_portal_1', 'Giant ruined portal'],
+    ['underwater_ruin/big_brick_1', 'Ocean ruin'], ['end_city/ship', 'End ship'], ['bastion/treasure/big_air_full', 'Bastion treasure room'], ['ancient_city/city_center/city_center_1', 'Ancient city centre'],
+    ['trail_ruins/tower/tower_1', 'Trail ruins tower'], ['fossil/spine_1', 'Fossil'], ['desert_well', 'Desert well']];
+  async function openExample(path: string) {
+    showError(null);
+    if (!/^[a-z0-9_/]+$/.test(path)) return;
+    if (!gameP) loadGame();
+    await gameP;
+    const gameFiles: Map<string, Uint8Array> | null = view?.files ?? null;
+    if (!gameFiles) return;   // the status line says why
+    const bytes = gameFiles?.get(`data/minecraft/structure/${path}.nbt`);
+    if (!bytes) { showError('That structure isn\'t in this version of the game.'); return; }
+    try {
+      const r = await S.openOne(path.replace(/^.*\//, '') + '.nbt', bytes);
+      r.name = EXAMPLES.find(e => e[0] === path)?.[1] ?? r.name;
+      r.meta.unshift(['From the game', `data/minecraft/structure/${path}.nbt`]);
+      current = r; exampleName = path; present(r); saveHash();
+    } catch (e: any) { showError(e.message); }
+  }
+  $<HTMLSelectElement>('example').addEventListener('change', e => { const v = (e.target as HTMLSelectElement).value; if (v) openExample(v); });
+  $<HTMLSelectElement>('example').addEventListener('focus', () => { if (!gameP) loadGame(); }, {once: true});
+
+  async function main() {
+    [S, V] = await Promise.all([load('/demo/schematic.js'), load('/demo/schematic-view.js')]);
+    const sel = $<HTMLSelectElement>('example');
+    for (const [k, label] of EXAMPLES) sel.append(new Option(label, k));
+    // a link with #example=…: open it; a visitor whose browser has the game data already: have it ready
+    if (h0.get('example')) { sel.value = h0.get('example')!; openExample(h0.get('example')!); return; }
+    const jar = await load('/demo/jar.js');
+    if ((await jar.cachedVersions()).some((k: string) => String(k).startsWith('mojang:'))) loadGame();
+  }
+  main().catch(e => { console.error(e); showError(`The viewer couldn't start: ${e?.message ?? e}`); });
+</script>
