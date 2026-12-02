@@ -1,4 +1,4 @@
-# Cloudflare Pages response headers. Cross-origin isolation (the same headers serve.py sends locally) unlocks
+# Cloudflare (Workers static assets) response headers. Cross-origin isolation (the same headers serve.py sends locally) unlocks
 # SharedArrayBuffer and WebAssembly threads. Mojang's jar is fetched with CORS, which these headers allow.
 /*
   Cross-Origin-Opener-Policy: same-origin

@@ -94,7 +94,7 @@ python serve.py          # → http://localhost:8765/
 ```
 
 > [!TIP]
-> The site is fully static, so GitHub Pages or any static host serves it as is. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
+> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`, `_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
 
 ## ⌨️ Controls
 
