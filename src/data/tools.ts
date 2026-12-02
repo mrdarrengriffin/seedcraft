@@ -67,9 +67,10 @@ export const TOOLS: Tool[] = [
     {slug: 'seed-cracker', name: 'Seed cracker', category: 'seeds', icon: 'book', item: 'item/brush', live: true,
         blurb: 'Enter structures you have seen in game and get the world seed back.',
         keywords: ['crack', 'cracker', 'seedcracker', 'find my seed', 'server seed', 'recover seed', 'lost seed', 'what is my seed', 'structure seed', 'seed from structures']},
-    {slug: 'loot', name: 'Seed-aware loot', category: 'seeds', icon: 'chest_minecart', item: 'item/golden_apple', live: false,
+    {slug: 'loot', name: 'Seed-aware loot', category: 'seeds', icon: 'chest_minecart', item: 'item/golden_apple', live: true,
         blurb: 'The exact contents of the chests in a seed, enchanted golden apples and all.',
-        keywords: ['loot', 'chest', 'chests', 'golden apple', 'treasure']},
+        keywords: ['loot', 'chest', 'chests', 'chest loot', 'golden apple', 'enchanted golden apple', 'notch apple', 'mending', 'treasure', 'buried treasure',
+            'shipwreck', 'desert temple', 'bastion', 'end city', 'elytra', 'dungeon', 'loot table', 'loot seed', 'archaeology', 'suspicious sand']},
     // players
     {slug: 'player', name: 'Player lookup', category: 'players', icon: 'name_tag', item: 'entity/player/wide/steve', live: true, route: '/player/{q}', accepts: 'player',
         blurb: 'A player\'s UUID, skin and cape, and a /give command for their head.',

@@ -3,7 +3,7 @@
 //
 //   {type: 'data', pack, loot}       pack: the world generator's data with the structure templates (exact.js packWorldgen);
 //                                    loot: the loot tables, enchantments and tags (packWorldgen of the loot files)
-//   {id, op: 'scan', seed, dim, x, z, radius, dungeons}
+//   {id, op: 'scan', seed, dim, x, z, radius, dungeons, part?: [i, n]}
 //       → {chests: [...], chunks, starts, ms}; progress: {id, progress: {i, n}} as chunks are built
 import {packLoader} from './exact.js';
 import {createLootScan} from './loot-scan.js';
@@ -27,7 +27,7 @@ async function handle(m) {
         if (m.op !== 'scan') throw new Error('unknown op ' + m.op);
         const scan = scanFor(String(m.seed), m.dim ?? 'overworld');
         let last = 0;
-        const res = scan.run({x: m.x, z: m.z, radius: m.radius, dungeons: !!m.dungeons, maxChunks: m.maxChunks ?? 3000}, p => {
+        const res = scan.run({x: m.x, z: m.z, radius: m.radius, dungeons: !!m.dungeons, maxChunks: m.maxChunks ?? 6000, part: m.part ?? null}, p => {
             const now = performance.now();
             if (now - last > 150 || p.i === p.n - 1) { last = now; self.postMessage({id: m.id, progress: p}); }
         });

@@ -119,7 +119,7 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
 
     const reported = new Map(), reportedSolo = new Map();   // chunk 'cx,cz' → the loot events of its decoration
     /** Loot containers within `radius` blocks (square) of x, z. dungeons: also every chunk's dungeons (decorates them all). */
-    function run({x, z, radius = 256, dungeons = false, maxChunks = 4000}, progress = () => {}) {
+    function run({x, z, radius = 256, dungeons = false, maxChunks = 4000, part = null}, progress = () => {}) {
         const t0 = performance.now();
         const cx0 = (x - radius) >> 4, cz0 = (z - radius) >> 4, cx1 = (x + radius) >> 4, cz1 = (z + radius) >> 4;
         const inArea = (bx, bz) => bx >= x - radius && bx <= x + radius && bz >= z - radius && bz <= z + radius;
@@ -140,6 +140,8 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         if (dungeons && dim === 'overworld') for (let qx = cx0 - 1; qx <= cx1 + 1; qx++) for (let qz = cz0 - 1; qz <= cz1 + 1; qz++) want.add(qx + ',' + qz);
         let list = [...want].map(k => k.split(',').map(Number));
         if (list.length > maxChunks) throw new Error(`that's ${list.length} chunks to build; make the area smaller`);
+        // part [i, n]: this worker's share, in blocks of 8 x 8 chunks (several workers split an area between them)
+        if (part) list = list.filter(([qx, qz]) => ((((qx >> 3) * 7919 + (qz >> 3)) % part[1]) + part[1]) % part[1] === part[0]);
         // nearby chunks one after another (they share their neighbours' terrain): rows of 4-chunk strips
         list.sort((a, b) => (a[0] >> 2) - (b[0] >> 2) || a[1] - b[1] || a[0] - b[0]);
         // each chunk is decorated once per world (a later search reuses what its decoration reported)

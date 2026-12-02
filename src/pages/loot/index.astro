@@ -1,0 +1,478 @@
+---
+// /loot/ — the exact contents of the chests in a seed. The engine (demo/loot-api.js, demo/loot-worker.js, demo/loot-scan.js,
+// demo/loot.js) builds the area's structures on the exact 26.x generator, in a worker, records the loot-table seed the game gives
+// each container (demo/vanilla/loot-hook.js) and fills it as the server does when it is first opened, from the game's own loot
+// tables read in the browser.
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+
+const slug = 'loot';
+const tool = toolBySlug(slug);
+const url = `https://seedcraft.app/${slug}/`;
+const faq = [
+  ['Is chest loot decided by the seed?',
+    'Yes. When a structure is generated, the game gives each of its chests a loot table and a 64-bit loot seed taken from the world generation. The items are rolled from that seed the first time anyone opens the chest, so the contents are fixed by the world seed before you ever get there.'],
+  ['Why does a chest I opened show something else?',
+    'Check the seed, version and dimension first. A chest that was broken, opened by a hopper, or placed by a mod or data pack can differ, and a data pack that changes loot tables changes everything. Chests in worlds made before 26.x used older loot tables.'],
+  ['Why does a chest say it depends on chunk order?',
+    'The game builds a chunk’s structures and features once the chunks around it have terrain, in whatever order its threads get there. Usually that changes nothing, but sometimes a tree, lake or cave from the chunk next door decides how high a temple sits or where a dungeon fits. This tool builds those chunks both ways, and when the answers differ it shows both.'],
+  ['Does luck or Looting change chest loot?',
+    'No. The Luck effect only changes tables that use quality or bonus rolls, and no chest table does. Looting and Fortune do nothing to chests.'],
+  ['Which chests does it cover?',
+    'Desert pyramids, jungle temples, buried treasure, shipwrecks, igloos, villages, pillager outposts, ruined portals, strongholds, mineshaft chest minecarts, dungeons, ancient cities, woodland mansions, trail ruins and ocean ruins (their suspicious sand and gravel too), bastions, fortresses and End cities.'],
+  ['Where do the treasure maps point?',
+    'A buried treasure map points at the buried treasure the game finds from the chest, searching up to 50 chunks away the way /locate does. If it finds none, the game leaves the map out of the chest, and so does this tool. Explorer maps in abandoned camps work the same way.'],
+];
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebApplication', name: 'Seed-aware loot', url,
+      description: 'The exact contents of every chest in a Minecraft: Java Edition 26.x seed: desert pyramids, shipwrecks, buried treasure, villages, bastions, End cities and more, with a finder for enchanted golden apples, Mending books and other loot. Unofficial; not affiliated with Mojang or Microsoft.',
+      applicationCategory: 'GameApplication', operatingSystem: 'Any',
+      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+      isAccessibleForFree: true,
+    },
+    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
+  ],
+};
+---
+<Site
+  title="Chest loot finder for Minecraft: Java Edition seeds · Seedcraft"
+  description="What's in every chest of a 26.x seed, before you open it: desert pyramids, shipwrecks, villages, bastions, End cities and more. Find enchanted golden apples and Mending books near you."
+  ogTitle="Seed-aware loot · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <div class="lt">
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Seed-aware loot</h1>
+    <p class="lede">What's in the chests of a seed before you open them: temples, shipwrecks, buried treasure, villages, bastions, End
+      cities and more. Search for enchanted golden apples, Mending books or diamonds near you. Worked out with the game's own 26.x
+      world generation and loot tables, in your browser.</p>
+  </div>
+
+  <section class="panel" aria-label="Seed and area">
+    <form class="stack" id="form">
+      <div class="row">
+        <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" placeholder="a number or any text"></label>
+        <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+        <label class="field"><span class="label">Dimension</span><select id="dim"><option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option></select></label>
+      </div>
+      <div class="row">
+        <label class="field xz"><span class="label">X</span><input id="x" type="text" inputmode="numeric" autocomplete="off" value="0"></label>
+        <label class="field xz"><span class="label">Z</span><input id="z" type="text" inputmode="numeric" autocomplete="off" value="0"></label>
+        <label class="field"><span class="label">Area</span><select id="radius">
+          <option value="128">256 × 256</option><option value="256" selected>512 × 512</option><option value="512">1,024 × 1,024</option><option value="1024">2,048 × 2,048</option>
+        </select></label>
+        <label class="check"><input id="dungeons" type="checkbox"> Dungeons too <span class="muted">(slower: every chunk is built)</span></label>
+        <button class="btn primary" type="submit" id="go">Find chests</button>
+      </div>
+    </form>
+    <p id="status" class="note" aria-live="polite">Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache.</p>
+    <div class="bar" id="bar" hidden><div id="barFill"></div></div>
+  </section>
+
+  <section class="panel" id="results" hidden aria-labelledby="res-h">
+    <div class="res-head">
+      <h2 id="res-h">Chests</h2>
+      <p class="note" id="summary"></p>
+    </div>
+    <form class="row search" id="searchForm" role="search">
+      <label class="field grow"><span class="label">Find</span><input id="q" type="search" list="qList" spellcheck="false" autocomplete="off" placeholder="enchanted golden apple, mending, diamond…"></label>
+      <datalist id="qList"></datalist>
+      <label class="field within"><span class="label">within</span><input id="within" type="text" inputmode="numeric" autocomplete="off" placeholder="any"><span class="muted">blocks</span></label>
+      <label class="field"><span class="label">Show</span><select id="kind"><option value="">Everything</option></select></label>
+    </form>
+    <div class="layout">
+      <figure class="mapfig">
+        <svg id="map" role="img" aria-labelledby="mapCap"></svg>
+        <figcaption id="mapCap" class="note">North is up. The cross is where you looked from; pick a dot to see its chest.</figcaption>
+        <ul class="legend" id="legend"></ul>
+      </figure>
+      <div class="stack">
+        <p class="note" id="count" aria-live="polite"></p>
+        <ol class="chests" id="list"></ol>
+        <button class="btn" type="button" id="more" hidden>Show more</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="how-h">
+    <h2 id="how-h">How it works</h2>
+    <div class="stack prose">
+      <p>When the game builds a structure, every chest, barrel or chest minecart it places gets a <b>loot table</b> and a <b>loot seed</b>,
+        a 64-bit number drawn from the world generation's random numbers at that moment. Nothing is in the chest yet. The first time
+        anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
+        enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
+        decided by the world seed.</p>
+      <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the 26.x world generator
+        (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
+        notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
+        Suspicious sand and gravel get their item the same way, when brushed.</p>
+      <p>It was checked against the official 26.3 server: chests in a reference world were opened and their items compared slot by slot.</p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="faq-h">
+    <h2 id="faq-h">Questions</h2>
+    <div class="stack">
+      {faq.map(([q, a]) => (<details><summary>{q}</summary><p>{a}</p></details>))}
+    </div>
+  </section>
+  </div>
+</Site>
+
+<style is:global>
+  .lt .seedfield { min-width: 200px; }
+  .lt .xz { width: 120px; }
+  .lt .within { width: 190px; }
+  .lt .check { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--h); cursor: pointer; }
+  .lt .check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .lt #status.warn { color: var(--warn); }
+  .lt .bar { height: 4px; margin-top: var(--s2); background: var(--sunken); border-radius: var(--radius); overflow: hidden; }
+  .lt .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
+  .lt .res-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); margin-bottom: var(--s3); }
+  .lt .search { margin-bottom: var(--s3); }
+  .lt .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+  @media (min-width: 900px) { .lt .layout { grid-template-columns: 320px minmax(0, 1fr); align-items: start; } .lt .mapfig { position: sticky; top: var(--s4); } }
+  .lt .mapfig { margin: 0; }
+  .lt #map { display: block; width: 100%; aspect-ratio: 1; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .lt #map .dot { cursor: pointer; stroke: #000; stroke-width: 0.6; }
+  .lt #map .dot.dim { opacity: 0.25; }
+  .lt #map .dot.sel { stroke: #fff; stroke-width: 1.5; }
+  .lt .legend { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); font-size: var(--fs-meta); color: var(--text-muted); }
+  .lt .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .lt .chests { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s3); }
+  .lt .chest { background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); scroll-margin-top: var(--s4); }
+  .lt .chest.sel { border-color: var(--focus); }
+  .lt .chest h3 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+  .lt .chest .where { font-family: var(--mono); font-size: var(--fs-meta); color: var(--text-muted); }
+  .lt .chest .acts { margin-top: var(--s2); }
+  .lt .chest .acts .btn { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
+  .lt .chest .tag.approx { color: var(--warn); }
+  .lt .chest .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+  .lt .chest .alt { margin-top: var(--s2); }
+  .lt .chest .alt summary { font-size: var(--fs-meta); color: var(--text-muted); }
+  .lt .inv { display: grid; grid-template-columns: repeat(var(--cols, 9), minmax(0, 36px)); gap: 2px; margin-top: var(--s2); }
+  .lt .slot { position: relative; aspect-ratio: 1; background: #8b8b8b; border: 2px solid; border-color: #373737 #fff #fff #373737; display: grid; place-items: center; min-width: 0; }
+  .lt .slot img { width: 80%; height: 80%; image-rendering: pixelated; }
+  .lt .slot .abbr { font: 700 9px/1 var(--font); color: #222; text-transform: uppercase; text-align: center; overflow: hidden; }
+  .lt .slot .n { position: absolute; right: 1px; bottom: 0; font: 700 11px/1 var(--font); color: #fff; text-shadow: 1px 1px 0 #3f3f3f; }
+  .lt .slot.ench { box-shadow: inset 0 0 0 2px rgba(170, 90, 255, 0.85); }
+  .lt .slot.hit { background: #b9d98f; }
+  .lt .slot:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
+  .lt .items { margin-top: var(--s2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .lt .items b { color: var(--text); font-weight: 600; }
+  .lt .prose p { max-width: 70ch; }
+  .lt details summary { cursor: pointer; color: var(--text-strong); }
+  .lt details p { margin-top: var(--s2); max-width: 70ch; }
+</style>
+
+<script>
+  import {loadParseSeed, loadGameIcons} from '@/lib/engine';
+
+  const load = (u: string) => import(/* @vite-ignore */ u);
+  type Stack = {id: string; count: number; enchantments?: [string, number][]; stored?: boolean; damage?: number; maxDamage?: number; potion?: string;
+    name?: unknown; instrument?: string; stew?: [string, number][]; amplifier?: number; map?: {destination: string; target: [number, number]}};
+  type Chest = {kind: string; structure: string; x: number; y: number; z: number; table: string; seed: string; block: string; template: string | null;
+    piece: string | null; slots?: (Stack | null)[]; items?: Stack[]; warnings?: string[]; error?: string; d?: number; i?: number;
+    order?: 'seed' | 'alone' | 'shared'; alt?: Chest};
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const nf = new Intl.NumberFormat('en-GB');
+  const esc = (s: string) => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]!);
+  const bare = (id: string) => id.replace(/^minecraft:/, '');
+  const words = (id: string) => { const s = bare(id).replace(/_/g, ' '); return s[0].toUpperCase() + s.slice(1); };
+  const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+  const NAMES: Record<string, string> = {
+    'minecraft:enchanted_golden_apple': 'Enchanted golden apple', 'minecraft:buried_treasure_map': 'Buried treasure map', 'minecraft:tnt': 'TNT',
+  };
+  // what the game calls a structure, as a reader would
+  const STRUCTURES: Record<string, string> = {
+    desert_pyramid: 'Desert pyramid', jungle_pyramid: 'Jungle temple', buried_treasure: 'Buried treasure', shipwreck: 'Shipwreck', shipwreck_beached: 'Shipwreck (beached)',
+    igloo: 'Igloo', pillager_outpost: 'Pillager outpost', ruined_portal: 'Ruined portal', ruined_portal_desert: 'Ruined portal', ruined_portal_jungle: 'Ruined portal',
+    ruined_portal_swamp: 'Ruined portal', ruined_portal_mountain: 'Ruined portal', ruined_portal_ocean: 'Ruined portal', ruined_portal_nether: 'Ruined portal',
+    stronghold: 'Stronghold', mineshaft: 'Mineshaft', mineshaft_mesa: 'Mineshaft (badlands)', dungeon: 'Dungeon', ancient_city: 'Ancient city',
+    trail_ruins: 'Trail ruins', ocean_ruin_cold: 'Ocean ruin (cold)', ocean_ruin_warm: 'Ocean ruin (warm)', bastion_remnant: 'Bastion remnant',
+    fortress: 'Nether fortress', end_city: 'End city', mansion: 'Woodland mansion', village_plains: 'Village (plains)', village_desert: 'Village (desert)',
+    village_savanna: 'Village (savanna)', village_snowy: 'Village (snowy)', village_taiga: 'Village (taiga)', trial_chambers: 'Trial chambers', feature: 'Desert well',
+  };
+  const structName = (s: string) => STRUCTURES[s] ?? (s.startsWith('abandoned_camp') ? 'Abandoned camp' : words(s));
+  const COLOURS = ['#e8c547', '#5ec2e8', '#e86b5e', '#8fd16a', '#c08cf0', '#f09a4b', '#4be0b5', '#f07ab8', '#b8c0cc', '#7aa2f7', '#d4a373', '#a0e070'];
+  const groupOf = (c: Chest) => structName(c.structure).replace(/ \(.*\)$/, '');
+  // what's in the chest called, by table (village chests by building)
+  const tableName = (t: string) => {
+    const b = bare(t).replace(/^chests\//, '').replace(/^archaeology\//, '');
+    const v = /^village\/village_(.+)$/.exec(b);
+    if (v) return words(v[1]) + "'s chest";
+    return ({desert_pyramid: 'Chest', jungle_temple: 'Chest', jungle_temple_dispenser: 'Dispenser', stronghold_corridor: 'Corridor chest', stronghold_crossing: 'Storeroom chest',
+      stronghold_library: 'Library chest', shipwreck_map: 'Map chest', shipwreck_supply: 'Supply chest', shipwreck_treasure: 'Treasure chest', underwater_ruin_big: 'Chest (big ruin)',
+      underwater_ruin_small: 'Chest (small ruin)', bastion_treasure: 'Treasure chest', bastion_bridge: 'Bridge chest', bastion_hoglin_stable: 'Hoglin stable chest',
+      bastion_other: 'Chest', ancient_city_ice_box: 'Ice box', abandoned_mineshaft: 'Chest minecart', simple_dungeon: 'Chest', nether_bridge: 'Chest',
+      end_city_treasure: 'Chest', woodland_mansion: 'Chest', igloo_chest: 'Chest', buried_treasure: 'Chest', pillager_outpost: 'Chest', ruined_portal: 'Chest',
+      desert_well: 'Suspicious sand', ocean_ruin_cold: 'Suspicious gravel', ocean_ruin_warm: 'Suspicious sand', trail_ruins_common: 'Suspicious gravel',
+      trail_ruins_rare: 'Suspicious gravel (rare)'} as Record<string, string>)[b] ?? (t.includes('archaeology/') ? 'Suspicious block' : words(b.split('/').pop()!));
+  };
+
+  function stackName(s: Stack) {
+    let n = NAMES[s.id] ?? words(s.id);
+    if (s.potion) n = (s.id === 'minecraft:potion' ? 'Potion of ' : n + ' of ') + words(s.potion).toLowerCase().replace(/^long |^strong /, m => m);
+    if (s.instrument) n += ` (${words(s.instrument).toLowerCase()})`;
+    if (s.amplifier) n += ` ${ROMAN[s.amplifier + 1]}`;
+    return n;
+  }
+  const enchText = (s: Stack) => (s.enchantments ?? []).map(([e, l]) => words(e) + (l > 1 || !['minecraft:mending', 'minecraft:silk_touch', 'minecraft:infinity', 'minecraft:flame', 'minecraft:aqua_affinity', 'minecraft:multishot', 'minecraft:channeling', 'minecraft:binding_curse', 'minecraft:vanishing_curse'].includes(e) ? ' ' + (ROMAN[l] ?? l) : '')).join(', ');
+  function stackLabel(s: Stack) {
+    let t = (s.count > 1 ? s.count + ' × ' : '') + stackName(s);
+    const e = enchText(s); if (e) t += ` (${e})`;
+    if (s.maxDamage) t += `, ${s.maxDamage - (s.damage ?? 0)}/${s.maxDamage} durability`;
+    if (s.stew?.length) t += ` (${s.stew.map(([e, d]) => words(e).toLowerCase() + ' ' + Math.round(d / 20) + ' s').join(', ')})`;
+    if (s.map?.target) t += ` to ${nf.format(s.map.target[0])}, ${nf.format(s.map.target[1])}`;
+    return t;
+  }
+  const searchText = (s: Stack) => (stackName(s) + ' ' + bare(s.id).replace(/_/g, ' ') + ' ' + enchText(s) + ' ' + (s.enchantments ?? []).map(e => bare(e[0]).replace(/_/g, ' ')).join(' ')).toLowerCase();
+
+  // ---- state in the URL ----
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const num = (v: string | null, d: number) => { const n = Number(v); return v !== null && v !== '' && Number.isFinite(n) ? Math.round(n) : d; };
+  const state = {
+    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    dim: ['nether', 'end'].includes(hash.get('dim') ?? '') ? hash.get('dim')! : 'overworld',
+    x: num(hash.get('x'), 0), z: num(hash.get('z'), 0), r: [128, 256, 512, 1024].includes(num(hash.get('r'), 256)) ? num(hash.get('r'), 256) : 256,
+    dungeons: hash.get('dg') === '1', q: hash.get('q') ?? '', within: hash.get('w') ?? '', kind: hash.get('k') ?? '',
+  };
+  function writeUrl() {
+    const p = new URLSearchParams();
+    if (state.seedText) p.set('seed', state.seedText);
+    if (state.version !== '26.3') p.set('v', state.version);
+    if (state.dim !== 'overworld') p.set('dim', state.dim);
+    p.set('x', String(state.x)); p.set('z', String(state.z));
+    if (state.r !== 256) p.set('r', String(state.r));
+    if (state.dungeons) p.set('dg', '1');
+    if (state.q) p.set('q', state.q);
+    if (state.within) p.set('w', state.within);
+    if (state.kind) p.set('k', state.kind);
+    history.replaceState(null, '', '#' + p);
+  }
+  ($('seed') as HTMLInputElement).value = state.seedText;
+  ($('version') as HTMLSelectElement).value = state.version;
+  ($('dim') as HTMLSelectElement).value = state.dim;
+  ($('x') as HTMLInputElement).value = String(state.x);
+  ($('z') as HTMLInputElement).value = String(state.z);
+  ($('radius') as HTMLSelectElement).value = String(state.r);
+  ($('dungeons') as HTMLInputElement).checked = state.dungeons;
+  ($('q') as HTMLInputElement).value = state.q;
+  ($('within') as HTMLInputElement).value = state.within;
+
+  const status = $('status');
+  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
+  const bar = $('bar'), barFill = $('barFill');
+
+  // ---- the engine ----
+  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null;
+  async function ensureData(v: string) {
+    api ??= await load('/demo/loot-api.js');
+    worker ??= new api.LootPool();
+    if (dataFor !== v || !dataP) {
+      dataFor = v;
+      dataP = api.loadLootData({version: v, onProgress: (t: string) => setStatus(t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+        .catch((e: Error) => { dataP = null; dataFor = null; throw e; });
+    }
+    return dataP;
+  }
+
+  let chests: Chest[] = [], seed: string | null = null, scanned: typeof state | null = null, ask = 0, selected = -1, shown = 60;
+  // the chest types checked against the official server (tools/loot/verify.mjs): others are shown as "may differ"
+  // (abandoned camps: their secret chest isn't placed yet, which shifts the seeds of the camp's other containers)
+  const APPROX = new Set<string>(['minecraft:chests/abandoned_camp_common_chest', 'minecraft:chests/abandoned_camp_secret_chest', 'minecraft:barrels/abandoned_camp_barrel']);
+  async function scan() {
+    const my = ++ask;
+    const parseSeed = await loadParseSeed();
+    const st = {...state};
+    if (!st.seedText.trim()) { setStatus('Enter a seed.'); return; }
+    seed = parseSeed(st.seedText.trim()).seed;
+    try {
+      setStatus('Loading the game data…');
+      await ensureData(st.version);
+      if (my !== ask) return;
+      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
+      if (r !== st.r) setStatus('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
+      setStatus('Building the structures in the area…');
+      bar.hidden = false; barFill.style.width = '0';
+      const t0 = performance.now();
+      const res = await worker.scan({seed, dim: st.dim, x: st.x, z: st.z, radius: r, dungeons: st.dungeons && st.dim === 'overworld'}, (p: {i: number; n: number}) => {
+        if (my !== ask) return;
+        barFill.style.width = ((p.i + 1) / p.n * 100).toFixed(1) + '%';
+        setStatus(`Building chunk ${nf.format(p.i + 1)} of ${nf.format(p.n)}…`);
+      });
+      if (my !== ask) return;
+      bar.hidden = true;
+      scanned = st;
+      chests = (res.chests as Chest[]).map((c, i) => ({...c, i, d: Math.hypot(c.x - st.x, c.z - st.z)})).sort((a, b) => a.d! - b.d!);
+      chests.forEach((c, i) => { c.i = i; });
+      selected = -1; shown = 60;
+      const secs = ((performance.now() - t0) / 1000).toFixed(1);
+      setStatus(`Seed ${seed}, Java Edition ${st.version}: ${nf.format(chests.length)} loot containers in ${nf.format(res.chunks)} chunks (${secs} s).`);
+      $('results').hidden = false;
+      fillKinds(); fillSuggestions(); render(); loadIcons();
+    } catch (e) {
+      bar.hidden = true;
+      if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
+    }
+  }
+
+  // ---- filters ----
+  function fillKinds() {
+    const sel = $('kind') as HTMLSelectElement, groups = [...new Set(chests.map(groupOf))].sort();
+    sel.innerHTML = '<option value="">Everything</option>' + groups.map(g => `<option>${esc(g)}</option>`).join('');
+    sel.value = groups.includes(state.kind) ? state.kind : '';
+  }
+  function fillSuggestions() {
+    const names = new Set<string>(['Enchanted golden apple', 'Mending', 'Diamond', 'Golden apple', 'Enchanted book', 'Saddle', 'Name tag', 'Heart of the sea', 'Totem of undying', 'Netherite']);
+    for (const c of chests) for (const s of c.slots ?? c.items ?? []) if (s) { names.add(stackName(s)); for (const [e] of s.enchantments ?? []) names.add(words(e)); }
+    $('qList').innerHTML = [...names].sort().slice(0, 300).map(n => `<option value="${esc(n)}">`).join('');
+  }
+  const matches = (c: Chest, q: string) => !q || (c.slots ?? c.items ?? []).some(s => s && searchText(s).includes(q));
+  function visible() {
+    const q = state.q.trim().toLowerCase(), w = Number(state.within.replace(/[, ]/g, ''));
+    return chests.filter(c => (!state.kind || groupOf(c) === state.kind) && matches(c, q) && (!(w > 0) || c.d! <= w));
+  }
+
+  // ---- drawing ----
+  const NS = 'http://www.w3.org/2000/svg';
+  const colourOf = new Map<string, string>();
+  const colour = (g: string) => { if (!colourOf.has(g)) colourOf.set(g, COLOURS[colourOf.size % COLOURS.length]); return colourOf.get(g)!; };
+  let icons: Record<string, string> = {}, iconOf = new Map<string, string>();
+  // items drawn with another item's texture (the glint or the map's markings are added by the game)
+  const ICON_ALIAS: Record<string, string> = {enchanted_golden_apple: 'golden_apple', buried_treasure_map: 'filled_map', abandoned_camp_map: 'filled_map', enchanted_book: 'enchanted_book'};
+  const candidates = (id: string) => { const n = ICON_ALIAS[bare(id)] ?? bare(id); return [`item/${n}`, `block/${n}`, `block/${n}_front`, `block/${n}_side`, `block/${n}_top`, `item/${n}_00`, `item/${n}_16`, `item/${n}_standby`]; };
+  async function loadIcons() {
+    const ids = new Set<string>();
+    for (const c of chests) for (const s of [...(c.slots ?? c.items ?? []), ...(c.alt?.slots ?? c.alt?.items ?? [])]) if (s) ids.add(s.id);
+    const want = [...ids].filter(id => !iconOf.has(id));
+    if (!want.length) return;
+    icons = {...icons, ...await loadGameIcons(want.flatMap(candidates))};
+    for (const id of want) { const p = candidates(id).find(p => icons[p]); if (p) iconOf.set(id, icons[p]); }
+    for (const img of document.querySelectorAll<HTMLImageElement>('img[data-id]')) {
+      const u = iconOf.get(img.dataset.id!); if (u && !img.src) { img.src = u; img.hidden = false; img.nextElementSibling?.remove(); }
+    }
+  }
+  function slotHtml(s: Stack | null, q: string) {
+    if (!s) return '<div class="slot"></div>';
+    const label = stackLabel(s), u = iconOf.get(s.id), abbr = bare(s.id).split('_').map(w => w[0]).join('').slice(0, 3);
+    const hit = q && searchText(s).includes(q);
+    return `<div class="slot${s.enchantments?.length || s.id === 'minecraft:enchanted_golden_apple' ? ' ench' : ''}${hit ? ' hit' : ''}" title="${esc(label)}" role="img" aria-label="${esc(label)}" tabindex="0">`
+      + (u ? `<img src="${u}" alt="" data-id="${s.id}">` : `<img alt="" data-id="${s.id}" hidden><span class="abbr" aria-hidden="true">${esc(abbr)}</span>`)
+      + (s.count > 1 ? `<span class="n" aria-hidden="true">${s.count}</span>` : '') + '</div>';
+  }
+  const tpOf = (c: Chest) => `${state.dim === 'nether' ? '/execute in minecraft:the_nether run ' : state.dim === 'end' ? '/execute in minecraft:the_end run ' : '/'}tp @s ${c.x} ${c.y + 1} ${c.z}`;
+  const explorerOf = (c: Chest) => {
+    const p = new URLSearchParams();
+    if (seed) p.set('seed', seed);
+    if (scanned?.version !== '26.3') p.set('version', scanned!.version);
+    if (scanned?.dim !== 'overworld') p.set('dim', scanned!.dim);
+    p.set('x', String(c.x)); p.set('z', String(c.z)); p.set('dist', '96');
+    return '/explorer/#' + p;
+  };
+  function invHtml(c: Chest, q: string) {
+    if (c.error) return `<p class="note warn">Couldn't roll this chest: ${esc(c.error)}</p>`;
+    const slots = c.slots ?? c.items ?? [];
+    const cols = c.slots ? (c.slots.length === 9 ? 3 : c.slots.length === 5 ? 5 : c.slots.length === 1 ? 1 : 9) : 1;
+    // the same items added up, enchanted ones first, then the fewest
+    const sum = new Map<string, {s: Stack; n: number}>();
+    for (const s of slots) if (s) { const k = stackLabel({...s, count: 1}); const e = sum.get(k); if (e) e.n += s.count; else sum.set(k, {s, n: s.count}); }
+    const lines = [...sum.values()].sort((a, b) => Number(!!b.s.enchantments?.length) - Number(!!a.s.enchantments?.length) || a.n - b.n)
+      .map(({s, n}) => `<b>${esc(stackLabel({...s, count: n}))}</b>`).join(' · ');
+    return `<div class="inv" style="--cols:${cols}">${slots.map(s => slotHtml(s, q)).join('')}</div><p class="items">${lines || 'Empty.'}</p>`;
+  }
+  // how the game's chunk order can change this container (loot-scan.js decorates each chunk both ways)
+  const ORDER_NOTE: Record<string, string> = {
+    seed: 'The game builds chunks in whatever order its threads get to them. If the chunks next to this one are built first, this chest gets other loot:',
+    alone: 'Only there if the game builds this chunk before the ones next to it (it builds chunks in whatever order its threads get to them).',
+    shared: 'Only there if the game builds the chunks next to this one first (it builds chunks in whatever order its threads get to them).',
+  };
+  function chestHtml(c: Chest, q: string) {
+    const approx = APPROX.has(c.table);
+    const tag = c.order ? ' <span class="tag approx" title="Depends on the order the game builds the chunks around it">depends on chunk order</span>'
+      : approx ? ' <span class="tag approx" title="Not checked item for item against the game yet">may differ</span>' : '';
+    const alt = c.order === 'seed' && c.alt ? `<details class="alt"><summary>The other way round</summary><p class="note">${esc(ORDER_NOTE.seed)}</p>${invHtml(c.alt, q)}</details>`
+      : c.order ? `<p class="note">${esc(ORDER_NOTE[c.order])}</p>` : '';
+    return `<li class="chest${c.i === selected ? ' sel' : ''}" id="chest-${c.i}">
+      <h3><i class="swatch" style="background:${colour(groupOf(c))}"></i>${esc(structName(c.structure))} <span class="muted">· ${esc(tableName(c.table))}</span>${tag}</h3>
+      <p class="where">${c.x}, ${c.y}, ${c.z} · ${nf.format(Math.round(c.d!))} blocks away</p>
+      ${invHtml(c, q)}${alt}
+      <div class="row acts"><button class="btn" type="button" data-tp="${c.i}">Copy /tp</button><a class="btn" href="${esc(explorerOf(c))}">Open in Explorer</a>
+        <span class="note">${esc(bare(c.table))} · seed ${esc(c.seed)}</span></div>
+    </li>`;
+  }
+  function render() {
+    const q = state.q.trim().toLowerCase(), vis = visible();
+    $('summary').textContent = summary();
+    $('count').textContent = vis.length === chests.length ? `${nf.format(chests.length)} containers, nearest first.`
+      : `${nf.format(vis.length)} of ${nf.format(chests.length)} containers match, nearest first.`;
+    $('list').innerHTML = vis.slice(0, shown).map(c => chestHtml(c, q)).join('') || '<li class="note">Nothing here matches.</li>';
+    $('more').hidden = vis.length <= shown;
+    drawMap(new Set(vis.map(c => c.i!)));
+  }
+  function summary() {
+    const by = new Map<string, number>();
+    for (const c of chests) by.set(groupOf(c), (by.get(groupOf(c)) ?? 0) + 1);
+    return [...by].sort((a, b) => b[1] - a[1]).map(([g, n]) => `${g} ${n}`).join(' · ');
+  }
+  function drawMap(vis: Set<number>) {
+    const svg = $('map') as unknown as SVGSVGElement, st = scanned!, r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
+    svg.setAttribute('viewBox', `${st.x - r} ${st.z - r} ${2 * r} ${2 * r}`);
+    svg.innerHTML = '';
+    const k = r / 160;
+    const add = (tag: string, a: Record<string, string | number>) => { const e = document.createElementNS(NS, tag); for (const [n, v] of Object.entries(a)) e.setAttribute(n, String(v)); svg.appendChild(e); return e; };
+    for (let g = Math.ceil((st.x - r) / 128) * 128; g <= st.x + r; g += 128) add('line', {x1: g, y1: st.z - r, x2: g, y2: st.z + r, stroke: '#ffffff14', 'stroke-width': k});
+    for (let g = Math.ceil((st.z - r) / 128) * 128; g <= st.z + r; g += 128) add('line', {x1: st.x - r, y1: g, x2: st.x + r, y2: g, stroke: '#ffffff14', 'stroke-width': k});
+    add('path', {d: `M${st.x - 6 * k} ${st.z}h${12 * k}M${st.x} ${st.z - 6 * k}v${12 * k}`, stroke: '#fff', 'stroke-width': 1.5 * k});
+    for (const c of chests) {
+      const e = add('circle', {cx: c.x + 0.5, cy: c.z + 0.5, r: (c.i === selected ? 5 : 3.2) * k, fill: colour(groupOf(c)), class: 'dot' + (vis.has(c.i!) ? '' : ' dim') + (c.i === selected ? ' sel' : ''), 'data-i': c.i!, 'stroke-width': 0.6 * k});
+      const t = document.createElementNS(NS, 'title'); t.textContent = `${structName(c.structure)}: ${c.x}, ${c.y}, ${c.z}`; e.appendChild(t);
+    }
+    $('legend').innerHTML = [...new Set(chests.map(groupOf))].map(g => `<li><i style="background:${colour(g)}"></i>${esc(g)}</li>`).join('');
+  }
+
+  // ---- events ----
+  const readForm = () => {
+    state.seedText = ($('seed') as HTMLInputElement).value;
+    state.version = ($('version') as HTMLSelectElement).value;
+    state.dim = ($('dim') as HTMLSelectElement).value;
+    state.x = num(($('x') as HTMLInputElement).value.replace(/[, ]/g, ''), 0);
+    state.z = num(($('z') as HTMLInputElement).value.replace(/[, ]/g, ''), 0);
+    state.r = Number(($('radius') as HTMLSelectElement).value);
+    state.dungeons = ($('dungeons') as HTMLInputElement).checked;
+  };
+  $('form').addEventListener('submit', e => { e.preventDefault(); readForm(); writeUrl(); scan(); });
+  $('searchForm').addEventListener('submit', e => e.preventDefault());
+  const onSearch = () => {
+    state.q = ($('q') as HTMLInputElement).value; state.within = ($('within') as HTMLInputElement).value; state.kind = ($('kind') as HTMLSelectElement).value;
+    shown = 60; writeUrl(); if (scanned) render();
+  };
+  for (const id of ['q', 'within']) $(id).addEventListener('input', onSearch);
+  $('kind').addEventListener('change', onSearch);
+  $('more').addEventListener('click', () => { shown += 60; render(); });
+  $('map').addEventListener('click', e => {
+    const i = Number((e.target as Element).getAttribute('data-i'));
+    if (!Number.isFinite(i) || (e.target as Element).getAttribute('data-i') === null) return;
+    selected = i;
+    const vis = visible(), at = vis.findIndex(c => c.i === i);
+    if (at < 0) { state.q = ''; state.kind = ''; state.within = ''; ($('q') as HTMLInputElement).value = ''; ($('within') as HTMLInputElement).value = ''; ($('kind') as HTMLSelectElement).value = ''; writeUrl(); }
+    const idx = visible().findIndex(c => c.i === i);
+    if (idx >= shown) shown = idx + 1;
+    render();
+    $('chest-' + i)?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  });
+  $('list').addEventListener('click', async e => {
+    const b = (e.target as Element).closest('[data-tp]'); if (!b) return;
+    const c = chests[Number(b.getAttribute('data-tp'))];
+    try { await navigator.clipboard.writeText(tpOf(c)); b.textContent = 'Copied'; } catch { b.textContent = tpOf(c); }
+    setTimeout(() => { b.textContent = 'Copy /tp'; }, 1500);
+  });
+
+  if (state.seedText) scan();
+</script>

@@ -2,10 +2,10 @@
 // templates, as the Explorer does, plus the loot tables, enchantments and item tags, ~1 MB: all read in the browser from
 // Mojang's jar and kept in this browser's cache) and ask a worker (loot-worker.js) for the chests of an area.
 //
-//   import {loadLootData, LootWorker, LOOT_VERSIONS} from '/demo/loot-api.js';
-//   const w = new LootWorker();
+//   import {loadLootData, LootPool, LOOT_VERSIONS} from '/demo/loot-api.js';
+//   const w = new LootPool();   // or new LootWorker() and w.ask({op: 'scan', …})
 //   await loadLootData({version: '26.3', onProgress: text => …, onReady: (pack, loot) => w.data(pack, loot)});
-//   await w.ask({op: 'scan', seed, dim, x, z, radius, dungeons}, progress => …)
+//   await w.scan({seed, dim, x, z, radius, dungeons}, progress => …)
 import {readJarFiles} from './jar.js';
 import {packWorldgen} from './exact.js';
 import {loadSpawnData} from './spawn-api.js';
@@ -14,7 +14,7 @@ import {resolveVersion} from './finder-api.js';
 /** The game versions the exact generator ports. */
 export const LOOT_VERSIONS = ['26.3', '26.4'];
 /** The loot tables, the enchantments and the tags they name. */
-export const LOOT_FILES = /^data\/minecraft\/(loot_table\/(chests|archaeology|pots)\/.+|enchantment\/[^/]+|tags\/(item|enchantment|instrument)\/.+)\.json$/;
+export const LOOT_FILES = /^data\/minecraft\/(loot_table\/(chests|archaeology|pots|barrels|dispensers)\/.+|enchantment\/[^/]+|tags\/(item|enchantment|instrument)\/.+)\.json$/;
 
 const pending = new Map();
 export function loadLootData({version = '26.3', onProgress = () => {}, onReady = () => {}} = {}) {
@@ -33,6 +33,24 @@ export function loadLootData({version = '26.3', onProgress = () => {}, onReady =
         p.catch(() => pending.delete(version));
     }
     return p.then(d => { onReady(d.pack, d.loot); return d; });
+}
+
+/** A few workers that split an area between them (each builds its own generator: ~150 MB each). */
+export class LootPool {
+    constructor(n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1))) { this.workers = Array.from({length: n}, () => new LootWorker()); }
+    data(pack, loot) { for (const w of this.workers) w.data(pack, loot); }
+    /** scan: every worker takes its share; chests merged, progress {i, n} over all of them. */
+    async scan(q, progress = null) {
+        const n = this.workers.length, done = new Array(n).fill(0), total = new Array(n).fill(0);
+        const parts = await Promise.all(this.workers.map((w, i) => w.ask({...q, op: 'scan', part: n > 1 ? [i, n] : null}, p => {
+            done[i] = p.i + 1; total[i] = p.n;
+            progress?.({i: done.reduce((a, b) => a + b, 0) - 1, n: total.reduce((a, b) => a + b, 0)});
+        })));
+        const seen = new Set(), chests = [];
+        for (const r of parts) for (const c of r.chests) { const k = c.x + ',' + c.y + ',' + c.z; if (!seen.has(k)) { seen.add(k); chests.push(c); } }
+        return {chests, chunks: parts.reduce((a, r) => a + r.chunks, 0), starts: Math.max(...parts.map(r => r.starts)), ms: Math.max(...parts.map(r => r.ms))};
+    }
+    terminate() { for (const w of this.workers) w.terminate(); }
 }
 
 /** One worker; questions are answered in order. */
