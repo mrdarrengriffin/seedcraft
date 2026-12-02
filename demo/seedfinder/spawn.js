@@ -26,9 +26,14 @@ export function spawnTargets(dc, settings) {
 }
 
 /** NoiseSpawnFinder.findSpawnPosition → its chunk ([0, 0] when the settings have no spawn target, ChunkGenerator.getOrigin). */
-export function findSpawnChunk(dc, settings) {
+export const findSpawnChunk = (dc, settings) => spawnSearch(dc, settings).chunk();
+
+/** The same search in its two steps: {coarse: [x, z], slack, chunk()}. `coarse` is the best of the first, wide step (every 512
+ *  blocks, ~1/10 of the work); the spawn chunk's corner (chunk() × 16, the second step) is within `slack` blocks of it, so a
+ *  condition that can't hold anywhere that close can be ruled out before the second step. */
+export function spawnSearch(dc, settings) {
     const targets = spawnTargets(dc, settings);
-    if (!targets.length) return [0, 0];
+    if (!targets.length) return {coarse: [0, 0], slack: 0, chunk: () => [0, 0]};
     const ctx = new SamplerContext();
     // The same density function is sampled for every target. Functions are read narrowest interval first, and a position is
     // dropped as soon as it can't beat the best so far: its fitness is at least the targets' smallest partial sum * 2048^2
@@ -70,9 +75,12 @@ export function findSpawnChunk(dc, settings) {
         }
     };
     radial(2048, 512);
-    radial(512, 32);
-    return [bx >> 4, bz >> 4];
+    const coarse = [bx, bz];
+    let chunk = null;
+    // the second step moves at most 512 blocks (trunc(sin · r), r ≤ 512); the chunk's corner is at most 15 blocks further each way
+    return {coarse, slack: SPAWN_SLACK, chunk: () => chunk ??= (radial(512, 32), [bx >> 4, bz >> 4])};
 }
+export const SPAWN_SLACK = 512 + 22;
 
 /** The spawn block's x, z in the spawn chunk on dry land (the chunk's north-west corner). */
 export const spawnBlock = ([cx, cz]) => [cx << 4, cz << 4];

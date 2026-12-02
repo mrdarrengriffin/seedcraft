@@ -1,0 +1,563 @@
+---
+// /speedrun/ — practice seeds for 26.x speedruns: filtered-seed presets (MCSR Ranked's seed types, speedrun.com FSG's
+// filters) as seed finder queries (src/lib/speedrun.ts), one random match on demand (src/lib/speedrun-search.ts, on the seed
+// finder's own workers: demo/seedfinder/), a route through it (demo/spawn-api.js: strongholds and the exact spawn), an
+// Overworld/Nether converter (src/lib/portal.ts) and an MCSR Ranked player lookup (api.mcsrranked.com, CORS *).
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+import {PRESETS, LIMITS, START_LABEL} from '@/lib/speedrun';
+
+const slug = 'speedrun';
+const tool = toolBySlug(slug);
+const url = `https://seedcraft.app/${slug}/`;
+const groups = [
+  {key: 'ranked', label: 'Ranked-style starts'},
+  {key: 'fsg', label: 'FSG-style filters'},
+  {key: 'more', label: 'More'},
+] as const;
+const faq = [
+  ['What is a filtered seed?',
+    'A seed picked because it has a fast start: a village, shipwreck or temple by spawn, a ruined portal to light, and a bastion and a fortress close together in the Nether. Filtered Seed Glitchless (FSG) runs and MCSR Ranked matches use filtered seeds, so practising on similar ones builds the right habits.'],
+  ['Can I submit a run on one of these seeds?',
+    'Not to speedrun.com\'s FSG board: it needs seeds from its own filter, on the game version its rules name. These seeds are for practice. A random seed (RSG) run is fine on any seed you didn\'t choose in advance.'],
+  ['Which version are these seeds for?',
+    'Java Edition 26.3 or 26.4, picked above. Structures and spawn depend on the version, so a seed found for one may not suit the other. MCSR Ranked and the FSG board play 1.16.1, where the same seed number is a different world.'],
+  ['How are the distances measured?',
+    'Flat distance (x and z) from the world spawn to the spot /locate reports. Nether distances are Nether blocks from the spawn\'s Nether side (spawn x and z divided by 8), where a portal lit at spawn takes you.'],
+  ['How does an eye of ender pick a stronghold?',
+    'It always flies towards the stronghold nearest to where you throw it. So once you leave the Nether close to the stronghold you want, one throw tells you the direction and a second, from a few hundred blocks to the side, pins it down.'],
+];
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebApplication', name: 'Speedrun seeds', url,
+      description: 'Practice seeds for Minecraft: Java Edition 26.x speedruns: filtered-seed presets in the style of MCSR Ranked and FSG, a route with bastion, fortress and stronghold coordinates, and a Nether coordinate converter. Unofficial; not affiliated with Mojang or Microsoft.',
+      applicationCategory: 'GameApplication', operatingSystem: 'Any',
+      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+      isAccessibleForFree: true,
+    },
+    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
+  ],
+};
+---
+<Site
+  title="Speedrun practice seeds for Minecraft: Java Edition 26.x · Seedcraft"
+  description="Filtered speedrun practice seeds for 26.x: village or shipwreck at spawn, bastion and fortress close by, with the route and stronghold coordinates. Free, no ads."
+  ogTitle="Speedrun seeds · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <div class="sr">
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Speedrun seeds</h1>
+    <p class="lede">Practice seeds for 26.x speedruns, filtered like the seeds of MCSR Ranked and Filtered Seed Glitchless: a good
+      start by spawn, a bastion and a fortress close together. Each one comes with its route, down to the stronghold. Every seed is
+      checked with the game's own world generation, in your browser.</p>
+  </div>
+
+  <nav class="jump row" aria-label="On this page">
+    <a href="#practice-h">Practice seed</a><a href="#limits-h">What isn't checked</a><a href="#coords-h">Coordinates</a><a href="#ranked-h">MCSR Ranked stats</a><a href="#faq-h">Questions</a>
+  </nav>
+
+  <section class="panel stack" aria-labelledby="practice-h">
+    <h2 id="practice-h">Practice seed</h2>
+    {groups.map(g => (
+      <div class="preset-group" role="group" aria-label={g.label}>
+        <span class="glabel">{g.label}</span>
+        <div class="row presets">
+          {PRESETS.filter(p => p.group === g.key).map(p => <button class="btn preset" type="button" data-preset={p.key} title={p.blurb} aria-pressed="false">{p.label}</button>)}
+        </div>
+      </div>
+    ))}
+    <ul class="conds" id="conds" aria-label="This filter asks for"></ul>
+
+    <details id="custom">
+      <summary>Change the filter</summary>
+      <div class="custom-grid">
+        <label class="field" for="fStart"><span class="label">Start at</span>
+          <select id="fStart">{Object.entries(START_LABEL).map(([k, v]) => <option value={k}>{v}</option>)}</select></label>
+        <label class="field" for="fStartR"><span class="label">within (blocks of spawn)</span><input id="fStartR" type="number" inputmode="numeric" min="16" max="1000" step="8"></label>
+        <label class="field" for="fPortal"><span class="label">Ruined portal</span>
+          <select id="fPortal"><option value="off">not needed</option><option value="start">near the start structure</option><option value="spawn">near spawn</option></select></label>
+        <label class="field" for="fPortalR"><span class="label">within (blocks)</span><input id="fPortalR" type="number" inputmode="numeric" min="16" max="1000" step="8"></label>
+        <label class="field" for="fBastion"><span class="label">Bastion</span>
+          <select id="fBastion"><option value="1">near spawn ÷ 8</option><option value="0">not needed</option></select></label>
+        <label class="field" for="fBastionR"><span class="label">within (Nether blocks)</span><input id="fBastionR" type="number" inputmode="numeric" min="16" max="1000" step="8"></label>
+        <label class="field" for="fFortress"><span class="label">Fortress</span>
+          <select id="fFortress"><option value="spawn">near spawn ÷ 8</option><option value="bastion">near the bastion</option><option value="off">not needed</option></select></label>
+        <label class="field" for="fFortressR"><span class="label">within (Nether blocks)</span><input id="fFortressR" type="number" inputmode="numeric" min="16" max="1000" step="8"></label>
+        <label class="field" for="fStronghold"><span class="label">Stronghold</span>
+          <select id="fStronghold"><option value="0">anywhere</option><option value="1">near spawn</option></select></label>
+        <label class="field" for="fStrongholdR"><span class="label">within (blocks of spawn)</span><input id="fStrongholdR" type="number" inputmode="numeric" min="200" max="6000" step="100"></label>
+      </div>
+      <p class="note">Tighter filters take longer to find. For lists of matches, more conditions and biomes, <a id="toFinder" href="/seed-finder/">open this filter in the seed finder</a>.</p>
+    </details>
+
+    <div class="row go">
+      <label class="field" for="version"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <label class="field" for="threads"><span class="label">Threads</span><select id="threads"></select></label>
+      <button class="btn primary" type="button" id="find">New practice seed</button>
+      <button class="btn" type="button" id="stop" disabled>Stop</button>
+    </div>
+    <p class="note" id="status" aria-live="polite">The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+
+    <div class="result" id="result" hidden>
+      <div class="seedline">
+        <span class="label">Seed</span>
+        <span class="seed" id="seed"></span>
+      </div>
+      <div class="row">
+        <button class="btn primary" type="button" id="copySeed">Copy seed</button>
+        <button class="btn" type="button" id="copyLink">Copy link</button>
+        <a class="btn" id="openExplorer" href="/explorer/">Open in Explorer</a>
+        <a class="btn ghost" id="openSpawn" href="/spawn/">Spawn and strongholds</a>
+      </div>
+      <details id="routeBox" open>
+        <summary>Route (spoilers)</summary>
+        <ol class="route" id="route"></ol>
+        <p class="note" id="routeNote"></p>
+      </details>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="limits-h">
+    <h2 id="limits-h">What the filters can't check</h2>
+    <p>Every structure here is placed by the game's own 26.x generator, so where it says a bastion is, a bastion is. Some things
+      filtered-seed runners care about aren't structures, or depend on more than where a structure stands, and these filters leave them out:</p>
+    <ul class="limits">{LIMITS.map(t => <li>{t}</li>)}</ul>
+    <p class="note">Spawn is the game's own spawn search, to the chunk: distances are from that chunk's north-west corner. The game
+      puts you on the first dry block from there, usually right at it, and you appear within 10 blocks of that.</p>
+    <p class="note">The route lists the nearest of each structure. In game, <code>/locate</code> answers with the first one its
+      search finds, going out grid cell by grid cell, and that isn't always the nearest: it can name a bastion 900 blocks away
+      when there is one 120 blocks away in a cell it reaches later.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="coords-h">
+    <h2 id="coords-h">Coordinates</h2>
+    <div class="conv">
+      <fieldset class="coords">
+        <legend>Overworld</legend>
+        <label class="field" for="owX"><span class="label">X</span><input id="owX" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="owZ"><span class="label">Z</span><input id="owZ" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
+      <span class="arrow" aria-hidden="true">⇄</span>
+      <fieldset class="coords">
+        <legend>Nether</legend>
+        <label class="field" for="neX"><span class="label">X</span><input id="neX" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="neZ"><span class="label">Z</span><input id="neZ" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
+    </div>
+    <p class="note" id="convNote">Type either side: Nether x and z are the Overworld's divided by 8 (rounded down), and back again times 8.</p>
+    <div class="row links">
+      <a class="btn" href="/spawn/#eye-h" id="toTri">Eye of ender triangulator</a>
+      <a class="btn ghost" href="/nether-portal/">Nether portal linking</a>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="ranked-h">
+    <h2 id="ranked-h">MCSR Ranked stats</h2>
+    <form class="row" id="rankedForm">
+      <label class="field grow" for="rankedName"><span class="label">Player</span><input id="rankedName" type="text" spellcheck="false" autocomplete="off" maxlength="16" placeholder="a Java player name"></label>
+      <button class="btn primary" type="submit">Look up</button>
+    </form>
+    <div id="ranked" aria-live="polite"></div>
+    <p class="note">From MCSR Ranked's public API (mcsrranked.com, a fan project for 1.16.1 matches; not part of Seedcraft). Its seeds
+      are 1.16.1 worlds, so they aren't the same worlds in 26.x.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="faq-h">
+    <h2 id="faq-h">Questions</h2>
+    <dl class="faq">
+      {faq.map(([q, a]) => (<><dt>{q}</dt><dd>{a}</dd></>))}
+    </dl>
+  </section>
+  </div>
+</Site>
+
+<style is:global>
+  /* this page only; every rule under .sr (results are built by the script) */
+  .sr .jump { margin: var(--s3) 0; font-size: var(--fs-meta); gap: var(--s1) var(--s4); }
+  .sr .jump a { color: var(--text-muted); }
+  .sr .jump a:hover { color: var(--text-strong); }
+  .sr h2 { font-size: var(--fs-title); line-height: var(--lh-title); margin: 0 0 var(--s3); }
+  .sr .stack > h2 { margin: 0; }
+  .sr .panel { scroll-margin-top: calc(var(--bar-h) + var(--s2)); }
+  .sr .preset-group { display: flex; flex-direction: column; gap: var(--s1); }
+  .sr .glabel { font-size: var(--fs-meta); color: var(--text-muted); }
+  .sr .presets { gap: var(--s2); }
+  .sr .preset[aria-pressed="true"] { border-color: var(--focus); color: var(--text-strong); background: var(--surface-hover); }
+  .sr .conds { margin: 0; padding-left: 1.2em; color: var(--text); display: flex; flex-direction: column; gap: 2px; }
+  .sr details > summary { cursor: pointer; color: var(--text-strong); }
+  .sr summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .sr .custom-grid { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: var(--s3) 0; }
+  @media (min-width: 720px) { .sr .custom-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+  .sr .field input, .sr .field select { min-width: 0; }
+  @media (max-width: 720px) { .sr .field input, .sr .field select { font-size: 16px; } }
+  .sr .go { align-items: flex-end; }
+  .sr .result { padding: var(--s3); background: var(--highlight); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; gap: var(--s3); }
+  .sr .seedline { display: flex; flex-direction: column; gap: 2px; }
+  .sr .seedline .label { font-size: var(--fs-meta); color: var(--text-muted); }
+  .sr .seed { font-family: var(--mono); font-size: 22px; line-height: 30px; color: var(--text-strong); overflow-wrap: anywhere; user-select: all; }
+  .sr .route { margin: var(--s2) 0 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); }
+  .sr .route li::marker { color: var(--text-muted); }
+  .sr .route b { color: var(--text-strong); font-weight: 600; }
+  .sr .route .sub { display: block; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .sr .route a, .sr .limits a, .sr .conv-out a, .sr #ranked a { color: var(--focus); }
+  .sr .xyz { font-family: var(--mono); white-space: nowrap; }
+  .sr .limits { margin: var(--s2) 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: var(--s1); max-width: 75ch; }
+  .sr p { max-width: 75ch; }
+  .sr .conv { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+  .sr .coords { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s2) var(--s3) var(--s3); margin: 0; display: flex; gap: var(--s2); min-width: 0; }
+  .sr .coords legend { padding: 0 var(--s1); color: var(--text-muted); font-size: var(--fs-meta); }
+  .sr .coords .field { width: 7.5em; }
+  .sr .arrow { color: var(--text-muted); font-size: 18px; }
+  .sr .links { margin-top: var(--s3); }
+  .sr .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(9em, 1fr)); gap: var(--s2); margin: var(--s3) 0 0; }
+  .sr .stats div { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s2); min-width: 0; }
+  .sr .stats dt { font-size: var(--fs-meta); color: var(--text-muted); }
+  .sr .stats dd { margin: 0; font-family: var(--mono); color: var(--text-strong); overflow-wrap: anywhere; }
+  .sr .matches { margin: var(--s3) 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+  .sr .matches li { padding: var(--s2) 0; border-bottom: 1px solid var(--border); font-size: var(--fs-meta); line-height: var(--lh-meta); display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
+  .sr .won { color: var(--focus); } .sr .lost { color: var(--danger); }
+  .sr .warn { color: var(--warn); }
+  .sr code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-raised); padding: 0 3px; border-radius: 2px; }
+  .sr .faq { margin: 0; display: flex; flex-direction: column; gap: var(--s1); }
+  .sr .faq dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
+  .sr .faq dd { margin: 0; color: var(--text-muted); max-width: 75ch; }
+</style>
+
+<script>
+  import {PRESETS, presetByKey, toQuery, readFilter, writeFilter, compass, START_LABEL, type Filter} from '@/lib/speedrun';
+  import {PracticePool, type Match, type Item} from '@/lib/speedrun-search';
+  import {toNether} from '@/lib/portal';
+  /** A Nether block's Overworld counterpart: x and z × 8 (the 8 × 8 patch from there to +7 all lead to it). */
+  const toOverworld = (p: {x: number; y: number; z: number}) => ({x: p.x * 8, y: p.y, z: p.z * 8});
+  import {yawTo, nearestTo} from '@/lib/triangulate';
+  import {paintGameIcons} from '@/lib/engine';
+
+  const load = (u: string) => import(/* @vite-ignore */ u);
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const nf = new Intl.NumberFormat('en-GB');
+  const fmt = (v: number) => nf.format(Math.round(v));
+  const h = (tag: string, attrs: Record<string, any> = {}, ...kids: any[]) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (k === 'text') el.textContent = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of kids.flat()) if (c != null && c !== false) el.append(c);
+    return el;
+  };
+
+  // ---- state in the link: the filter (#p=<preset> or its fields), &v=26.4, &seed=<the practice seed>, &w=<threads>
+  const hash = new URLSearchParams(location.hash.slice(1));
+  let {filter, preset} = readFilter(hash);
+  let version = hash.get('v') === '26.4' ? '26.4' : '26.3';
+  let seed: string | null = /^-?\d{1,20}$/.test(hash.get('seed') ?? '') ? hash.get('seed') : null;
+  const cores = Math.max(1, navigator.hardwareConcurrency || 4);
+  const defThreads = Math.min(4, Math.max(1, cores - 1));
+  let threads = Math.min(cores, Math.max(1, Number(hash.get('w')) || defThreads));
+  function writeUrl() {
+    const p = new URLSearchParams();
+    writeFilter(p, filter, preset);
+    if (version !== '26.3') p.set('v', version);
+    if (threads !== defThreads) p.set('w', String(threads));
+    if (seed) p.set('seed', seed);
+    const name = ($('rankedName') as HTMLInputElement).value.trim();
+    if (name) p.set('mcsr', name);
+    history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+  }
+
+  // ---- the filter: presets, the custom fields, the plain-English list of conditions
+  let Q: any = null;   // demo/seedfinder/query.js (describe, encodeQuery)
+  const field = <T extends HTMLElement = HTMLInputElement>(id: string) => $(id) as unknown as T;
+  function showFilter() {
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-preset]')) b.setAttribute('aria-pressed', String(b.dataset.preset === preset));
+    (field<HTMLSelectElement>('fStart')).value = filter.start;
+    field('fStartR').value = String(filter.startR);
+    (field<HTMLSelectElement>('fPortal')).value = filter.portal;
+    field('fPortalR').value = String(filter.portalR);
+    (field<HTMLSelectElement>('fBastion')).value = filter.bastion ? '1' : '0';
+    field('fBastionR').value = String(filter.bastionR);
+    (field<HTMLSelectElement>('fFortress')).value = filter.fortress;
+    field('fFortressR').value = String(filter.fortressR);
+    (field<HTMLSelectElement>('fStronghold')).value = filter.stronghold ? '1' : '0';
+    field('fStrongholdR').value = String(filter.strongholdR);
+    field('fStartR').toggleAttribute('disabled', filter.start === 'none');
+    field('fPortalR').toggleAttribute('disabled', filter.portal === 'off');
+    field('fBastionR').toggleAttribute('disabled', !filter.bastion);
+    field('fFortressR').toggleAttribute('disabled', filter.fortress === 'off');
+    field('fStrongholdR').toggleAttribute('disabled', !filter.stronghold);
+    const q = toQuery(filter), list = $('conds');
+    list.replaceChildren();
+    if (Q) {
+      const n = Q.normalise(structuredClone(q)), byId = new Map(Q.nodes(n).map((x: any) => [x.id, x]));
+      for (const c of n.c) list.append(h('li', {}, Q.describe(c, byId)));
+      if (!n.c.length) list.append(h('li', {}, 'Nothing: pick a preset or a structure.'));
+      ($('toFinder') as HTMLAnchorElement).href = '/seed-finder/#q=' + Q.encodeQuery(n) + (threads !== defThreads ? '&w=' + threads : '');
+    } else {
+      const pre = presetByKey(preset);
+      if (pre) list.append(h('li', {}, pre.blurb));
+    }
+    writeUrl();
+  }
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-preset]')) b.onclick = () => {
+    const p = presetByKey(b.dataset.preset!)!;
+    filter = {...p.filter}; preset = p.key; stop(); showFilter();
+  };
+  const num = (id: string, lo: number, hi: number, d: number) => { const v = Math.round(Number(field(id).value)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d; };
+  function readFields() {
+    filter = {
+      start: field<HTMLSelectElement>('fStart').value as Filter['start'], startR: num('fStartR', 16, 1000, filter.startR),
+      portal: field<HTMLSelectElement>('fPortal').value as Filter['portal'], portalR: num('fPortalR', 16, 1000, filter.portalR),
+      bastion: field<HTMLSelectElement>('fBastion').value === '1', bastionR: num('fBastionR', 16, 1000, filter.bastionR),
+      fortress: field<HTMLSelectElement>('fFortress').value as Filter['fortress'], fortressR: num('fFortressR', 16, 1000, filter.fortressR),
+      stronghold: field<HTMLSelectElement>('fStronghold').value === '1', strongholdR: num('fStrongholdR', 200, 6000, filter.strongholdR),
+    };
+    if (filter.fortress === 'bastion' && !filter.bastion) filter.fortress = 'spawn';
+    preset = PRESETS.find(p => (Object.keys(filter) as (keyof Filter)[]).every(k => p.filter[k] === filter[k]))?.key ?? null;
+    stop(); showFilter();
+  }
+  for (const id of ['fStart', 'fStartR', 'fPortal', 'fPortalR', 'fBastion', 'fBastionR', 'fFortress', 'fFortressR', 'fStronghold', 'fStrongholdR']) $(id).addEventListener('change', readFields);
+  if (!preset) ($('custom') as HTMLDetailsElement).open = true;
+
+  // ---- threads and version
+  for (let i = 1; i <= cores; i++) $('threads').append(h('option', {value: i, selected: i === threads}, String(i)));
+  ($('version') as HTMLSelectElement).value = version;
+  $('threads').onchange = (e: any) => { threads = Number(e.target.value); stop(); pool?.terminate(); pool = null; writeUrl(); };
+  $('version').onchange = (e: any) => { version = e.target.value; stop(); pool?.terminate(); pool = null; pack = null; spawnW?.terminate(); spawnW = null; writeUrl(); if (seed) showSeed(seed, false); };
+
+  // ---- game data (demo/spawn-api.js: Mojang's jar, read in this browser and kept in its cache) and the workers
+  const status = (t: string, warn = false) => { $('status').textContent = t; $('status').classList.toggle('warn', warn); };
+  let api: any = null, pack: any = null, packFor = '', mojangId = '', pool: PracticePool | null = null, spawnW: any = null;
+  async function ensureData(): Promise<void> {
+    api ??= await load('/demo/spawn-api.js');
+    if (pack && packFor === version) return;
+    const want = version;
+    await new Promise<void>((resolve, reject) => {
+      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want) status(t); },
+        onPack: (p: unknown, info: {templates: boolean; id: string}) => {
+          if (!info.templates || version !== want) return;
+          pack = p; packFor = want; mojangId = info.id; resolve();
+        }}).catch(reject);
+    });
+  }
+  async function ensurePool() {
+    await ensureData();
+    if (!pool) { pool = new PracticePool(pack, threads); }
+    if (!spawnW) { spawnW = new api.SpawnWorker(); spawnW.data(pack, true); }
+  }
+
+  // ---- a practice seed
+  let finding = false, routeAsk = 0;
+  const fmtRate = (r: number) => r >= 1e9 ? (r / 1e9).toFixed(1) + ' billion' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million' : fmt(r);
+  async function find() {
+    if (finding) return;
+    const q = toQuery(filter);
+    if (!q.c!.length) { status('Pick a preset or at least one structure first.', true); return; }
+    finding = true;
+    ($('find') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
+    try {
+      status('Reading the game data…');
+      await ensurePool();
+      const slow = presetByKey(preset)?.slow ? ' This one is rare: it can take a minute or two.' : '';
+      status('Looking for a seed…' + slow);
+      const t0 = performance.now();
+      const r = await pool!.find(toQuery(filter, {hint: true}), p => status(`Looking for a seed… ${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
+      if (r) {
+        status(`Found in ${((performance.now() - t0) / 1000).toFixed(1)} s. Every structure below is from the game's own ${mojangId || version} world generation.`);
+        seed = r.seed; writeUrl(); showMatch(r);
+      } else status('Stopped.');
+    } catch (e: any) {
+      status('Something went wrong: ' + (e?.message ?? e), true);
+    } finally {
+      finding = false;
+      ($('find') as HTMLButtonElement).disabled = false; ($('stop') as HTMLButtonElement).disabled = true;
+    }
+  }
+  function stop() { pool?.stop(); }
+  $('find').onclick = () => find();
+  $('stop').onclick = () => stop();
+
+  /** A seed from the link: check it against the filter, then show it. */
+  async function showSeed(s: string, quiet = true) {
+    try {
+      status('Reading the game data…');
+      await ensurePool();
+      status(`Checking seed ${s} against this filter…`);
+      const r = await pool!.check(toQuery(filter), s);
+      if (r) { status(quiet ? `Seed ${s} matches this filter in ${mojangId || version}.` : `Seed ${s} still matches in ${mojangId || version}.`); showMatch(r); }
+      else { status(`Seed ${s} doesn't match this filter in ${mojangId || version}. Press "New practice seed" for one that does.`, true); $('result').hidden = true; }
+    } catch (e: any) { status('Something went wrong: ' + (e?.message ?? e), true); }
+  }
+
+  // ---- the route
+  const explorer = (x: number, z: number, dim = 'overworld') => `/explorer/#seed=${seed}&x=${x}&z=${z}${dim !== 'overworld' ? '&dim=' + dim : ''}&version=${encodeURIComponent(mojangId || version)}`;
+  const at = (x: number, z: number, dim = 'overworld', y?: number) => h('a', {href: explorer(x, z, dim), class: 'xyz', title: `Open ${x}, ${z} in the Explorer`}, y == null ? `${x}, ${z}` : `${x}, ${y}, ${z}`);
+  const away = (d: number, x0: number, z0: number, x1: number, z1: number, unit = 'blocks') => `${fmt(d)} ${unit} ${compass(x0, z0, x1, z1)}`;
+  const dist = (x0: number, z0: number, x1: number, z1: number) => Math.hypot(x1 - x0, z1 - z0);
+  const yawText = (yaw: number) => `${yaw >= 0 ? '' : '−'}${Math.abs(yaw).toFixed(1)}°`;
+  type Ring = {n: number; ring: number; x: number; z: number; cx: number; cz: number};
+
+  function showMatch(r: Match) {
+    const ask = ++routeAsk;
+    $('result').hidden = false;
+    $('seed').textContent = r.seed;
+    const [sx, sz] = r.spawn;
+    ($('openExplorer') as HTMLAnchorElement).href = explorer(sx, sz);
+    ($('openSpawn') as HTMLAnchorElement).href = `/spawn/#seed=${r.seed}${version !== '26.3' ? '&v=' + version : ''}`;
+    ($('toTri') as HTMLAnchorElement).href = `/spawn/#seed=${r.seed}${version !== '26.3' ? '&v=' + version : ''}`;
+    const by = (id: string) => r.items.find((i: Item) => i.node === id);
+    const start = by('ow') ?? by('ov') ?? by('os'), portal = by('rp') ?? (filter.start === 'ruined_portal' ? start : undefined);
+    const bastion = by('ba'), fortress = by('fo');
+    const list = $('route');
+    list.replaceChildren();
+    const spawnLi = h('li', {}, h('b', {}, 'Spawn '), at(sx, sz), h('span', {class: 'sub', id: 'spawnSub'}, 'The spawn chunk\'s corner; working out the exact spawn block…'));
+    list.append(spawnLi);
+    if (start && filter.start !== 'ruined_portal') {
+      const lbl = start.node === 'ov' ? 'Village' : start.node === 'os' ? 'Shipwreck' : START_LABEL[filter.start];
+      list.append(h('li', {}, h('b', {}, lbl + ' '), at(start.x, start.z), h('span', {class: 'sub'}, away(dist(sx, sz, start.x, start.z), sx, sz, start.x, start.z) + ' of spawn')));
+    }
+    if (portal) {
+      const from = start && portal !== start ? start : null;
+      list.append(h('li', {}, h('b', {}, 'Ruined portal '), at(portal.x, portal.z), h('span', {class: 'sub'},
+        away(dist(sx, sz, portal.x, portal.z), sx, sz, portal.x, portal.z) + ' of spawn' + (from ? `, ${fmt(dist(from.x, from.z, portal.x, portal.z))} blocks from the ${from.label.toLowerCase()}` : '') +
+        '. How much obsidian it has isn\'t checked.')));
+    }
+    // into the Nether: from the ruined portal if there is one, else from spawn
+    const ex = portal ? portal : {x: sx, z: sz};
+    const ne = toNether({x: ex.x, y: 64, z: ex.z});
+    list.append(h('li', {}, h('b', {}, 'Nether '), at(ne.x, ne.z, 'nether'), h('span', {class: 'sub'},
+      `Where a portal at ${portal ? 'the ruined portal' : 'spawn'} (${ex.x}, ${ex.z}) leads: x and z ÷ 8. Nether coordinates from here on.`)));
+    const netherItem = (it: Item | undefined, name: string) => {
+      if (!it) return;
+      const ow = toOverworld({x: it.x, y: 64, z: it.z});
+      list.append(h('li', {}, h('b', {}, name + ' '), at(it.x, it.z, 'nether'), ' (Nether)', h('span', {class: 'sub'},
+        `${away(dist(ne.x, ne.z, it.x, it.z), ne.x, ne.z, it.x, it.z, 'Nether blocks')} of where you come in; Overworld ${ow.x}, ${ow.z}.`)));
+    };
+    netherItem(bastion, 'Bastion remnant');
+    netherItem(fortress, 'Nether fortress');
+    const strongholdLi = h('li', {}, h('b', {}, 'Stronghold '), h('span', {class: 'sub', id: 'shSub'}, 'Placing the strongholds…'));
+    list.append(strongholdLi);
+    $('routeNote').textContent = 'Every coordinate opens the Explorer there. Distances are flat (x and z), to the spot /locate reports for that structure (though /locate itself may name a farther one first).';
+    paintGameIcons($('result'));
+    routeDetails(ask, r, ne, fortress ?? bastion ?? null);
+  }
+
+  /** Strongholds (nearest to where you leave the Nether, with an eye's heading), the portal room and the exact spawn. */
+  async function routeDetails(ask: number, r: Match, entry: {x: number; z: number}, last: Item | null) {
+    const s = r.seed;
+    // where you leave the Nether: the last structure's Overworld point, or where you came in
+    const leave = last ? toOverworld({x: last.x, y: 64, z: last.z}) : toOverworld({x: entry.x, y: 64, z: entry.z});
+    try {
+      const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => { if (ask === routeAsk && p.rings.length <= 3) showStrongholds(p.rings, leave, null, true); });
+      if (ask !== routeAsk) return;
+      const rings: Ring[] = done.rings;
+      const near = nearestTo(rings, leave.x, leave.z)!.p;
+      showStrongholds(rings, leave, null, false);
+      const pr = await spawnW.ask({op: 'portal', seed: s, cx: near.cx, cz: near.cz});
+      if (ask !== routeAsk) return;
+      showStrongholds(rings, leave, pr.portal, false);
+      const sp = await spawnW.ask({op: 'spawn', seed: s});
+      if (ask !== routeAsk) return;
+      const [x, y, z] = sp.spawn.pos;
+      const sub = $('spawnSub');
+      sub.replaceChildren(`The exact world spawn block is `, at(x, z, 'overworld', y), sp.spawn.fallback ? ' (no dry land in the spawn chunk: the game moved it)' : '', '. You appear within 10 blocks of it.');
+    } catch (e: any) {
+      if (ask === routeAsk) { const sub = document.getElementById('shSub'); if (sub) sub.textContent = 'Couldn\'t place the strongholds: ' + (e?.message ?? e); }
+    }
+  }
+  function showStrongholds(rings: Ring[], leave: {x: number; z: number}, portal: number[] | null, partial: boolean) {
+    const sub = document.getElementById('shSub');
+    if (!sub) return;
+    const near = nearestTo(rings, leave.x, leave.z)!.p, d = dist(leave.x, leave.z, near.x, near.z);
+    const yaw = yawTo(leave.x, leave.z, near.x, near.z), ne = toNether({x: near.x, y: 64, z: near.z});
+    const li = sub.parentElement!;
+    li.replaceChildren(h('b', {}, 'Stronghold '), at(near.x, near.z), partial ? ' (of the first ring)' : ` (number ${near.n}, ring ${near.ring})`,
+      h('span', {class: 'sub', id: 'shSub'},
+        `${away(d, leave.x, leave.z, near.x, near.z)} of where you leave the Nether (Overworld ${leave.x}, ${leave.z}): an eye thrown there flies towards yaw ${yawText(yaw)} (F3 “Facing”), ${compass(leave.x, leave.z, near.x, near.z)}. `,
+        'For blind travel, leave the Nether at about ', at(ne.x, ne.z, 'nether'), ' (Nether) and you come out beside it. ',
+        portal ? h('span', {}, 'Its portal room is at ', at(portal[0], portal[2], 'overworld', portal[1]), '. ') : partial ? '' : 'Finding the portal room… ',
+        'Eyes point to the corner of the stronghold\'s start chunk.'));
+    // the other strongholds of the first ring, for a second option
+    if (!partial) {
+      const first = rings.filter(x => x.ring === 1 && x !== near);
+      if (first.length) li.append(h('span', {class: 'sub'}, 'Other first-ring strongholds: ', ...first.flatMap((x, i) => [i ? '; ' : '', at(x.x, x.z), ` (${fmt(dist(leave.x, leave.z, x.x, x.z))} blocks)`]), '.'));
+    }
+  }
+
+  // ---- copy
+  const flash = (b: HTMLElement, t: string, back: string) => { b.textContent = t; setTimeout(() => { b.textContent = back; }, 1500); };
+  $('copySeed').onclick = async () => { try { await navigator.clipboard.writeText(seed ?? ''); flash($('copySeed'), 'Copied', 'Copy seed'); } catch { flash($('copySeed'), 'Select the seed to copy', 'Copy seed'); } };
+  $('copyLink').onclick = async () => { writeUrl(); try { await navigator.clipboard.writeText(location.href); flash($('copyLink'), 'Copied', 'Copy link'); } catch { flash($('copyLink'), 'Copy the address bar', 'Copy link'); } };
+
+  // ---- the converter (src/lib/portal.ts: the Nether portal tool's own scaling)
+  const intOf = (s: string) => { const t = s.trim(); if (!/^[+-]?\d+(\.\d+)?$/.test(t)) return null; return Math.floor(Number(t)); };
+  function convert(from: 'ow' | 'ne') {
+    const x = intOf(field(from + 'X').value), z = intOf(field(from + 'Z').value), to = from === 'ow' ? 'ne' : 'ow';
+    if (x === null || z === null) { if (!field(from + 'X').value.trim() && !field(from + 'Z').value.trim()) { field(to + 'X').value = ''; field(to + 'Z').value = ''; } return; }
+    const p = from === 'ow' ? toNether({x, y: 64, z}) : toOverworld({x, y: 64, z});
+    field(to + 'X').value = String(p.x); field(to + 'Z').value = String(p.z);
+    $('convNote').textContent = from === 'ow' ? `Overworld ${x}, ${z} is Nether ${p.x}, ${p.z}.` : `Nether ${x}, ${z} is Overworld ${p.x}, ${p.z} (anywhere up to ${p.x + 7}, ${p.z + 7}, by where in the block you stand).`;
+  }
+  for (const id of ['owX', 'owZ']) $(id).addEventListener('input', () => convert('ow'));
+  for (const id of ['neX', 'neZ']) $(id).addEventListener('input', () => convert('ne'));
+
+  // ---- MCSR Ranked (api.mcsrranked.com sends Access-Control-Allow-Origin: *)
+  const time = (ms: number | null | undefined) => { if (!ms) return '–'; const s = ms / 1000, m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(3).padStart(6, '0')}`; };
+  const words = (t: string | null | undefined) => t ? t.toLowerCase().replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()) : '–';
+  async function getJson(u: string) {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 10000);
+    try { const r = await fetch(u, {signal: ctl.signal, mode: 'cors', credentials: 'omit'}); return await r.json(); } finally { clearTimeout(t); }
+  }
+  let rankedAsk = 0;
+  async function ranked(name: string) {
+    const out = $('ranked'), ask = ++rankedAsk;
+    if (!/^[A-Za-z0-9_]{2,16}$/.test(name)) { out.replaceChildren(h('p', {class: 'note warn'}, 'Enter a Java player name: letters, digits and _.')); return; }
+    out.replaceChildren(h('p', {class: 'note'}, `Looking up ${name}…`));
+    try {
+      const base = 'https://api.mcsrranked.com/users/' + encodeURIComponent(name);
+      const [u, m] = await Promise.all([getJson(base), getJson(base + '/matches?count=5&type=2').catch(() => null)]);
+      if (ask !== rankedAsk) return;
+      if (u?.status !== 'success' || !u.data) { out.replaceChildren(h('p', {class: 'note warn'}, `MCSR Ranked has no player called ${name}.`)); return; }
+      const d = u.data, st = d.statistics ?? {}, se = st.season ?? {}, to = st.total ?? {};
+      const stat = (label: string, value: string) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
+      const elo = d.eloRate != null ? `${d.eloRate}${d.eloRank ? ` (#${fmt(d.eloRank)})` : ''}` : 'unrated';
+      const items = [
+        stat('Player', d.nickname ?? name), stat('Elo', elo),
+        stat('Best time, season', time(se.bestTime?.ranked)), stat('Best time, all', time(to.bestTime?.ranked)),
+        stat('Season W / L', `${se.wins?.ranked ?? 0} / ${se.loses?.ranked ?? 0}`), stat('Matches, all', fmt(to.playedMatches?.ranked ?? 0)),
+        stat('Completions, all', fmt(to.completions?.ranked ?? 0)),
+        stat('Average finish, all', to.completions?.ranked ? time(to.completionTime?.ranked / to.completions.ranked) : '–'),
+      ];
+      const kids: HTMLElement[] = [h('dl', {class: 'stats'}, ...items)];
+      const ms = m?.status === 'success' && Array.isArray(m.data) ? m.data : [];
+      if (ms.length) {
+        kids.push(h('p', {class: 'note'}, 'Last ranked matches (seed types are MCSR Ranked\'s own):'));
+        kids.push(h('ul', {class: 'matches'}, ...ms.map((x: any) => {
+          const won = x.result?.uuid && x.result.uuid === d.uuid, draw = !x.result?.uuid;
+          const opp = (x.players ?? []).filter((p: any) => p.uuid !== d.uuid).map((p: any) => p.nickname).join(', ');
+          return h('li', {}, h('span', {class: draw ? '' : won ? 'won' : 'lost'}, x.forfeited && !won ? 'Lost (forfeit)' : draw ? 'Draw' : won ? 'Won' : 'Lost'),
+            h('span', {}, `${words(x.seedType ?? x.seed?.overworld)} · ${words(x.bastionType ?? x.seed?.nether)}`),
+            h('span', {class: 'xyz'}, x.forfeited ? '–' : time(x.result?.time)), opp ? h('span', {class: 'muted'}, 'vs ' + opp) : null);
+        })));
+      }
+      kids.push(h('p', {}, h('a', {href: 'https://mcsrranked.com/stats/' + encodeURIComponent(d.nickname ?? name), rel: 'noopener', target: '_blank'}, 'Full profile on mcsrranked.com')));
+      out.replaceChildren(...kids);
+    } catch (e: any) {
+      if (ask === rankedAsk) out.replaceChildren(h('p', {class: 'note warn'}, 'Couldn\'t reach MCSR Ranked just now. Try again in a moment.'));
+    }
+  }
+  $('rankedForm').addEventListener('submit', e => { e.preventDefault(); const n = ($('rankedName') as HTMLInputElement).value.trim(); writeUrl(); ranked(n); });
+
+  // ---- start
+  const mcsr = hash.get('mcsr');
+  if (mcsr) { ($('rankedName') as HTMLInputElement).value = mcsr; ranked(mcsr); }
+  showFilter();
+  load('/demo/seedfinder/query.js').then(m => { Q = m; showFilter(); }).catch(() => {});
+  if (seed) showSeed(seed);
+</script>

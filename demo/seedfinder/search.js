@@ -28,11 +28,12 @@ import { STRUCTURE_TYPES } from '../vanilla/structures/types.js';
 import { largeFeatureRandom } from '../vanilla/structures/util.js';
 import { createTags } from '../vanilla/structures/tags.js';
 import { setLower, potential, OUT, seedOf } from './rng.js';
-import { findSpawnChunk, spawnBlock } from './spawn.js';
+import { spawnSearch, spawnBlock } from './spawn.js';
 import { STRUCTURE_BY_KEY, CAVE_BIOMES, normalise, nodes, gridStep } from './query.js';
 
 const F = 0, T = 1, M = 2;                     // no, yes, maybe
 const SPAWN_REACH = 2600;                      // the spawn search ends within 2048 + 512 blocks of 0, 0 (+ the chunk)
+const NETHER_SPAWN_REACH = Math.ceil(SPAWN_REACH / 8) + 1;   // the same for the spawn's Nether point (x, z ÷ 8)
 const SURFACE_QY = 64;                         // biome conditions read the surface biome: the biome at y 256 (see surfaceBiome)
 const DIMS = ['temperature', 'vegetation', 'continents', 'erosion', 'depth', 'ridges'];   // climate parameter order (biomes.js)
 const STAGED = [0, 1, 3, 2, 5];                // the five y-independent parameters, cheapest first
@@ -139,6 +140,7 @@ export class Searcher {
             : n.c.reduce((a, c) => a + cost(c), 0);
         for (const n of this.all) if (n.c) n.c.sort((a, b) => cost(a) - cost(b));
         this.needsLayout = this.all.some(n => (n.t === 's' || n.t === 'q'));
+        this.roughUseful = this.all.some(n => (n.t === 's' || n.t === 'q') && n.at === 's');
         return this.q;
     }
     /** The circle every start a structure condition can count lies in: [x, z, radius] (the anchor's own reach added). */
@@ -147,7 +149,7 @@ export class Searcher {
         const extra = n.t === 'q' ? n.span : 0;
         let b;
         if (n.at === 'o') b = [0, 0, n.r + extra];
-        else if (n.at === 's') b = [0, 0, n.r + extra + SPAWN_REACH];
+        else if (n.at === 's') b = [0, 0, n.r + extra + (n._dim === 'nether' ? NETHER_SPAWN_REACH : SPAWN_REACH)];
         else if (Array.isArray(n.at)) b = [n.at[0], n.at[1], n.r + extra];
         else { const ref = this.bound(this.byId.get(n.at.slice(1))); b = [ref[0], ref[1], ref[2] + n.r + extra]; }
         return n._bound = b;
@@ -177,6 +179,20 @@ export class Searcher {
         const cands = this.candidates(n, lay);
         if (cands.length < n.n) return F;
         if (n.t === 'q' && !cluster(cands, n.n, n.span, this.anchors48(n), n.r)) return F;
+        // measured from another Overworld structure condition: its starts can only be at its candidates, so at least n of this
+        // node's candidates must be within reach of one of them (a ruined portal near a village near 0, 0: most layouts end here)
+        if (n.t === 's' && typeof n.at === 'string' && n.at[0] === '#') {
+            const ref = this.byId.get(n.at.slice(1));
+            if (ref && (ref.t === 's' || ref.t === 'q') && ref._dim === 'overworld') {
+                const rc = this.candidates(ref, lay);
+                let k = 0;
+                for (const c of cands) {
+                    const reach = n.r + (c.ring !== undefined ? RING_MOVE : 0);
+                    if (rc.some(a => dist([a.lx, a.lz], c) <= reach + (a.ring !== undefined ? RING_MOVE : 0)) && ++k >= n.n) break;
+                }
+                if (k < n.n) return F;
+            }
+        }
         return M;
     }
     /** Fixed anchor points for the 48-bit stage, or null when they aren't known yet (spawn, another structure). */
@@ -213,18 +229,29 @@ export class Searcher {
         return c;
     }
 
-    // ---- Nether and End: decided per layout with the exact engine (their worlds depend only on the lower 48 bits)
+    /** Whether a Nether/End condition's anchor depends on the whole seed (the spawn, or a condition measured from it). */
+    seedDep(n) {
+        if (n._dep !== undefined) return n._dep;
+        n._dep = false;   // (a loop of references is a problem the page reports; this only stops recursing)
+        if (n.at === 's') return n._dep = true;
+        if (typeof n.at === 'string' && n.at[0] === '#') { const ref = this.byId.get(n.at.slice(1)); return n._dep = !!ref && (ref._dim === 'overworld' || this.seedDep(ref)); }
+        return false;
+    }
+
+    // ---- Nether and End: decided per layout with the exact engine (their worlds depend only on the lower 48 bits). A
+    // condition measured from the spawn's Nether point is a maybe per layout (its structures found once per layout), then
+    // decided per seed, once the spawn is known.
     dimWorld(lay, dim) {
         if (lay[dim]) return lay[dim];
         const cg = createChunkGenerator(lay.seed, this.loader, {dimension: dim});
         const sg = createStructureGenerator({seed: lay.seed, loader: this.loader, generator: cg.gen, biomeSource: cg.biomes, templates: this.templates, dimension: dim});
         return lay[dim] = {cg, sg, L: createLocator(sg)};
     }
-    dimNode(n, lay) {
-        let r = lay.dimRes.get(n.id);
-        if (r) return r;
+    dimStarts(n, lay) {
+        let starts = (lay.dimStarts ??= new Map()).get(n.id);
+        if (starts) return starts;
         const cands = this.candidates(n, lay);
-        let starts = [];
+        starts = [];
         if (cands.length >= n.n) {
             const w = this.dimWorld(lay, n._dim);
             for (const c of cands) {
@@ -234,8 +261,32 @@ export class Searcher {
                 starts.push(st);
             }
         }
+        lay.dimStarts.set(n.id, starts);
+        return starts;
+    }
+    /** A Nether or End condition: per layout, or (measured from the spawn) per seed when cx (a seed's context) is given. */
+    dimNode(n, lay, cx = null) {
+        if (this.seedDep(n)) {
+            if (!cx?.seed) {   // the layout stage: enough structures anywhere in reach, or certainly not
+                let r = lay.dimRes.get(n.id);
+                if (r) return r;
+                const starts = this.dimStarts(n, lay);
+                const ok = starts.length >= n.n && (n.t !== 'q' || cluster(starts, n.n, n.span, null, 0));
+                r = ok ? {v: M, items: [], starts: [], maybe: true} : {v: F, items: [], starts: []};
+                lay.dimRes.set(n.id, r);
+                return r;
+            }
+            let r = cx.memo.get(n.id);
+            if (r) return r;
+            const anchors = this.anchorPoints(n, cx);
+            r = this.countNode(n, this.dimStarts(n, lay), anchors.points, anchors.sure ? T : M);
+            cx.memo.set(n.id, r);
+            return r;
+        }
+        let r = lay.dimRes.get(n.id);
+        if (r) return r;
         const anchors = this.anchorPoints(n, {lay, phase: 'L'});
-        r = this.countNode(n, starts, anchors.points, T);
+        r = this.countNode(n, this.dimStarts(n, lay), anchors.points, T);
         lay.dimRes.set(n.id, r);
         return r;
     }
@@ -270,9 +321,9 @@ export class Searcher {
     anchorPoints(n, cx) {
         if (n.at === 'o') return {points: [[0, 0]], sure: true};
         if (Array.isArray(n.at)) return {points: [n.at], sure: true};
-        if (n.at === 's') return {points: [cx.seed.spawn()], sure: true};
+        if (n.at === 's') { const [x, z] = cx.seed.spawn(); return {points: [n._dim === 'nether' ? [Math.floor(x / 8), Math.floor(z / 8)] : [x, z]], sure: true}; }
         const ref = this.byId.get(n.at.slice(1));
-        const r = ref._dim !== 'overworld' ? this.dimNode(ref, cx.lay) : this.structNode(ref, cx);
+        const r = ref._dim !== 'overworld' ? this.dimNode(ref, cx.lay, cx) : this.structNode(ref, cx);
         return {points: (r.starts ?? []).map(s => [s.lx, s.lz]), sure: r.v === T};
     }
 
@@ -281,8 +332,13 @@ export class Searcher {
     /** The seed (lower 48 bits L of the layout, upper 16 bits U) if it matches: {seed, spawn, items}; else null. */
     evalSeed(lay, U) {
         const seed = seedOf(lay.L, U), sc = this.seedCtx(seed);
-        let cx = {lay, seed: sc, phase: 'A', memo: new Map()};
-        let v = this.evalNode(this.q, cx);
+        let cx, v;
+        if (this.roughUseful) {   // phase 0: conditions measured from the spawn, against its first search step (rules out only)
+            cx = {lay, seed: sc, phase: '0', memo: new Map()};
+            if (this.evalNode(this.q, cx) === F) return null;
+        }
+        cx = {lay, seed: sc, phase: 'A', memo: new Map()};
+        v = this.evalNode(this.q, cx);
         if (v === F) return null;
         if (v === M) {
             cx = {lay, seed: sc, phase: 'B', memo: new Map()};
@@ -321,9 +377,30 @@ export class Searcher {
             }
             return n.t === 'none' ? not3(acc) : acc;
         }
+        if (cx.phase === '0') return this.roughNode(n, cx).v;
         if (n.t === 'b') return this.biomeNode(n, cx).v;
-        if (n._dim !== 'overworld') { const r = this.dimNode(n, cx.lay); cx.memo.set(n.id, r); return r.v; }
+        if (n._dim !== 'overworld') { const r = this.dimNode(n, cx.lay, cx); cx.memo.set(n.id, r); return r.v; }
         return this.structNode(n, cx).v;
+    }
+
+    /** Phase 0: a structure condition measured straight from the spawn, with the spawn known only to within `slack` blocks
+     *  (its search's first step): no when no structure (placement only, for the Overworld) is within reach of that whole disc;
+     *  else maybe. Anything else is a maybe here. */
+    roughNode(n, cx) {
+        let r = cx.memo.get(n.id);
+        if (r) return r;
+        r = {v: M, items: []};
+        if ((n.t === 's' || n.t === 'q') && n.at === 's') {
+            const {point, slack} = cx.seed.roughSpawn(), nether = n._dim === 'nether';
+            const a = nether ? [Math.floor(point[0] / 8), Math.floor(point[1] / 8)] : point, sl = nether ? Math.ceil(slack / 8) + 1 : slack;
+            const reach = n.r + sl + (n.t === 'q' ? n.span : 0);
+            const list = nether ? this.dimStarts(n, cx.lay) : this.candidates(n, cx.lay);
+            const near = list.filter(c => dist(a, c) <= reach + (c.ring !== undefined ? RING_MOVE : 0));
+            const ok = near.length >= n.n && (n.t !== 'q' || cluster(near, n.n, n.span, [a], n.r + sl));
+            if (!ok) r = {v: F, items: []};
+        }
+        cx.memo.set(n.id, r);
+        return r;
     }
 
     /** An overworld structure condition for one seed: phase A rules out what can't be, phase B decides with the full engine. */
@@ -543,7 +620,10 @@ class SeedCtx {
         }
         return false;
     }
-    spawn() { return this._spawn ??= spawnBlock(findSpawnChunk(this.dc, this.S.settings)); }
+    get spawnSearch() { return this._ss ??= spawnSearch(this.dc, this.S.settings); }
+    spawn() { return this._spawn ??= spawnBlock(this.spawnSearch.chunk()); }
+    /** Phase 0: the spawn's first, wide search step only: {point, slack} (the spawn is within slack blocks of point). */
+    roughSpawn() { const s = this.spawnSearch; return {point: s.coarse, slack: s.slack}; }
     /** A stronghold ring position after its biome search (the climate is enough for it). */
     ring(set, i) {
         this._rings ??= generateRingPositions(this.seed, set.placement, {getNoiseBiome: (qx, qy, qz) => this.bs.getNoiseBiome(qx, qy, qz)}, this.S.tags.biomeSet(set.placement.preferredBiomes));
