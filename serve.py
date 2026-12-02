@@ -20,15 +20,20 @@ PROD = '--prod' in sys.argv
 DIST = PROD or '--dist' in sys.argv
 
 
+_rules = (None, [])
 def load_redirects():
-    """_redirects (Cloudflare's format): [(from, to, status)]; a trailing * in from matches the rest of the path."""
-    rules = []
-    try:
+    """_redirects (Cloudflare's format): [(from, to, status)]; a trailing * in from matches the rest of the path.
+    Parsed once, and again only when the file changes (this runs on every request)."""
+    global _rules
+    try: mtime = os.stat("_redirects").st_mtime
+    except OSError: return []
+    if _rules[0] != mtime:
+        rules = []
         for line in open("_redirects", encoding="utf-8"):
             parts = line.split("#", 1)[0].split()
             if len(parts) >= 2: rules.append((parts[0], parts[1], int(parts[2]) if len(parts) > 2 else 302))
-    except OSError: pass
-    return rules
+        _rules = (mtime, rules)
+    return _rules[1]
 
 
 def match(rule_from, path):
@@ -56,7 +61,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             dst = dst.replace(":splat", splat)
             if status == 200: self.path = dst + ("?" + url.query if url.query else ""); break
             self.send_response(status); self.send_header("Location", dst); self.end_headers(); return None
-        if not os.path.exists(self.translate_path(self.path)) and os.path.exists("404.html"):
+        if DIST and not os.path.exists(self.translate_path(self.path)) and os.path.exists("404.html"):
             body = open("404.html", "rb").read()
             self.send_response(404); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             import io; return io.BytesIO(body)

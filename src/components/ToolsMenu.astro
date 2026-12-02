@@ -44,15 +44,21 @@ const {current} = Astro.props;
   .tools-menu .icon { width: 16px; height: 16px; flex: none; image-rendering: pixelated; }
 </style>
 
-<script>
-  import {paintIcons} from '../lib/engine';
-  const menu = document.getElementById('tools-menu')!;
-  let opener: HTMLElement | null = null;
+<!-- inline (no extra request, nothing bundled): on the Explorer's page every request counts towards first paint -->
+<script is:inline type="module">
+  const menu = document.getElementById('tools-menu');
+  let opener = null, painted = false;
 
-  function open(button: HTMLElement) {
+  async function paint() {   // the project's own drawn icons (demo/gui-assets.js), once
+    if (painted) return;
+    painted = true;
+    const {drawnIcon} = await import('/demo/gui-assets.js');
+    for (const img of menu.querySelectorAll('img[data-icon]')) img.src = drawnIcon(img.dataset.icon);
+  }
+  function open(button) {
     opener = button;
     menu.hidden = false;
-    paintIcons(menu);
+    paint();
     const r = button.getBoundingClientRect(), top = Math.round(r.bottom + 4);
     menu.style.setProperty('--top', top + 'px');
     menu.style.top = top + 'px';
@@ -68,11 +74,11 @@ const {current} = Astro.props;
   }
 
   document.addEventListener('click', e => {
-    const button = (e.target as Element).closest?.<HTMLElement>('[data-tools-menu]');
+    const button = e.target.closest?.('[data-tools-menu]');
     if (button) { e.preventDefault(); if (!menu.hidden && opener === button) close(); else { close(); open(button); } }
   });
   // a press anywhere else closes it (pointerdown: the Explorer's map takes its clicks)
-  addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target as Node) && !opener?.contains(e.target as Node)) close(); }, true);
+  addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target) && !opener?.contains(e.target)) close(); }, true);
   addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) { e.preventDefault(); close(true); } }, true);
   addEventListener('resize', () => close());
 </script>
