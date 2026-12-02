@@ -1,0 +1,47 @@
+---
+// src/pages/finder/index.astro — the structure finders: every structure in src/data/structures.ts, by dimension, each linking
+// to its own finder page (src/pages/finder/[structure].astro).
+import Site from '@/layouts/Site.astro';
+import {STRUCTURES, DIM_NAMES, structureUrl, type Dim} from '@/data/structures';
+import {SITE} from '@/data/tools';
+
+const slug = 'finder';
+const groups: [Dim, string][] = [['overworld', 'Villages, temples, strongholds and everything else above and below ground.'],
+  ['nether', 'Fortresses, bastions, fossils and ruined portals.'], ['end', 'End cities, and the ones with a ship and its elytra.']];
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'CollectionPage', name: 'Structure finders', url: `${SITE}/finder/`,
+  description: 'Find the nearest structures to any spot in a seed. Unofficial; not affiliated with Mojang or Microsoft.',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: `${SITE}/`},
+  hasPart: STRUCTURES.map(s => ({'@type': 'WebApplication', name: `${s.name} finder`, url: `${SITE}${structureUrl(s)}`, applicationCategory: 'GameApplication', operatingSystem: 'Any'})),
+};
+---
+<Site
+  title="Structure finders for Minecraft: Java Edition · Seedcraft"
+  description="Find the nearest village, stronghold, monument, mansion, trial chamber, fortress or End city to any spot in a seed. Exact for 26.3 and 26.4. Free, no ads."
+  ogTitle="Structure finders · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Structure finders</h1>
+    <p class="lede">Pick a structure, type your seed and get the nearest ones to any spot, with coordinates, distance and a /tp command.
+      Each search runs the game's own structure placement in your browser.</p>
+  </div>
+
+  {groups.map(([dim, blurb]) => (
+    <section class="dim" aria-labelledby={`h-${dim}`}>
+      <h2 id={`h-${dim}`}>{DIM_NAMES[dim]}</h2>
+      <p class="note">{blurb}</p>
+      <div class="grid">
+        {STRUCTURES.filter(s => s.dim === dim).map(s => (
+          <a class="card" href={structureUrl(s)}><img class="icon" data-icon={s.icon} alt="" /><span class="name">{s.name}</span><span class="blurb">{s.lede}</span></a>
+        ))}
+        {dim === 'nether' && <a class="card" href="/finder/ruined-portal/#dim=nether"><img class="icon" data-icon="map" alt="" /><span class="name">Ruined portal</span><span class="blurb">The Nether's ruined portals, giant ones too.</span></a>}
+      </div>
+    </section>
+  ))}
+</Site>
+
+<style>
+  .dim { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s6); }
+</style>
