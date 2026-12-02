@@ -44,7 +44,7 @@ const handle = async ({data: m}) => {
     }
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
-        || (m.exact && ((world.dim ?? 'overworld') !== (m.dim ?? 'overworld') || (m.dim === 'nether' && world.cut !== undefined && world.cut !== m.cut))))   // #dim: nether / end (exact generator only)
+        || (m.exact && (world.dim ?? 'overworld') !== (m.dim ?? 'overworld')))   // #dim: nether / end (exact generator only)
         world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld', cut: m.cut ?? 100});
     let out;
     // a cancellable job checks world.stale() between its stages (world.js runJob, exact.js padded): stale → it throws {cancelled}

@@ -344,10 +344,10 @@ const FACE_W = 1024;
 const FACE_VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
 uniform highp usampler2D uFaces;
-uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
-out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; flat out int vHi;
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
@@ -386,24 +386,27 @@ void main() {
   vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
   uint sky = (l2 >> uint(c * 5)) & 31u, blk = ((l2 >> uint(20 + c * 3)) & 7u) | (((a >> uint(24 + c * 2)) & 3u) << 3u);
-  vSL = (fl & 1) != 0 ? vec2(-1.0) : min(vec2(float(sky), float(blk)) * 0.5, vec2(15.0));
+  vSL = (fl & 1) != 0 ? vec2(-1.0) : min(vec2(max(float(sky) * 0.5, uSkyMin), float(blk) * 0.5), vec2(15.0));   // uSkyMin: the nether's slice view
   float dl = length(pos) / 26.0;
   vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
   vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
+  vY = pos.y;
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass; uniform float uDay, uLamp;
-in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; flat in int vHi; out vec4 o;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass; uniform float uDay, uLamp, uCutY;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
   return mix(b, 1.0 - g * g * g * g, 0.5);
 }
 void main() {
   vec4 t = vHi == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
-  if (uPass == 0 ? t.a < 0.5 : t.a < 0.02) discard;
+  if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  if (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02) discard;
+  if (uPass == 2) { o = vec4(mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }   // a back face seen through the cut: the solid's cap
   vec3 light;
   if (vSL.x < 0.0) light = vec3(1.0);   // emissive
   else {
@@ -1404,6 +1407,7 @@ function draw3D(c) {
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
     const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
     const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, visible: (...b) => boxVisible(p, ...b)}; };
     if (lodDraw && c.zfar / c.near > 4000 && c.zfar > SPLIT_D * 1.3) {
         gpuEnd(); gpuBegin('lodFar');
@@ -1422,13 +1426,15 @@ function draw3D(c) {
     const U = faceProg.u;
     if (visible.length) {
         // no culling with #nocull, or when the camera sits in solid ground (fly camera in rock: it sees out through it)
-        if (params.has('nocull') || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
+        // the nether's slice view looks in through the cut: the roof (generated in full) mustn't hide the sections under it
+        if (params.has('nocull') || sliced || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
     }
     visible.sort((a, b) => (a[1] + 8) ** 2 + (a[2] + 8) ** 2 - (b[1] + 8) ** 2 - (b[2] + 8) ** 2);   // near first: hidden fragments fail the depth test early
     gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0);
+    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1]);
@@ -1440,6 +1446,15 @@ function draw3D(c) {
         if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
         else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
         calls++; faces += runCounts.faces; solids += ch.solids;
+    }
+    if (sliced && visible.length) {   // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark
+        gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.opaque || ch.maxY <= netherCut) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex); gl.drawElements(gl.TRIANGLES, ch.opaque.count * 6, gl.UNSIGNED_INT, 0); calls++;
+        }
+        gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
     }
     gl.disable(gl.CULL_FACE);
     gpuEnd(); gpuBegin('surface');
@@ -1709,12 +1724,22 @@ globalThis.__app = {
     cam, opts, params,
     get netherCut() { return netherCut; },
     /** The nether's cut height: regenerates the 3D chunks (the 2D biome map stays). */
-    setNetherCut(y) {
+    setNetherCut(y, live = false) {   // the renderer clips at the cut (draw3D): instant, nothing regenerated
         y = Math.max(32, Math.min(127, Math.round(y))); if (y === netherCut) return;
-        netherCut = y; clearAll(true);
+        netherCut = y;
+        if (live) return;   // while the slider moves: the URL when it's let go
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
     },
-    dimension: DIMENSION, switchDimension: to => switchDimension(to, DIMENSION, fly ?? cam),   // #dim (demo/dimension.js)
+    get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),   // #dim (demo/dimension.js), in place
+    /** x, z of another dimension ('overworld' | 'nether'), converted to this one (overworld = nether × 8). */
+    toHere: (x, z, from) => from && from !== DIMENSION ? convertXZ(x, z, from, DIMENSION) : [x, z],
+    /** The matching overworld / nether position of x, z here (null in the End, which has no such mapping):
+     *  {label, x, z} for the readouts. */
+    otherXZ(x, z) {
+        if (DIMENSION === 'end') return null;
+        const to = DIMENSION === 'nether' ? 'overworld' : 'nether', [ox, oz] = convertXZ(Math.round(x), Math.round(z), DIMENSION, to);
+        return {dim: to, label: DIMENSION_INFO[to].label, x: ox, z: oz};
+    },
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },

@@ -122,7 +122,8 @@ export function lodFingerprint() {
 /** The id of the exact generator for a data pack + seed + pipeline flags: the IndexedDB chunk-cache key prefix, and what every
  *  worker answer carries (main.js accepts only answers whose id equals the one it computes with this same function). */
 /** The cache's dimension part: the nether's chunks depend on the cut height too. */
-export const dimKey = (dim, cut) => dim === 'nether' ? `nether@${cut}` : dim;
+// (the nether's cut is the renderer's now, a clip in its shaders: the chunks are the whole nether whatever the cut)
+export const dimKey = (dim, cut) => dim;
 export function generatorId(pack, seed, features, structures, dim = 'overworld') {
     pack.fp ??= fingerprint(pack.bytes, 1, fingerprint(new TextEncoder().encode(pack.names.join('\n'))));   // every byte; once per pack
     return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|${dim === 'overworld' ? '' : dim + '|'}`;
@@ -335,10 +336,6 @@ export class ExactWorld {
         if (!this.yPad) return blocks;
         const out = new Uint16Array(this.yPad + blocks.length);
         out.set(blocks, this.yPad);
-        if (this.dim === 'nether') {   // cut the world at this.cut: the roof and anything above it are left out
-            const from = Math.max(0, this.cut + 1 - this.gen.minY);
-            out.fill(0, this.yPad + from * 256);
-        }
         return out;
     }
     /** Persist a finished chunk (vanilla state names + indices up to its top layer, surface heights and biomes). */
