@@ -40,6 +40,11 @@ void main() {
   else if (face < 4) off = vec3(cu * w, face == 2 ? 1.0 : 0.0, cv * h);
   else off = vec3(cu * w, cv * h, face == 4 ? 1.0 : 0.0);
   vec3 lp = (p + off) * uScale;
+  // each quad a fraction of a pixel bigger on every side: merged rectangles meet at T-junctions, where rounding left one-pixel
+  // cracks of sky between coplanar faces (more of them since the shading splits the merges)
+  vec3 du = face < 2 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0), dv = face < 2 || face > 3 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+  float grow = 0.003 + 0.0007 * length(uOrigin + lp);
+  lp += (du * (cu * 2.0 - 1.0) + dv * (cv * 2.0 - 1.0)) * grow;
   lp.y = min(lp.y, uClamp);   // the nether: nothing above the cut (#cut), however coarse the voxel
   // a coarse node standing in for finer ones inside the exact chunks' radius (they are still loading) sits half a voxel lower:
   // its voxel tops can overshoot the ground by that much, and it must never rise above the near terrain about to replace it
