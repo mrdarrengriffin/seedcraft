@@ -7,6 +7,7 @@ const T = [
   ['rng', ['rng-test.mjs'], /rng: .*/],
   ['noise', ['noise-test.mjs'], /[a-zA-Z]+: \d+\/\d+ exact/g],
   ['density fns', ['df-test.mjs'], /density functions: .*/],
+  ['feature types', ['feature-types-test.mjs'], /feature types: .*/],
   ['chunk fill 20261130', ['chunk-test.mjs', '20261130'], /density exact .*/],
   ['chunk fill 1', ['chunk-test.mjs', '1'], /density exact .*/],
   ['chunk fill -417…', ['chunk-test.mjs', '-4172144997902289642'], /density exact .*/],

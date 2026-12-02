@@ -4,7 +4,7 @@ import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
 import {cacheGetRaw, inflateEntry} from './chunk-cache.js';
 import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
@@ -59,7 +59,7 @@ const phoneLike = (typeof matchMedia === 'function' && matchMedia('(pointer: coa
 opts.far = (v => FAR_STEPS.includes(v) ? v : phoneLike ? 128 : 256)(params.has('far') ? Number(params.get('far')) : store.get('seedx-far') !== null ? Number(store.get('seedx-far')) : NaN);
 let staleMap = new Map();   // map tiles of replaced game data, drawn until new tiles cover the view
 let assets = null, assetLabel = 'procedural stand-ins', structuresOn = false, startedAtVillage = false;
-// exact: the workers run Minecraft 26.3's own world generation (exact.js + demo/vanilla) - needs the game's worldgen
+// exact: the workers run Minecraft's own world generation, 26.3 or 26.4 as the game data says (exact.js + demo/vanilla) - needs the game's worldgen
 // data (genPack) and workers (the main thread never generates). #approx keeps the approximate generator.
 let genPack = null, exact = false, mapOnly = false;   // mapOnly: genPack holds only the world generator's data (2D map), the rest is loading
 generatorFingerprint().then(() => mark('codefp'));   // starts fetching the generator's sources now (part of every cache key), in parallel with the game data
@@ -69,11 +69,13 @@ const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_po
     desert_pyramids: '#e6c07b', jungle_temples: '#3fbf5f', swamp_huts: '#7d8a4a', woodland_mansions: '#8e5b3a', ocean_monuments: '#1abc9c', trail_ruins: '#c0874f'};
 let exactSets = [], worldJson = null;   // worldJson: the game data's JSON reader (the structure sets of another dimension)
 const exactStarts = new Map(), pendingStarts = new Set(), STARTS_BLOCK = 8;   // one job = 8x8 grid cells of one set
+/** The game version the exact world is generated for ('26.3' | '26.4'). */
+const genVersion = () => genPack?.version ?? '26.3';
 function updateExact() {
     exact = !!genPack && !!pool && !pool.inline;
     document.body.classList.toggle('exact', exact);
     const el = $('genStatus');
-    if (el) el.textContent = exact ? `Exact Minecraft 26.3 world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
+    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)' : 'Approximate generator (load the game data for the real world)';
 }
 
@@ -103,7 +105,7 @@ function exactUnavailable(reason, worker) {
     if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
     updateExact(); clearAll();
     const el = $('dataStatus');
-    if (el) el.textContent = `The exact Minecraft 26.3 generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
+    if (el) el.textContent = `The exact Minecraft ${genVersion()} generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
 }
 
 // ---- worker pool ---------------------------------------------------------------------------------
@@ -554,7 +556,7 @@ async function installWorldgen(files, version, stage) {
     if (assets || (genPack && !upgrade()) || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
     if (unsupportedWorldgen(files, json)) return;
-    const pack = {...packWorldgen(files), code: await generatorFingerprint(), templates: level};
+    const pack = {...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json)};
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
@@ -569,14 +571,14 @@ const setsOf = json => Object.entries(DIM.sets ?? EXACT_SETS).map(([n, color]) =
 }).filter(Boolean);
 async function install(src, label) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
-    // the exact generator is a 26.3 port: other versions' data (e.g. 26.4 snapshots' minecraft:upscale) get the approximate one
+    // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
     const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
-    if (unsupported) console.info('exact generator: unsupported density function', unsupported, '- approximate world for', label);
+    if (unsupported) console.info('exact generator: unsupported', unsupported, '- approximate world for', label);
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
     const compiled = await compileAssets(src, {maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), extraKeys: showcase ? SHOWCASE : [],
         worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files)} : null;
+    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)} : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
@@ -593,7 +595,7 @@ async function install(src, label) {
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
         (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
-    if (unsupported) $('dataStatus').textContent = `Exact world generation is available for Minecraft 26.3; showing the stand-in world for ${label.replace(/^Minecraft /, '')}. ` + $('dataStatus').textContent;
+    if (unsupported) $('dataStatus').textContent = `Exact world generation is available for Minecraft 26.3 and 26.4; showing the stand-in world for ${label.replace(/^Minecraft /, '')}. ` + $('dataStatus').textContent;
     document.body.classList.toggle('has-structures', structuresOn);
     // the UI (ui.js) takes its GUI sprites and font from the same files, and redraws its structure list
     dispatchEvent(new CustomEvent('app-gamedata', {detail: {files: src.files ?? null, label, exact, structures: structuresOn}}));
@@ -1943,7 +1945,7 @@ function renderStats() {
     const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(hasFinal).length, naive = stats.solids * 12;
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
-        ['Generator', exact ? 'Minecraft 26.3 (exact)' + exactSummary() : 'approximate'],
+        ['Generator', exact ? `Minecraft ${genVersion()} (exact)` + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],

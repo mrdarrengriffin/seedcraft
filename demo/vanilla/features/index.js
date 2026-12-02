@@ -20,6 +20,8 @@ import { STATES } from '../surface.js';
 import { createShapes } from './shapes.js';
 
 const FEATURES = { ...BASIC, ...TREES, ...TERRAIN, ...VEG, ...CAVE, ...DRIP, ...ICE, ...TPL, ...NETHER, ...END };
+/** Every feature type this port places (version.js SUPPORTED_FEATURE_TYPES must list the same; feature-types-test.mjs). */
+export const FEATURE_TYPES = Object.keys(FEATURES);
 
 import { OVERWORLD_GEN } from './providers.js';
 import { worldgenVersion, atLeast } from '../version.js';

@@ -34,7 +34,7 @@ export function setAssets(payload) {
     setStructureAssets(payload); volCache.clear();
 }
 export const assetsLoaded = () => !!A;
-/** A worker's world: the exact 26.3 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
+/** A worker's world: the exact 26.3 / 26.4 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
 /** Never a silent mix: when the exact generator was asked for and can't be built in this worker, the worker does NOT
  *  fall back to the approximate one (its chunks would be painted among exact ones). It answers every job with
  *  `exactUnavailable` instead and the page switches the whole world (see main.js / Pool). */

@@ -1,6 +1,6 @@
 // worker.js — one of N identical module workers; each one does a job (generate, light, mesh) end to end.
 // 'setup' brings the compiled block states/quads/structures; results go back as transferables.
-// With the game's worldgen data ('setup' brings it packed), jobs flagged `exact` run the real 26.3 generator (exact.js).
+// With the game's worldgen data ('setup' brings it packed), jobs flagged `exact` run the real 26.3 / 26.4 generator (exact.js).
 // A job flagged `exact` is never answered by the approximate generator: if the exact one can't be built here, every job
 // fails with `exactUnavailable` (world.js makeWorld) and the page decides (it switches the whole world, never mixes).
 import {makeWorld, runJob, setAssets, flushCaches} from './world.js';

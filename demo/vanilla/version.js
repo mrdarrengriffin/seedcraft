@@ -16,6 +16,17 @@
 //  * The overworld biome table gains ice_caves (biome-parameters.js PATCHES).
 
 export const WORLDGEN_VERSIONS = ['26.3', '26.4'];
+/** Feature types the port places (= features/index.js FEATURE_TYPES; kept here so the page can check game data without
+ *  loading the feature code). Data with any other type isn't generated exactly. */
+export const SUPPORTED_FEATURE_TYPES = new Set(['bamboo', 'block_blob', 'block_column', 'block_pile', 'blue_ice', 'chorus_plant', 'coral_claw', 'coral_tree',
+  'crevasse', 'delta_feature', 'disk', 'end_gateway', 'end_island', 'end_platform', 'end_spike', 'fallen_tree', 'fossil', 'freeze_top_layer', 'geode',
+  'huge_brown_mushroom', 'huge_fungus', 'huge_red_mushroom', 'iceberg', 'lake', 'large_dripstone', 'large_speleothem', 'monster_room', 'multiface_growth',
+  'netherrack_replace_blobs', 'no_op', 'ore', 'overlay', 'projected_random_patchy_square', 'random_boolean_selector', 'random_neighbor_spread',
+  'random_selector', 'root_system', 'scattered_ore', 'sculk_patch', 'sequence', 'simple_block', 'simple_random_selector', 'single_block_pillar',
+  'speleothem', 'speleothem_cluster', 'spike', 'spring_feature', 'stepped_column_cluster', 'template', 'tree', 'underwater_magma', 'vegetation_patch',
+  'vines', 'waterlogged_vegetation_patch', 'weighted_random_selector']);
+/** Feature types in the data that world generation never places (spawn bonus chest, End podium/exit, superflat void start). */
+export const NON_WORLDGEN_FEATURE_TYPES = new Set(['bonus_chest', 'end_podium', 'void_start_platform']);
 
 /** The game version whose world generator matches the loaded worldgen data. In 26.4 noise settings no longer have a
  *  `default_block` (the material rules end in a block rule instead) and density functions use `upscale`. */

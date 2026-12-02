@@ -1,4 +1,4 @@
-// exact.js — the real game's world for a seed: Minecraft 26.3 world generation (demo/vanilla, block-exact against
+// exact.js — the real game's world for a seed: Minecraft 26.3 / 26.4 world generation (demo/vanilla, block-exact against
 // the server) wired into the demo's workers, meshing, surface LOD and 2D map.
 //
 // Main thread (no generation here):  packWorldgen(files) → one buffer of data/** for the workers;
@@ -16,7 +16,8 @@
 import {createChunkGenerator} from './vanilla/chunkgen.js';
 import {STATES} from './vanilla/surface.js';
 import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
-import {BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';
+import {ALL_BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';   // every version's overworld biomes (26.4 adds ice_caves)
+import {detectWorldgenVersion, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
 import {NETHER_TABLE, END_BIOMES} from './vanilla/biomes.js';
 // the page's biome ids: the overworld's (ids as in its chunks), then the nether's and the End's (#dim; ExactWorld maps them)
 const VB = [...OW_BIOMES, ...NETHER_TABLE.BIOMES, ...END_BIOMES];
@@ -28,7 +29,7 @@ import {generatorFingerprint} from './code-fp.js';
 import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, encodeChunk, decodeChunk} from './chunk-cache.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-26.3-2026-12-01';
+export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-02';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
@@ -49,7 +50,7 @@ const COLORS = {
     frozen_peaks: [176, 179, 206], ice_spikes: [180, 220, 220], savanna: [189, 178, 95], savanna_plateau: [167, 157, 100], jungle: [83, 123, 9],
     sparse_jungle: [98, 139, 23], bamboo_jungle: [118, 142, 20], badlands: [217, 69, 21], wooded_badlands: [176, 151, 101], eroded_badlands: [255, 109, 61],
     cherry_grove: [255, 145, 200], dripstone_caves: [78, 48, 18], lush_caves: [40, 60, 0], deep_dark: [3, 31, 41], sulfur_caves: [190, 180, 60],
-    dappled_forest: [200, 110, 40],
+    dappled_forest: [200, 110, 40], ice_caves: [150, 200, 230],
     nether_wastes: [191, 59, 59], soul_sand_valley: [94, 56, 48], crimson_forest: [221, 8, 8], warped_forest: [73, 144, 123], basalt_deltas: [64, 54, 54],
     the_end: [128, 128, 255], end_highlands: [181, 181, 255], end_midlands: [150, 150, 230], small_end_islands: [100, 100, 200], end_barrens: [110, 110, 170],
 };
@@ -59,9 +60,18 @@ export const mapShade = (h, sea = SEA) => h >= sea - 1 ? 1 : h >= sea - 15 ? 0.9
 const END_VOID = [16, 12, 22];
 
 // ---- main thread ---------------------------------------------------------------------------------------
-/** Whether the game data's overworld generator only uses density function types this 26.3 port implements (other versions,
- *  e.g. 26.4 snapshots with minecraft:upscale, get the approximate generator). Returns null if fine, else the first unknown type. */
+/** The game version whose generator the data needs ('26.3' | '26.4', vanilla/version.js). json(path under the jar) → object|null. */
+export function worldgenVersionOf(json) {
+    return detectWorldgenVersion({json: p => json('data/' + p)});
+}
+/** Whether this port generates the game data's world exactly (26.3 and 26.4): every overworld density function type and
+ *  every configured feature type must be one it implements. Returns null if fine, else the first unknown type. */
 export function unsupportedWorldgen(files, json) {
+    for (const n of files.keys()) {
+        if (!/^data\/minecraft\/worldgen\/feature\/.+\.json$/.test(n)) continue;
+        const t = String(json(n)?.type ?? '').replace(/^minecraft:/, '');
+        if (t && !SUPPORTED_FEATURE_TYPES.has(t) && !NON_WORLDGEN_FEATURE_TYPES.has(t)) return 'feature ' + t;
+    }
     const walk = v => {   // every object with a string `type` in a density function tree is a density function
         if (!v || typeof v !== 'object') return null;
         if (Array.isArray(v)) { for (const x of v) { const r = walk(x); if (r) return r; } return null; }
