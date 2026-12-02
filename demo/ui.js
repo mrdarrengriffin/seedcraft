@@ -29,7 +29,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 
 <header id="topbar" class="surface chrome">
   <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
-  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon" data-icon="map" data-brand><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
+  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon brand-mark" src="/brand-mark.svg" width="16" height="16"><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
   <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
   <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>

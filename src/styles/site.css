@@ -259,3 +259,4 @@ html.mc-font .mc-cost { font-size: 16px; line-height: 20px; font-weight: 400; fo
 html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.brand-mark { image-rendering: pixelated; flex: none; }

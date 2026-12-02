@@ -318,3 +318,4 @@ html.narrow #flypad .dpad, html.narrow #flypad .updown { bottom: calc(var(--bar-
 html.narrow body.panel-open #flypad { display: none; }
 html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge)); }
 #reportDlg form { gap: var(--s2); flex-wrap: wrap; }
+.brand .brand-mark { image-rendering: pixelated; flex: none; }
