@@ -33,3 +33,6 @@ tools/mc-*/
 node_modules/
 dist/
 .astro/
+
+# wrangler dev state
+.wrangler/
