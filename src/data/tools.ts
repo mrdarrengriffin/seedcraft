@@ -100,7 +100,7 @@ export const TOOLS: Tool[] = [
     {slug: 'versions', name: 'Versions and notes', category: 'more', icon: 'writable_book', item: 'item/written_book', live: true,
         blurb: 'Every Java Edition release and snapshot, with its patch notes.',
         keywords: ['version', 'versions', 'patch notes', 'changelog', 'snapshot', 'release', 'pre-release', 'update']},
-    {slug: 'schematic', name: 'Schematic viewer', category: 'more', icon: 'painting', item: 'block/structure_block', live: false,
+    {slug: 'schematic', name: 'Schematic viewer', category: 'more', icon: 'painting', item: 'block/structure_block', live: true,
         blurb: 'Open a schematic, Litematica or level.dat file in 3D.',
         keywords: ['schematic', 'litematica', 'litematic', 'nbt', 'structure file', 'level.dat']},
 ];
