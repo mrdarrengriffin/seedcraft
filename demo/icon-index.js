@@ -1,0 +1,42 @@
+// demo/icon-index.js: written by tools/icon-index.mjs, do not edit. Where the site's game icons sit in Mojang's 26.3 client jar:
+// numbers only (offsets and sizes), never image data. demo/game-icons.js range-reads these bytes from Mojang in the visitor's
+// browser, after checking that Mojang's manifest still names this jar as the latest release.
+// entries: texture path → [local header offset, local header length, compressed size, size, method (0 stored, 8 deflate)]
+export default {
+    version: '26.3',
+    versionUrl: 'https://piston-meta.mojang.com/v1/packages/754b6bcf687e94523b96959bb4b55345144b4c70/26.3.json',
+    sha1: 'e877b6a07acd633fb3bb475002175cec036e7b87',
+    size: 41483720,
+    url: 'https://piston-data.mojang.com/v1/objects/e877b6a07acd633fb3bb475002175cec036e7b87/client.jar',
+    entries: {
+        'block/crafting_table_front': [11804836, 86, 268, 265, 8],
+        'block/redstone_lamp_on': [12052716, 82, 188, 188, 8],
+        'block/structure_block': [12132417, 81, 197, 197, 8],
+        'entity/player/wide/steve': [12607869, 84, 853, 848, 8],
+        'item/armor_stand': [13807229, 76, 179, 184, 8],
+        'item/barrier': [13810899, 72, 148, 149, 8],
+        'item/book': [13821262, 69, 195, 198, 8],
+        'item/brush': [13827139, 70, 219, 220, 8],
+        'item/clock_00': [13837606, 73, 228, 228, 8],
+        'item/comparator': [13860638, 75, 183, 189, 8],
+        'item/compass_00': [13860912, 75, 204, 208, 8],
+        'item/diamond': [13886473, 72, 205, 207, 8],
+        'item/emerald': [13893959, 72, 177, 182, 8],
+        'item/enchanted_book': [13894224, 79, 249, 251, 8],
+        'item/ender_eye': [13895228, 74, 209, 213, 8],
+        'item/ender_pearl': [13895527, 76, 202, 206, 8],
+        'item/filled_map': [13899372, 75, 268, 267, 8],
+        'item/flint_and_steel': [13901845, 80, 166, 168, 8],
+        'item/golden_apple': [13908957, 77, 196, 200, 8],
+        'item/map': [13949993, 68, 207, 209, 8],
+        'item/name_tag': [13959769, 73, 197, 201, 8],
+        'item/oak_sign': [13967458, 73, 203, 202, 8],
+        'item/recovery_compass_00': [13992520, 84, 237, 241, 8],
+        'item/slime_ball': [14013859, 75, 193, 197, 8],
+        'item/snowball': [14016076, 73, 180, 183, 8],
+        'item/spyglass': [14020121, 73, 203, 206, 8],
+        'item/wheat_seeds': [14037984, 76, 137, 138, 8],
+        'item/writable_book': [14045165, 78, 239, 241, 8],
+        'item/written_book': [14045498, 77, 194, 199, 8],
+    },
+};

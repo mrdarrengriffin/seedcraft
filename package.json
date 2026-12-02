@@ -8,7 +8,9 @@
     "dev": "astro dev",
     "build": "astro build",
     "preview": "astro preview",
-    "check": "node tools/modulepreload.mjs --check"
+    "check": "node tools/modulepreload.mjs --check",
+    "icons": "node tools/icon-index.mjs",
+    "icons:check": "node tools/icon-index.mjs --check"
   },
   "devDependencies": {
     "astro": "^7.4.14"
