@@ -525,12 +525,12 @@ async function uploadArray(unit, old, size, count, data, solid = null) {
         levels.push(up); src = out; w = nw;
     }
     // into a new texture (the old one stays bound until the new one is complete): its storage at once (every level, immutable),
-    // then ~256 KB of layers per task, so no task makes the GPU process copy more than that (ANGLE uploads an array layer by layer)
+    // then ~1 MB of layers per task, so no task makes the GPU process copy more than that (ANGLE uploads an array layer by layer)
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, levels.length, gl.RGBA8, size, size, count);
     for (let k = 0, lw = size; k < levels.length; k++, lw >>= 1) {
-        const per = Math.max(1, Math.min(count, Math.floor(262144 / (lw * lw * 4))));
+        const per = Math.max(1, Math.min(count, Math.floor(1048576 / (lw * lw * 4))));
         for (let l0 = 0; l0 < count; l0 += per) {
             const n = Math.min(per, count - l0);
             gl.activeTexture(gl.TEXTURE7 + 1); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
@@ -838,12 +838,12 @@ function schedule(c, W, H) {
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
             const t0 = performance.now();
-            lod.schedule(jobs, lodPick(c, H));
+            lod.schedule(jobs, {...lodPick(c, H), low: underground});   // in a cave the far view isn't drawn: its jobs wait for the chunks'
             nearTilesReady = lod.nearReady;
             stats.lodPickMs = (stats.lodPickMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
         }
     } else if (exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
-        lod.schedule(jobs, {...lodPick(c, H), far: Math.max(c.radius, farBlocks()), prefetch: true});   // a view opening in 3D: the far terrain's voxels while the game data loads
+        lod.schedule(jobs, {...lodPick(c, H), far: Math.max(c.radius, farBlocks()), prefetch: Math.max(2, pool.size >> 2)});   // a view opening in 3D: the far terrain's voxels while the game data loads
     } else if (!exact && (cam.dist < ARM || fly) && opts.surface && assets) {   // the approximate world's heightfield tiles
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
         const nearR = fly ? 200 : cam.dist * c.tan * c.aspect, want = new Set();

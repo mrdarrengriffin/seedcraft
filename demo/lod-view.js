@@ -136,6 +136,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
     gl.samplerParameteri(sampler, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_T, gl.REPEAT);
     const nodes = new Map(), pending = new Set(), FADE = 320;
     let shown = new Set(), leaving = [];
+    let prefetching = 0;   // voxel jobs ahead of the game data in flight
     const prefetched = new Map();   // nodes whose voxels a worker made ahead of the game data: key -> that worker   // the nodes picked last time; nodes fading out (replaced by another level) {n, t}
     let bytes = 0, frameNo = 0, drawList = [], want = 0, have = 0, wantAll = 0, haveAll = 0, gaps = 0, nearGap = false, quads = 0, made = 0, cached = 0, genMs = [], meshMs = [];
     const keyOf = (L, nx, nz) => L * 2 ** 42 + (nx + 2 ** 20) * 2 ** 21 + nz + 2 ** 20;   // a number: |nx|, |nz| < 2^20 inside the world border
@@ -239,9 +240,13 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 if (!jobs) return;
                 const key = keyOf(L, nx, nz);
                 if (pending.has(key)) return;
-                const pri = vis ? (gap ? -3e5 : -1.5e5) + d * 0.5 : 3e4 + d;
-                if (o.prefetch) {   // its voxels only, before the game data is in (they wait in that worker's memory)
-                    if (!prefetched.has(key) && vis) jobs.push({pri, key, set: pending, msg: {type: 'lodvox', L, nx, nz, fp: o.fp}, done: dd => { pending.delete(key); prefetched.set(key, dd.worker); }});
+                const pri = (vis ? (gap ? -3e5 : -1.5e5) + d * 0.5 : 3e4 + d) + (o.low ? 4e5 : 0);
+                if (o.prefetch) {   // its voxels only, before the game data is in (they wait in that worker's memory); a few at a time,
+                    // so the page's own work installing the game data keeps its share of the CPU
+                    if (!prefetched.has(key) && vis && prefetching + jobs.lodvox < o.prefetch) {
+                        jobs.lodvox = (jobs.lodvox ?? 0) + 1;
+                        jobs.push({pri, key, set: pending, msg: {type: 'lodvox', L, nx, nz, fp: o.fp}, done: dd => { pending.delete(key); prefetching--; prefetched.set(key, dd.worker); }, sent: () => prefetching++});
+                    }
                     return;
                 }
                 const w = prefetched.get(key);   // the worker that made its voxels ahead meshes them
