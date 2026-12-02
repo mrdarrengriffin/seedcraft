@@ -1,0 +1,159 @@
+// conductor.js — main thread: the exact pipeline's shared proto-chunk store and its job order (features mode).
+//
+// A final chunk X needs the decorations of the 9 chunks around it, and each decoration needs the no-features ("proto") chunks
+// of the 3x3 around its own chunk. With one decorating world per worker every worker regenerated the proto chunks of its
+// regions' borders (and decorated their border chunks again): ~3-5 proto chunks and ~2.5 decorations per final chunk. Here
+// the page keeps the records and hands out three kinds of job to whichever worker is free:
+//   proto  (cx, cz)            the chunk's no-features record (noise, aquifers, surface rules, carvers, structure beardifier)
+//   deco   (cx, cz, 3x3 recs)  the chunk's decoration (features + structure pieces), writing into the 3x3 records
+//   final  (cx, cz, 3x3 recs)  once the 9 decorations around it ran: post-processing, the renderer's ids, saved, edges reported
+// Every proto chunk is made once and every decoration runs once. A job borrows its records (their buffers are transferred, not
+// copied) and gives them back: a borrowed record can't be lent to another job, which is what keeps two decorations that
+// share a chunk from running at the same time. The result is the decorator's shared mode (decorate.js) in the page's order.
+// Stored biomes a worker makes go round the same way (each chunk's are made once, not once per worker).
+//
+// Records whose chunk is final and whose 8 neighbours are final are dropped (nothing reads them again). Records far outside
+// the wanted area are dropped too; a chunk that lost writes that way (decorations around it ran, it wasn't final) is `lost`:
+// its final chunk is then made by a 'gen' job (decorate.js rebuilds it alone), as before.
+
+const K = (x, z) => x + ',' + z;
+const AROUND = []; for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) AROUND.push([dx, dz]);   // x outer, z inner
+
+export class Conductor {
+    /** maxRecs: how many records may be kept (~200 KB each); proto jobs wait while there are more (unless nothing else can run). */
+    constructor({maxRecs = 700} = {}) {
+        this.maxRecs = maxRecs;
+        this.reset();
+    }
+    reset() {
+        this.recs = new Map();        // key → {cx, cz, rec: wire record | null (lent / being made), proto: bool (job in flight)}
+        this.decorated = new Set();   // chunks whose own decoration ran
+        this.finalised = new Set();   // chunks finished here
+        this.finalPending = new Set();
+        this.lost = new Set();
+        this.targets = [];            // wanted final chunks, nearest first: [{cx, cz, pri, key}]
+        this.bio = new Map();         // key → stored biomes (Uint8Array) a worker made: handed to the jobs around
+        this.stats = {proto: 0, deco: 0, final: 0, dropped: 0, failed: 0};
+        this.inflight = 0;
+    }
+    /** The wanted final chunks (nearest first), each {cx, cz, pri}; isFinal(key) says whether the page has it already. */
+    want(targets, isFinal) {
+        this.isFinal = isFinal;
+        this.targets = targets.filter(t => !isFinal(t.key ??= K(t.cx, t.cz)) && !this.finalised.has(t.key) && !this.lost.has(t.key));
+    }
+    get live() { return this.recs.size; }
+    /** Whether the conductor makes this chunk's final chunk (else: a 'gen' job does, the old way). */
+    owns(key) { return !this.lost.has(key); }
+    /** The next job that can run now, by its target's priority: {type, cx, cz, keys, recs, bio, pri} with its records lent, or
+     *  null. worker (of n): the worker that will run it — among the jobs close to the best one in priority, one whose chunk
+     *  is that worker's (4x4-chunk regions hashed over the workers) is preferred, so a worker's own caches (structure starts
+     *  around, biomes) serve more of its jobs. */
+    next(worker = -1, n = 1, force = false) {
+        const R = this.recs, home = (x, z) => ((Math.imul(x >> 2, 73856093) ^ Math.imul(z >> 2, 19349663)) >>> 0) % n;
+        const avail = (x, z) => { const r = R.get(K(x, z)); return r && r.rec; };
+        const hood = (x, z) => { for (const [dx, dz] of AROUND) if (!avail(x + dx, z + dz)) return false; return true; };
+        let first = null, seen = 0;
+        const protoSeen = new Set(), room = force || this.recs.size < this.maxRecs;
+        const consider = (type, x, z, pri) => {
+            if (!first) first = {type, x, z, pri};
+            seen++;
+            return worker >= 0 && n > 1 && home(x, z) === worker ? {type, x, z, pri} : null;
+        };
+        let pick = null;
+        scan: for (const t of this.targets) {
+            if (this.finalised.has(t.key) || this.finalPending.has(t.key)) continue;
+            if (first && (t.pri > first.pri + 48 || seen > 48)) break;
+            let allDone = true;
+            for (const [dx, dz] of AROUND) {
+                const nx = t.cx + dx, nz = t.cz + dz, nk = K(nx, nz);
+                if (this.decorated.has(nk)) continue;
+                allDone = false;
+                if (hood(nx, nz)) { if ((pick = consider('deco', nx, nz, t.pri))) break scan; continue; }
+                if (room) for (const [ex, ez] of AROUND) {
+                    const x = nx + ex, z = nz + ez, k = K(x, z);
+                    if (R.has(k) || protoSeen.has(k)) continue;
+                    protoSeen.add(k);
+                    if ((pick = consider('proto', x, z, t.pri))) break scan;
+                }
+            }
+            if (allDone && this.allowFinal !== false && hood(t.cx, t.cz) && (pick = consider('final', t.cx, t.cz, t.pri))) break;
+        }
+        pick ??= first;
+        // over the record budget with nothing runnable and nothing out: one more proto chunk (never stall)
+        if (!pick) return !room && !this.inflight && this.targets.length ? this.next(worker, n, true) : null;
+        this.inflight++;
+        const {type, x, z, pri} = pick, key = K(x, z);
+        const bio = this.biomesAround(x, z, type === 'proto' ? 1 : 2);
+        if (type === 'proto') {
+            R.set(key, {cx: x, cz: z, rec: null, proto: true});
+            this.stats.proto++;
+            return {type, cx: x, cz: z, keys: [key], recs: [], pri, bio};
+        }
+        if (type === 'deco') { this.decorated.add(key); this.stats.deco++; }
+        else { this.finalPending.add(key); this.stats.final++; }
+        const keys = AROUND.map(([dx, dz]) => K(x + dx, z + dz)), recs = keys.map(k => { const r = R.get(k), w = r.rec; r.rec = null; return w; });
+        return {type, cx: x, cz: z, keys, recs, pri, bio};
+    }
+    biomesAround(x, z, r) {
+        const out = [];
+        for (let dx = -r; dx <= r; dx++) for (let dz = -r; dz <= r; dz++) { const b = this.bio.get(K(x + dx, z + dz)); if (b) out.push([x + dx, z + dz, b]); }
+        return out;
+    }
+    /** A job handed out by next() that couldn't be sent: as if it hadn't been. */
+    unlend(job) {
+        this.inflight--;
+        if (job.type === 'proto') { this.recs.delete(job.keys[0]); this.stats.proto--; return; }
+        job.keys.forEach((k, i) => { const r = this.recs.get(k); if (r) r.rec = job.recs[i]; });
+        if (job.type === 'deco') { this.decorated.delete(K(job.cx, job.cz)); this.stats.deco--; }
+        else { this.finalPending.delete(K(job.cx, job.cz)); this.stats.final--; }
+    }
+    /** A job's answer: its records come back (or, failed, are forgotten with everything that depended on them). */
+    done(job, d) {
+        this.inflight--;
+        if (d.bio) for (const [x, z, b] of d.bio) this.bio.set(K(x, z), b);
+        if (d.failed || d.lentError || !d.recs || d.recs.length !== job.keys.length) {
+            console.error('exact pipeline job failed', job.type, job.cx, job.cz, d.lentError ?? d.error ?? '');
+            this.stats.failed++;
+            for (const k of job.keys) this.forget(k);
+            if (job.type === 'final') this.finalPending.delete(K(job.cx, job.cz));
+            return;
+        }
+        job.keys.forEach((k, i) => { const r = this.recs.get(k); if (r) { r.rec = d.recs[i]; r.proto = false; } });
+        if (job.type === 'final') {
+            const k = K(job.cx, job.cz);
+            this.finalPending.delete(k); this.finalised.add(k);
+            // records nobody reads again: final, with all 8 neighbours final
+            for (const [dx, dz] of AROUND) { const x = job.cx + dx, z = job.cz + dz; if (this.closed(x, z)) { this.recs.delete(K(x, z)); this.stats.dropped++; } }
+        }
+    }
+    closed(x, z) {
+        const fin = k => this.finalised.has(k) || this.isFinal?.(k);
+        if (!this.recs.get(K(x, z))?.rec || !fin(K(x, z))) return false;
+        for (const [dx, dz] of AROUND) if (!fin(K(x + dx, z + dz))) return false;
+        return true;
+    }
+    /** A record that is gone (failed job, dropped far away): its chunk and the chunks its decorations wrote into can't be finished here. */
+    forget(k) {
+        this.recs.delete(k);
+        const [x, z] = k.split(',').map(Number);
+        for (const [dx, dz] of AROUND) {
+            const nk = K(x + dx, z + dz);
+            // a chunk that already received writes from a decoration whose record set included k is now inconsistent
+            if (!this.finalised.has(nk) && !this.isFinal?.(nk)) {
+                let touched = false;
+                for (const [ex, ez] of AROUND) if (this.decorated.has(K(x + dx + ex, z + dz + ez))) { touched = true; break; }
+                if (touched) this.lost.add(nk);
+            }
+        }
+        if (!this.finalised.has(k) && !this.isFinal?.(k)) this.lost.add(k);
+    }
+    /** Drop records farther than r chunks from (cx, cz) (not lent ones: they come back first), and what was kept about far chunks. */
+    trim(cx, cz, r) {
+        const far = (k, m) => { const [x, z] = k.split(',').map(Number); return Math.max(Math.abs(x - cx), Math.abs(z - cz)) > m; };
+        for (const [k, v] of this.recs) if (v.rec && far(k, r)) { this.forget(k); this.stats.dropped++; }
+        for (const k of this.decorated) if (far(k, r + 2)) this.decorated.delete(k);
+        for (const k of this.finalised) if (far(k, r + 4)) this.finalised.delete(k);
+        for (const k of this.bio.keys()) if (far(k, r + 4)) this.bio.delete(k);
+        for (const k of this.lost) if (far(k, r + 4)) this.lost.delete(k);
+    }
+}

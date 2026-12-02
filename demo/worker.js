@@ -5,6 +5,7 @@
 // fails with `exactUnavailable` (world.js makeWorld) and the page decides (it switches the whole world, never mixes).
 import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
 import {packLoader, generatorId, mapKeyOf, dimKey} from './exact.js';
+import {STATES} from './vanilla/surface.js';
 
 let world = null, genPack = null, before = null;   // before: the world the game data's arrival replaced (what it made ahead carries over)
 // Cancelling a started job (main.js Pool.cancel / setEpoch): with a shared Int32Array (cross-origin isolated page) slot 0 is the
@@ -24,7 +25,7 @@ let queue = Promise.resolve();
 // queued: a cancelled job still waiting here is answered without work, a running one stops at its next stage (staleFn)
 self.onmessage = e => {
     const m = e.data;
-    if (m.type === 'ctl') { ctl = m.ctl; return; }
+    if (m.type === 'ctl') { ctl = m.ctl; if (m.reg) globalThis.__sharedStates = STATES.share(m.reg); return; }
     if (m.type === 'cancel') { cancelled.add(m.id); if (cancelled.size > 4096) cancelled.delete(cancelled.values().next().value); return; }
     if (m.type === 'epoch') { pageEpoch = m.epoch; return; }
     queue = queue.then(() => handle(e));

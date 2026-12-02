@@ -29,7 +29,7 @@ import {generatorFingerprint} from './code-fp.js';
 import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, encodeChunk, decodeChunk} from './chunk-cache.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-02';
+export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-02b';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
@@ -203,7 +203,11 @@ const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'a
 // the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
 export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
 export const NB_OFFSETS = NB;
-const CACHE_CHUNKS = 64;   // a worker's chunks wait here for their mesh job (~35 per worker for a radius-10 view)
+const wireRec = r => ({cx: r.cx, cz: r.cz, blocks: r.blocks, hm: r.hm, post: r.post, decorated: r.decorated});
+const unwireRec = w => ({cx: w.cx, cz: w.cz, blocks: w.blocks, packed: null, t: 0, hm: w.hm, post: w.post, decorated: w.decorated, final: null});
+/** The buffers of wire records, for a transfer list. */
+export const recBuffers = recs => recs.flatMap(r => [r.blocks.buffer, r.hm.buffer]);
+const CACHE_CHUNKS = 96;   // a worker's chunks wait here for their mesh job (~35 per worker for a radius-10 view)
 // decorated mode, per worker: proto records kept by decorate.js (packed ~27 KB, `hot` of them unpacked at 196 KB) ≈ 8 MB
 const DECO_RECORDS = 200, DECO_HOT = 12;
 
@@ -352,6 +356,27 @@ export class ExactWorld {
         if (this.features && !this.deco) throw new Error('exact: feature stage not set up' + (this.setupLast ? ` (set-up failed ${this.setupFails}x: ${this.setupLast})` : ''));   // never cache an undecorated chunk as final
         if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
         return this.toFinal(this.proto(cx, cz), cx, cz);
+    }
+    // ---- the page's shared proto-chunk store (main.js Conductor): every chunk's no-features record is made once, by any
+    // worker; each decoration runs once on the 3x3 records around its chunk, lent to the worker for the job; a chunk is finished
+    // (post-processing, renderer ids, saved, edges reported) once the 9 decorations around it ran. Records travel as
+    // {cx, cz, blocks: Uint16Array, hm: Int32Array, post: number[], decorated} (buffers transferred, not copied).
+    protoRec(cx, cz) {
+        this.counters.protos = (this.counters.protos ?? 0) + 1;
+        return wireRec(this.deco.protoRecord(cx, cz));
+    }
+    decoRecs(recs, cx, cz) {
+        const rs = recs.map(unwireRec);
+        this.deco.decorateLent(rs, cx, cz);
+        this.counters.decorations = this.deco.stats.decorations; this.counters.decoMs = Math.round(this.deco.stats.decoMs);
+        return rs.map(wireRec);
+    }
+    finalRecs(recs, cx, cz) {
+        const rs = recs.map(unwireRec);
+        const d = this.deco.finishLent(rs, cx, cz);
+        this.counters.generated++;
+        this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz);
+        return rs.map(wireRec);
     }
     /** Nether / End chunks (y 0..255) into the renderer's y -64..319 frame (air below). The nether is cut at a chosen
      *  height (#cut, default Y 100) so the bedrock roof and the ceiling above it don't hide the caverns. */

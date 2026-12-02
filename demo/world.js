@@ -9,7 +9,8 @@
 // Blocks are real Minecraft block states (ids from assets.js), so every block draws with the
 // game's own model and textures — or the procedural stand-ins when no jar is loaded.
 import {piecesIn, stampPieces, setStructureAssets} from './structures.js';
-import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W} from './exact.js';
+import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W, recBuffers} from './exact.js';
+import {STATES} from './vanilla/surface.js';
 import {seed32} from './seed.js';
 import {lodJob, lodPrefetch} from './lod-voxel.js';
 
@@ -749,6 +750,33 @@ export const CANCELLED = Object.freeze({cancelled: true});
 function checkStale(world) { if (world.stale?.()) throw CANCELLED; }
 /** A stage boundary in the job's asynchronous part: also lets 'cancel' messages in (pages without shared memory). */
 async function checkpoint(world) { if (!world.stale) return; if (!globalThis.crossOriginIsolated) await new Promise(r => setTimeout(r, 0)); checkStale(world); }
+// exact, the page's shared proto-chunk store (main.js Conductor, exact.js protoRec / decoRecs / finalRecs): 'proto' makes a
+// chunk's no-features record, 'deco' runs one chunk's decoration on the 3x3 records lent to it, 'final' finishes a chunk (its 3x3
+// lent) like a 'gen' job (cached here for its mesh job, saved, edge strips reported). Lent records always go back, even when
+// the job fails (the page then forgets what they held).
+const LENT = new Set(['proto', 'deco', 'final']);
+function lentJob(world, m) {
+    const t0 = performance.now();
+    let recs = m.recs ?? [], edges = null, error = null;
+    // stored biomes other workers made around this chunk (the page hands them round), and the ones made here go back
+    const bs = world.bs; bs.takeFreshBiomes?.();
+    if (m.bio && bs.putChunkBiomes) for (const [x, z, b] of m.bio) bs.putChunkBiomes(x, z, b);
+    try {
+        if (!world.deco) throw new Error('exact: feature stage not set up');
+        if (!globalThis.__sharedStates) throw new Error('exact: no shared block-state registry in this worker');
+        STATES.sync();   // ids other workers gave the records' blocks
+        if (m.type === 'proto') recs = [world.protoRec(m.cx, m.cz)];
+        else if (m.type === 'deco') recs = world.decoRecs(recs, m.cx, m.cz);
+        else {
+            recs = world.finalRecs(recs, m.cx, m.cz);
+            edges = world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())}));
+        }
+    } catch (e) { error = String(e?.stack ?? e); }
+    const transfer = recBuffers(recs.filter(r => r.blocks.buffer.byteLength));
+    if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
+    const bio = bs.takeFreshBiomes?.() ?? [];
+    return {msg: {id: m.id, recs, edges, bio, lentError: error, counters: {...world.counters}, genMs: performance.now() - t0}, transfer};
+}
 async function runJob0(world, m) {
     await checkpoint(world);   // went stale while it waited in the worker's queue
     // exact: finished chunks this job needs may be in the IndexedDB chunk cache (async; generation itself is sync). The feature
@@ -769,7 +797,8 @@ async function runJob0(world, m) {
     if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
     if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed
-    if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) { const r = world.ready(); if (need) await r; }
+    if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column' || LENT.has(m.type))) { const r = world.ready(); if (need) await r; }
+    if (LENT.has(m.type)) return lentJob(world, m);   // never stale: lent records always go back
     await checkpoint(world);
     const t0 = performance.now();
     if (m.type === 'chunk') {

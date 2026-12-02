@@ -467,7 +467,7 @@ function tick(now) {
                 if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant land ${pct(lp.far.have, lp.far.want)}`);
             }
             // while the 3D view can't show much yet, say so plainly in the middle of the screen; once its ground is in, the small pill
-            if (lp.entering) segs.unshift(`Loading 3D… ${pct(lp.far.have, lp.far.want || 1)}`);
+            if (lp.entering) segs.unshift(`Loading 3D… ${lp.near ? pct(lp.near.have, lp.near.want || 1) : pct(lp.far.have, lp.far.want || 1)}`);
             big = lp.entering || (mode !== '2d' && ((lp.chunks && lp.terrain < lp.chunks * 0.8) || (lp.far.want && lp.far.have < lp.far.want * 0.6)));
             if (big && !lp.entering && mode !== '2d') segs.unshift('Still loading the 3D view:');
         } else segs.push('Loading game data…');

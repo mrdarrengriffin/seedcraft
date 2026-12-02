@@ -5,7 +5,9 @@ import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
-import {cacheGetRaw, inflateEntry} from './chunk-cache.js';
+import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
+import {Conductor} from './conductor.js';
+import {sharedRegistry} from './vanilla/surface.js';
 import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
@@ -23,7 +25,9 @@ const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, FADE_MS = 200;
 const MIN_DIST = 12, MAX_3D = 1250;
 // the orbit camera's 3D view hands over to the 2D map beyond exitDist (further out with the far view: the LOD fills the view)
 const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9)) : Math.min(EXIT, MAX_3D);
-const enterDist = () => lodOn() ? exitDist() - 300 : ENTER;
+// into 3D: with the exact pipeline the hand-off waits on the 2D map until the exact chunks near the target are in, so the 3D view
+// opens close enough to show them (never on the far view's coarse voxels); the far view fills in behind them afterwards
+const enterDist = () => Math.min(lodOn() ? exitDist() - 300 : ENTER, useConductor() && opts.exact ? EXACT_DIST - 60 : Infinity);
 const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);                           // zoomed right out, the whole world fits the screen height
 const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
@@ -95,6 +99,9 @@ function checkGenerator(data) {
     // templates arriving, then the block assets): the same version, code, seed and dimension is enough
     const w0 = want.split('|'), g0 = data.gen.split('|');
     if (data.type === 'find' && g0.length === w0.length && [0, 1, 3, 5].every(i => g0[i] === w0[i])) return;
+    // the exact pipeline's records (conductor.js) made before the block assets came: the same generator code, seed, flags and
+    // dimension; clearAll resets the conductor whenever the world generator's data itself changed
+    if (LENT_TYPES.has(data.type) && g0.length === w0.length && [0, 1, 3, 4, 5].every(i => g0[i] === w0[i])) return;
     data.failed = true;
     // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
     // mode from a worker running other generator code would be a real mix
@@ -122,6 +129,8 @@ class Pool {
         this.cbs = new Map(); this.types = new Map(); this.next = 1; this.inline = false; this.answered = false;
         this.running = new Map();   // id -> {type, cx, cz, worker} of the cancellable chunk jobs in flight
         this.ctl = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4 * (CANCEL_MASK + 2))) : null;
+        // one block-state registry for every worker (vanilla/surface.js STATES.share): chunk records mean the same in any of them
+        this.reg = this.ctl ? sharedRegistry() : null;
         this.cancelled = 0;
         this.respawns = 0; this.n = n; this.workers = [];
         if (!defer) this.start();
@@ -136,7 +145,7 @@ class Pool {
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.jobs = new Set();
-        w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl} : {type: 'epoch', epoch});
+        w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg} : {type: 'epoch', epoch});
         w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
             if (data.finds) globalThis.__finder?.addFinds?.(data.finds, DIMENSION);   // wells, fossils, geodes, dungeons met while decorating
             if (data.cancelled) this.cancelled++;
@@ -181,7 +190,9 @@ class Pool {
     }
     get size() { return this.workers.length || this.n; }
     get inflight() { return this.workers.reduce((s, w) => s + w.busy, 0); }
-    run(msg, cb) {
+    /** Whether run() would find a worker now. */
+    canRun() { return !this.inline && this.workers.some(w => !w.setupWait && w.busy < 2); }
+    run(msg, cb, transfer = []) {
         if (this.inline) {
             const w = this.workers[0];
             if (w.busy >= 1) return false;
@@ -204,7 +215,7 @@ class Pool {
         if (!w || w.busy >= 2) return false;
         w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id);
         if (CANCELLABLE.has(msg.type)) this.running.set(id, {type: msg.type, cx: msg.cx, cz: msg.cz, worker: w});
-        w.postMessage({...msg, id, ep: epoch, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
+        w.postMessage({...msg, id, ep: epoch, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut}, transfer);
         return {w, id};
     }
     /** A job not wanted any more ({w, id} from run(), or a cancellable job's id): if it hasn't started, its worker answers it at
@@ -652,7 +663,7 @@ const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' 
 const pendingTerrain = new Set(), terrainSkip = new Set();
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
-const stats = {savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
+const stats = {conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
 // one vertex array for every chunk: no attributes, only the shared index buffer (faces come from each chunk's texture)
 const faceVao = gl.createVertexArray(), faceIdx = gl.createBuffer(), multiDraw = gl.getExtension('WEBGL_multi_draw');
 let faceIdxCap = 0;
@@ -688,7 +699,8 @@ function clearAll(keepMap = false) {
         // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
         staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); exactStarts.clear(); pendingStarts.clear(); pendingMap.clear();
     }
-    edgeStore.clear();
+    // the conductor's records stay when only the block assets arrived over the same world generator data (keepMap)
+    edgeStore.clear(); if (!keepMap) { conductor.reset(); conductorGen++; } idbPrefix = null; idbKnown = null;
     pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); uploads.length = 0;
 }
 function upload(job) {
@@ -863,14 +875,35 @@ function schedule(c, W, H) {
         }
         for (const key of tiles.keys()) if (!want.has(key)) { const t = tiles.get(key); if (Math.hypot((t.tx + 0.5) * SURF_TILE - cam.x, (t.tz + 0.5) * SURF_TILE - cam.z) > R * 1.4 + SURF_TILE) dropTile(key); }
     }
-    desiredChunkKeys = [];
-    if (mode === '3d' && opts.exact && assets && (cam.dist < EXACT_DIST || fly)) {
+    desiredChunkKeys = []; nearExact = {have: 0, want: 0};
+    const conducting = useConductor(), targets = [], targetSeen = new Set();
+    // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST;
+    // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
+    // chunks (the renderer's block ids) wait for the block assets
+    const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
+    conductor.allowFinal = !!assets;
+    if (((mode === '3d' && (cam.dist < EXACT_DIST || fly)) || pregen) && opts.exact && (assets || early)) {
         const R = opts.radius, cpl = frustumPlanes(c.VP), ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
+        // exact, features: the page's proto-chunk store (conductor.js) makes the final chunks; chunks saved by an earlier visit
+        // (IndexedDB) are read back by 'gen' jobs. Until the saved keys are known nothing is generated (~10-50 ms).
+        const wantFinal = (cx, cz, pri) => {
+            const key = cx + ',' + cz;
+            if (edgeStore.has(key)) return true;
+            if (!conducting) { wantGen(jobs, cx, cz, pri); return false; }
+            if (!assets) { if (!idbHas(key) && conductor.owns(key) && !targetSeen.has(key)) { targetSeen.add(key); targets.push({cx, cz, pri, key}); } return false; }   // (saved chunks: once the assets are in)
+            const saved = idbHas(key);
+            if (saved === null) return false;
+            if (saved || !conductor.owns(key)) wantGen(jobs, cx, cz, pri);
+            else if (!targetSeen.has(key)) { targetSeen.add(key); targets.push({cx, cz, pri, key}); }
+            return false;
+        };
         for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
             if (dx * dx + dz * dz > R * R) continue;
             const cx = ccx + dx, cz = ccz + dz, key = cx + ',' + cz;
             desiredChunkKeys.push(key);
             const cur = chunks.get(key);
+            if (Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) < NEAR_BLOCKS) { nearExact.want++; if (cur && !cur.terrain) nearExact.have++; }
             if ((cur && !cur.terrain) || pendingChunks.has(key)) continue;
             // nearest first; in fly mode, what's in front of the camera before what's behind it; then what's in the view
             let d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
@@ -878,7 +911,7 @@ function schedule(c, W, H) {
             else if (!boxVisible(cpl, cx * 16 - c.pos[0], -64 - c.pos[1], cz * 16 - c.pos[2], cx * 16 + 16 - c.pos[0], 200 - c.pos[1], cz * 16 + 16 - c.pos[2])) d = d * 1.5 + 48;
             // progressive 3D: the chunk's terrain stage first (noise, surface, caves: ~1/8 of the work of a decorated chunk),
             // shown until the final chunk (features, structures) replaces it
-            if (exact && FEATURES && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
+            if (exact && FEATURES && !conducting && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
                 // spread over every worker by 2x2-chunk blocks (no shared state to reuse: the regions of the feature stage would
                 // leave workers idle), neighbours mostly on the same worker (its terrain chunks pad the mesh)
                 const owner = ((Math.imul(cx >> 1, 73856093) ^ Math.imul(cz >> 1, 19349663)) >>> 0) % pool.size;
@@ -889,13 +922,13 @@ function schedule(c, W, H) {
             // exact, two phases: 'gen' jobs make chunks (each once, by region owner) and report their edge strips; the
             // mesh job waits until the chunk and its 8 neighbours are made, then runs on the worker holding the chunk
             if (exact) {
-                let ready = edgeStore.has(key);
-                if (!ready) wantGen(jobs, cx, cz, d);
-                for (const [dx, dz] of NB_OFFSETS) if (!edgeStore.has((cx + dx) + ',' + (cz + dz))) { ready = false; wantGen(jobs, cx + dx, cz + dz, d + 8); }
+                let ready = wantFinal(cx, cz, d);
+                for (const [dx, dz] of NB_OFFSETS) if (!wantFinal(cx + dx, cz + dz, d + 8)) ready = false;
                 if (!ready) continue;
             }
             const owner = exact ? edgeStore.get(key).worker : -1;
-            jobs.push({pri: d, key, set: pendingChunks, prefer: exact ? () => owner : null, msg: {type: 'chunk', cx, cz, prefer: owner, ...showcaseMsg()},
+            // the meshes of finished chunks before anything else (they are what the view and its hand-off wait for)
+            jobs.push({pri: conducting ? d - 6e5 : d, key, set: pendingChunks, prefer: exact ? () => owner : null, strict: conducting, msg: {type: 'chunk', cx, cz, prefer: owner, ...showcaseMsg()},
                 done: (dd, e) => { if (e !== epoch) return pendingChunks.delete(key);
                     storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
                     stats.chunksBuilt++; stats.recent.push([dd.genMs, dd.meshMs]); if (stats.recent.length > 60) stats.recent.shift(); stats.done.push(performance.now());
@@ -917,10 +950,12 @@ function schedule(c, W, H) {
                 return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
+        if (conducting) { targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6); }
         const ccx2 = cam.x / 16, ccz2 = cam.z / 16, keep = (R + 3) * (R + 3);
         for (const [key, ch] of chunks) if ((ch.cx + 0.5 - ccx2) ** 2 + (ch.cz + 0.5 - ccz2) ** 2 > keep) dropChunk(key);
         if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) edgeStore.delete(key);
     }
+    if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     cancelStale();
     if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
     else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
@@ -935,6 +970,43 @@ function cancelStale() {
     for (const [id, j] of pool.running) {
         if (j.type === 'lod' || j.cancel) continue;   // the far view's nodes: only the epoch stops them (lod-view.js picks them)
         if (!want || (j.cx - ccx) ** 2 + (j.cz - ccz) ** 2 > R * R) pool.cancel(id);
+    }
+}
+// exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
+const conductor = new Conductor({maxRecs: phoneLike ? 360 : 800});
+let conductorGen = 0;
+const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
+const NEAR_BLOCKS = 6.5 * 16;   // the hand-off into 3D waits for every final chunk this close to the target (centres)
+let nearExact = {have: 0, want: 0};
+const LENT_TYPES = new Set(['proto', 'deco', 'final']);
+const useConductor = () => exact && FEATURES && !!pool && !pool.inline && pool.workers.length > 0 && !!pool.reg;
+// finished chunks an earlier visit saved (IndexedDB): read back by 'gen' jobs instead of being made again
+let idbPrefix = null, idbKnown = null;
+let idbPack = null, idbSeed = null, idbDim = null, idbId = null;
+function idbHas(key) {
+    if (!PERSIST) return false;
+    if (idbPack !== genPack || idbSeed !== seed || idbDim !== DIMENSION + netherCut) { idbPack = genPack; idbSeed = seed; idbDim = DIMENSION + netherCut; idbId = generatorId(genPack, seed, FEATURES, STRUCTURES, dimKey(DIMENSION, netherCut)); }
+    const p = idbId;
+    if (p !== idbPrefix) { idbPrefix = p; idbKnown = null; cacheKeys(p).then(s => { if (idbPrefix === p) idbKnown = s; }); }
+    return idbKnown ? idbKnown.has(p + key) : null;
+}
+/** Hand the conductor's next jobs to free workers (their records transferred, not copied). */
+function conduct() {
+    if (!useConductor()) return;
+    const spare = mode === '3d' && jobQueue.length && pool.size > 2 ? 2 : 0;
+    while (pool.inflight < pool.size * 2 - spare && pool.canRun()) {
+        // the least busy worker takes it (the conductor prefers a job of that worker's own regions)
+        let wi = -1; pool.workers.forEach((w, i) => { if (!w.setupWait && w.busy < 2 && (wi < 0 || w.busy < pool.workers[wi].busy)) wi = i; });
+        const j = conductor.next(wi, pool.size); if (!j) return;
+        const g = conductorGen, transfer = j.recs.flatMap(r => [r.blocks.buffer, r.hm.buffer]);
+        if (!stats.conducted++) mark('cond1');
+        const sent = pool.run({type: j.type, cx: j.cx, cz: j.cz, recs: j.recs, bio: j.bio, prefer: wi}, d => {
+            if (g !== conductorGen) return;
+            conductor.done(j, d);
+            if (d.counters) stats.exactCounters[d.worker] = d.counters;
+            if (j.type === 'final' && !d.failed && !d.lentError) { if (!stats.condFinals++) mark('condFinal1'); storeEdges(d); stats.genMs.push(d.genMs); if (stats.genMs.length > 60) stats.genMs.shift(); }
+        }, transfer);
+        if (!sent) { conductor.unlend(j); return; }   // (canRun said yes: not expected)
     }
 }
 // exact: 'gen' jobs go to the worker owning their 4x4-chunk region; mesh jobs to the worker that made the chunk (its
@@ -979,12 +1051,16 @@ const mapSent = new Map();   // map tile key → the job sent for it ({w, id}), 
 /** Refill the pool from this frame's ranked list; also called the moment any worker finishes. */
 function pump() {
     const e = jobEpoch;
+    // the conductor's jobs come after the 2D map's tiles and the meshes (pri < -5e5), before everything else (the far view's
+    // nodes: once in 3D they keep one worker of their own, so the distance fills in alongside)
+    let conducted = false;
     for (let k = 0; k < jobQueue.length;) {
         if (pool.inflight >= pool.size * 2) break;
         const job = jobQueue[k];
+        if (!conducted && job.pri > -5e5) { conducted = true; conduct(); continue; }
         if (e !== epoch || job.set.has(job.key)) { jobQueue.splice(k, 1); continue; }
         // a relight waits for the worker that has the chunk's volume cached (it skips regenerating it), unless nothing else is left
-        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && k < jobQueue.length - 1) { k++; continue; } }
+        if (job.prefer && !pool.inline) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && (job.strict || k < jobQueue.length - 1)) { k++; continue; } }
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
@@ -996,6 +1072,7 @@ function pump() {
         }
         job.set.add(job.key); jobQueue.splice(k, 1); job.sent?.();
     }
+    conduct();
 }
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
@@ -1875,7 +1952,7 @@ globalThis.__app = {
         const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
         for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
         const far = lodOn() ? lod.progress : {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount};
-        return {chunks: want, terrain, detail, far, entering: mode === '2d' && enterAskedAt > 0,
+        return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && enterAskedAt > 0,
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
     get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
@@ -1949,8 +2026,10 @@ function frame(now) {
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
-            if (assets && (nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000)) {
-                mode = '3d'; enterAskedAt = 0;
+            const ready = useConductor() && opts.exact ? (nearExact.want > 0 && nearExact.have >= nearExact.want) || now - enterAskedAt > 45000
+                : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
+            if (assets && ready) {
+                mode = '3d'; enterAskedAt = 0; mark('enter3d');
                 if (entryWant < cam.dist - 1) flight = {t0: now, ms: 900, from: cam.dist, to: entryWant};
                 entryWant = null;
             } else if (cam.dist < enterDist() - 1) { flight = null; cam.dist = enterDist() - 1; }
@@ -1997,6 +2076,7 @@ function renderStats() {
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
         ['Generator', exact ? `Minecraft ${genVersion()} (exact)` + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
+        ...(useConductor() ? [['Exact pipeline', `${conductor.stats.proto} proto chunks · ${conductor.stats.deco} decorations · ${conductor.stats.final} finished · ${conductor.live} records kept · ${conductor.lost.size} lost · ${conductor.stats.failed} failed`]] : []),
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
         ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],

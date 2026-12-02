@@ -1,0 +1,59 @@
+// node tools/vtest/browser/entry-shots.mjs <label> — the way into 3D, as a visitor does it, in headless Chrome (GPU): the 2D map at
+// dist 3200 over the hero view (seed 20261130, x 150 z 30), drawn; then a zoom in to dist 130 over 2 s (the camera, as the wheel
+// moves it), then a screenshot every SHOT ms and a line per shot: time since the zoom began, mode (2d / 3d), the loading banner,
+// exact chunks near the target and in the view. Stops when every chunk in the view is final (+2 s) or after MAX ms.
+// env: BASE (default http://127.0.0.1:8790/explorer/), PORT (devtools, 9581), PROFILE (Chrome profile, keeps the game data),
+//      W/H (1400x850), DSF, MOBILE=1, CPU (throttling factor), OUT (screenshot directory), SHOT (ms, 500), MAX (ms, 90000),
+//      CLEARCHUNKS=1 (forget the finished-chunk cache first: a first visit to the spot), PREWAIT (ms on the map before zooming, 4000)
+import {spawn} from 'node:child_process'; import fs from 'node:fs';
+const label = process.argv[2] ?? 'run', env = (k, d) => process.env[k] ?? d;
+const BASE = env('BASE', 'http://127.0.0.1:8790/explorer/'), PORT = Number(env('PORT', 9581)), W = Number(env('W', 1400)), H = Number(env('H', 850));
+const DSF = Number(env('DSF', 1)), MOBILE = env('MOBILE', '0') === '1', CPU = Number(env('CPU', 1)), OUT = env('OUT', '.'), SHOT = Number(env('SHOT', 500)), MAX = Number(env('MAX', 90000));
+const PROFILE = env('PROFILE', process.env.TEMP + '/seedcraft-genspeed-timing');
+fs.mkdirSync(OUT, {recursive: true});
+const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', `--remote-debugging-port=${PORT}`, '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist',
+    '--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, `--user-data-dir=${PROFILE}`, 'about:blank']);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ws; for (let i = 0; i < 80 && !ws; i++) { await sleep(250); try { const t = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); const p = t.find(x => x.type === 'page'); if (p) ws = new WebSocket(p.webSocketDebuggerUrl); } catch { /* starting */ } }
+await new Promise(r => ws.onopen = r);
+let id = 0; const pend = new Map();
+ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });
+const ev = async e => (await send('Runtime.evaluate', {expression: e, awaitPromise: true, returnByValue: true})).result?.result?.value;
+try {
+    await send('Page.enable'); await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: DSF, mobile: MOBILE});
+    if (MOBILE) await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
+    if (process.env.CLEARCHUNKS === '1') {
+        await send('Page.navigate', {url: new URL('/favicon.ico', BASE).href}); await sleep(500);
+        await ev(`new Promise(r => { const q = indexedDB.deleteDatabase('exact-chunks'); q.onsuccess = q.onerror = q.onblocked = () => r(1); })`);
+    }
+    await send('Page.navigate', {url: BASE + '#seed=20261130&x=150&z=30&dist=3200&tilt=0.3&yaw=0.7'});
+    // the map drawn and the game data in (a profile that has them: they come from IndexedDB)
+    for (let t = Date.now(); Date.now() - t < 120000; await sleep(250)) if (await ev(`!!(globalThis.__app?.ready && __demo?.stats?.mapWant && __demo.stats.mapHave === __demo.stats.mapWant)`)) break;
+    await sleep(Number(env('PREWAIT', 4000)));
+    if (CPU > 1) await send('Emulation.setCPUThrottlingRate', {rate: CPU});
+    await ev(`(() => { const c = __app.cam, d0 = c.dist, t0 = performance.now(); globalThis.__zoom0 = t0;
+        const f = now => { const t = Math.min(1, (now - t0) / 2000); c.dist = d0 * (130 / d0) ** t; if (t < 1) requestAnimationFrame(f); }; requestAnimationFrame(f); })()`);
+    const lines = [];
+    let doneAt = null, entered = null, k = 0;
+    for (const t0 = Date.now(); Date.now() - t0 < MAX; await sleep(SHOT)) {
+        const s = await ev(`(() => { const d = __demo, lp = __app.loadProgress, fin = k => d.chunks.has(k) && !d.chunks.get(k).terrain;
+            return {t: Math.round(performance.now() - __zoom0), mode: document.body.dataset.mode, dist: Math.round(__app.cam.dist), banner: document.getElementById('maploading').hidden ? '' : document.getElementById('maploadingTxt').textContent,
+              near: lp.near ? lp.near.have + '/' + lp.near.want : '-', view: d.desired.filter(fin).length + '/' + d.desired.length, done: d.desired.length > 0 && d.desired.every(fin)}; })()`);
+        const sh = await send('Page.captureScreenshot', {format: 'jpeg', quality: 70});
+        const f = `${OUT}/${label}-${String(k++).padStart(3, '0')}-${s.mode}-${s.t}ms.jpg`;
+        fs.writeFileSync(f, Buffer.from(sh.result.data, 'base64'));
+        const line = `${String(s.t).padStart(6)} ms  ${s.mode}  dist ${String(s.dist).padStart(4)}  near ${s.near.padEnd(8)} view ${s.view.padEnd(8)} ${s.banner}`;
+        console.log(line); lines.push(line);
+        if (s.mode === '3d' && entered === null) entered = s.t;
+        if (s.done && doneAt === null) doneAt = s.t;
+        if (doneAt !== null && s.t - doneAt > 2000) break;
+    }
+    console.log(`${label}: entered 3D at ${entered} ms, view complete at ${doneAt} ms after the zoom began`);
+    fs.writeFileSync(`${OUT}/${label}.txt`, lines.join('\n') + `\nentered ${entered} done ${doneAt}\n`);
+} finally {
+    try { await send('Browser.close'); } catch { /* gone */ }
+    await sleep(1000); try { chrome.kill(); } catch { /* gone */ }
+}
+process.exit(0);
