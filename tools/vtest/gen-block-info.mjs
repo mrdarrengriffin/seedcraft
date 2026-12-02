@@ -5,8 +5,17 @@
 //   INFO[name] = tuple | [[prop, …], { "v1,v2…": tuple }]   tuple = "flags sturdy" with flags a=air r=replaceable s=legacy solid
 //   o=solid render c=full collision e=block entity l=liquid, sturdy = base-36 of 24 bits: (D,U,N,S,W,E)×(FULL,CENTER,RIGID) then collision-shape full face per direction, MSB first.
 import fs from 'node:fs';
-import { refUrl } from './tools-dir.mjs';
-const lines = fs.readFileSync(refUrl('block-flags.txt'), 'utf8').trim().split('\n');
+import path from 'node:path';
+import { refUrl, TOOLS } from './tools-dir.mjs';
+// 26.3's blocks, plus the blocks later versions add (TOOLS_DIR/mc-<v>/vtest/ref/block-*.txt from FeatProbe on that version)
+const LATER = ['26.4'].map(v => path.join(TOOLS, 'mc-' + v, 'vtest/ref')).filter(d => fs.existsSync(path.join(d, 'block-flags.txt')));
+const nameOf = l => { const st = l.trim().split(' ')[0], i = st.indexOf('['); return (i < 0 ? st : st.slice(0, i)).replace('minecraft:', ''); };
+const withLater = file => {
+  const base = fs.readFileSync(refUrl(file), 'utf8').trim().split('\n'), have = new Set(base.map(nameOf));
+  for (const d of LATER) base.push(...fs.readFileSync(path.join(d, file), 'utf8').trim().split('\n').filter(l => !have.has(nameOf(l))));
+  return base;
+};
+const lines = withLater('block-flags.txt');
 const blocks = new Map();
 for (const l of lines) {
   const [state, flags, sturdy, fluid] = l.trim().split(' ');
@@ -55,7 +64,7 @@ fs.writeFileSync(new URL('../../demo/vanilla/features/block-info.js', import.met
 console.log(blocks.size, 'blocks,', src.length, 'bytes; fluid mismatches', bad);
 // block classes (FeatProbe classes): CLASSES[name] = "Class Super …" up to (excluding) Block; plain Block omitted
 const cls = {};
-for (const l of fs.readFileSync(refUrl('block-classes.txt'), 'utf8').trim().split('\n')) {
+for (const l of withLater('block-classes.txt')) {
   const [name, ...chain] = l.trim().split(' ');
   const i = chain.indexOf('Block');
   const c = chain.slice(0, i < 0 ? chain.length : i);

@@ -246,3 +246,110 @@ FEATURES.iceberg = (K, j) => {
     return true;
   };
 };
+
+// ---------------------------------------------------------------- crevasse (26.4 ice caves: CrevasseFeature)
+// Two branches from the origin (yaw, yaw + π) walk max_length/2 steps, turning by gaussian × float × twistiness; at each step
+// the cursor finds the carvable surface near the last surface y and claims the columns within a tapering radius (each column's
+// depth = carvable blocks below its own surface, up to the tapered carve depth). Columns not connected to the origin through
+// neighbours without a > 1 step are dropped; fewer than min_footprint → nothing. Columns are carved in x, then z order from
+// the surface down: below the fill level they get fill_block (water), above it air unless that would open a side to a
+// fluid; open sides and the filled bottom are sealed with the column's original surface block; the surface gets surface_block.
+FEATURES.crevasse = (K, j) => {
+  const { B } = K;
+  const maxWidth = j.max_width, maxLength = j.max_length, minFootprint = j.min_footprint;
+  const cursorRange = j.cursor_surface_search_range, columnRange = j.column_surface_search_range;
+  const twist = fr(j.twistiness), taperK = fr(j.tapering), turn = fr(j.turn_factor);
+  const carveDepthP = intProvider(j.carve_depth), fillDepthP = intProvider(j.fill_depth);
+  const surfaceP = stateProvider(K, j.surface_block), fillP = stateProvider(K, j.fill_block);
+  const carvable = blockPredicate(K, j.carvable_blocks), barrier = blockPredicate(K, j.acceptable_barrier);
+  const AIR = B.state('minecraft:air'), PI_F = fr(Math.PI), TWO_PI_F = fr(Math.PI * 2);
+  const key = (x, z) => x * 67108864 + z;
+  const HZ = [[0, -1], [1, 0], [0, 1], [-1, 0]];   // Direction.Plane.HORIZONTAL: north, east, south, west
+  function surfaceAt(L, x, cy, z, range) {
+    let y = cy + Math.trunc(range / 2);
+    let aboveEmpty = B.isAir(L.getBlock(x, y + 1, z));
+    const minY = Math.max(L.minY, y - range);
+    for (; y >= minY; y--) {
+      const s = L.getBlock(x, y, z);
+      if (carvable(L, x, y, z) && aboveEmpty) return { x, y, z, block: s };
+      aboveEmpty = B.isAir(s);
+    }
+    return null;
+  }
+  function branch(L, r, cols, ox, oy, oz, len, carveDepth, yaw) {
+    let cx = ox, cz = oz, prevY = oy, acc = 0;
+    for (let step = 0; step < len; step++) {
+      cx += Math.cos(yaw); cz += Math.sin(yaw);
+      const td = fr(r.nextGaussian()), tm = r.nextFloat();
+      acc = fr(fr(acc * 0.5) + fr(fr(td * tm) * twist));
+      yaw = fr(yaw + fr(acc * turn));
+      const bx = Math.floor(cx), bz = Math.floor(cz);
+      const surf = surfaceAt(L, bx, prevY, bz, cursorRange);
+      if (!surf) continue;
+      const taper = fr(1 - fr(fr(fr(step) / len) * taperK));
+      const radius = Math.max(fr(fr(maxWidth * 0.5) * taper), 0.5), rSq = fr(radius * radius);
+      const maxDepth = Math.max(Math.trunc(fr(carveDepth * taper)), 1), er = Math.ceil(radius);
+      for (let x = bx - er; x <= bx + er; x++) for (let z = bz - er; z <= bz + er; z++) {
+        const dx = x - bx, dz = z - bz;
+        if (dx * dx + dz * dz > rSq) continue;
+        const k = key(x, z);
+        if (cols.has(k)) continue;
+        const cs = surfaceAt(L, x, surf.y, z, columnRange);
+        if (!cs) continue;
+        let depth = 1;
+        for (let ty = cs.y - 1; depth < maxDepth && carvable(L, x, ty, z); depth++) ty--;
+        cols.set(k, { x, y: cs.y, z, block: cs.block, depth: depth - 1 });
+      }
+      prevY = surf.y;
+    }
+  }
+  const steep = (cols, c) => HZ.some(([dx, dz]) => { const n = cols.get(key(c.x + dx, c.z + dz)); return n && Math.abs(c.y - n.y) > 1; });
+  function keepConnected(cols, ox, oz) {
+    const o = cols.get(key(ox, oz));
+    if (!o || steep(cols, o)) return new Map();
+    const list = [o], seen = new Set([key(ox, oz)]);
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      for (const [dx, dz] of HZ) {
+        const k = key(c.x + dx, c.z + dz), n = cols.get(k);
+        if (n && !seen.has(k) && !steep(cols, n)) { list.push(n); seen.add(k); }
+      }
+    }
+    return new Map(list.map(c => [key(c.x, c.z), c]));
+  }
+  const sideFluid = (L, x, y, z) => HZ.some(([dx, dz]) => B.fluid(L.getBlock(x + dx, y, z + dz)) !== 0);
+  return (L, r, ox, oy, oz) => {
+    const carveDepth = carveDepthP(r);
+    if (oy <= L.minY + carveDepth) return false;
+    const len = Math.trunc(maxLength / 2), yaw = fr(r.nextFloat() * TWO_PI_F), fillDepth = fillDepthP(r);
+    let cols = new Map();
+    for (let d = 0; d < 2; d++) branch(L, r, cols, ox, oy, oz, len, carveDepth, fr(yaw + fr(d * PI_F)));
+    cols = keepConnected(cols, ox, oz);
+    if (cols.size < minFootprint) return false;
+    let lowest = Infinity; for (const c of cols.values()) lowest = Math.min(lowest, c.y);
+    const fillLevel = Math.min(oy - fillDepth, lowest - 1);
+    const sorted = [...cols.values()].sort((a, b) => a.x - b.x || a.z - b.z);
+    for (const c of sorted) {
+      const bottom = c.y - c.depth;
+      let carved = false;
+      for (let y = c.y; y >= bottom; y--) {
+        const fill = fillP.opt(r, L, c.x, y, c.z);
+        const shouldFill = fill !== -1 && y <= fillLevel;
+        if (!shouldFill && sideFluid(L, c.x, y, c.z)) break;
+        const place = shouldFill ? fill : AIR;
+        for (const [dx, dz] of HZ) {   // sealExternalSides
+          const nx = c.x + dx, nz = c.z + dz;
+          if (barrier(L, nx, y, nz)) continue;
+          const n = cols.get(key(nx, nz));
+          if (n && y >= n.y - n.depth && y <= n.y) continue;
+          if (B.base(L.getBlock(nx, y, nz)) !== B.base(place)) L.setBlock(nx, y, nz, c.block, 2);
+        }
+        L.setBlock(c.x, y, c.z, place, 2);
+        if (shouldFill && y === bottom && !barrier(L, c.x, y - 1, c.z) && B.base(L.getBlock(c.x, y - 1, c.z)) !== B.base(place)) L.setBlock(c.x, y - 1, c.z, c.block, 2);
+        carved = true;
+      }
+      if (carved) { const s = surfaceP.opt(r, L, c.x, c.y, c.z); if (s !== -1) L.setBlock(c.x, c.y, c.z, s, 2); }
+    }
+    return true;
+  };
+};

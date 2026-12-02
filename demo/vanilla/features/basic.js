@@ -7,7 +7,7 @@ import { HM } from './world.js';
 import { stateFromJson, DIRS, UP, dirByName } from './blocks.js';
 
 const fr = Math.fround;
-import { msin, mcos } from '../version.js';   // Mth.sin / Mth.cos (the table lookup changed in 26.4)
+import { msin, mcos, atLeast } from '../version.js';   // Mth.sin / Mth.cos (the table lookup changed in 26.4)
 export { msin, mcos };
 const PI_F = fr(Math.PI);
 
@@ -20,7 +20,9 @@ function isAdjacentToAir(K, get, x, y, z) {
   for (let d = 0; d < 6; d++) if (K.B.isAir(get(x + DIRS[d][0], y + DIRS[d][1], z + DIRS[d][2]))) return true;
   return false;
 }
+const v264 = K => K.v264;
 FEATURES.ore = (K, j) => {
+  if (v264(K)) return ore264(K, j);
   const targets = oreTargets(K, j), size = j.size, discard = fr(j.discard_chance_on_air_exposure);
   const canPlace = (L, s, r, t, x, y, z) => t.test(s, x, y, z, r) && (shouldSkipAirCheck(r, discard) || !isAdjacentToAir(K, L.getBlock, x, y, z));
   return (L, r, ox, oy, oz) => {
@@ -87,9 +89,94 @@ FEATURES.ore = (K, j) => {
     return placed > 0;
   }
 };
+// 26.4 OreFeature: the same blobs, but the overlap prune walks the segment ((j - i) * step length, stopping past the
+// largest radius), each column's y range (union over the blobs) is computed first, and the blocks are then written column
+// by column (x, then z, then y up) — which changes the order of the target tests' and air checks' random draws. The first
+// target whose rule matches ends the target loop even when the air check fails.
+function ore264(K, j) {
+  const targets = oreTargets(K, j), size = j.size, discard = fr(j.discard_chance_on_air_exposure);
+  return (L, r, ox, oy, oz) => {
+    const dir = fr(r.nextFloat() * PI_F);
+    const spreadXY = fr(size / 8.0);
+    const maxR = Math.ceil(fr(fr(fr(fr(size / 16.0) * 2.0) + 1.0) / 2.0));
+    const x0 = ox + Math.sin(dir) * spreadXY, x1 = ox - Math.sin(dir) * spreadXY;
+    const z0 = oz + Math.cos(dir) * spreadXY, z1 = oz - Math.cos(dir) * spreadXY;
+    const y0 = oy + r.nextIntBound(3) - 2, y1 = oy + r.nextIntBound(3) - 2;
+    const cs = Math.ceil(spreadXY);
+    const xS = ox - cs - maxR, yS = oy - 2 - maxR, zS = oz - cs - maxR, sXZ = 2 * (cs + maxR);
+    for (let xp = xS; xp < xS + sXZ; xp++) for (let zp = zS; zp < zS + sXZ; zp++)
+      if (L.getHeight(HM.OCEAN_FLOOR_WG, xp, zp) >= yS) return doPlace(L, r, x0, x1, z0, z1, y0, y1, xS, zS, sXZ);
+    return false;
+  };
+  function doPlace(L, r, x0, x1, z0, z1, y0, y1, xS, zS, sXZ) {
+    const data = new Float64Array(size * 4);
+    let maxRadius = 0.0;
+    for (let i = 0; i < size; i++) {
+      const step = fr(i / size);
+      const xx = x0 + step * (x1 - x0), yy = y0 + step * (y1 - y0), zz = z0 + step * (z1 - z0);
+      const ss = r.nextDouble() * size / 16.0;
+      const rr = (fr(msin(fr(PI_F * step)) + 1.0) * ss + 1.0) / 2.0;
+      data[i * 4] = xx; data[i * 4 + 1] = yy; data[i * 4 + 2] = zz; data[i * 4 + 3] = rr;
+      maxRadius = Math.max(maxRadius, rr);
+    }
+    const ddx = x1 - x0, ddy = y1 - y0, ddz = z1 - z0, stepDist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz) / size;
+    for (let a = 0; a < size - 1; a++) {
+      if (data[a * 4 + 3] <= 0.0) continue;
+      const radius = data[a * 4 + 3];
+      for (let b = a + 1; b < size; b++) {
+        const other = data[b * 4 + 3];
+        if (other <= 0.0) continue;
+        const dist = (b - a) * stepDist, dr = radius - other;
+        if (dr * dr > dist * dist) {
+          if (!(dr > 0.0)) { data[a * 4 + 3] = -1.0; break; }
+          data[b * 4 + 3] = -1.0;
+        }
+        if (dist > maxRadius) break;
+      }
+    }
+    const lo = L.minY, hi = L.maxY - 1, gx1 = xS + sXZ - 1, gz1 = zS + sXZ - 1;   // level.getMaxY(): the top block
+    const cMin = new Int32Array(sXZ * sXZ).fill(2147483647), cMax = new Int32Array(sXZ * sXZ).fill(-2147483648);
+    let tx0 = sXZ, tx1 = -1, tz0 = sXZ, tz1 = -1;
+    for (let i = 0; i < size; i++) {
+      const rr = data[i * 4 + 3];
+      if (rr < 0.0) continue;
+      const rSq = rr * rr, xx = data[i * 4], yy = data[i * 4 + 1], zz = data[i * 4 + 2];
+      const xMin = Math.max(Math.floor(xx - rr), xS), zMin = Math.max(Math.floor(zz - rr), zS);
+      const xMax = Math.min(Math.max(Math.floor(xx + rr), xMin), gx1), zMax = Math.min(Math.max(Math.floor(zz + rr), zMin), gz1);
+      tx0 = Math.min(tx0, xMin - xS); tx1 = Math.max(tx1, xMax - xS); tz0 = Math.min(tz0, zMin - zS); tz1 = Math.max(tz1, zMax - zS);
+      for (let x = xMin; x <= xMax; x++) {
+        const dx = x + 0.5 - xx, remX = rSq - dx * dx;
+        if (remX <= 0.0) continue;
+        for (let z = zMin; z <= zMax; z++) {
+          const dz = z + 0.5 - zz, rem = remX - dz * dz;
+          if (rem <= 0.0) continue;
+          const half = Math.sqrt(rem);
+          const yLow = Math.max(Math.floor(yy - 0.5 - half) + 1, lo), yHigh = Math.min(Math.ceil(yy - 0.5 + half) - 1, hi);
+          if (yLow <= yHigh) { const k = (x - xS) * sXZ + (z - zS); cMin[k] = Math.min(cMin[k], yLow); cMax[k] = Math.max(cMax[k], yHigh); }
+        }
+      }
+    }
+    let placed = 0;
+    for (let gx = tx0; gx <= tx1; gx++) for (let gz = tz0; gz <= tz1; gz++) {
+      const k = gx * sXZ + gz, yMin = cMin[k];
+      if (yMin === 2147483647) continue;
+      const x = xS + gx, z = zS + gz;
+      for (let y = yMin; y <= cMax[k]; y++) {
+        if (!L.canWrite(x, y, z)) continue;
+        const s = L.getBlock(x, y, z);
+        for (const t of targets) {
+          if (!t.test(s, x, y, z, r)) continue;
+          if (shouldSkipAirCheck(r, discard) || !isAdjacentToAir(K, L.getBlock, x, y, z)) { L.setBlockRaw(x, y, z, t.state); placed++; }
+          break;
+        }
+      }
+    }
+    return placed > 0;
+  }
+}
 FEATURES.scattered_ore = (K, j) => {
   const targets = oreTargets(K, j), size = j.size, discard = fr(j.discard_chance_on_air_exposure);
-  const axis = (r, m) => Math.round(fr(fr(r.nextFloat() - r.nextFloat()) * m));
+  const axis = (r, m) => Math.round(fr(fr(r.nextFloat() - r.nextFloat()) * m)), brk = v264(K);
   return (L, r, ox, oy, oz) => {
     const n = r.nextIntBound(size + 1);
     for (let i = 0; i < n; i++) {
@@ -97,6 +184,11 @@ FEATURES.scattered_ore = (K, j) => {
       const x = ox + axis(r, m), y = oy + axis(r, m), z = oz + axis(r, m);
       const s = L.getBlock(x, y, z);
       for (const t of targets) {
+        if (brk) {   // 26.4: the first matching target ends the loop, placed or not
+          if (!t.test(s, x, y, z, r)) continue;
+          if (shouldSkipAirCheck(r, discard) || !isAdjacentToAir(K, L.getBlock, x, y, z)) L.setBlock(x, y, z, t.state, 2);
+          break;
+        }
         if (t.test(s, x, y, z, r) && (shouldSkipAirCheck(r, discard) || !isAdjacentToAir(K, L.getBlock, x, y, z))) { L.setBlock(x, y, z, t.state, 2); break; }
       }
     }

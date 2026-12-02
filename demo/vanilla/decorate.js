@@ -33,7 +33,7 @@ export function createDecorator(cg, loader, { placeStructuresForStep = null, str
   hot = 1 << 30, finalsCache = cacheChunks } = {}) {
   const biomes = cg.biomes;
   const G = cg.gen, genCtx = { minY: Math.max(G.minY, G.settings.noise.min_y), height: Math.min(G.height, G.genDepth ?? G.height), seaLevel: G.seaLevel };
-  const K = createFeatureContext(loader, biomes, { seaLevel: G.seaLevel, worldSeed: BigInt.asIntN(64, BigInt(G.seed)), gen: genCtx, genDepth: G.genDepth ?? G.height });
+  const K = createFeatureContext(loader, biomes, { seaLevel: G.seaLevel, worldSeed: BigInt.asIntN(64, BigInt(G.seed)), gen: genCtx, genDepth: G.genDepth ?? G.height, version: G.version ?? '26.3' });
   const B = K.B;
   K.templatePlacer = templatePlacer ?? structures?.placer ?? null;
   const worldSeed = BigInt.asIntN(64, BigInt(cg.gen.seed));

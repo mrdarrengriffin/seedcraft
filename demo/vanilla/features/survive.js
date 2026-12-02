@@ -107,7 +107,7 @@ export function createSurvival(B) {
         const sup = tag('supports_cocoa');
         return (L, s, x, y, z) => { const d = dirByName(B.prop(s, 'facing')); return sup(L.getBlock(x + DIRS[d][0], y + DIRS[d][1], z + DIRS[d][2])); };
       }
-      case 'ShelfMushroomBlock': case 'BaseCoralWallFanBlock': case 'CoralWallFanBlock': case 'AmethystClusterBlock':
+      case 'ShelfMushroomBlock': case 'BaseCoralWallFanBlock': case 'CoralWallFanBlock': case 'AmethystClusterBlock': case 'AbstractCrystalClusterBlock':
         return (L, s, x, y, z) => { const d = dirByName(B.prop(s, 'facing')), o = OPPOSITE[d]; return B.sturdy(L.getBlock(x + DIRS[o][0], y + DIRS[o][1], z + DIRS[o][2]), d, 0); };
       case 'CoralPlantBlock': case 'CoralFanBlock': case 'BaseCoralPlantTypeBlock': case 'BaseCoralPlantBlock': case 'BaseCoralFanBlock':
         return (L, s, x, y, z) => B.sturdy(L.getBlock(x, y - 1, z), UP, 0);

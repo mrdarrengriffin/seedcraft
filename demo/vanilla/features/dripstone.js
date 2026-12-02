@@ -39,7 +39,8 @@ function speleothemKit(K, j) {
   const emptyOrWater = s => B.isAir(s) || B.is(s, 'water');
   const placeBase = (L, x, y, z) => { if (repl(L.getBlock(x, y, z))) { L.setBlock(x, y, z, base, 2); return true; } return false; };
   const pointedState = (dir, th) => B.with(B.with(pointed, dirProp, dir === UP ? 'up' : 'down'), 'thickness', th);
-  function grow(L, x, y, z, dir, height, merged) {
+  // transform: 26.4 placement_options.base_block_transformer ('set_attached': the column's first block gets attached=true)
+  function grow(L, x, y, z, dir, height, merged, transform = 'none') {
     const o = OPPOSITE[dir];
     if (!isBase(L.getBlock(x, y + DIRS[o][1], z))) return;
     const seq = [];
@@ -47,8 +48,10 @@ function speleothemKit(K, j) {
     if (height >= 2) seq.push('frustum');
     if (height >= 1) seq.push(merged ? 'tip_merge' : 'tip');
     let py = y;
-    for (const th of seq) {
-      const s = B.with(pointedState(dir, th), 'waterlogged', B.isWaterFluid(L.getBlock(x, py, z)) ? 'true' : 'false');
+    for (let i = 0; i < seq.length; i++) {
+      let p = pointedState(dir, seq[i]);
+      if (i === 0 && transform === 'set_attached' && B.hasProp(p, 'attached')) p = B.with(p, 'attached', 'true');
+      const s = B.with(p, 'waterlogged', B.isWaterFluid(L.getBlock(x, py, z)) ? 'true' : 'false');
       L.setBlock(x, py, z, s, 2);
       py += DIRS[dir][1];
     }
@@ -89,6 +92,10 @@ FEATURES.speleothem_cluster = (K, j) => {
   const chanceMax = fr(j.chance_of_speleothem_at_max_distance_from_center), edgeMax = j.max_distance_from_edge_affecting_chance_of_speleothem, centerMax = j.max_distance_from_center_affecting_height_bias;
   const notEmpty = s => !S.emptyOrWater(s);
   const baseStone = B.tag('minecraft:base_stone_overworld');
+  // 26.4 placement_options (defaults = 26.3 behaviour, except that the heights are cut at the first non-placeable block)
+  const po = j.placement_options ?? {}, mode = po.placement_mode ?? 'floor_and_ceiling', transform = po.base_block_transformer ?? 'none';
+  const canPlace = (po.allow_water_placement ?? true) ? S.emptyOrWater : s => B.isAir(s), v264 = K.v264;
+  const available = (L, x, y, z, dy, want) => { let n = 0; while (n < want && canPlace(L.getBlock(x, y, z))) { n++; y += dy; } return n; };
   const WATER = B.state('minecraft:water');
   const isLava = (L, x, y, z) => B.is(L.getBlock(x, y, z), 'lava');
   const adjWater = (L, x, y, z) => { const s = L.getBlock(x, y, z); return baseStone(s) || B.isWaterFluid(s); };
@@ -118,10 +125,13 @@ FEATURES.speleothem_cluster = (K, j) => {
     return true;
   };
   function placeColumn(L, r, x, y, z, dx, dz, wet, chance, clusterH, dens) {
-    const col = columnScan(L, x, y, z, range, S.emptyOrWater, notEmpty);
+    const col = columnScan(L, x, y, z, range, v264 ? canPlace : S.emptyOrWater, notEmpty);
     if (!col) return;
-    const ceiling = col.ceiling;
-    let floor = col.floor;
+    const ceiling = mode !== 'floor_only' ? col.ceiling : null;
+    let floor = mode !== 'ceiling_only' ? col.floor : null;
+    // getMaxHeightForThisColumn (the scanned column's height counts unless both ends are used)
+    const scanH = col.ceiling !== null && col.floor !== null ? col.ceiling - col.floor - 1 : null;
+    const maxH = mode !== 'floor_and_ceiling' && scanH !== null ? Math.min(clusterH, scanH) : clusterH;
     if (ceiling === null && floor === null) return;
     const wantPool = r.nextFloat() < wet;
     if (wantPool && floor !== null && canPool(L, x, floor, z)) { L.setBlock(x, floor, z, WATER, 2); floor = floor - 1; }
@@ -129,13 +139,13 @@ FEATURES.speleothem_cluster = (K, j) => {
     let topH = 0;
     if (ceiling !== null && wantTop && !isLava(L, x, ceiling, z)) {
       replaceWithBase(L, x, ceiling, z, thick(r), 1);
-      topH = spHeight(r, dx, dz, dens, floor !== null ? Math.min(clusterH, ceiling - floor) : clusterH);
+      topH = spHeight(r, dx, dz, dens, mode === 'floor_and_ceiling' && floor !== null ? Math.min(clusterH, ceiling - floor) : maxH);
     }
     const wantBot = r.nextDouble() < chance;
     let botH = 0;
     if (floor !== null && wantBot && !isLava(L, x, floor, z)) {
       replaceWithBase(L, x, floor, z, thick(r), -1);
-      botH = ceiling !== null ? Math.max(0, topH + (r.nextIntBound(2 * maxDiff + 1) - maxDiff)) : spHeight(r, dx, dz, dens, clusterH);
+      botH = ceiling !== null ? Math.max(0, topH + (r.nextIntBound(2 * maxDiff + 1) - maxDiff)) : spHeight(r, dx, dz, dens, maxH);
     }
     let aTop, aBot;
     if (ceiling !== null && floor !== null && ceiling - topH <= floor + botH) {
@@ -143,13 +153,19 @@ FEATURES.speleothem_cluster = (K, j) => {
       const bottom = r.nextIntBound(highest + 1 - lowest + 1) + lowest;
       aTop = ceiling - bottom; aBot = bottom - 1 - floor;
     } else { aTop = topH; aBot = botH; }
+    if (v264) {
+      if (ceiling !== null) aTop = available(L, x, ceiling - 1, z, -1, aTop);
+      if (floor !== null) aBot = available(L, x, floor + 1, z, 1, aBot);
+    }
     const colH = ceiling !== null && floor !== null ? ceiling - floor - 1 : null;
     const merge = r.nextBoolean() && aTop > 0 && aBot > 0 && colH !== null && aTop + aBot === colH;
-    if (ceiling !== null) S.grow(L, x, ceiling - 1, z, DOWN, aTop, merge);
-    if (floor !== null) S.grow(L, x, floor + 1, z, UP, aBot, merge);
+    if (ceiling !== null) S.grow(L, x, ceiling - 1, z, DOWN, aTop, merge, transform);
+    if (floor !== null) S.grow(L, x, floor + 1, z, UP, aBot, merge, transform);
   }
 };
 
+// 26.4 large_speleothem: large_dripstone with its block in base_block
+FEATURES.large_speleothem = (K, j) => FEATURES.large_dripstone(K, j);
 FEATURES.large_dripstone = (K, j) => {
   const { B } = K;
   const repl = blockSetTest(B, j.replaceable_blocks), range = j.floor_to_ceiling_search_range ?? 30;
@@ -157,10 +173,10 @@ FEATURES.large_dripstone = (K, j) => {
   const scaleP = floatProvider(j.height_scale), ratio = fr(j.max_column_radius_to_cave_height_ratio);
   const topBlunt = floatProvider(j.stalactite_bluntness), botBlunt = floatProvider(j.stalagmite_bluntness), windP = floatProvider(j.wind_speed);
   const minRW = j.min_radius_for_wind, minBW = fr(j.min_bluntness_for_wind);
-  const DRIP = B.state('minecraft:dripstone_block'), baseStone = B.tag('minecraft:base_stone_overworld');
+  const DRIP = B.state(j.base_block ? blockName(j.base_block) : 'minecraft:dripstone_block'), baseStone = B.tag('minecraft:base_stone_overworld');
   const emptyOrWater = s => B.isAir(s) || B.is(s, 'water');
   const ewl = s => emptyOrWater(s) || B.is(s, 'lava');
-  const isBaseOrLava = s => B.is(s, 'dripstone_block') || repl(s) || B.is(s, 'lava');
+  const isBaseOrLava = s => B.base(s) === B.base(DRIP) || repl(s) || B.is(s, 'lava');
   const spHeight = (d, rad, scale, blunt) => {
     if (d < blunt) d = blunt;
     const rr = d / rad * 0.384;

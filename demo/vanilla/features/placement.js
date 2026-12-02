@@ -104,9 +104,10 @@ export function compileModifier(K, j) {
       return (ctx, r, x, y, z, out) => { for (const [px, py, pz] of ps) if ((px >> 4) === (x >> 4) && (pz >> 4) === (z >> 4)) out(px, py, pz); };
     }
     case 'cuboid': {
-      const xz = intProvider(j.xz_size), ys = intProvider(j.y_size), edges = j.include_edges ?? true, interior = j.include_interior ?? true;
+      // 26.4 spans 0..size-1 (26.3: 0..size inclusive; the data's sizes grew by one to match)
+      const xz = intProvider(j.xz_size), ys = intProvider(j.y_size), edges = j.include_edges ?? true, interior = j.include_interior ?? true, k = K.v264 ? 1 : 0;
       return (ctx, r, ox, oy, oz, out) => {
-        const h = ys(r), w = xz(r), l = xz(r);
+        const h = ys(r) - k, w = xz(r) - k, l = xz(r) - k;
         for (let x = 0; x <= w; x++) for (let y = 0; y <= h; y++) for (let z = 0; z <= l; z++) {
           const xe = x === 0 || x === w, ye = y === 0 || y === h, ze = z === 0 || z === l;
           if ((edges || !xe || !ye) && (edges || !ze || !ye) && (edges || !xe || !ze) && (interior || xe || ye || ze)) out(x + ox, y + oy, z + oz);

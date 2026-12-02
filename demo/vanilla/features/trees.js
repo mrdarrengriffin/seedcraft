@@ -73,7 +73,8 @@ FEATURES.tree = (K, j) => {
       if (x < bx0) bx0 = x; if (y < by0) by0 = y; if (z < bz0) bz0 = z; if (x > bx1) bx1 = x; if (y > by1) by1 = y; if (z > bz1) bz1 = z;
     }
     if (bx0 === Infinity) return false;
-    const shape = updateLeaves(K, L, [bx0, by0, bz0, bx1, by1, bz1], trunks, decos, rootSet);
+    const box = [bx0, by0, bz0, bx1, by1, bz1];
+    const shape = K.v264 ? updateLeaves264(K, L, box, trunks, decos, rootSet, leaves) : updateLeaves(K, L, box, trunks, decos, rootSet);
     K.updateShapeAtEdge(L, 3, shape, bx1 - bx0 + 1, by1 - by0 + 1, bz1 - bz0 + 1, bx0, by0, bz0);
     return true;
   };
@@ -114,6 +115,36 @@ function updateLeaves(K, L, [x0, y0, z0, x1, y1, z1], logs, decos, rootSet) {
     }
     d++;
   }
+}
+
+// 26.4 TreeFeature.updateLeaves: a level-by-level BFS from the logs (logs, decorations and roots fill the shape first);
+// a neighbour leaf is set to the BFS distance only when its own distance isn't smaller (leaves of other trees closer to
+// their logs stop the walk); afterwards every foliage position joins the shape (for updateShapeAtEdge).
+function updateLeaves264(K, L, [x0, y0, z0, x1, y1, z1], logs, decos, rootSet, foliage) {
+  const { B } = K;
+  const sy = y1 - y0 + 1, sz = z1 - z0 + 1;
+  const shape = new Uint8Array((x1 - x0 + 1) * sy * sz);
+  const idx = (x, y, z) => ((x - x0) * sy + (y - y0)) * sz + (z - z0);
+  const inside = (x, y, z) => x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1;
+  const preventsDecay = B.tag('minecraft:prevents_nearby_leaf_decay');
+  for (const set of [logs, decos, rootSet]) for (const [x, y, z] of set) shape[idx(x, y, z)] = 1;
+  let cur = logs.toArray().map(p => p.slice()), next = [], d = 0;
+  while (cur.length || next.length) {
+    if (!cur.length) { cur = next; next = []; d++; }
+    const [x, y, z] = cur.pop(), nd = d + 1;
+    for (let k = 0; k < 6; k++) {
+      const nx = x + DIRS[k][0], ny = y + DIRS[k][1], nz = z + DIRS[k][2];
+      if (!inside(nx, ny, nz) || shape[idx(nx, ny, nz)]) continue;
+      const ns = L.getBlock(nx, ny, nz);
+      const dist = preventsDecay(ns) ? 0 : B.hasProp(ns, 'distance') ? +B.prop(ns, 'distance') : -1;
+      if (dist < 0 || dist < nd) continue;
+      L.setBlock(nx, ny, nz, B.with(ns, 'distance', nd), FLAGS);
+      shape[idx(nx, ny, nz)] = 1;
+      if (nd + 1 < 7) next.push([nx, ny, nz]);
+    }
+  }
+  for (const [x, y, z] of foliage) shape[idx(x, y, z)] = 1;
+  return shape;
 }
 
 // ---------------------------------------------------------------- feature size

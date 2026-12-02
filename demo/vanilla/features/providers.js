@@ -5,6 +5,7 @@ import { STATES } from '../surface.js';
 import { NormalNoise } from '../noise.js';
 import { Legacy } from '../random.js';
 import { stateFromJson, DIRS, dirByName } from './blocks.js';
+import { HM } from './world.js';
 
 const fr = Math.fround;
 const T = j => j.type.replace('minecraft:', '');
@@ -112,13 +113,17 @@ export function blockSetTest(B, v) {
   const memo = [];
   return id => { const b = B.base(id); let r = memo[b]; if (r === undefined) memo[b] = r = names.has(B.blockNames[b]); return r; };
 }
-function fluidSetTest(B, loader, v) {
+// B.fluid codes: 0 none, 1 water source, 2 flowing water, 3 lava source, 4 flowing lava. 26.4 has one fluid per liquid
+// (`water` matches flowing water too) with source/level properties; `state` ({source: "true"|"false"}) narrows it.
+function fluidSetTest(B, loader, v, v264 = false, state = null) {
   let names;
   if (typeof v === 'string' && v.startsWith('#')) names = loader.json(`minecraft/tags/fluid/${v.slice(11)}.json`).values;
   else names = [].concat(v);
   const s = new Set(names.map(n => n.replace('minecraft:', '')));
-  const codes = [0, s.has('water') ? 1 : 0, s.has('flowing_water') ? 1 : 0, s.has('lava') ? 1 : 0, s.has('flowing_lava') ? 1 : 0];
-  return id => codes[B.fluid(id)] === 1;
+  const codes = [0, s.has('water') ? 1 : 0, s.has('flowing_water') || (v264 && s.has('water')) ? 1 : 0, s.has('lava') ? 1 : 0, s.has('flowing_lava') || (v264 && s.has('lava')) ? 1 : 0];
+  if (state && Object.keys(state).some(k => k !== 'source')) throw new Error('matching_fluids state ' + JSON.stringify(state));
+  const src = state?.source === undefined ? null : String(state.source) === 'true';
+  return id => { const c = B.fluid(id); return codes[c] === 1 && (src === null || (c === 1 || c === 3) === src); };
 }
 
 // ---- block state providers. Returns { get(r, L, x, y, z) → id, opt(r, L, x, y, z) → id | -1 }
@@ -238,7 +243,8 @@ export function blockPredicate(K, j) {
     case 'any_of': { const ps = j.predicates.map(p => blockPredicate(K, p)); return (L, x, y, z) => { for (const p of ps) if (p(L, x, y, z)) return true; return false; }; }
     case 'matching_blocks': return stateTest(blockSetTest(B, j.blocks));
     case 'matching_block_tag': return stateTest(B.tag(j.tag));
-    case 'matching_fluids': return stateTest(fluidSetTest(B, loader, j.fluids));
+    case 'matching_fluids': return stateTest(fluidSetTest(B, loader, j.fluids, K.v264, j.state));
+    case 'below_heightmap': { const t = HM[j.heightmap]; return (L, x, y, z) => y < L.getHeight(t, x, z); }   // 26.4; no offset field
     case 'solid': return stateTest(id => B.solid(id));
     case 'replaceable': return stateTest(id => B.replaceable(id));
     case 'has_sturdy_face': { const d = dirByName(j.direction); return stateTest(id => B.sturdy(id, d, 0)); }
