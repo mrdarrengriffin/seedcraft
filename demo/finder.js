@@ -639,12 +639,12 @@ function drawStructures(ctx, v) {
     }
 }
 // The game's own explorer-map markers (textures/map/decorations in the visitor's jar) where it has one for the structure;
-// otherwise the set's item icon on a disc in the set's colour; a coloured dot until the game data is in.
+// otherwise the set's item icon as it is; a coloured dot until the game data is in.
 const DECO = {village_plains: 'plains_village', village_desert: 'desert_village', village_savanna: 'savanna_village', village_snowy: 'snowy_village',
     village_taiga: 'taiga_village', mansion: 'woodland_mansion', monument: 'ocean_monument', ancient_city: 'ancient_city', trial_chambers: 'trial_chambers',
     desert_pyramid: 'desert_pyramid', jungle_pyramid: 'jungle_temple', swamp_hut: 'swamp_hut', mineshaft: 'mineshaft', mineshaft_mesa: 'mineshaft',
     ocean_ruin_warm: 'warm_ocean_ruins', ocean_ruin_cold: 'warm_ocean_ruins', buried_treasure: 'red_x'};
-const decoOf = id => { const n = String(id).replace('minecraft:', ''); return DECO[n] ?? (n.startsWith('abandoned_camp') ? 'abandoned_camp' : null); };
+const decoOf = id => DECO[String(id).replace('minecraft:', '')] ?? null;   // abandoned camps: the campfire item reads better than the game's tent marker
 const images = new Map();
 function imageOf(url) {
     if (!url) return null;
@@ -661,10 +661,8 @@ function marker(ctx, [sx, sy], s, dpr, st) {
         if (deco) {   // 8x8 pixel art with its own outline, at a whole multiple so its pixels stay crisp
             const k = Math.max(2, Math.round(2.25 * dpr)), w = im.naturalWidth * k, h = im.naturalHeight * k;
             ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - h / 2), w, h);
-        } else {   // a 16x16 item on a disc in the set's colour
-            ctx.beginPath(); ctx.arc(sx, sy, 10 * dpr, 0, Math.PI * 2); ctx.fillStyle = 'rgba(17,22,27,.85)'; ctx.fill();
-            ctx.lineWidth = 2 * dpr; ctx.strokeStyle = s.color; ctx.stroke();
-            const w = Math.round(14 * dpr); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
+        } else {   // the 16x16 item, at a whole multiple
+            const w = 16 * Math.max(1, Math.round(1.25 * dpr)); ctx.drawImage(im, Math.round(sx - w / 2), Math.round(sy - w / 2), w, w);
         }
         ctx.restore(); return;
     }
