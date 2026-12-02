@@ -1,0 +1,877 @@
+---
+// /skin/ — the 3D skin viewer. A skin comes from a PNG the visitor picks or drops (it never leaves their browser), a player
+// name (/api/player/<name>, worker/index.ts; the skin itself loads in the browser from textures.minecraft.net), a pasted
+// textures.minecraft.net link, or the game's own default skins, read in the browser from Mojang's jar (src/lib/game-skins.ts).
+// The model is src/lib/skin3d.ts, shared with the Player lookup. State in the hash: #name=… | #tex=<hash> | #default=wide/steve,
+// plus pose, bg, arms and anim.
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+
+const slug = 'skin';
+const tool = toolBySlug(slug);
+const faq = [
+  ['What size is a skin file?', 'A skin is a 64×64 PNG. Older skins are 64×32: the game copies their right arm and leg to the left, and this viewer does the same, so they look as they do in the game.'],
+  ['What is the difference between classic and slim arms?', 'Classic (Steve) arms are 4 pixels wide; slim (Alex) arms are 3. The skin file looks almost the same either way, so the model is chosen when the skin is uploaded. Here it is picked automatically from the player\'s profile or the unused pixels, and you can switch it.'],
+  ['What is the second layer?', 'Every body part has an outer layer just above the first: the hat, jacket, sleeves and trouser legs. Transparent pixels in it show the layer underneath. You can turn each part\'s outer layer off, as in the game\'s skin customisation settings.'],
+  ['Is my skin uploaded anywhere?', 'No. A file you open is read in your browser and never sent to Seedcraft. Player skins load straight from Mojang\'s texture server.'],
+] as const;
+const jsonLd = [{
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: '3D skin viewer', url: `https://seedcraft.app/${slug}/`,
+  description: 'View any Minecraft: Java Edition skin in 3D from a file, a player name or a texture link: poses, classic or slim arms, layers, screenshots, head avatars and a labelled skin layout with a pixel editor. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+}, {
+  '@context': 'https://schema.org', '@type': 'FAQPage',
+  mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}})),
+}];
+---
+<Site
+  title="3D skin viewer for Minecraft: Java Edition: preview, pose and export skins · Seedcraft"
+  description="Preview a Java skin in 3D from a PNG, a player name or a texture link. Poses, slim or classic arms, layers, screenshots, head avatars and a skin editor. Free, no ads."
+  ogTitle="3D skin viewer · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://textures.minecraft.net" crossorigin>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}3D skin viewer</h1>
+    <p class="lede">Turn any Java skin around in 3D: your own PNG, a player's skin or a texture link. Pose it, switch arms and layers, take a screenshot, save a head avatar, and see the file laid out part by part.</p>
+  </div>
+
+  <section class="panel source" aria-labelledby="srcTitle">
+    <h2 id="srcTitle" class="sr-only">Load a skin</h2>
+    <div class="src-grid">
+      <form class="row" id="nameForm">
+        <label class="field grow" for="name"><span class="label">Player</span>
+          <input id="name" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" maxlength="36" placeholder="name or UUID"></label>
+        <button class="btn primary" type="submit">Show</button>
+      </form>
+      <form class="row" id="texForm">
+        <label class="field grow" for="tex"><span class="label">Texture link</span>
+          <input id="tex" type="url" spellcheck="false" autocomplete="off" enterkeyhint="go" placeholder="https://textures.minecraft.net/texture/…"></label>
+        <button class="btn" type="submit">Load</button>
+      </form>
+      <div class="row">
+        <label class="btn" for="file" id="fileBtn">Open a PNG…</label>
+        <input id="file" type="file" accept="image/png" class="sr-only" tabindex="-1">
+        <span class="note">or drop one on the viewer, or paste it</span>
+      </div>
+      <div class="row defaults">
+        <span class="note">The game's skins:</span>
+        <button class="btn small" type="button" data-default="wide/steve">Steve</button>
+        <button class="btn small" type="button" data-default="slim/alex">Alex</button>
+        <label class="field small-select" for="moreDefaults"><span class="sr-only">More default skins</span>
+          <select id="moreDefaults"><option value="">More…</option></select></label>
+      </div>
+    </div>
+  </section>
+
+  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+
+  <div class="main">
+    <section class="stage-wrap" aria-label="3D view">
+      <div class="stage" id="stage" data-bg="studio">
+        <canvas id="bg" aria-hidden="true"></canvas>
+        <canvas id="view" tabindex="0" aria-label="3D view of the skin. Drag to turn it, right-drag or Shift-drag to move it, scroll or pinch to zoom; arrow keys turn it, Shift and arrows move it, + and - zoom, 0 resets."></canvas>
+        <div class="stage-tools">
+          <button class="btn square ghost" type="button" id="reset" title="Reset the view" aria-label="Reset the view"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8a5 5 0 1 0 1.5-3.6M3 2v3h3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+          <button class="btn square ghost" type="button" id="full" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+        </div>
+        <p class="caption" id="caption" aria-live="polite"></p>
+        <div class="drop" id="drop" hidden><span>Drop the skin to load it</span></div>
+        <p class="note nogl" id="nogl" hidden>The 3D view needs WebGL 2, which this browser doesn't offer. The skin layout below still works.</p>
+      </div>
+      <p class="note hint">Drag to turn it; right-drag, Shift-drag or two fingers move it; scroll or pinch to zoom; double-click resets.</p>
+    </section>
+
+    <section class="panel controls" aria-label="View options">
+      <div class="group">
+        <h3 id="armsTitle">Arms</h3>
+        <div class="seg" role="group" aria-labelledby="armsTitle">
+          <button class="btn" type="button" data-arms="auto" aria-pressed="true">Auto</button>
+          <button class="btn" type="button" data-arms="classic" aria-pressed="false">Classic</button>
+          <button class="btn" type="button" data-arms="slim" aria-pressed="false">Slim</button>
+        </div>
+        <p class="note" id="armsNote"></p>
+      </div>
+
+      <div class="group">
+        <h3>Pose</h3>
+        <div class="row">
+          <label class="field grow" for="pose"><span class="label">Pose</span>
+            <select id="pose">
+              <option value="stand">Standing</option><option value="walk">Walking</option><option value="run">Running</option>
+              <option value="wave">Waving</option><option value="crouch">Crouching</option><option value="sit">Sitting</option>
+              <option value="fly">Flying (elytra)</option><option value="swim">Swimming</option>
+            </select></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="animate" checked> Animate</label>
+          <label class="check"><input type="checkbox" id="spin"> Spin</label>
+          <label class="check" id="capeLabel"><input type="checkbox" id="cape" checked disabled> Cape</label>
+          <label class="check"><input type="checkbox" id="elytra"> Elytra</label>
+        </div>
+      </div>
+
+      <fieldset class="group">
+        <legend><h3>Second layer</h3></legend>
+        <div class="layers">
+          <label class="check"><input type="checkbox" data-layer="head" checked> Hat</label>
+          <label class="check"><input type="checkbox" data-layer="body" checked> Jacket</label>
+          <label class="check"><input type="checkbox" data-layer="leftArm" checked> Left sleeve</label>
+          <label class="check"><input type="checkbox" data-layer="rightArm" checked> Right sleeve</label>
+          <label class="check"><input type="checkbox" data-layer="leftLeg" checked> Left trouser leg</label>
+          <label class="check"><input type="checkbox" data-layer="rightLeg" checked> Right trouser leg</label>
+        </div>
+        <button class="btn small" type="button" id="layersAll">All off</button>
+      </fieldset>
+
+      <fieldset class="group">
+        <legend><h3>Background</h3></legend>
+        <div class="swatches" role="radiogroup" aria-label="Background">
+          <button type="button" role="radio" class="swatch" data-bg="studio" aria-checked="true" title="Studio"><span class="sr-only">Studio</span></button>
+          <button type="button" role="radio" class="swatch" data-bg="sky" aria-checked="false" title="Sky"><span class="sr-only">Sky</span></button>
+          <button type="button" role="radio" class="swatch" data-bg="menu" aria-checked="false" title="Dark menu"><span class="sr-only">Dark menu</span></button>
+          <button type="button" role="radio" class="swatch" data-bg="night" aria-checked="false" title="Night"><span class="sr-only">Night</span></button>
+          <button type="button" role="radio" class="swatch" data-bg="plain" aria-checked="false" title="Plain colour"><span class="sr-only">Plain colour</span></button>
+          <button type="button" role="radio" class="swatch" data-bg="none" aria-checked="false" title="Transparent"><span class="sr-only">Transparent</span></button>
+          <label class="colour" for="plainColour" title="The plain colour"><span class="sr-only">Plain colour</span><input type="color" id="plainColour" value="#2b3440"></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="group">
+        <legend><h3>Save</h3></legend>
+        <div class="row">
+          <label class="field grow" for="shotSize"><span class="label">Size</span>
+            <select id="shotSize"><option value="view">As shown (×2)</option><option value="1024">1024 × 1024</option><option value="2048">2048 × 2048</option><option value="1920x1080">1920 × 1080</option></select></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="transparent"> Transparent background</label>
+        </div>
+        <div class="row">
+          <button class="btn primary" type="button" id="shot">Save screenshot</button>
+          <button class="btn" type="button" id="dlSkin">Download skin</button>
+        </div>
+        <div class="avatar-row">
+          <canvas id="avatar" width="8" height="8" aria-label="The head as a 2D avatar" role="img"></canvas>
+          <div class="stack tight">
+            <div class="row">
+              <label class="field" for="avatarSize"><span class="label">Head</span>
+                <select id="avatarSize"><option>64</option><option>128</option><option selected>256</option><option>512</option></select></label>
+              <label class="check"><input type="checkbox" id="avatarHat" checked> Hat layer</label>
+            </div>
+            <button class="btn" type="button" id="dlAvatar">Save head avatar</button>
+          </div>
+        </div>
+      </fieldset>
+    </section>
+  </div>
+
+  <section class="panel layout-panel" aria-labelledby="layoutTitle">
+    <div class="layout-head">
+      <h2 id="layoutTitle">Skin layout</h2>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="labels" checked> Labels</label>
+        <label class="check"><input type="checkbox" id="grid"> Pixel grid</label>
+        <label class="check"><input type="checkbox" id="paint"> Paint</label>
+      </div>
+    </div>
+    <p class="note">The skin file unfolded: each box's top and bottom sit above its right side, front, left side and back. Green outlines are the first layer, yellow the second. "Right" is the wearer's right.</p>
+    <div class="layout-body">
+      <div class="layout-canvas">
+        <canvas id="layout" width="1024" height="1024" tabindex="0" aria-label="The skin file, scaled up, with each part labelled. Hover or touch a pixel to see which part it is."></canvas>
+      </div>
+      <div class="layout-side">
+        <p class="readout" id="readout" aria-live="polite">Point at a pixel to see which part and face it belongs to.</p>
+        <div class="paintbox stack" id="paintbox" hidden>
+          <div class="seg" role="group" aria-label="Paint tool">
+            <button class="btn" type="button" data-tool="pencil" aria-pressed="true">Pencil</button>
+            <button class="btn" type="button" data-tool="eraser" aria-pressed="false">Eraser</button>
+            <button class="btn" type="button" data-tool="picker" aria-pressed="false">Pick colour</button>
+          </div>
+          <div class="row">
+            <label class="colour big" for="colour"><span class="sr-only">Colour</span><input type="color" id="colour" value="#3b8a3e"></label>
+            <span class="note" id="colourHex">#3b8a3e</span>
+            <label class="check"><input type="checkbox" id="mirror"> Mirror to the other side</label>
+          </div>
+          <div class="row">
+            <button class="btn" type="button" id="undo" disabled>Undo</button>
+            <button class="btn" type="button" id="redo" disabled>Redo</button>
+            <button class="btn" type="button" id="revert" disabled>Start again</button>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="button" id="dlEdited" disabled>Download edited skin</button>
+          </div>
+          <div class="inset" id="insetWrap"><canvas id="inset" aria-label="Live 3D preview of your edits. Drag to turn it."></canvas></div>
+          <p class="note">Ctrl+Z undoes, Ctrl+Y redoes. The eraser makes pixels transparent: on the first layer they show black in the game. Mirror paints the matching pixel on the other arm or leg (or the other half of the head and body).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel about" aria-labelledby="aboutTitle">
+    <h2 id="aboutTitle">About skins</h2>
+    <dl>
+      {faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}
+      <dt>Where do Steve and Alex come from?</dt>
+      <dd>The game's own default skins (Steve, Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri) are read in your browser from Mojang's game files, the same way the <a href="/explorer/">Explorer</a> reads its textures. Seedcraft never stores or hosts them.</dd>
+      <dt>Can I look up a player's UUID too?</dt>
+      <dd>Yes: the <a href="/player/">Player lookup</a> shows a player's UUID, skin, cape and a command for their head.</dd>
+    </dl>
+  </section>
+</Site>
+
+<style>
+  .source { margin-top: 0; }
+  .src-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+  @media (min-width: 900px) { .src-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+  .source input { font-size: 16px; }
+  .btn.small { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
+  @media (pointer: coarse) { .btn.small { height: 32px; } }
+  .small-select { height: 24px; }
+  @media (pointer: coarse) { .small-select { height: 32px; } }
+  .small-select select { font-size: var(--fs-meta); color-scheme: dark; background: var(--sunken); }
+  .status { margin-top: var(--s4); }
+  .status[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
+
+  .main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); margin-top: var(--s4); }
+  @media (min-width: 900px) { .main { grid-template-columns: minmax(0, 1fr) 320px; } }
+  .main > .panel { margin-top: 0; }
+  .stage { position: relative; height: min(70vh, 480px); min-height: 320px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--sunken); }
+  @media (min-width: 900px) { .stage { height: 600px; } }
+  .stage[data-bg="none"] { background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; }
+  .stage:fullscreen { height: 100%; border: 0; border-radius: 0; }
+  #bg, #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #view { cursor: grab; touch-action: none; }
+  #view:active { cursor: grabbing; }
+  .stage-tools { position: absolute; top: var(--s2); right: var(--s2); display: flex; gap: var(--s1); }
+  .stage-tools .btn { background: rgba(11, 13, 17, 0.6); color: var(--text-strong); }
+  .caption { position: absolute; left: var(--s3); bottom: var(--s2); right: var(--s12); color: var(--text-strong); font-size: var(--fs-meta); text-shadow: 0 1px 2px #000; pointer-events: none; overflow-wrap: anywhere; }
+  .drop { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(59, 138, 62, 0.35); border: 2px dashed var(--focus); color: var(--text-strong); font-weight: 600; pointer-events: none; }
+  .nogl { position: absolute; inset: auto var(--s3) var(--s3); }
+  .hint { margin-top: var(--s2); }
+
+  .controls { display: flex; flex-direction: column; gap: var(--s4); }
+  .group { display: flex; flex-direction: column; gap: var(--s2); border: 0; padding: 0; margin: 0; min-width: 0; }
+  legend { padding: 0; margin-bottom: var(--s2); }
+  .seg { display: inline-flex; flex-wrap: wrap; }
+  .seg .btn { border-radius: 0; }
+  .seg .btn + .btn { margin-left: -1px; }
+  .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+  .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+  .seg .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--text-strong); position: relative; }
+  .check { display: inline-flex; align-items: center; gap: var(--s1); min-height: var(--h); cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .check:has(input:disabled) { color: var(--text-muted); cursor: default; }
+  .controls select, .layout-panel select { color-scheme: dark; background: var(--sunken); }
+  .layers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--s3); }
+  .layers + .btn { align-self: flex-start; }
+  .swatches { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+  .swatch { width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
+  .swatch[aria-checked="true"] { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .swatch[data-bg="studio"] { background: radial-gradient(ellipse at 50% 40%, #3a4350, #0b0d11 75%); }
+  .swatch[data-bg="sky"] { background: linear-gradient(#6ea0e6, #b9d3f2 62%, #6c9a46 64%, #3d5f29); }
+  .swatch[data-bg="menu"] { background: repeating-conic-gradient(#2a2420 0 25%, #221d1a 0 50%) 0 0 / 9px 9px; }
+  .swatch[data-bg="night"] { background: radial-gradient(circle at 30% 30%, #fff 0 1px, transparent 1.5px), radial-gradient(circle at 70% 55%, #fff 0 1px, transparent 1.5px), linear-gradient(#070b1d, #1d2b4b); }
+  .swatch[data-bg="plain"] { background: var(--plain, #2b3440); }
+  .swatch[data-bg="none"] { background: repeating-conic-gradient(#3a4049 0 25%, #1b1f25 0 50%) 0 0 / 12px 12px; }
+  .colour { display: inline-flex; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; cursor: pointer; }
+  .colour input { width: 150%; height: 150%; margin: -25%; border: 0; padding: 0; cursor: pointer; background: none; }
+  .colour.big { width: 44px; height: 44px; }
+  .avatar-row { display: flex; gap: var(--s3); align-items: center; margin-top: var(--s2); }
+  #avatar { width: 64px; height: 64px; image-rendering: pixelated; background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: var(--radius); flex: none; }
+  .stack.tight { gap: var(--s2); }
+
+  .layout-panel { margin-top: var(--s4); display: flex; flex-direction: column; gap: var(--s3); }
+  .layout-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); }
+  .layout-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+  @media (min-width: 900px) { .layout-body { grid-template-columns: minmax(0, 640px) minmax(0, 1fr); } }
+  .layout-canvas { max-width: 640px; }
+  #layout { width: 100%; height: auto; aspect-ratio: 1; display: block; border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); }
+  #layout.painting { cursor: crosshair; touch-action: none; }
+  .readout { min-height: calc(2 * var(--lh-body)); }
+  .inset { position: relative; height: 260px; border: 1px solid var(--border); border-radius: var(--radius); background: radial-gradient(ellipse at 50% 40%, #2a313b, var(--sunken) 70%); }
+  #inset { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+
+  .about dl { margin: var(--s3) 0 0; display: grid; gap: var(--s1); max-width: 75ch; }
+  .about dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
+  .about dd { margin: 0; color: var(--text-muted); }
+</style>
+
+<script>
+  import {SkinViewer, normaliseSkin, skinParts, boxFaces, type Pose, type PartName} from '../../lib/skin3d';
+  import {loadDefault, defaultFor, defaultLabel, DEFAULT_IDS, isDefaultId} from '../../lib/game-skins';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const status = $('status'), stage = $('stage');
+  type Arms = 'classic' | 'slim';
+  interface Source { kind: 'name' | 'tex' | 'file' | 'default'; key: string; title: string; base: string; blob: Blob; arms: Arms | null }
+
+  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+
+  // ---- the 3D view ----
+  let viewer: SkinViewer | null = null;
+  try { viewer = new SkinViewer($<HTMLCanvasElement>('view')); } catch { $('nogl').hidden = false; }
+  let skin: HTMLCanvasElement | null = null;   // the 64×64 skin everything shows (the viewer draws from this canvas)
+  let original: ImageData | null = null;       // as loaded, for "Start again"
+  let source: Source | null = null;
+  let armsOverride: Arms | null = null, detected: Arms = 'classic';
+
+  // ---- hash state ----
+  const hash = () => new URLSearchParams(location.hash.slice(1));
+  function writeHash() {
+    const p = new URLSearchParams();
+    if (source && source.kind !== 'file' && !(source.kind === 'default' && source.key === 'wide/steve')) p.set(source.kind, source.key);
+    if (armsOverride) p.set('arms', armsOverride);
+    const pose = $<HTMLSelectElement>('pose').value; if (pose !== 'stand') p.set('pose', pose);
+    if (bg !== 'studio') p.set('bg', bg);
+    if (bg === 'plain') p.set('colour', $<HTMLInputElement>('plainColour').value.slice(1));
+    if (!$<HTMLInputElement>('animate').checked) p.set('anim', '0');
+    const s = p.toString();
+    history.replaceState(null, '', s ? '#' + s : location.pathname + location.search);
+  }
+
+  // ---- reading and checking PNGs ----
+  async function pngSize(blob: Blob): Promise<[number, number]> {
+    const b = new Uint8Array(await blob.slice(0, 24).arrayBuffer()), dv = new DataView(b.buffer);
+    if (b.length < 24 || dv.getUint32(0) !== 0x89504e47 || dv.getUint32(4) !== 0x0d0a1a0a) throw new Error('That isn\'t a PNG file. Skins are PNG images.');
+    return [dv.getUint32(16), dv.getUint32(20)];
+  }
+  async function decode(blob: Blob): Promise<ImageBitmap> {
+    const [w, h] = await pngSize(blob);
+    if (!(w === 64 && (h === 64 || h === 32))) throw new Error(`That image is ${w}×${h} pixels. A skin is 64×64 (or 64×32 for an old one).`);
+    return createImageBitmap(blob);
+  }
+  /** Slim if the 2 px a slim right arm leaves unused (x 54–55, y 20–31: beside its back face) are all transparent. */
+  function detectArms(c: HTMLCanvasElement, legacy: boolean): Arms {
+    if (legacy) return 'classic';
+    const d = c.getContext('2d', {willReadFrequently: true})!.getImageData(54, 20, 2, 12).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return 'classic';
+    return 'slim';
+  }
+
+  // ---- loading ----
+  let seq = 0;
+  async function use(src: Source) {
+    const bmp = await decode(src.blob);
+    const legacy = bmp.height === 32;
+    skin = normaliseSkin(bmp);
+    bmp.close();
+    original = skin.getContext('2d', {willReadFrequently: true})!.getImageData(0, 0, 64, 64);
+    undoStack.length = redoStack.length = 0; edited = false; paintButtons();
+    source = src;
+    if (src.kind !== 'name') $<HTMLInputElement>('name').value = '';
+    if (src.kind !== 'tex') $<HTMLInputElement>('tex').value = '';
+    detected = src.arms ?? detectArms(skin, legacy);
+    if (viewer) { viewer.skinCanvas = skin; viewer.refreshSkin(); }
+    if (inset) { inset.skinCanvas = skin; inset.refreshSkin(); }
+    applyArms();
+    $('caption').textContent = src.title + (legacy ? ' · old 64×32 skin, converted' : '');
+    document.title = `${src.kind === 'file' || src.kind === 'default' ? src.title : src.base} · 3D skin viewer · Seedcraft`;
+    redrawAll();
+    writeHash();
+  }
+
+  async function fetchBlob(url: string): Promise<Blob> {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Mojang's texture server answered ${r.status}.`);
+    return r.blob();
+  }
+
+  async function loadName(q: string) {
+    q = q.trim(); if (!q) return;
+    const n = ++seq;
+    say(`Looking up ${q}…`);
+    try {
+      const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();
+      if (n !== seq) return;
+      if (!r.ok) { say(j.message ?? 'That lookup failed.', 'error'); return; }
+      $<HTMLInputElement>('name').value = j.name;
+      let src: Source;
+      if (j.skin) {
+        src = {kind: 'name', key: j.name, title: j.name, base: j.name, blob: await fetchBlob(j.skin.url), arms: j.skin.model};
+      } else {
+        const id = defaultFor(j.rawId);
+        say(`${j.name} uses a default skin. Reading it from Mojang's game files…`);
+        src = {kind: 'name', key: j.name, title: `${j.name} · default skin: ${defaultLabel(id)}`, base: j.name, blob: new Blob([await loadDefault(id, m => say(m))], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'};
+      }
+      if (n !== seq) return;
+      await use(src);
+      // the cape, if they have one
+      viewer?.setCape(null); capeOn(false);
+      if (j.cape) {
+        try {
+          const bmp = await createImageBitmap(await fetchBlob(j.cape.url));
+          if (n !== seq) return;
+          viewer?.setCape(bmp); capeOn(true);
+        } catch { /* the skin still shows */ }
+      }
+      say('');
+    } catch (e) {
+      if (n === seq) say(e instanceof Error && !(e instanceof TypeError) ? e.message : 'The lookup failed. Check your connection and try again.', 'error');
+    }
+  }
+
+  const TEX_RE = /^(?:https?:\/\/textures\.minecraft\.net\/texture\/)?([0-9a-f]{32,128})\/?$/i;
+  async function loadTex(text: string) {
+    const m = text.trim().match(TEX_RE);
+    if (!m) { say('That isn\'t a textures.minecraft.net skin link. It looks like https://textures.minecraft.net/texture/ followed by a long code.', 'error'); return; }
+    const hashId = m[1].toLowerCase(), n = ++seq;
+    $<HTMLInputElement>('tex').value = `https://textures.minecraft.net/texture/${hashId}`;
+    say('Loading the skin from Mojang…');
+    try {
+      const blob = await fetchBlob(`https://textures.minecraft.net/texture/${hashId}`);
+      if (n !== seq) return;
+      viewer?.setCape(null); capeOn(false);
+      await use({kind: 'tex', key: hashId, title: `Texture ${hashId.slice(0, 12)}…`, base: `skin-${hashId.slice(0, 12)}`, blob, arms: null});
+      say('');
+    } catch (e) { if (n === seq) say(e instanceof Error ? e.message : 'That texture didn\'t load.', 'error'); }
+  }
+
+  async function loadFile(file: File | Blob, name = (file as File).name ?? 'skin.png') {
+    const n = ++seq;
+    try {
+      if (file.size > 2_000_000) throw new Error('That file is too big to be a skin.');
+      viewer?.setCape(null); capeOn(false);
+      await use({kind: 'file', key: '', title: name, base: name.replace(/\.png$/i, '') || 'skin', blob: file, arms: null});
+      if (n === seq) say('');
+    } catch (e) { if (n === seq) say(e instanceof Error ? e.message : 'That file couldn\'t be read.', 'error'); }
+  }
+
+  async function loadDefaultSkin(id: string) {
+    if (!isDefaultId(id)) id = 'wide/steve';
+    const n = ++seq;
+    say(`Reading ${defaultLabel(id)} from Mojang's game files…`);
+    try {
+      const bytes = await loadDefault(id, m => { if (n === seq) say(m); });
+      if (n !== seq) return;
+      viewer?.setCape(null); capeOn(false);
+      const name = id.split('/')[1];
+      await use({kind: 'default', key: id, title: defaultLabel(id), base: `${name}${id.startsWith('slim') ? '-slim' : ''}`, blob: new Blob([bytes], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'});
+      say('');
+    } catch (e) {
+      if (n === seq) say('The game\'s skins couldn\'t be read from Mojang just now. Open your own PNG or look up a player instead.', 'error');
+      console.warn(e);
+    }
+  }
+
+  // ---- arms ----
+  const armBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-arms]')];
+  const arms = (): Arms => armsOverride ?? detected;
+  function applyArms() {
+    armBtns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.arms === (armsOverride ?? 'auto'))));
+    armBtns[0].textContent = `Auto (${detected})`;
+    $('armsNote').textContent = source ? (source.arms ? `The ${source.kind === 'default' ? 'game' : 'player\'s profile'} says ${detected}.` : `Guessed from the skin's unused pixels: ${detected}.`) : '';
+    viewer?.set({slim: arms() === 'slim'}); inset?.set({slim: arms() === 'slim'});
+    regions = buildRegions();
+    drawLayout();
+  }
+  armBtns.forEach(b => b.addEventListener('click', () => { const v = b.dataset.arms!; armsOverride = v === 'auto' ? null : v as Arms; applyArms(); writeHash(); }));
+
+  // ---- pose, animation, cape and elytra ----
+  const chk = (id: string) => $<HTMLInputElement>(id);
+  const poseSel = $<HTMLSelectElement>('pose');
+  let elytraLoading: Promise<void> | null = null;
+  async function ensureWings() {
+    if (!viewer || viewer.hasWings) return;
+    elytraLoading ??= (async () => {
+      try { viewer!.setElytraTexture(await createImageBitmap(new Blob([await loadDefault('elytra', m => say(m))], {type: 'image/png'}))); say(''); }
+      catch { say('The elytra texture couldn\'t be read from Mojang just now.', 'error'); elytraLoading = null; }
+    })();
+    await elytraLoading;
+  }
+  function capeOn(has: boolean) { chk('cape').disabled = !has; chk('cape').checked = has && !chk('elytra').checked; viewer?.set({cape: chk('cape').checked}); }
+  function setPose(p: Pose) {
+    poseSel.value = p;
+    viewer?.set({pose: p});
+    if (p === 'fly' && !chk('elytra').checked) { chk('elytra').checked = true; elytraChanged(); }
+  }
+  function elytraChanged() {
+    const on = chk('elytra').checked;
+    if (on) { chk('cape').checked = false; ensureWings(); }
+    else if (!chk('cape').disabled) chk('cape').checked = true;
+    viewer?.set({elytra: on, cape: chk('cape').checked});
+  }
+  poseSel.addEventListener('change', () => { setPose(poseSel.value as Pose); writeHash(); });
+  chk('animate').addEventListener('change', () => { viewer?.set({animate: chk('animate').checked}); writeHash(); });
+  chk('spin').addEventListener('change', () => viewer?.set({spin: chk('spin').checked}));
+  $('view').addEventListener('spinchange', () => { chk('spin').checked = false; });
+  chk('cape').addEventListener('change', () => { if (chk('cape').checked) chk('elytra').checked = false; viewer?.set({cape: chk('cape').checked, elytra: chk('elytra').checked}); });
+  chk('elytra').addEventListener('change', elytraChanged);
+
+  // ---- second layer, part by part ----
+  const layerBoxes = [...document.querySelectorAll<HTMLInputElement>('[data-layer]')];
+  const layersBtn = $<HTMLButtonElement>('layersAll');
+  function applyLayers() {
+    const layers = Object.fromEntries(layerBoxes.map(b => [b.dataset.layer, b.checked])) as Record<PartName, boolean>;
+    viewer?.set({layers}); inset?.set({layers});
+    layersBtn.textContent = layerBoxes.some(b => b.checked) ? 'All off' : 'All on';
+  }
+  layerBoxes.forEach(b => b.addEventListener('change', applyLayers));
+  layersBtn.addEventListener('click', () => { const on = !layerBoxes.some(b => b.checked); layerBoxes.forEach(b => { b.checked = on; }); applyLayers(); });
+
+  // ---- backgrounds: drawn on a canvas under the model, and again under a screenshot ----
+  type Bg = 'studio' | 'sky' | 'menu' | 'night' | 'plain' | 'none';
+  let bg: Bg = 'studio';
+  const bgCanvas = $<HTMLCanvasElement>('bg');
+  function rng(seed: number) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
+  function paintBg(x: CanvasRenderingContext2D, w: number, h: number, kind: Bg) {
+    x.clearRect(0, 0, w, h);
+    if (kind === 'none') return;
+    if (kind === 'plain') { x.fillStyle = $<HTMLInputElement>('plainColour').value; x.fillRect(0, 0, w, h); return; }
+    if (kind === 'studio') {
+      const g = x.createRadialGradient(w / 2, h * 0.4, 0, w / 2, h * 0.4, Math.max(w, h) * 0.75);
+      g.addColorStop(0, '#3a4350'); g.addColorStop(1, '#0b0d11');
+      x.fillStyle = g; x.fillRect(0, 0, w, h); return;
+    }
+    if (kind === 'sky') {   // a panorama-like sky: blue to a hazy horizon, soft clouds, then distant green land
+      const hz = h * 0.66, g = x.createLinearGradient(0, 0, 0, hz);
+      g.addColorStop(0, '#5f93dc'); g.addColorStop(0.75, '#a9c8ef'); g.addColorStop(1, '#dce9f5');
+      x.fillStyle = g; x.fillRect(0, 0, w, hz);
+      const r = rng(7), u = Math.max(6, Math.round(h / 60));
+      x.fillStyle = 'rgba(255,255,255,0.75)';
+      for (let i = 0; i < 9; i++) {   // blocky clouds
+        const cx = r() * w, cy = h * (0.08 + r() * 0.35), cw = (4 + Math.floor(r() * 8)) * u * 2, ch = (1 + Math.floor(r() * 2)) * u;
+        x.fillRect(Math.round(cx / u) * u, Math.round(cy / u) * u, cw, ch);
+        x.fillRect(Math.round(cx / u) * u + u * 2, Math.round(cy / u) * u - u, cw - u * 4, u);
+      }
+      const hills = x.createLinearGradient(0, hz, 0, h);
+      hills.addColorStop(0, '#7aa35a'); hills.addColorStop(0.08, '#5e8c3c'); hills.addColorStop(1, '#2f4a20');
+      x.fillStyle = hills; x.beginPath(); x.moveTo(0, h);
+      for (let i = 0; i <= 24; i++) x.lineTo(i * w / 24, hz - Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.6)) * u * 3);
+      x.lineTo(w, h); x.closePath(); x.fill();
+      return;
+    }
+    if (kind === 'menu') {   // a dark, tiled, pixel-noise backdrop in the spirit of the game's menus (drawn here, not the game's art)
+      const u = Math.max(4, Math.round(Math.max(w, h) / 160)), r = rng(42), tile: number[] = [];
+      for (let i = 0; i < 256; i++) tile.push(r());
+      for (let ty = 0; ty * u < h; ty++) for (let tx = 0; tx * u < w; tx++) {
+        const v = tile[(ty % 16) * 16 + (tx % 16)], l = 22 + Math.round(v * 12);
+        x.fillStyle = `rgb(${l + 6},${l + 2},${l - 2})`; x.fillRect(tx * u, ty * u, u, u);
+      }
+      const g = x.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.2, w / 2, h / 2, Math.max(w, h) * 0.75);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+      return;
+    }
+    // night
+    const g = x.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, '#060a1a'); g.addColorStop(1, '#1d2b4b');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    const r = rng(3), s = Math.max(1, Math.round(h / 400));
+    for (let i = 0; i < 160; i++) { x.fillStyle = `rgba(255,255,255,${0.35 + r() * 0.6})`; x.fillRect(Math.floor(r() * w), Math.floor(r() * h * 0.8), s * (r() < 0.15 ? 2 : 1), s * (r() < 0.15 ? 2 : 1)); }
+    x.fillStyle = '#f3f1e6'; const m = Math.round(h / 14); x.fillRect(Math.round(w * 0.8), Math.round(h * 0.12), m, m);
+  }
+  function drawBg() {
+    const dpr = Math.min(2, devicePixelRatio || 1), w = Math.max(1, Math.round(stage.clientWidth * dpr)), h = Math.max(1, Math.round(stage.clientHeight * dpr));
+    if (bgCanvas.width !== w || bgCanvas.height !== h) { bgCanvas.width = w; bgCanvas.height = h; }
+    paintBg(bgCanvas.getContext('2d')!, w, h, bg);
+  }
+  new ResizeObserver(drawBg).observe(stage);
+  const swatches = [...document.querySelectorAll<HTMLButtonElement>('.swatch')];
+  function setBg(k: Bg) {
+    bg = k; stage.dataset.bg = k;
+    swatches.forEach(s => { const on = s.dataset.bg === k; s.setAttribute('aria-checked', String(on)); s.tabIndex = on ? 0 : -1; });
+    drawBg();
+  }
+  swatches.forEach((s, i) => {
+    s.addEventListener('click', () => { setBg(s.dataset.bg as Bg); writeHash(); });
+    s.addEventListener('keydown', e => {   // arrow keys move between the radios
+      const d = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+      if (!d) return;
+      e.preventDefault(); const t = swatches[(i + d + swatches.length) % swatches.length]; t.focus(); t.click();
+    });
+  });
+  $<HTMLInputElement>('plainColour').addEventListener('input', e => {
+    const v = (e.target as HTMLInputElement).value;
+    document.documentElement.style.setProperty('--plain', v);
+    setBg('plain'); writeHash();
+  });
+
+  // ---- view buttons ----
+  $('reset').addEventListener('click', () => viewer?.resetView());
+  $('full').addEventListener('click', () => { if (document.fullscreenElement) document.exitFullscreen(); else stage.requestFullscreen?.().catch(() => {}); });
+  if (!document.fullscreenEnabled) $('full').hidden = true;
+
+  // ---- saving ----
+  function save(blob: Blob | null, file: string) {
+    if (!blob) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = file; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  const canvasBlob = (c: HTMLCanvasElement) => new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+  const base = () => (source?.base ?? 'skin').replace(/[^\w.-]+/g, '_');
+
+  $('shot').addEventListener('click', async () => {
+    if (!viewer || !skin) return;
+    const v = $<HTMLSelectElement>('shotSize').value, view = $('view');
+    let w: number, h: number;
+    if (v === 'view') { w = view.clientWidth * 2; h = view.clientHeight * 2; }
+    else if (v.includes('x')) [w, h] = v.split('x').map(Number);
+    else w = h = Number(v);
+    const img = viewer.snapshot(w, h), out = document.createElement('canvas');
+    out.width = img.width; out.height = img.height;
+    const x = out.getContext('2d')!;
+    if (!chk('transparent').checked) paintBg(x, out.width, out.height, bg);
+    x.drawImage(img, 0, 0);
+    save(await canvasBlob(out), `${base()}-3d.png`);
+  });
+
+  $('dlSkin').addEventListener('click', async () => {
+    if (!skin || !source) return;
+    if (edited) return save(await canvasBlob(skin), `${base()}-edited.png`);
+    save(source.blob.type === 'image/png' ? source.blob : new Blob([source.blob], {type: 'image/png'}), `${base()}.png`);
+  });
+
+  function drawAvatar(c: HTMLCanvasElement, size: number, hat: boolean) {
+    c.width = c.height = size;
+    const x = c.getContext('2d')!;
+    x.imageSmoothingEnabled = false;
+    x.clearRect(0, 0, size, size);
+    if (!skin) return;
+    x.drawImage(skin, 8, 8, 8, 8, 0, 0, size, size);
+    if (hat) x.drawImage(skin, 40, 8, 8, 8, 0, 0, size, size);
+  }
+  const avatarPreview = () => drawAvatar($<HTMLCanvasElement>('avatar'), 8, chk('avatarHat').checked);
+  chk('avatarHat').addEventListener('change', avatarPreview);
+  $('dlAvatar').addEventListener('click', async () => {
+    if (!skin) return;
+    const c = document.createElement('canvas'), size = Number($<HTMLSelectElement>('avatarSize').value);
+    drawAvatar(c, size, chk('avatarHat').checked);
+    save(await canvasBlob(c), `${base()}-head-${size}.png`);
+  });
+
+  // ---- the 2D layout ----
+  const layout = $<HTMLCanvasElement>('layout'), lx = layout.getContext('2d')!, K = 16;
+  interface Region { part: string; layer: 'inner' | 'outer'; name: PartName; face: string; x: number; y: number; w: number; h: number }
+  let regions: Region[] = [];
+  let pixelRegion: (Region | null)[] = [];
+  function buildRegions(): Region[] {
+    const out: Region[] = [];
+    for (const p of skinParts(arms() === 'slim')) {
+      const [w, h, d] = p.size;
+      for (const layer of ['inner', 'outer'] as const) {
+        const [u, v] = layer === 'inner' ? p.inner : p.outer;
+        for (const [face, fx, fy, fw, fh] of boxFaces(u, v, w, h, d)) out.push({part: layer === 'inner' ? p.label : p.outerLabel, layer, name: p.name, face, x: fx, y: fy, w: fw, h: fh});
+      }
+    }
+    pixelRegion = new Array(64 * 64).fill(null);
+    for (const r of out) for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) pixelRegion[y * 64 + x] = r;
+    return out;
+  }
+  let hover: {x: number; y: number} | null = null;
+  const checker = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = K;
+    const x = c.getContext('2d')!; x.fillStyle = '#1e232a'; x.fillRect(0, 0, K, K); x.fillStyle = '#161a1f'; x.fillRect(0, 0, K / 2, K / 2); x.fillRect(K / 2, K / 2, K / 2, K / 2);
+    return lx.createPattern(c, 'repeat')!;
+  })();
+  function drawLayout() {
+    const x = lx, S = 64 * K;
+    x.clearRect(0, 0, S, S);
+    x.fillStyle = '#0b0d11'; x.fillRect(0, 0, S, S);
+    // the used areas: a checkerboard under the skin's pixels
+    x.fillStyle = checker;
+    for (const r of regions) x.fillRect(r.x * K, r.y * K, r.w * K, r.h * K);
+    if (skin) {
+      x.save(); x.beginPath();
+      for (const r of regions) x.rect(r.x * K, r.y * K, r.w * K, r.h * K);
+      x.clip(); x.imageSmoothingEnabled = false; x.drawImage(skin, 0, 0, 64, 64, 0, 0, S, S); x.restore();
+    }
+    if (chk('grid').checked) {
+      x.strokeStyle = 'rgba(255,255,255,0.12)'; x.lineWidth = 1; x.beginPath();
+      for (const r of regions) {
+        for (let i = 1; i < r.w; i++) { x.moveTo((r.x + i) * K + 0.5, r.y * K); x.lineTo((r.x + i) * K + 0.5, (r.y + r.h) * K); }
+        for (let i = 1; i < r.h; i++) { x.moveTo(r.x * K, (r.y + i) * K + 0.5); x.lineTo((r.x + r.w) * K, (r.y + i) * K + 0.5); }
+      }
+      x.stroke();
+    }
+    // face outlines: green the first layer, yellow the second
+    x.lineWidth = 2;
+    for (const r of regions) { x.strokeStyle = r.layer === 'inner' ? 'rgba(165,224,124,0.75)' : 'rgba(255,215,94,0.75)'; x.strokeRect(r.x * K + 1, r.y * K + 1, r.w * K - 2, r.h * K - 2); }
+    // labels, in each box's empty top-left corner
+    if (chk('labels').checked) {
+      for (const p of skinParts(arms() === 'slim')) for (const layer of ['inner', 'outer'] as const) {
+        const [u, v] = layer === 'inner' ? p.inner : p.outer, d = p.size[2], text = layer === 'inner' ? p.label : p.outerLabel;
+        const box = d * K, fs = d >= 8 ? 26 : 16, words = text.split(' ');
+        x.font = `600 ${fs}px system-ui, sans-serif`; x.textBaseline = 'top';
+        x.fillStyle = layer === 'inner' ? '#a5e07c' : '#ffd75e';
+        words.forEach((w, i) => x.fillText(w, u * K + 4, v * K + 4 + i * (fs + 2), box - 6));
+      }
+    }
+    // the pixel under the pointer, and its face
+    if (hover) {
+      const r = pixelRegion[hover.y * 64 + hover.x];
+      if (r) { x.fillStyle = 'rgba(255,255,255,0.1)'; x.fillRect(r.x * K, r.y * K, r.w * K, r.h * K); x.strokeStyle = '#ffffff'; x.lineWidth = 2; x.strokeRect(r.x * K + 1, r.y * K + 1, r.w * K - 2, r.h * K - 2); }
+      x.strokeStyle = '#ffffff'; x.lineWidth = 2; x.strokeRect(hover.x * K + 1, hover.y * K + 1, K - 2, K - 2);
+    }
+  }
+  ['labels', 'grid'].forEach(id => chk(id).addEventListener('change', drawLayout));
+
+  function pixelAt(e: PointerEvent | MouseEvent) {
+    const b = layout.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / b.width * 64), y = Math.floor((e.clientY - b.top) / b.height * 64);
+    return x >= 0 && y >= 0 && x < 64 && y < 64 ? {x, y} : null;
+  }
+  function describe(p: {x: number; y: number} | null) {
+    const ro = $('readout');
+    if (!p) { ro.textContent = 'Point at a pixel to see which part and face it belongs to.'; return; }
+    const r = pixelRegion[p.y * 64 + p.x];
+    let txt = r ? `${r.part} · ${r.face} · pixel ${p.x}, ${p.y}` : `Unused · pixel ${p.x}, ${p.y}`;
+    if (skin && r) {
+      const d = skin.getContext('2d', {willReadFrequently: true})!.getImageData(p.x, p.y, 1, 1).data;
+      txt += d[3] ? ` · #${[d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join('')}${d[3] < 255 ? ` (${Math.round(d[3] / 2.55)}% opaque)` : ''}` : ' · transparent';
+    }
+    ro.textContent = txt;
+  }
+
+  // ---- paint mode ----
+  let tool: 'pencil' | 'eraser' | 'picker' = 'pencil', edited = false, stroke: {x: number; y: number} | null = null;
+  const undoStack: ImageData[] = [], redoStack: ImageData[] = [];
+  let inset: SkinViewer | null = null;
+  const toolBtns = [...document.querySelectorAll<HTMLButtonElement>('[data-tool]')];
+  toolBtns.forEach(b => b.addEventListener('click', () => { tool = b.dataset.tool as typeof tool; toolBtns.forEach(t => t.setAttribute('aria-pressed', String(t === b))); }));
+  const colour = $<HTMLInputElement>('colour');
+  colour.addEventListener('input', () => { $('colourHex').textContent = colour.value; });
+  function paintButtons() {
+    ($<HTMLButtonElement>('undo')).disabled = !undoStack.length;
+    ($<HTMLButtonElement>('redo')).disabled = !redoStack.length;
+    ($<HTMLButtonElement>('revert')).disabled = !edited;
+    ($<HTMLButtonElement>('dlEdited')).disabled = !edited;
+    $('dlSkin').textContent = edited ? 'Download edited skin' : 'Download skin';
+  }
+  chk('paint').addEventListener('change', () => {
+    const on = chk('paint').checked;
+    $('paintbox').hidden = !on; layout.classList.toggle('painting', on);
+    if (on && !inset && viewer) {
+      try {
+        inset = new SkinViewer($<HTMLCanvasElement>('inset'));
+        inset.set({slim: arms() === 'slim', animate: false, pose: 'stand', layers: viewer.opts.layers});
+        inset.zoom = 1.25;
+        if (skin) { inset.skinCanvas = skin; inset.refreshSkin(); }
+      } catch { $('insetWrap').hidden = true; }
+    }
+    if (!viewer) $('insetWrap').hidden = true;
+  });
+  let pending = 0;
+  function redrawAll() {
+    if (pending) return;
+    pending = requestAnimationFrame(() => { pending = 0; viewer?.refreshSkin(); inset?.refreshSkin(); drawLayout(); avatarPreview(); });
+  }
+  const sctx = () => skin!.getContext('2d', {willReadFrequently: true})!;
+  /** The matching pixel on the other side: arm ↔ arm, leg ↔ leg, and the head and body's other half. */
+  function mirrorOf(x: number, y: number): {x: number; y: number} | null {
+    const r = pixelRegion[y * 64 + x]; if (!r) return null;
+    const pairs: Partial<Record<PartName, PartName>> = {rightArm: 'leftArm', leftArm: 'rightArm', rightLeg: 'leftLeg', leftLeg: 'rightLeg'};
+    const flipFace: Record<string, string> = {right: 'left', left: 'right'};
+    const lx0 = x - r.x, ly = y - r.y;
+    const targetName = pairs[r.name] ?? r.name, targetFace = flipFace[r.face] ?? r.face;
+    const t = regions.find(q => q.name === targetName && q.layer === r.layer && q.face === targetFace);
+    if (!t || t.w !== r.w || t.h !== r.h) return null;
+    const m = {x: t.x + (t.w - 1 - lx0), y: t.y + ly};
+    return m.x === x && m.y === y ? null : m;
+  }
+  function plot(x: number, y: number) {
+    if (!skin || !pixelRegion[y * 64 + x]) return;
+    const c = sctx(), pts = [{x, y}];
+    if (chk('mirror').checked) { const m = mirrorOf(x, y); if (m) pts.push(m); }
+    for (const p of pts) {
+      if (tool === 'eraser') c.clearRect(p.x, p.y, 1, 1);
+      else { c.clearRect(p.x, p.y, 1, 1); c.fillStyle = colour.value; c.fillRect(p.x, p.y, 1, 1); }
+    }
+  }
+  function line(a: {x: number; y: number}, b: {x: number; y: number}) {   // Bresenham, so quick strokes leave no gaps
+    let x0 = a.x, y0 = a.y; const dx = Math.abs(b.x - x0), dy = -Math.abs(b.y - y0), sx = x0 < b.x ? 1 : -1, sy = y0 < b.y ? 1 : -1;
+    let err = dx + dy;
+    for (;;) { plot(x0, y0); if (x0 === b.x && y0 === b.y) break; const e2 = 2 * err; if (e2 >= dy) { err += dy; x0 += sx; } if (e2 <= dx) { err += dx; y0 += sy; } }
+  }
+  function snapshotForUndo() { undoStack.push(sctx().getImageData(0, 0, 64, 64)); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+  layout.addEventListener('pointerdown', e => {
+    if (!chk('paint').checked || !skin) return;
+    const p = pixelAt(e); if (!p) return;
+    e.preventDefault();
+    if (tool === 'picker') {
+      const d = sctx().getImageData(p.x, p.y, 1, 1).data;
+      if (d[3]) { colour.value = '#' + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join(''); $('colourHex').textContent = colour.value; toolBtns[0].click(); }
+      return;
+    }
+    try { layout.setPointerCapture(e.pointerId); } catch { /* */ }
+    snapshotForUndo();
+    stroke = p; plot(p.x, p.y); edited = true; paintButtons(); redrawAll();
+  });
+  layout.addEventListener('pointermove', e => {
+    const p = pixelAt(e);
+    if (stroke && p) { line(stroke, p); stroke = p; redrawAll(); }
+    if (p?.x !== hover?.x || p?.y !== hover?.y) { hover = p; describe(p); drawLayout(); }
+  });
+  const endStroke = () => { stroke = null; };
+  layout.addEventListener('pointerup', endStroke); layout.addEventListener('pointercancel', endStroke);
+  layout.addEventListener('pointerleave', () => { if (!stroke) { hover = null; describe(null); drawLayout(); } });
+  // keyboard: arrows move a cursor over the layout, Enter or Space paints there
+  layout.addEventListener('keydown', e => {
+    const d: Record<string, [number, number]> = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+    if (d[e.key]) {
+      e.preventDefault(); const h = hover ?? {x: 8, y: 8};
+      hover = {x: Math.max(0, Math.min(63, h.x + d[e.key][0])), y: Math.max(0, Math.min(63, h.y + d[e.key][1]))};
+      describe(hover); drawLayout();
+    } else if ((e.key === 'Enter' || e.key === ' ') && hover && chk('paint').checked && skin && tool !== 'picker') {
+      e.preventDefault(); snapshotForUndo(); plot(hover.x, hover.y); edited = true; paintButtons(); redrawAll();
+    }
+  });
+  function undo() { if (!skin || !undoStack.length) return; redoStack.push(sctx().getImageData(0, 0, 64, 64)); sctx().putImageData(undoStack.pop()!, 0, 0); edited = true; paintButtons(); redrawAll(); }
+  function redo() { if (!skin || !redoStack.length) return; undoStack.push(sctx().getImageData(0, 0, 64, 64)); sctx().putImageData(redoStack.pop()!, 0, 0); edited = true; paintButtons(); redrawAll(); }
+  $('undo').addEventListener('click', undo); $('redo').addEventListener('click', redo);
+  $('revert').addEventListener('click', () => { if (!skin || !original) return; snapshotForUndo(); sctx().putImageData(original, 0, 0); edited = false; paintButtons(); redrawAll(); });
+  $('dlEdited').addEventListener('click', async () => { if (skin) save(await canvasBlob(skin), `${base()}-edited.png`); });
+  document.addEventListener('keydown', e => {
+    if (!chk('paint').checked || !(e.ctrlKey || e.metaKey) || (e.target as HTMLElement).closest('input, select, textarea')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); } else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); }
+  });
+
+  // ---- inputs ----
+  $<HTMLFormElement>('nameForm').addEventListener('submit', e => { e.preventDefault(); loadName($<HTMLInputElement>('name').value); });
+  $<HTMLFormElement>('texForm').addEventListener('submit', e => { e.preventDefault(); loadTex($<HTMLInputElement>('tex').value); });
+  $<HTMLInputElement>('file').addEventListener('change', e => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) loadFile(f); (e.target as HTMLInputElement).value = ''; });
+  $('fileBtn').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } });
+  $('fileBtn').tabIndex = 0;
+  document.querySelectorAll<HTMLButtonElement>('[data-default]').forEach(b => b.addEventListener('click', () => loadDefaultSkin(b.dataset.default!)));
+  const more = $<HTMLSelectElement>('moreDefaults');
+  for (const id of [...DEFAULT_IDS].sort((a, b) => a.split('/')[1].localeCompare(b.split('/')[1]) || b.localeCompare(a))) more.add(new Option(defaultLabel(id), id));
+  more.addEventListener('change', () => { if (more.value) loadDefaultSkin(more.value); more.value = ''; });
+
+  // drop a file anywhere on the page (the stage shows where); paste a PNG or a texture link
+  let dragDepth = 0;
+  const hasFile = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+  addEventListener('dragenter', e => { if (!hasFile(e)) return; dragDepth++; $('drop').hidden = false; });
+  addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('drop').hidden = true; } });
+  addEventListener('dragover', e => { if (hasFile(e)) e.preventDefault(); });
+  addEventListener('drop', e => {
+    if (!hasFile(e)) return;
+    e.preventDefault(); dragDepth = 0; $('drop').hidden = true;
+    const f = e.dataTransfer!.files[0]; if (f) loadFile(f);
+  });
+  addEventListener('paste', e => {
+    if ((e.target as HTMLElement).closest?.('input, textarea')) return;
+    const f = [...(e.clipboardData?.files ?? [])].find(f => f.type === 'image/png');
+    if (f) { e.preventDefault(); loadFile(f, f.name || 'pasted.png'); return; }
+    const t = e.clipboardData?.getData('text') ?? '';
+    if (TEX_RE.test(t.trim())) { e.preventDefault(); loadTex(t); }
+  });
+
+  // ---- start: from the hash, or Steve ----
+  const h0 = hash();
+  if (['classic', 'slim'].includes(h0.get('arms') ?? '')) armsOverride = h0.get('arms') as Arms;
+  const colour0 = h0.get('colour');
+  if (colour0 && /^[0-9a-f]{6}$/i.test(colour0)) { $<HTMLInputElement>('plainColour').value = '#' + colour0; document.documentElement.style.setProperty('--plain', '#' + colour0); }
+  setBg((['studio', 'sky', 'menu', 'night', 'plain', 'none'] as const).find(b => b === h0.get('bg')) ?? 'studio');
+  if (h0.get('anim') === '0') { chk('animate').checked = false; viewer?.set({animate: false}); }
+  const pose0 = h0.get('pose');
+  if (pose0 && [...poseSel.options].some(o => o.value === pose0)) setPose(pose0 as Pose);
+  regions = buildRegions(); drawLayout(); applyArms();
+  if (h0.get('name')) { $<HTMLInputElement>('name').value = h0.get('name')!; loadName(h0.get('name')!); }
+  else if (h0.get('tex')) loadTex(h0.get('tex')!);
+  else loadDefaultSkin(h0.get('default') ?? 'wide/steve');
+</script>

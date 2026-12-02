@@ -72,7 +72,8 @@ const jsonLd = {
       <h3>Textures</h3>
       <div class="textures">
         <figure id="skinFig"><img id="skinImg" crossorigin="anonymous" alt="The skin file" width="128" height="128"><figcaption><span id="skinModel"></span>
-          <button class="btn small" type="button" id="dlSkin">Download skin</button></figcaption></figure>
+          <button class="btn small" type="button" id="dlSkin">Download skin</button>
+          <a class="btn small" id="openSkin" href="/skin/">3D viewer</a></figcaption></figure>
         <figure id="capeFig" hidden><img id="capeImg" crossorigin="anonymous" alt="The cape file" width="128" height="64"><figcaption>Cape
           <button class="btn small" type="button" id="dlCape">Download cape</button></figcaption></figure>
       </div>
@@ -226,6 +227,7 @@ const jsonLd = {
     document.title = `${p.name} · Player lookup · Seedcraft`;
     remember(p.name);
     $('pName').textContent = p.name;
+    $<HTMLAnchorElement>('openSkin').href = `/skin/#name=${encodeURIComponent(p.name)}`;
     $('uuid').textContent = p.id;
     $('raw').textContent = p.rawId;
     $('giveName').textContent = `/give @s minecraft:player_head[minecraft:profile={name:"${p.name}"}]`;
