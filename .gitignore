@@ -25,3 +25,6 @@ tools/vtest/overlay/
 tools/vtest/probe/classes/
 tools/vtest/probe/logs/
 tools/vtest/probe/classpath.txt
+
+# a second game version (jar, decompiled code, extracted data): never committed
+tools/mc-*/
