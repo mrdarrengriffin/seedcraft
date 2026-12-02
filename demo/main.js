@@ -463,11 +463,12 @@ const tex = {array: gl.createTexture(), hi: gl.createTexture(), quads: gl.create
 function nearest(target) { gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
 gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.cov);
-gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, COV, COV, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(COV * COV)); nearest(gl.TEXTURE_2D);
-const covByte = new Uint8Array(1);
-function setCoverage(cx, cz, on) {
-    covByte[0] = on ? 255 : 0; gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.cov);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, cx & (COV - 1), cz & (COV - 1), 1, 1, gl.RED, gl.UNSIGNED_BYTE, covByte);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, COV, COV, 0, gl.RED, gl.FLOAT, new Float32Array(COV * COV)); nearest(gl.TEXTURE_2D);
+const covByte = new Float32Array(1);
+/** Chunk coverage: 0 where no exact chunk is drawn, else the time (s + 1) it first was: the far view fades out under it. */
+function setCoverage(cx, cz, on, since = performance.now()) {
+    covByte[0] = on ? since / 1000 + 1 : 0; gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex.cov);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, cx & (COV - 1), cz & (COV - 1), 1, 1, gl.RED, gl.FLOAT, covByte);
 }
 /** Nearest-neighbour magnification always; minification is nearest too unless 'Smooth distant textures' is on (mipmaps). */
 function applyFiltering() {
@@ -695,11 +696,11 @@ function upload(job) {
         if (job.terrain) { if (chunks.has(key)) return; }   // a terrain stand-in never replaces anything
         else if (job.relit) { pendingRelight.delete(key); if (!hasFinal(key)) return; stats.relit++; }
         else pendingChunks.delete(key);   // pending until it is on the GPU, so it's never requested twice
-        const born = job.relit ? chunks.get(key).born : performance.now();
+        const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now();
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
         chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
-        setCoverage(cx, cz, true);
+        chunks.get(key).covSince = covSince; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
         for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {

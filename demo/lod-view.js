@@ -18,9 +18,9 @@ const TINT = [[1, 0.55, 0.1], [0.95, 0.3, 0.6], [0.55, 0.35, 1], [0.2, 0.6, 1], 
 const LOD_VS = `#version 300 es
 precision highp float; precision highp int; precision highp usampler2D;
 layout(location=0) in uvec3 aQuad;
-uniform mat4 uVP; uniform vec3 uOrigin; uniform float uScale, uFluid, uDay, uTick, uClamp; uniform vec2 uTarget, uFog; uniform int uEdges;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform float uScale, uFluid, uDay, uTick, uClamp; uniform vec2 uTarget, uFog; uniform int uEdges; uniform vec2 uSink;
 uniform usampler2D uFaces; uniform sampler2D uTexInfo, uTints;
-out vec2 vUV, vLocal, vNrm, vCell; out vec3 vLight; out float vFog; flat out int vSkirt; flat out vec2 vLayer; flat out vec3 vTintA, vTintB; flat out vec4 vAO;
+out vec2 vUV, vLocal, vNrm, vCell; out vec3 vLight; out float vFog, vGraze; flat out int vSkirt; flat out vec2 vLayer; flat out vec3 vTintA, vTintB; flat out vec4 vAO;
 const float SHADE[6] = float[6](0.6, 0.6, 1.0, 0.5, 0.8, 0.8);   // the game's face shading: east/west, top, bottom, south/north
 float curve(float l) { float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b; return mix(b, 1.0 - g * g * g * g, 0.5); }   // as FACE_FS
 float layerOf(uint t) {   // texture + 1 -> its texture-array layer this tick (animated textures: the frame table)
@@ -41,6 +41,9 @@ void main() {
   else off = vec3(cu * w, cv * h, face == 4 ? 1.0 : 0.0);
   vec3 lp = (p + off) * uScale;
   lp.y = min(lp.y, uClamp);   // the nether: nothing above the cut (#cut), however coarse the voxel
+  // a coarse node standing in for finer ones inside the exact chunks' radius (they are still loading) sits half a voxel lower:
+  // its voxel tops can overshoot the ground by that much, and it must never rise above the near terrain about to replace it
+  if (uSink.x > 0.0 && length(uOrigin.xz + lp.xz - uTarget) < uSink.y) lp.y -= uSink.x;
   if (((a >> 26u) & 1u) == 1u) lp.y = uFluid;   // the sea's (or lava sea's) surface, not the voxel's top
   // the block's own textures, once per block (as the exact chunks), oriented as the game's faces
   uint state = (b >> 8u) & 0xFFFFu, idx = state * 6u + uint(face);
@@ -65,6 +68,7 @@ void main() {
   int side = face == 0 ? 1 : face == 1 ? 2 : face == 4 ? 4 : face == 5 ? 8 : 0;
   if ((((a >> 30u) & 1u) == 1u && (uEdges & side) == 0) || (vSkirt == 1 && (uEdges & 16) == 0)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
+  vGraze = clamp(1.0 - abs(normalize(pos).y) * 2.5, 0.0, 1.0);   // a water or ice top seen at a low angle reflects the sky
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 // The fragment shader tiles the block's texture across a merged rectangle (fract of the block coordinates) and picks its mip
@@ -73,12 +77,13 @@ void main() {
 // with its baked model faces).
 const LOD_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2D uCov; uniform sampler2DArray uTex; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover, uPass; uniform vec3 uFogColor; uniform vec4 uTint; uniform vec2 uFade;
-in vec2 vUV, vLocal, vNrm, vCell; in vec3 vLight; in float vFog; flat in int vSkirt; flat in vec2 vLayer; flat in vec3 vTintA, vTintB; flat in vec4 vAO; out vec4 o;
-bool covered(vec2 p) {   // an exact chunk is drawn at this local position
+uniform sampler2D uCov; uniform sampler2DArray uTex; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover, uPass; uniform vec3 uFogColor; uniform vec4 uTint; uniform vec2 uFade; uniform float uTime;
+in vec2 vUV, vLocal, vNrm, vCell; in vec3 vLight; in float vFog, vGraze; flat in int vSkirt; flat in vec2 vLayer; flat in vec3 vTintA, vTintB; flat in vec4 vAO; out vec4 o;
+float coverAt(vec2 p) {   // the time (s + 1) an exact chunk was first drawn at this local position, or 0
   ivec2 ch = uNodeChunk + ivec2(floor(p / 16.0)), dd = abs(ch - uCamChunk);
-  return max(dd.x, dd.y) < ${COV_RANGE} && texelFetch(uCov, ch & 127, 0).r > 0.5;
+  return max(dd.x, dd.y) < ${COV_RANGE} ? texelFetch(uCov, ch & 127, 0).r : 0.0;
 }
+bool covered(vec2 p) { return coverAt(p) > 0.5; }
 void main() {
   // a node replacing another (a finer or coarser level) fades in over it, screen-door style: the two draw complementary pixels
   // of the same noise (uFade: share drawn, 1 = the pixels under it, 0 = the others), no blending, no popping
@@ -89,7 +94,8 @@ void main() {
   vec3 c = t.rgb * vTintA;
   if (vLayer.y >= 0.0) { vec4 ov = textureGrad(uTex, vec3(f, vLayer.y), dx, dy); c = mix(c, ov.rgb * vTintB, ov.a); }   // grass sides' overlay
   if (uCover == 1) {
-    if (covered(vLocal)) discard;
+    float cv = coverAt(vLocal);   // under an exact chunk: dissolves over 0.35 s as the chunk comes in
+    if (cv > 0.5 && n < clamp((uTime - cv + 1.0) / 0.35, 0.0, 1.0)) discard;
     if (vSkirt == 1 && !covered(vLocal + vNrm)) discard;   // a skirt only closes the seam with an exact chunk
   } else if (vSkirt == 1) discard;
   // a cutout texel (leaves): nothing is meshed behind a leaf voxel's faces, so they are solid, as the game's fast leaves draw
@@ -97,7 +103,9 @@ void main() {
   if (uPass == 0 && t.a < 0.5) c = textureLod(uTex, vec3(0.5, 0.5, vLayer.x), 4.0).rgb * vTintA * 0.8;
   // smooth AO: the face's per-voxel corner values, bilinear within each voxel (0 = a corner in a crease .. 3 = open), as the game's
   vec2 g = fract(vCell); float ao = mix(mix(vAO.x, vAO.y, g.x), mix(vAO.z, vAO.w, g.x), g.y);
-  o = vec4(mix(mix(c * vLight * (0.5 + ao / 6.0), uTint.rgb, uTint.a), uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
+  c = mix(mix(c * vLight * (0.5 + ao / 6.0), uTint.rgb, uTint.a), uFogColor, vFog);
+  if (uPass == 1) { float gz = vGraze * vGraze; o = vec4(mix(c, uFogColor * mix(0.75, 1.0, uFogColor.b), gz * 0.45), mix(max(t.a, 0.6), 0.94, gz)); }
+  else o = vec4(c, 1.0);
 }`;
 
 // The sky behind the far view: the fog's colour at the horizon (what distant terrain fades into, so its edge never shows) up to a
@@ -152,7 +160,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             gl.useProgram(prog.p);
             gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
             gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE); gl.bindVertexArray(api.warmVao);
-            gl.uniform2f(U.uFade, 1, 1); gl.uniform1i(U.uEdges, 31);
+            gl.uniform2f(U.uFade, 1, 1); gl.uniform1i(U.uEdges, 31); gl.uniform2f(U.uSink, 0, 0);
             for (const pass of [0, 1]) {
                 gl.uniform1i(U.uPass, pass);
                 if (pass) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
@@ -283,6 +291,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 const S = lodSize(n.L), x0 = n.nx * S, z0 = n.nz * S;
                 n.edges = (picked.has(keyOf(n.L, n.nx + 1, n.nz)) ? 0 : 1) | (picked.has(keyOf(n.L, n.nx - 1, n.nz)) ? 0 : 2) | (picked.has(keyOf(n.L, n.nx, n.nz + 1)) ? 0 : 4) | (picked.has(keyOf(n.L, n.nx, n.nz - 1)) ? 0 : 8)
                     | (n.L <= 2 && Math.hypot(Math.max(x0 - tx, 0, tx - x0 - S), Math.max(z0 - tz, 0, tz - z0 - S)) < o.coverR + 32 ? 16 : 0);
+                n.sink = n.L >= 1 && Math.hypot(Math.max(x0 - tx, 0, tx - x0 - S), Math.max(z0 - tz, 0, tz - z0 - S)) < o.coverR ? [lodVoxel(n.L) / 2 + 1, o.coverR] : null;
             }
             // level changes fade: a node that wasn't picked last time fades in, one that no longer is fades out over it
             const now = performance.now(), next = new Set(drawList);
@@ -300,7 +309,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...u.tgt); gl.uniform2f(U.uFog, ...u.fog); gl.uniform1f(U.uDay, u.day);
             gl.uniform3f(U.uFogColor, ...u.skyCol); gl.uniform1i(U.uCov, covUnit); gl.uniform1i(U.uCover, u.cover ? 1 : 0);
             gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uFaces, faceUnit);
-            gl.uniform1f(U.uTick, u.tick); gl.uniform1i(U.uPass, water ? 1 : 0);
+            gl.uniform1f(U.uTick, u.tick); gl.uniform1i(U.uPass, water ? 1 : 0); gl.uniform1f(U.uTime, performance.now() / 1000);
             gl.uniform2i(U.uCamChunk, Math.floor(ex / 16), Math.floor(ez / 16));
             gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE);
             if (water) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
@@ -320,7 +329,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 gl.uniform3f(U.uOrigin, x0 - ex, u.yBase - ey, z0 - ez); gl.uniform1f(U.uScale, s);
                 gl.uniform1f(U.uFluid, u.fluidY - u.yBase); gl.uniform1f(U.uClamp, (u.clampY ?? 1e9) - u.yBase); gl.uniform2i(U.uNodeChunk, x0 / 16, z0 / 16);
                 gl.uniform4f(U.uTint, ...TINT[n.L], u.tint ? 0.45 : 0);
-                gl.uniform1i(U.uEdges, fadeOf.has(n) ? 31 : n.edges ?? 31);
+                gl.uniform1i(U.uEdges, fadeOf.has(n) ? 31 : n.edges ?? 31); gl.uniform2f(U.uSink, ...(n.sink ?? [0, 0]));
                 const fo = fadeOf.get(n);
                 if (fo) gl.uniform2f(U.uFade, fo[0], 0); else gl.uniform2f(U.uFade, Math.min(1, (now - (n.fadeIn ?? 0)) / FADE), 1);
                 const k = water ? n.water : n.count;
