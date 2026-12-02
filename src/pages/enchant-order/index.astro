@@ -31,7 +31,8 @@ const jsonLd = {
   <div class="layout">
     <section class="panel" aria-labelledby="pickTitle">
       <h2 id="pickTitle">What you're making</h2>
-      <div class="row">
+      <div class="row pick-item">
+        <span class="mc-slot has-tip" id="itemSlot" tabindex="0" role="img" aria-label="No item yet"><img class="mc-icon" data-icon="book" alt="" width="32" height="32"><span class="mc-tip" aria-hidden="true"></span></span>
         <label class="field grow" for="item"><span class="label">Item</span><select id="item" disabled><option>Loading…</option></select></label>
       </div>
       <div class="row">
@@ -40,9 +41,11 @@ const jsonLd = {
         <label class="field" for="by"><span class="label">Cheapest in</span>
           <select id="by"><option value="levels">levels</option><option value="xp">experience</option></select></label>
       </div>
-      <fieldset class="enchants" id="enchants" aria-describedby="status">
-        <legend class="sr-only">Enchantments</legend>
-      </fieldset>
+      <div class="table">
+        <fieldset class="enchants" id="enchants" aria-describedby="status">
+          <legend class="sr-only">Enchantments</legend>
+        </fieldset>
+      </div>
       <div class="row">
         <button class="btn" type="button" id="allMax">Best set</button>
         <button class="btn" type="button" id="none">Clear</button>
@@ -53,10 +56,10 @@ const jsonLd = {
       <p class="note" id="status" aria-live="polite">Reading the enchantments from Mojang…</p>
     </section>
 
-    <section class="panel" aria-labelledby="planTitle">
-      <h2 id="planTitle">The cheapest order</h2>
+    <section class="mc-panel anvil" aria-labelledby="planTitle">
+      <h2 id="planTitle" class="mc-title">The cheapest order</h2>
       <div id="summary" class="summary" aria-live="polite"></div>
-      <p class="note">In each step, put the first thing in the anvil's left slot and the second in the right.</p>
+      <p class="note">Each step is one go on the anvil: the left slot, the right slot, and what you take out. Point at or tab to a slot to see what's in it.</p>
       <ol id="steps" class="steps"></ol>
     </section>
   </div>
@@ -83,37 +86,78 @@ const jsonLd = {
   select { font-size: 16px; }
   @media (min-width: 720px) { select { font-size: inherit; } }
   .field select { cursor: pointer; }
-  .enchants { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .enchants :global(.ench) { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: 0 var(--s2); border-radius: var(--radius); }
-  .enchants :global(.ench:hover) { background: var(--highlight); }
-  .enchants :global(.ench label) { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); cursor: pointer; }
-  .enchants :global(.ench input) { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin: 0; }
-  .enchants :global(.ench .why) { color: var(--text-muted); font-size: var(--fs-meta); }
-  .enchants :global(.ench.off label) { color: var(--text-muted); cursor: default; }
-  .enchants :global(.ench select) { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); height: calc(var(--h) - 4px); padding: 0 var(--s1); }
-  .enchants :global(.ench .curse) { color: var(--danger); }
+  .pick-item { flex-wrap: nowrap; }
+  .pick-item .field { min-width: 0; }
+
+  /* the enchantment list, as the enchanting table's offers: beige rows, pink when chosen, dark when they clash */
+  .table { padding: calc(2 * var(--px)); background: #2a2419; border: var(--px) solid; border-color: #1a160f #6b5f49 #6b5f49 #1a160f; }
+  .enchants { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--px); min-width: 0; max-height: 70vh; overflow-y: auto; }
+  .enchants :global(.ench) { position: relative; --row: #a09172; --hi: #e0ca9f; --lo: #544c3b; --ink: #241d10;
+    display: flex; align-items: center; gap: var(--s2); min-height: calc(19 * var(--px)); padding: 0 var(--s2) 0 calc(2 * var(--px));
+    color: var(--ink); background: var(--row); border: var(--px) solid; border-color: var(--hi) var(--lo) var(--lo) var(--hi); }
+  .enchants :global(.ench.on) { --row: #b688ae; --hi: #fab9ef; --lo: #654c61; --ink: #1e0f1c; }
+  .enchants :global(.ench.off) { --row: #514939; --hi: #332e24; --lo: #211d17; --ink: #d2c6ac; }
+  .enchants :global(.ench:hover:not(.off)) { filter: brightness(1.08); }
+  :global(html.mc-gui) .enchants :global(.ench) { border: 0; padding-left: calc(3 * var(--px)); background: none; image-rendering: pixelated;
+    border-image: var(--spr-ench-slot) 1 fill / var(--px) stretch; }
+  :global(html.mc-gui) .enchants :global(.ench.on) { border-image-source: var(--spr-ench-slot-hi); }
+  :global(html.mc-gui) .enchants :global(.ench.off) { border-image-source: var(--spr-ench-slot-off); }
+  .enchants :global(.ench label) { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); cursor: pointer; padding: 2px 0; }
+  .enchants :global(.ench input) { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .enchants :global(.ench:focus-within) { outline: 2px solid var(--focus); outline-offset: 1px; }
+  .enchants :global(.ench .mc-icon) { width: 32px; height: 32px; flex: none; image-rendering: pixelated; }
+  .enchants :global(.ench .glint-box) { position: relative; flex: none; width: 32px; height: 32px; }
+  .enchants :global(.ench .name) { font-family: var(--mc-font); font-weight: 600; }
+  :global(html.mc-font) .enchants :global(.ench .name) { font-size: 16px; font-weight: 400; font-synthesis: none; }
+  .enchants :global(.ench .why) { font-size: var(--fs-meta); line-height: var(--lh-meta); opacity: 0.9; }
+  .enchants :global(.ench .txt) { display: flex; flex-direction: column; min-width: 0; }
+  .enchants :global(.ench.off label) { cursor: default; }
+  .enchants :global(.ench .curse) { color: #8a0f0f; }
+  .enchants :global(.ench.off .curse) { color: #ff8f85; }
+  .enchants :global(.ench .tick) { flex: none; width: 16px; height: 16px; border: 2px solid var(--ink); opacity: 0.75; }
+  .enchants :global(.ench.on .tick) { background: var(--ink); box-shadow: inset 0 0 0 2px var(--row); opacity: 1; }
+  .enchants :global(.ench select) { flex: none; color: var(--ink); background: rgba(255, 255, 255, 0.35); border: 1px solid var(--lo); border-radius: 0; height: calc(var(--h) - 4px); padding: 0 var(--s1); font-weight: 600; }
+  .enchants :global(.ench select:disabled) { opacity: 0.5; }
+
+  /* the anvil: summary and one row per step, slots + plus + slot + arrow + slot, and the cost in the game's green */
+  .anvil { display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
+  .anvil h2 { margin: 0; }
   .summary { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s6); }
   .summary :global(.big) { display: flex; flex-direction: column; }
-  .summary :global(.big b) { font-size: var(--fs-h1); line-height: var(--lh-h1); color: var(--text-strong); }
-  .summary :global(.big span) { color: var(--text-muted); font-size: var(--fs-meta); }
-  .summary :global(.warn) { color: var(--warn); }
-  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s2); counter-reset: step; }
-  .steps :global(li) { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: var(--s1) var(--s2); align-items: start;
-    padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
-  .steps :global(li::before) { content: counter(step); grid-row: 1 / 3; width: 24px; height: 24px; display: grid; place-items: center;
-    background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); font-weight: 600; }
-  .steps :global(.io) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); min-width: 0; }
-  .steps :global(.thing) { padding: 0 var(--s2); border-radius: var(--radius); background: var(--surface-raised); border: 1px solid var(--border); overflow-wrap: anywhere; }
-  .steps :global(.thing.item) { border-color: var(--accent); }
-  .steps :global(.plus) { color: var(--text-muted); }
-  .steps :global(.cost) { text-align: right; white-space: nowrap; }
-  .steps :global(.cost b) { color: var(--text-strong); }
-  .steps :global(.detail) { grid-column: 2 / 4; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .summary :global(.big b) { font-size: var(--fs-h1); line-height: var(--lh-h1); color: #1f1f1f; }
+  .summary :global(.big span) { color: #4a4a4a; font-size: var(--fs-meta); }
+  .summary :global(.warn) { display: inline-flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2); background: rgba(0, 0, 0, 0.31); }
+  .summary :global(.warn .mc-cost) { white-space: normal; }
+  .summary :global(.err) { width: calc(28 * var(--px) / 1.5); height: calc(21 * var(--px) / 1.5); flex: none; background: linear-gradient(45deg, transparent 42%, #ff5555 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, #ff5555 42% 58%, transparent 58%); }
+  :global(html.mc-gui) .summary :global(.err) { background: var(--spr-anvil-error) 0 0 / 100% 100%; image-rendering: pixelated; }
+  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s3); counter-reset: step; }
+  .steps :global(li) { counter-increment: step; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--s1) var(--s3); align-items: center;
+    padding-top: var(--s3); border-top: var(--px) solid #8b8b8b; }
+  .steps :global(li:first-child) { border-top: 0; padding-top: 0; }
+  .steps :global(li::before) { content: counter(step); grid-row: 1 / 3; align-self: start; min-width: 24px; height: 24px; padding: 0 4px; display: grid; place-items: center;
+    color: #fff; background: #555; border: 1px solid; border-color: #373737 #8b8b8b #8b8b8b #373737; font-weight: 600; font-family: var(--mc-font); }
+  .steps :global(.io) { display: flex; align-items: center; gap: calc(3 * var(--px)); min-width: 0; flex-wrap: wrap; }
+  .steps :global(.plus), .steps :global(.arrow) { flex: none; display: block; image-rendering: pixelated; }
+  .steps :global(.plus) { width: calc(13 * var(--px)); height: calc(13 * var(--px));
+    background: linear-gradient(#8b8b8b, #8b8b8b) center / calc(13 * var(--px)) calc(3 * var(--px)) no-repeat, linear-gradient(#8b8b8b, #8b8b8b) center / calc(3 * var(--px)) calc(13 * var(--px)) no-repeat; }
+  .steps :global(.arrow) { width: calc(22 * var(--px)); height: calc(15 * var(--px)); background: #8b8b8b;
+    clip-path: polygon(0 40%, 64% 40%, 64% 0, 100% 50%, 64% 100%, 64% 60%, 0 60%); }
+  :global(html.mc-gui) .steps :global(.plus) { background: var(--spr-plus) 0 0 / 100% 100%; }
+  :global(html.mc-gui) .steps :global(.arrow) { background: var(--spr-arrow) 0 0 / 100% 100%; clip-path: none; }
+  .steps :global(.cost) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); }
+  .steps :global(.cost .mc-cost) { padding: 0 var(--s1); background: rgba(0, 0, 0, 0.31); }
+  .steps :global(.detail) { color: #4a4a4a; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .steps :global(.mc-tip.left) { left: auto; right: calc(100% + 8px); }
+  @media (max-width: 559px) {
+    .steps :global(.mc-tip), .pick-item :global(.mc-tip) { left: 0; top: calc(100% + 6px); }
+    .steps :global(.mc-tip.left) { left: auto; right: 0; }
+  }
 </style>
 
 <script>
-  import {readGameData, compatible, cheapestOrder, stepsOf, booksIn, levelName, ROMAN, type GameData, type Enchantment, type Book, type Node} from '../../lib/enchant';
+  import {readGameData, compatible, cheapestOrder, stepsOf, booksIn, levelName, ROMAN, TOO_EXPENSIVE, type GameData, type Enchantment, type Book, type Node} from '../../lib/enchant';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {paintIcons, paintGameIcons, itemIconPaths} from '../../lib/engine';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const itemSel = $<HTMLSelectElement>('item'), usesSel = $<HTMLSelectElement>('uses'), bySel = $<HTMLSelectElement>('by'), verSel = $<HTMLSelectElement>('ver');
@@ -148,6 +192,7 @@ const jsonLd = {
       itemSel.value = itemId;
       itemSel.disabled = false;
       for (const [id, l] of [...chosen]) { const e = data.enchantments.get(id); if (!e) chosen.delete(id); else chosen.set(id, Math.min(e.maxLevel, Math.max(1, l || e.maxLevel))); }
+      await iconsReady;
       renderList(); solve();
     } catch (e) {
       status.textContent = `Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`;
@@ -159,6 +204,37 @@ const jsonLd = {
   /** The chosen enchantments that clash with e. */
   const clashes = (e: Enchantment) => [...chosen.keys()].filter(id => id !== e.id && !compatible(e, ench(id)));
 
+  // ---- icons: the game's item textures (demo/icon-index.js `items`), the project's drawn ones until they come ----
+  let iconPaths: Record<string, string | null> = {};
+  const iconsReady = itemIconPaths().then(m => { iconPaths = m; });
+  const BOOK = 'item/enchanted_book';
+  /** An <img> for an item id ('minecraft:netherite_sword'); data-item only when the game has a flat icon for it. */
+  const iconImg = (id: string) => {
+    const p = id === 'book' ? BOOK : iconPaths[short(id)] ?? (short(id) in iconPaths ? null : `item/${short(id)}`);
+    return `<img class="mc-icon" alt="" width="32" height="32" data-icon="${id === 'book' ? 'book' : 'item'}"${p ? ` data-item="${esc(p)}"` : ''}>`;
+  };
+  /** Paint icons under root (drawn first, then the game's), and give each glinting slot its icon as the glint's mask. */
+  function paint(root: ParentNode) {
+    const mask = () => root.querySelectorAll<HTMLElement>('.mc-glint').forEach(g => { const img = g.querySelector('img'); if (img?.src) g.style.setProperty('--icon', `url("${img.src}")`); });
+    paintIcons(root).then(mask);
+    paintGameIcons(root).then(mask);
+  }
+  /** A slot with its tooltip: the name (aqua for an enchanted item, yellow for an enchanted book), then the enchantments in grey
+   *  (curses red), as the game shows them. */
+  function slot(kind: 'item' | 'book', names: {text: string; curse: boolean}[], tipLeft = false) {
+    const title = kind === 'item' ? item().name : 'Enchanted Book', enchanted = names.length > 0;
+    const label = `${title}${enchanted ? `: ${names.map(n => n.text).join(', ')}` : ''}`;
+    const tip = `<span class="mc-tip${tipLeft ? ' left' : ''}" aria-hidden="true"><span class="${kind === 'book' ? 'c-yellow' : enchanted ? 'c-aqua' : ''}">${esc(title)}</span>`
+      + names.map(n => `<span class="${n.curse ? 'c-red' : 'c-gray'}">${esc(n.text)}</span>`).join('') + '</span>';
+    return `<span class="mc-slot has-tip${enchanted ? ' mc-glint' : ''}" tabindex="0" role="img" aria-label="${esc(label)}">${iconImg(kind === 'item' ? itemId : 'book')}${tip}</span>`;
+  }
+  function itemSlot() {
+    const el = $('itemSlot');
+    const names = [...chosen].sort((a, b) => ench(a[0]).order - ench(b[0]).order).map(([id, l]) => ({text: levelName(ench(id), l), curse: ench(id).curse}));
+    el.outerHTML = slot('item', names).replace('class="mc-slot', 'id="itemSlot" class="mc-slot');
+    paint($('itemSlot').parentElement!);
+  }
+
   function renderList() {
     if (!data) return;
     const it = item();
@@ -168,25 +244,29 @@ const jsonLd = {
       const e = ench(id), on = chosen.has(id), clash = on ? [] : clashes(e), k = short(id);
       const levels = e.maxLevel > 1 ? `<select aria-label="${esc(e.name)} level" data-level="${esc(id)}"${on ? '' : ' disabled'}>${Array.from({length: e.maxLevel}, (_, i) => i + 1).reverse()
         .map(l => `<option value="${l}"${(chosen.get(id) ?? e.maxLevel) === l ? ' selected' : ''}>${ROMAN[l] ?? l}</option>`).join('')}</select>` : '';
-      return `<div class="ench${clash.length ? ' off' : ''}"><label for="e-${esc(k)}"><input type="checkbox" id="e-${esc(k)}" data-ench="${esc(id)}"${on ? ' checked' : ''}${clash.length ? ' disabled' : ''}>`
-        + `<span class="${e.curse ? 'curse' : ''}">${esc(e.name)}</span>${clash.length ? `<span class="why">not with ${esc(clash.map(c => ench(c).name).join(', '))}</span>` : ''}</label>${levels}</div>`;
+      return `<div class="ench${on ? ' on' : ''}${clash.length ? ' off' : ''}"><label for="e-${esc(k)}"><input type="checkbox" id="e-${esc(k)}" data-ench="${esc(id)}"${on ? ' checked' : ''}${clash.length ? ' disabled' : ''}>`
+        + `<span class="tick" aria-hidden="true"></span><span class="glint-box${on ? ' mc-glint' : ''}">${iconImg('book')}</span>`
+        + `<span class="txt"><span class="name${e.curse ? ' curse' : ''}">${esc(e.name)}</span>${clash.length ? `<span class="why">not with ${esc(clash.map(c => ench(c).name).join(', '))}</span>` : ''}</span></label>${levels}</div>`;
     }).join('');
+    paint(list);
   }
 
   function save() {
     writeHash({item: short(itemId), e: [...chosen].map(([id, l]) => `${short(id)}.${l}`).join(','), uses: usesSel.value !== '0' ? usesSel.value : '', by: bySel.value === 'xp' ? 'xp' : '', v: version !== 'release' ? version : ''});
   }
 
-  function describe(x: Node, books: Book[]): string {
-    const names = booksIn(x).map(i => levelName({name: books[i].name, maxLevel: ench(books[i].id).maxLevel}, books[i].level));
-    if (x.kind === 'item' || (x.kind === 'step' && hasItem(x))) return `<span class="thing item">${esc(item().name)}${names.length ? ` <span class="muted">(${esc(names.join(', '))})</span>` : ''}</span>`;
-    return `<span class="thing">Book: ${esc(names.join(' + '))}</span>`;
+  /** A node as an anvil slot: the item (with what it has so far) or a book (one, or several combined). */
+  function describe(x: Node, books: Book[], tipLeft = false): string {
+    const names = booksIn(x).map(i => books[i]).sort((a, b) => ench(a.id).order - ench(b.id).order)
+      .map(b => ({text: levelName({name: b.name, maxLevel: ench(b.id).maxLevel}, b.level), curse: ench(b.id).curse}));
+    return slot(hasItem(x) ? 'item' : 'book', names, tipLeft);
   }
   const hasItem = (x: Node): boolean => x.kind === 'item' || (x.kind === 'step' && hasItem(x.left));
 
   function solve() {
     save();
     if (!data) return;
+    itemSlot();
     const books: Book[] = [...chosen].map(([id, level]) => ({id, name: ench(id).name, level, anvilCost: ench(id).anvilCost}))
       .sort((a, b) => ench(a.id).order - ench(b.id).order);
     stepsEl.innerHTML = '';
@@ -194,15 +274,18 @@ const jsonLd = {
     const uses = Number(usesSel.value), plan = cheapestOrder(books, {itemUses: uses, objective: bySel.value === 'xp' ? 'xp' : 'levels'});
     if (!plan) {
       const any = cheapestOrder(books, {itemUses: uses, ignoreTooExpensive: true});
-      summary.innerHTML = `<p class="warn">Every order has a step of 40 levels or more: Too Expensive! in Survival.${uses ? ' The item\'s earlier anvil uses add a big penalty: try a fresh one.' : ' Try fewer enchantments.'}</p>`
+      summary.innerHTML = `<p class="warn"><span class="err" aria-hidden="true"></span><span class="mc-cost too">Too Expensive!</span></p>`
+        + `<p>Every order has a step of 40 levels or more, which Survival won't allow.${uses ? ' The item\'s earlier anvil uses add a big penalty: try a fresh one.' : ' Try fewer enchantments.'}</p>`
         + (any ? `<p class="muted">In Creative it would take ${any.levels} levels, the dearest step ${any.maxStep}.</p>` : '');
       return;
     }
     summary.innerHTML = `<div class="big"><b>${plan.levels}</b><span>levels in total</span></div><div class="big"><b>${plan.xp.toLocaleString('en-GB')}</b><span>experience points</span></div>`
       + `<div class="big"><b>${plan.steps}</b><span>anvil step${plan.steps === 1 ? '' : 's'}</span></div><div class="big"><b>${plan.maxStep}</b><span>dearest step</span></div>`;
-    stepsEl.innerHTML = stepsOf(plan.root).map(s => `<li><div class="io">${describe(s.left, books)}<span class="plus" aria-label="plus">+</span>${describe(s.right, books)}</div>`
-      + `<div class="cost"><b>${s.cost}</b> level${s.cost === 1 ? '' : 's'}</div>`
-      + `<div class="detail">${s.enchantCost} for the enchantments${s.penaltyCost ? ` + ${s.penaltyCost} prior work penalty` : ''}.</div></li>`).join('');
+    stepsEl.innerHTML = stepsOf(plan.root).map(s => `<li><div class="io">${describe(s.left, books)}<span class="plus" role="img" aria-label="plus"></span>${describe(s.right, books)}`
+      + `<span class="arrow" role="img" aria-label="makes"></span>${describe(s, books, true)}</div>`
+      + `<div class="cost"><span class="mc-cost${s.cost >= TOO_EXPENSIVE ? ' too' : ''}">${s.cost >= TOO_EXPENSIVE ? 'Too Expensive!' : `Enchantment Cost: ${s.cost}`}</span>`
+      + `<span class="detail">${s.enchantCost} for the enchantments${s.penaltyCost ? ` + ${s.penaltyCost} prior work penalty` : ''}.</span></div></li>`).join('');
+    paint(stepsEl);
   }
 
   itemSel.addEventListener('change', () => { itemId = itemSel.value; renderList(); solve(); });

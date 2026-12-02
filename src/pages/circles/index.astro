@@ -1,7 +1,10 @@
 ---
 // /circles/ — block plans for circles, ellipses, spheres, domes and tori, layer by layer, with block counts.
 // The shapes: src/lib/shapes.ts (checked against the classic pixel-circle charts by tools/calc-test.mjs).
+// The views: src/lib/planview.ts (the layer plan: grid, numbers, runs, zoom and pan) and src/lib/blockview.ts (3D, WebGL2).
+// Block textures are read at run time in the visitor's browser (src/lib/blocks.ts, demo/game-icons.js), never shipped.
 import Site from '@/layouts/Site.astro';
+import {BLOCKS} from '@/lib/blocks';
 
 const slug = 'circles';
 const jsonLd = {
@@ -24,7 +27,7 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
   <div class="page-head">
     <h1>Circles and spheres</h1>
     <p class="lede">Plans for round builds, one block at a time: circles, ovals, spheres, domes and tori, filled or hollow,
-      layer by layer, with how many blocks each layer takes.</p>
+      layer by layer, with how many blocks each layer and each row takes.</p>
   </div>
 
   <section class="panel controls" aria-label="Shape">
@@ -45,6 +48,10 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
   <section class="panel" aria-labelledby="planTitle">
     <div class="row head">
       <h2 id="planTitle">Plan</h2>
+      <div class="seg tabs" role="radiogroup" aria-label="View">
+        <label><input type="radio" name="view" value="plan" /><span>Layer plan</span></label>
+        <label><input type="radio" name="view" value="3d" /><span>3D</span></label>
+      </div>
       <span class="grow"></span>
       <div class="row layer" id="layerBox">
         <button class="btn square" type="button" id="down" aria-label="Layer below">▼</button>
@@ -53,9 +60,34 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
         <span id="layerText" class="layer-text" aria-live="polite"></span>
       </div>
     </div>
+    <div class="row opts">
+      <label class="check"><input type="checkbox" id="gridOn" checked> Grid</label>
+      <label class="field" for="numbers"><span class="label">Numbers</span>
+        <select id="numbers"><option value="centre">From the centre</option><option value="edge">1 to N</option><option value="off">Off</option></select></label>
+      <label class="field" for="block"><span class="label">Blocks</span>
+        <select id="block"><option value="">Plain green</option>{BLOCKS.map(b => <option value={b.id}>{b.name}</option>)}</select></label>
+      <label class="field" for="above" id="aboveWrap"><span class="label">Layers above</span>
+        <select id="above"><option value="ghost">Faint</option><option value="hide">Hidden</option><option value="show">Shown</option></select></label>
+      <span class="grow"></span>
+      <div class="row zoom" role="group" aria-label="Zoom">
+        <button class="btn square" type="button" id="zoomOut" aria-label="Zoom out">−</button>
+        <button class="btn" type="button" id="zoomFit">Fit</button>
+        <button class="btn square" type="button" id="zoomIn" aria-label="Zoom in">+</button>
+      </div>
+    </div>
     <div class="row counts" id="counts" aria-live="polite"></div>
-    <div class="canvas-wrap" id="wrap"><canvas id="plan" aria-label="The shape, block by block" role="img"></canvas></div>
-    <p class="note" id="hover">Tap or point at a block for its position. The green lines cross at the middle; faint blocks are the layer below.</p>
+    <div class="view-wrap" id="wrap">
+      <canvas id="plan" tabindex="0" role="img" aria-label="The current layer, block by block. Arrow keys move between blocks, plus and minus zoom, 0 fits." aria-describedby="hover"></canvas>
+      <canvas id="three" tabindex="0" role="img" aria-label="The shape in 3D. Drag or use the arrow keys to turn it, plus and minus to zoom, 0 to reset." hidden></canvas>
+      <div class="mc-tip float" id="tip" hidden aria-hidden="true"></div>
+      <p class="no3d note" id="no3d" hidden>This browser can't show the 3D view (it needs WebGL 2). The layer plan still works.</p>
+    </div>
+    <p class="note" id="hover" aria-live="polite">Point at or tap a block for its position. Drag to move, scroll or pinch to zoom. The green lines cross at the centre; gold lines are every 16 blocks (a chunk's width), the brighter ones every 5; faint blocks are the layer below.</p>
+    <details class="rows" id="rowsBox">
+      <summary>Row by row on this layer</summary>
+      <p class="note">Blocks in a row, from its first block to its last; gaps are in brackets. Rows are numbered as on the plan.</p>
+      <ol id="rows"></ol>
+    </details>
   </section>
 
   <section class="panel" id="layersPanel" aria-labelledby="layersTitle">
@@ -72,6 +104,8 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
       along a side: no gaps to see or walk through. <b>Thin walls</b> keep only blocks with an open side, so the wall steps
       diagonally and uses fewer blocks. A dome is the top half of a sphere: with an odd width its bottom layer is the sphere's
       middle layer, so a 9-wide dome 5 high is exactly half a 9-wide sphere.</p>
+    <p><b>Numbers</b> count from the centre (odd sizes have a middle block, 0; even sizes have two middle blocks, −1 and +1) or
+      from 1 at the edge. Grid lines mark every block, every 5 from the centre (or the edge), and every 16.</p>
   </section>
 </Site>
 
@@ -92,12 +126,31 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
   .layer .field { width: 220px; max-width: 46vw; }
   .layer input[type="range"] { width: 100%; accent-color: var(--accent); }
   .layer-text { color: var(--text-muted); white-space: nowrap; }
+  .opts select { font-size: 16px; cursor: pointer; background: none; }
+  .opts select option { background: var(--surface-solid); }
+  @media (min-width: 720px) { .opts select { font-size: inherit; } }
+  .check { display: inline-flex; align-items: center; gap: var(--s2); height: var(--h); cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
   .counts { gap: var(--s2) var(--s6); }
   .counts :global(div) { display: flex; flex-direction: column; }
   .counts :global(b) { font-size: var(--fs-title); color: var(--text-strong); }
   .counts :global(span) { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
-  .canvas-wrap { overflow: auto; max-height: 80vh; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); display: grid; place-items: center; padding: var(--s2); }
-  #plan { display: block; image-rendering: pixelated; touch-action: manipulation; max-width: none; }
+  .view-wrap { position: relative; height: min(72vh, 760px); min-height: 300px; background: #0b0d11; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  @media (max-width: 719px) { .view-wrap { height: min(64vh, 115vw); } }
+  .view-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; display: block; touch-action: none; cursor: crosshair; }
+  #three { cursor: grab; }
+  .view-wrap canvas:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .mc-tip.float { position: absolute; left: 0; top: 0; z-index: 5; }
+  .no3d { position: absolute; inset: auto var(--s3) var(--s3); }
+  .rows summary { cursor: pointer; color: var(--text); width: fit-content; }
+  .rows summary:hover { color: var(--text-strong); }
+  .rows[open] summary { margin-bottom: var(--s2); }
+  .rows ol { list-style: none; margin: var(--s2) 0 0; padding: 0; columns: 19em auto; column-gap: var(--s6); font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .rows :global(li) { break-inside: avoid; padding: 1px 0; }
+  .rows :global(li b) { display: inline-block; min-width: 4ch; text-align: right; color: var(--text-muted); font-weight: 400; margin-right: var(--s2); }
+  .rows :global(li .gap) { color: var(--text-muted); }
+  .rows :global(li .n) { color: var(--text-muted); }
+  .rows :global(li.centre b) { color: var(--focus); }
   .layers { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 2px var(--s2); }
   .layers :global(button) { display: flex; flex-direction: column; gap: 0; white-space: nowrap; padding: var(--s1) var(--s2); background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--text); cursor: pointer; text-align: left; }
   .layers :global(button:hover) { background: var(--highlight); }
@@ -108,12 +161,19 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
 
 <script>
   import {shape, sizes, is3D, stacks, type Kind, type Fill, type Grid} from '../../lib/shapes';
-  import {readHash, writeHash} from '../../lib/urlstate';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {PlanView, rowRuns, fromCentre, type Numbering} from '../../lib/planview';
+  import {BlockView, type Above} from '../../lib/blockview';
+  import {blockById} from '../../lib/blocks';
+  import {loadGameIcons} from '../../lib/engine';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const wIn = $<HTMLInputElement>('w'), dIn = $<HTMLInputElement>('d'), hIn = $<HTMLInputElement>('h');
-  const layerIn = $<HTMLInputElement>('layer'), canvas = $<HTMLCanvasElement>('plan'), wrap = $('wrap');
+  const layerIn = $<HTMLInputElement>('layer'), wrap = $('wrap'), tip = $('tip');
+  const gridIn = $<HTMLInputElement>('gridOn'), numSel = $<HTMLSelectElement>('numbers'), blockSel = $<HTMLSelectElement>('block'), aboveSel = $<HTMLSelectElement>('above');
   const KINDS: Kind[] = ['circle', 'ellipse', 'sphere', 'dome', 'torus'], FILLS: Fill[] = ['filled', 'thick', 'thin'];
+  const NUMS: Numbering[] = ['centre', 'edge', 'off'], ABOVE: Above[] = ['ghost', 'hide', 'show'];
+  const GREEN = '#46a049';
 
   const h0 = readHash();
   const st = {
@@ -121,12 +181,24 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     w: Number(h0.get('w')) || 15, d: Number(h0.get('d')) || 0, h: Number(h0.get('h')) || 0,
     fill: (FILLS.includes(h0.get('f') as Fill) ? h0.get('f') : 'thick') as Fill,
     layer: Number(h0.get('l')) || 0,
+    view: h0.get('v') === '3d' ? '3d' : 'plan',
+    grid: h0.get('g') !== '0',
+    numbers: (NUMS.includes(h0.get('n') as Numbering) ? h0.get('n') : 'centre') as Numbering,
+    block: blockById(h0.get('b') ?? '') ? h0.get('b')! : '',
+    above: (ABOVE.includes(h0.get('a') as Above) ? h0.get('a') : 'ghost') as Above,
   };
   let grid: Grid;
+
+  const plan = new PlanView($<HTMLCanvasElement>('plan'));
+  const has3D = BlockView.supported();
+  let three: BlockView | null = null;
+  const view3D = () => { if (!three && has3D) { three = new BlockView($<HTMLCanvasElement>('three')); applyLook(); three.setAbove(st.above); three.setGridLines(st.grid); } return three; };
 
   function controls() {
     (document.querySelector(`input[name="kind"][value="${st.kind}"]`) as HTMLInputElement).checked = true;
     (document.querySelector(`input[name="fill"][value="${st.fill}"]`) as HTMLInputElement).checked = true;
+    (document.querySelector(`input[name="view"][value="${st.view}"]`) as HTMLInputElement).checked = true;
+    gridIn.checked = st.grid; numSel.value = st.numbers; blockSel.value = st.block; aboveSel.value = st.above;
     const k = st.kind;
     $('wLabel').textContent = k === 'ellipse' || k === 'dome' ? 'Width' : k === 'torus' ? 'Outer diameter' : 'Diameter';
     $('dWrap').hidden = !(k === 'ellipse' || k === 'dome');
@@ -147,14 +219,18 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     if (st.kind === 'dome' || st.kind === 'torus') hIn.value = String(sz.h);
     $('sizeNote').textContent = `${sz.w} × ${sz.d}${is3D(st.kind) ? ` × ${sz.h} high` : ''}. ${sz.w % 2 ? 'Odd width: one middle block.' : 'Even width: a 2-block middle.'}`
       + (st.kind === 'dome' && sz.h !== Math.ceil(sz.w / 2) ? ` A half sphere is ${Math.ceil(sz.w / 2)} high.` : '');
-    $('layerBox').hidden = grid.h === 1; $('layersPanel').hidden = grid.h === 1;
+    $('layerBox').hidden = grid.h === 1; $('layersPanel').hidden = grid.h === 1; $('aboveWrap').hidden = grid.h === 1 || st.view !== '3d';
     layerIn.max = String(grid.h);
     if (!st.layer || st.layer > grid.h) st.layer = Math.ceil(grid.h / 2);
     layerIn.value = String(st.layer);
-    renderLayers(); draw(); save();
+    plan.set(grid, st.layer - 1);
+    if (st.view === '3d') view3D()?.setGrid(grid);
+    three?.setLayer(st.layer - 1);
+    renderLayers(); save();
   }
   function save() {
-    writeHash({s: st.kind, w: st.w, d: st.kind === 'ellipse' || st.kind === 'dome' ? st.d : '', h: st.kind === 'dome' || st.kind === 'torus' ? st.h : '', f: st.fill, l: grid.h > 1 ? st.layer : ''});
+    writeHash({s: st.kind, w: st.w, d: st.kind === 'ellipse' || st.kind === 'dome' ? st.d : '', h: st.kind === 'dome' || st.kind === 'torus' ? st.h : '', f: st.fill, l: grid.h > 1 ? st.layer : '',
+      v: st.view === '3d' ? '3d' : '', g: st.grid ? '' : '0', n: st.numbers === 'centre' ? '' : st.numbers, b: st.block, a: st.above === 'ghost' ? '' : st.above});
   }
   const fmtCount = (n: number) => `${n.toLocaleString('en-GB')} block${n === 1 ? '' : 's'}`;
   function renderLayers() {
@@ -164,46 +240,64 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
       + `<div><b>${grid.w} × ${grid.d}</b><span>${grid.h > 1 ? `${grid.h} layers` : 'blocks across'}</span></div>`;
     $('layerText').textContent = `${st.layer} of ${grid.h}`;
     if (grid.h > 1) $('layers').innerHTML = grid.layers.map((c, i) => `<button type="button" data-l="${i + 1}"${i === y ? ' aria-current="true"' : ''}>Layer ${i + 1}<span>${c.toLocaleString('en-GB')} block${c === 1 ? '' : 's'}${c >= 64 ? ` · ${stacks(c)}` : ''}</span></button>`).join('');
+    renderRows();
+  }
+  /** The text version of the plan: each row's runs (only while the list is open: big shapes have hundreds of rows). */
+  function renderRows() {
+    const box = $<HTMLDetailsElement>('rowsBox');
+    if (!box.open) return;
+    const y = st.layer - 1, out: string[] = [];
+    for (let z = 0; z < grid.d; z++) {
+      const runs = rowRuns(grid, y, z), n = runs.filter(r => r.on).reduce((s, r) => s + r.n, 0);
+      if (!n) continue;
+      const name = plan.rowName(z), col = plan.colName(runs[0].at);
+      out.push(`<li${fromCentre(z, grid.d) === 0 ? ' class="centre"' : ''}><b>${esc(name)}</b>${runs.map(r => r.on ? String(r.n) : `<span class="gap">(${r.n})</span>`).join(' · ')}`
+        + ` <span class="n">from ${esc(col)}${runs.length > 1 ? `, ${n} in all` : ''}</span></li>`);
+    }
+    $('rows').innerHTML = out.join('');
+  }
+  $<HTMLDetailsElement>('rowsBox').addEventListener('toggle', renderRows);
+
+  // ---- hover / tap: the block's position from the centre, in the note and a tooltip ----
+  plan.onCell = (c, at) => {
+    if (!c) { tip.hidden = true; return; }
+    $('hover').textContent = c.label;
+    if (!at) { tip.hidden = true; return; }
+    const r = wrap.getBoundingClientRect(), g = grid;
+    const fc = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v);
+    tip.innerHTML = `<span>x ${fc(fromCentre(c.x, g.w))}, z ${fc(fromCentre(c.z, g.d))}</span><span class="c-gray">${c.on ? 'Block' : 'Empty'} · column ${c.x + 1}, row ${c.z + 1}</span>`;
+    tip.hidden = false;
+    const left = Math.min(at.x - r.left + 16, r.width - tip.offsetWidth - 8), top = at.y - r.top + 18 + tip.offsetHeight > r.height ? at.y - r.top - tip.offsetHeight - 12 : at.y - r.top + 18;
+    tip.style.transform = `translate(${Math.max(4, left)}px, ${Math.max(4, top)}px)`;
+  };
+  $('plan').addEventListener('pointerleave', () => { tip.hidden = true; });
+
+  // ---- the look: plain colour, or a block's texture (read from the game in the browser), for both views ----
+  async function applyLook() {
+    const b = blockById(st.block), color = b?.color ?? GREEN;
+    plan.options({color, texture: null});
+    three?.setTexture(null, color);
+    if (!b) return;
+    const url = (await loadGameIcons([b.item]))[b.item];
+    if (!url || st.block !== b.id) return;
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => null);
+    if (st.block !== b.id || !img.naturalWidth) return;
+    plan.options({texture: img});
+    three?.setTexture(img, color);
   }
 
-  // ---- the canvas: one square of whole device pixels per block (crisp at any zoom) ----
-  let cell = 8;
-  function draw() {
-    const dpr = devicePixelRatio || 1, avail = Math.max(120, wrap.clientWidth - 18), most = Math.max(grid.w, grid.d);
-    const css = Math.max(3, Math.min(28, Math.floor(avail / most)));
-    cell = Math.max(2, Math.round(css * dpr));
-    const W = grid.w * cell + 1, H = grid.d * cell + 1;
-    canvas.width = W; canvas.height = H; canvas.style.width = W / dpr + 'px'; canvas.style.height = H / dpr + 'px';
-    const x = canvas.getContext('2d')!, y = st.layer - 1;
-    x.fillStyle = '#0b0d11'; x.fillRect(0, 0, W, H);
-    for (let z = 0; z < grid.d; z++) for (let i = 0; i < grid.w; i++) {
-      const on = grid.at(i, y, z), below = y > 0 && grid.at(i, y - 1, z);
-      if (on) { x.fillStyle = (i + z) % 2 ? '#4fae52' : '#46a049'; x.fillRect(i * cell, z * cell, cell, cell); }
-      else if (below) { x.fillStyle = '#20301f'; x.fillRect(i * cell, z * cell, cell, cell); }
-    }
-    if (cell >= 5) {
-      x.fillStyle = 'rgba(0,0,0,0.45)';
-      for (let i = 0; i <= grid.w; i++) x.fillRect(i * cell, 0, 1, H);
-      for (let z = 0; z <= grid.d; z++) x.fillRect(0, z * cell, W, 1);
-      x.fillStyle = 'rgba(255,255,255,0.10)';   // every 5 blocks from the edge, for counting
-      for (let i = 5; i < grid.w; i += 5) x.fillRect(i * cell, 0, 1, H);
-      for (let z = 5; z < grid.d; z += 5) x.fillRect(0, z * cell, W, 1);
-    }
-    x.fillStyle = '#a5e07c';   // the middle: a line through the middle block (odd) or between the two (even)
-    const mx = grid.w % 2 ? (grid.w - 1) / 2 * cell + cell / 2 : grid.w / 2 * cell, mz = grid.d % 2 ? (grid.d - 1) / 2 * cell + cell / 2 : grid.d / 2 * cell;
-    x.fillRect(Math.round(mx), 0, Math.max(1, Math.round(dpr)), H); x.fillRect(0, Math.round(mz), W, Math.max(1, Math.round(dpr)));
+  // ---- view switching ----
+  const HINT_PLAN = $('hover').textContent!, HINT_3D = 'Drag to turn it, right-drag (or two fingers) to move it, scroll or pinch to zoom. The green layer is the one you picked; the layers above it are faint, hidden or shown, as you choose.';
+  function showView() {
+    const is3 = st.view === '3d';
+    $('plan').hidden = is3; $('three').hidden = !is3 || !has3D; $('no3d').hidden = !is3 || has3D;
+    $('aboveWrap').hidden = !is3 || grid.h === 1; $('rowsBox').hidden = is3;
+    $('hover').textContent = is3 ? HINT_3D : HINT_PLAN;
+    if (is3) { const v = view3D(); if (v) { v.setGrid(grid); v.setLayer(st.layer - 1); } }
+    tip.hidden = true;
   }
-  function pointAt(ev: PointerEvent) {
-    const r = canvas.getBoundingClientRect(), dpr = devicePixelRatio || 1;
-    const i = Math.floor((ev.clientX - r.left) * dpr / cell), z = Math.floor((ev.clientY - r.top) * dpr / cell);
-    if (i < 0 || z < 0 || i >= grid.w || z >= grid.d) return;
-    let run = 0, first = -1, last = -1; for (let a = 0; a < grid.w; a++) if (grid.at(a, st.layer - 1, z)) { run++; if (first < 0) first = a; last = a; }
-    const rel = (v: number, n: number) => n % 2 ? v - (n - 1) / 2 : (v < n / 2 ? v - n / 2 : v - n / 2 + 1);
-    $('hover').textContent = `Block ${i + 1} across, row ${z + 1} (${rel(i, grid.w) >= 0 ? '+' : ''}${rel(i, grid.w)}, ${rel(z, grid.d) >= 0 ? '+' : ''}${rel(z, grid.d)} from the middle): `
-      + `${grid.at(i, st.layer - 1, z) ? 'a block' : 'empty'}. This row: ${run} block${run === 1 ? '' : 's'}${run ? `, from ${first + 1} to ${last + 1}` : ''}.`;
-  }
-  canvas.addEventListener('pointermove', pointAt);
-  canvas.addEventListener('pointerdown', pointAt);
 
   // ---- controls ----
   document.querySelectorAll<HTMLInputElement>('input[name="kind"]').forEach(r => r.addEventListener('change', () => {
@@ -212,6 +306,7 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     st.layer = 0; controls(); build();
   }));
   document.querySelectorAll<HTMLInputElement>('input[name="fill"]').forEach(r => r.addEventListener('change', () => { st.fill = r.value as Fill; build(); }));
+  document.querySelectorAll<HTMLInputElement>('input[name="view"]').forEach(r => r.addEventListener('change', () => { st.view = r.value === '3d' ? '3d' : 'plan'; showView(); save(); }));
   const sizeIn = (el: HTMLInputElement, k: 'w' | 'd' | 'h') => el.addEventListener('input', () => {
     const v = Math.round(Number(el.value));
     if (!(v >= 1)) return;
@@ -222,13 +317,22 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     st.layer = 0; build();
   });
   sizeIn(wIn, 'w'); sizeIn(dIn, 'd'); sizeIn(hIn, 'h');
-  const setLayer = (l: number) => { st.layer = Math.max(1, Math.min(grid.h, l)); layerIn.value = String(st.layer); renderLayers(); draw(); save(); };
+  const setLayer = (l: number) => {
+    st.layer = Math.max(1, Math.min(grid.h, l)); layerIn.value = String(st.layer);
+    plan.set(grid, st.layer - 1); three?.setLayer(st.layer - 1); renderLayers(); save();
+  };
   layerIn.addEventListener('input', () => setLayer(Number(layerIn.value)));
   $('up').addEventListener('click', () => setLayer(st.layer + 1));
   $('down').addEventListener('click', () => setLayer(st.layer - 1));
   $('layers').addEventListener('click', ev => { const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-l]'); if (b) setLayer(Number(b.dataset.l)); });
-  new ResizeObserver(() => grid && draw()).observe(wrap);
-  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => draw());
+  gridIn.addEventListener('change', () => { st.grid = gridIn.checked; plan.options({grid: st.grid}); three?.setGridLines(st.grid); save(); });
+  numSel.addEventListener('change', () => { st.numbers = numSel.value as Numbering; plan.options({numbers: st.numbers}); renderRows(); save(); });
+  blockSel.addEventListener('change', () => { st.block = blockById(blockSel.value) ? blockSel.value : ''; applyLook(); save(); });
+  aboveSel.addEventListener('change', () => { st.above = aboveSel.value as Above; three?.setAbove(st.above); save(); });
+  $('zoomIn').addEventListener('click', () => st.view === '3d' ? three?.zoom(0.8) : plan.zoomBy(1.4));
+  $('zoomOut').addEventListener('click', () => st.view === '3d' ? three?.zoom(1.25) : plan.zoomBy(1 / 1.4));
+  $('zoomFit').addEventListener('click', () => st.view === '3d' ? three?.resetCamera() : plan.fit());
 
-  controls(); build();
+  plan.options({grid: st.grid, numbers: st.numbers});
+  controls(); build(); showView(); applyLook();
 </script>

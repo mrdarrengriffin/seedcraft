@@ -11,7 +11,8 @@
      .stack / .row    vertical / horizontal groups with the standard gap
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
-     .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile */
+     .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
+   Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
   --bg: #0d1117;
@@ -158,5 +159,103 @@ a.card:hover .name { color: var(--focus); }
 .card.soon { border-style: dashed; box-shadow: none; background: transparent; }
 .card.soon .icon { opacity: 0.55; filter: grayscale(0.6); }
 .card.soon .name { color: var(--text); }
+/* the card's icon sits in an inventory-style slot (dark, inset), as items do in the game */
+.card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
+.card.soon .icon { border-style: solid; }
+
+/* ---- the native layer (src/lib/native.ts) ----
+   Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
+   Without the game's art every piece below still draws (a plain-CSS look-alike); html.mc-gui swaps in the sprites, and
+   html.mc-font the game's font. Colours are the game's text colours.
+     .mc-panel   the light grey container panel (dark text inside)        .mc-slot    an inset item slot (.mc-icon inside)
+     .mc-tip     a tooltip (dark, purple-edged), shown on hover/focus of its parent .has-tip
+     .mc-glint   the enchantment glint over a slot's icon (style="--icon: url(…)")
+     .mc-text    the game's font with its drop shadow                     .mc-cost    the anvil's green cost text (.too: red)
+     html.mc-gui .btn    the game's button sprite (not .ghost) */
+:root {
+  --px: 2px;
+  --mc-font: "GuiGame", var(--font);
+  --mc-panel: #c6c6c6; --mc-label: #404040; --mc-slot: #8b8b8b; --mc-slot-dark: #373737;
+  --mc-gray: #aaaaaa; --mc-dark-gray: #555555; --mc-red: #ff5555; --mc-aqua: #55ffff; --mc-yellow: #ffff55; --mc-purple: #ff55ff;
+  --mc-cost: #80ff20; --mc-cost-shadow: #203f08; --mc-too: #ff6060; --mc-too-shadow: #3f1818;
+}
+.mc-text { font-family: var(--mc-font); color: #fff; text-shadow: 1px 1px 0 #3f3f3f; }
+html.mc-font .mc-text { font-size: 16px; line-height: 20px; font-weight: 400; font-synthesis: none; text-shadow: 2px 2px 0 #3f3f3f; }
+
+/* headings in the game's font once it's here (body text keeps the readable UI font) */
+html.mc-font .page-head h1 { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; letter-spacing: 0;
+  font-size: 24px; line-height: 32px; text-shadow: 3px 3px 0 #3f3f3f; }
+html.mc-font .panel > h2, html.mc-font .panel > .head h2, html.mc-font .panel > .row > h2 { font-family: var(--mc-font); font-weight: 400; font-synthesis: none;
+  font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+@media (min-width: 720px) { html.mc-font .page-head h1 { font-size: 32px; line-height: 40px; text-shadow: 4px 4px 0 #3f3f3f; } }
+
+/* buttons: the game's widget sprite (nine-slice, border 3) with its highlighted and disabled states; pressed nudges the label */
+html.mc-gui .btn:not(.ghost) { border: 0; border-radius: 0; background: none; box-shadow: none; image-rendering: pixelated;
+  border-image: var(--spr-button) 3 fill / calc(3 * var(--px)) repeat; color: #fff; text-shadow: 1px 1px 0 #3f3f3f; }
+html.mc-gui .btn:not(.ghost):hover, html.mc-gui .btn:not(.ghost):focus-visible { border-image-source: var(--spr-button-hi); color: #fff; background: none; }
+html.mc-gui .btn:not(.ghost):active { border-image-source: var(--spr-button-hi); transform: translateY(1px); filter: brightness(0.88); }
+html.mc-gui .btn:not(.ghost):disabled { border-image-source: var(--spr-button-off); color: #a0a0a0; text-shadow: none; transform: none; filter: none; }
+html.mc-gui .btn.primary:not(.ghost) { box-shadow: 0 0 0 1px var(--accent-hover); }
+html.mc-gui .btn:not(.ghost):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+html.mc-gui.mc-font .btn:not(.ghost) { font-family: var(--mc-font); font-size: 16px; font-weight: 400; font-synthesis: none; text-shadow: 2px 2px 0 #3f3f3f;
+  white-space: normal; text-align: center; height: auto; min-height: var(--h); max-width: 100%; line-height: 18px; padding-block: 4px; }   /* long labels wrap on phones */
+html.mc-gui.mc-font .btn:not(.ghost):disabled { text-shadow: none; }
+
+/* the container panel: light grey, a black outline, white top-left and dark bottom-right bevels */
+.mc-panel { position: relative; color: var(--mc-label); background: var(--mc-panel); padding: calc(5 * var(--px));
+  border: calc(2 * var(--px)) solid; border-color: #fff #555 #555 #fff; border-radius: calc(2 * var(--px));
+  box-shadow: 0 0 0 var(--px) #000, 0 6px 18px rgba(0, 0, 0, 0.45); }
+html.mc-gui .mc-panel { border: calc(4 * var(--px)) solid transparent; padding: calc(3 * var(--px)); border-radius: 0; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  border-image: var(--spr-panel) 4 fill / calc(4 * var(--px)) stretch; background: none; image-rendering: pixelated; }
+.mc-panel .mc-title { font-family: var(--mc-font); color: var(--mc-label); font-weight: 600; }
+html.mc-font .mc-panel .mc-title { font-size: 16px; line-height: 20px; font-weight: 400; font-synthesis: none; }
+.mc-panel a { color: #1a4fa0; }
+.mc-panel a:hover { color: #000; }
+.mc-panel .muted, .mc-panel .note { color: #4a4a4a; }
+.mc-panel :focus-visible { outline: 2px solid #000; outline-offset: 1px; box-shadow: 0 0 0 4px #fff; }
+
+/* slots: 18 x 18 game px, the icon 16 x 16 in the middle; a focused or hovered slot gets the game's white highlight */
+.mc-slot { position: relative; display: inline-grid; place-items: center; flex: none; width: calc(18 * var(--px)); height: calc(18 * var(--px));
+  background: var(--mc-slot); border: var(--px) solid; border-color: var(--mc-slot-dark) #fff #fff var(--mc-slot-dark); vertical-align: middle; }
+html.mc-gui .mc-slot { border: 0; background: var(--spr-slot) 0 0 / 100% 100%; image-rendering: pixelated; }
+.mc-slot .mc-icon { display: block; width: calc(16 * var(--px)); height: calc(16 * var(--px)); image-rendering: pixelated; }
+.mc-slot[tabindex]:hover::before, .mc-slot[tabindex]:focus-visible::before { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: calc(16 * var(--px)); height: calc(16 * var(--px)); background: rgba(255, 255, 255, 0.45); z-index: 2; pointer-events: none; }
+
+/* the enchantment glint: a moving purple sheen masked to the icon's own pixels (the game's glint texture when it's here) */
+.mc-glint::after { content: ""; position: absolute; left: 50%; top: 50%; width: calc(16 * var(--px)); height: calc(16 * var(--px)); transform: translate(-50%, -50%);
+  pointer-events: none; z-index: 1;
+  -webkit-mask: var(--icon) center / 100% 100% no-repeat; mask: var(--icon) center / 100% 100% no-repeat;
+  background: linear-gradient(120deg, transparent 0 35%, rgba(180, 110, 255, 0.85) 45%, rgba(120, 60, 255, 0.5) 50%, transparent 62%) 0 0 / 300% 300%;
+  mix-blend-mode: screen; animation: mc-glint 3.2s linear infinite; }
+html.mc-gui .mc-glint::after { background: var(--spr-glint) 0 0 / calc(64 * var(--px)) calc(64 * var(--px)); opacity: 0.75;
+  mix-blend-mode: screen; animation: mc-glint-tex 6s linear infinite; }
+@keyframes mc-glint { from { background-position: 100% 100%; } to { background-position: 0% 0%; } }
+@keyframes mc-glint-tex { from { background-position: 0 0; } to { background-position: calc(64 * var(--px)) calc(-64 * var(--px)); } }
+
+/* tooltips: a dark box with a purple edge; shown while the parent .has-tip is hovered or has focus */
+.has-tip { position: relative; }
+.mc-tip { position: absolute; z-index: 30; left: calc(100% + 8px); top: -6px; width: max-content; max-width: min(340px, 72vw);
+  padding: calc(3 * var(--px)) calc(4 * var(--px)); color: #fff; text-align: left; pointer-events: none;
+  font: 400 var(--fs-body) / var(--lh-body) var(--mc-font); text-shadow: 1px 1px 0 #000;
+  background: rgba(16, 0, 16, 0.94); border: var(--px) solid rgba(16, 0, 16, 0.94);
+  box-shadow: inset 0 0 0 var(--px) rgba(80, 0, 255, 0.6); }
+html.mc-gui .mc-tip { background: none; border: 0; box-shadow: none; image-rendering: pixelated;
+  border-image: var(--spr-tt-bg) 9 fill / calc(9 * var(--px)) / calc(9 * var(--px)) stretch; }
+html.mc-gui .mc-tip::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+  border-image: var(--spr-tt-frame) 10 / calc(10 * var(--px)) / calc(9 * var(--px)) stretch; }
+html.mc-font .mc-tip { font-size: 16px; line-height: 20px; font-synthesis: none; text-shadow: 2px 2px 0 #151515; }
+.mc-tip > * { display: block; white-space: nowrap; }
+.mc-tip > :first-child { margin-bottom: calc(2 * var(--px)); }
+.mc-tip .c-gray { color: var(--mc-gray); } .mc-tip .c-red { color: var(--mc-red); } .mc-tip .c-aqua { color: var(--mc-aqua); }
+.mc-tip .c-yellow { color: var(--mc-yellow); } .mc-tip .c-purple { color: var(--mc-purple); } .mc-tip .c-dark { color: #8a8a8a; }
+.has-tip > .mc-tip { display: none; }
+.has-tip:hover > .mc-tip, .has-tip:focus > .mc-tip { display: block; }   /* focus: a tap shows it on touch screens too */
+
+/* the anvil's cost line */
+.mc-cost { font-family: var(--mc-font); color: var(--mc-cost); text-shadow: 1px 1px 0 var(--mc-cost-shadow); font-weight: 600; }
+.mc-cost.too { color: var(--mc-too); text-shadow: 1px 1px 0 var(--mc-too-shadow); }
+html.mc-font .mc-cost { font-size: 16px; line-height: 20px; font-weight: 400; font-synthesis: none; text-shadow: 2px 2px 0 var(--mc-cost-shadow); }
+html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

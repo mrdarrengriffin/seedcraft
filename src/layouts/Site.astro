@@ -91,6 +91,8 @@ const t = tool ? toolBySlug(tool) : undefined;
 <ToolsMenu current={tool} />
 <script>
   import {drawWordmarks, paintIcons, gameIconsAfterPaint} from '../lib/engine';
+  import {startNative} from '../lib/native';
+  startNative();   // the game's GUI sprites and font, when this browser can have them (src/lib/native.ts)
   drawWordmarks();
   paintIcons();
   gameIconsAfterPaint();   // then the game's own textures for every <img data-item>, swapped in place

@@ -17,6 +17,7 @@
 //
 //   loadGameIcons(paths) → Promise<{path: objectURL}>          paintGameIcons(root?) → Promise<{path: objectURL}>
 //   rememberIcons(files)  (the Explorer: a Map of jar paths → bytes)
+//   loadGameFiles(paths) → Promise<Map(full jar path → bytes)>  (other files, e.g. the font's JSON: INDEX.files, same sources)
 // window fires 'game-icons' ({detail: {icons, source, ms}}) each time icons are painted.
 import INDEX from './icon-index.js';
 import {inflateRawSync} from './inflate.js';
@@ -150,10 +151,10 @@ async function listJar({url, size}) {
     const cd = await range(url, cdOff, cdOff + cdSize), cv = new DataView(cd.buffer, cd.byteOffset), dec = new TextDecoder(), out = new Map();
     for (let p = 0; p + 46 <= cd.length && cv.getUint32(p, true) === 0x02014b50;) {
         const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true), name = dec.decode(cd.subarray(p + 46, p + 46 + nl));
-        if (name.startsWith(T)) out.set(name.slice(T.length, -4), {off: cv.getUint32(p + 42, true), csize: cv.getUint32(p + 20, true), size: cv.getUint32(p + 24, true), method: cv.getUint16(p + 10, true), hdr: null});
+        out.set(name, {off: cv.getUint32(p + 42, true), csize: cv.getUint32(p + 20, true), size: cv.getUint32(p + 24, true), method: cv.getUint16(p + 10, true), hdr: null});
         p += 46 + nl + xl + cl;
     }
-    return out;
+    return out;   // full jar path → entry
 }
 let tocP = null;   // one table of contents per page
 /** Show the index's textures as soon as they arrive, while Mojang's manifest is still being checked (on a first visit its
@@ -176,7 +177,7 @@ async function fromMojang(paths, onEarly) {
     if (rest.length) {   // a newer release than the index, or textures it doesn't list: the jar's table of contents first
         how = files.size ? 'index+toc' : 'toc';
         const toc = await (tocP ??= listJar(jar).catch(e => { tocP = null; throw e; }));
-        const got = await readEntries(jar.url, rest.filter(p => toc.has(p)).map(p => ({path: p, ...toc.get(p)})));
+        const got = await readEntries(jar.url, rest.filter(p => toc.has(T + p + '.png')).map(p => ({path: p, ...toc.get(T + p + '.png')})));
         for (const [p, b] of got.files) files.set(p, b);
     }
     return {blobs: await iconsFrom(p => files.get(p), paths), how, sha1: jar.sha1};
@@ -267,4 +268,35 @@ export async function rememberIcons(files) {
     const icons = result([...new Set([...inDoc, ...blobs.keys()])]);
     paint([...document.querySelectorAll('img[data-item]')], icons);
     dispatchEvent(new CustomEvent('game-icons', {detail: {icons, source: 'explorer', ms: 0}}));
+}
+
+/** Other game files by full jar path (not textures: e.g. 'assets/minecraft/font/include/default.json'), as bytes, from the same
+ *  sources as the icons: this browser's icon cache, the Explorer's cache, or Mojang (INDEX.files, else the table of contents).
+ *  Resolves with a Map of those it could get. */
+export async function loadGameFiles(paths) {
+    const out = new Map();
+    paths = [...new Set(paths)].filter(p => typeof p === 'string' && /^[a-z0-9_/.-]+$/.test(p));
+    if (TEST === 'off' || !paths.length) return out;
+    const key = p => 'file:' + p;
+    if (TEST !== 'nocache' && TEST !== 'mismatch') {
+        const c = await cachedIcons(paths.map(key));
+        for (const p of paths) { const b = c.get(key(p)); if (b) out.set(p, new Uint8Array(await b.arrayBuffer())); }
+        let left = paths.filter(p => !out.has(p));
+        if (left.length) { const files = await explorerFiles(); if (files) for (const p of left) { const b = files.get(p); if (b) out.set(p, b); } }
+    }
+    const left = paths.filter(p => !out.has(p));
+    if (!left.length || typeof fetch !== 'function') return out;
+    try {
+        const jar = await latestJar(), got = new Map();
+        const indexed = jar.sha1 === INDEX.sha1 ? left.filter(p => INDEX.files?.[p]) : [];
+        if (indexed.length) for (const [p, b] of (await readEntries(INDEX.url, indexed.map(p => { const [off, hdr, csize, size, method] = INDEX.files[p]; return {path: p, off, hdr, csize, size, method}; }))).files) got.set(p, b);
+        const rest = left.filter(p => !got.has(p));
+        if (rest.length) {
+            const toc = await (tocP ??= listJar(jar).catch(e => { tocP = null; throw e; }));
+            for (const [p, b] of (await readEntries(jar.url, rest.filter(p => toc.has(p)).map(p => ({path: p, ...toc.get(p)})))).files) got.set(p, b);
+        }
+        for (const [p, b] of got) out.set(p, b);
+        storeIcons(new Map([...got].map(([p, b]) => [key(p), new Blob([b])])), jar.sha1);
+    } catch (e) { console.warn('game files: Mojang', e); }
+    return out;
 }

@@ -14,7 +14,8 @@ export async function paintIcons(root: ParentNode = document) {
 }
 
 // ---- the game's own icons (demo/game-icons.js): read in the visitor's browser from their cache or Mojang, never shipped ----
-type GameIcons = {loadGameIcons: (paths: string[]) => Promise<Record<string, string>>; paintGameIcons: (root?: ParentNode) => Promise<Record<string, string>>};
+type GameIcons = {loadGameIcons: (paths: string[]) => Promise<Record<string, string>>; paintGameIcons: (root?: ParentNode) => Promise<Record<string, string>>;
+    loadGameFiles: (paths: string[]) => Promise<Map<string, Uint8Array>>};
 let gameIcons: Promise<GameIcons> | null = null;
 const gameIconsModule = () => gameIcons ??= load(GAME_ICONS);
 
@@ -25,6 +26,10 @@ const gameIconsModule = () => gameIcons ??= load(GAME_ICONS);
 export const paintGameIcons = (root: ParentNode = document) => gameIconsModule().then(m => m.paintGameIcons(root)).catch(() => ({}));
 /** The game textures themselves, {path: object URL} (for a canvas, CSS…): those it can't get are left out. */
 export const loadGameIcons = (paths: string[]) => gameIconsModule().then(m => m.loadGameIcons(paths)).catch(() => ({} as Record<string, string>));
+/** Other game files by their full jar path ('assets/minecraft/font/default.json'), as bytes: those it can't get are left out. */
+export const loadGameFiles = (paths: string[]) => gameIconsModule().then(m => m.loadGameFiles(paths)).catch(() => new Map<string, Uint8Array>());
+/** The icon index's map of enchantable item ids ('netherite_sword') → icon texture path (demo/icon-index.js `items`). */
+export const itemIconPaths = (): Promise<Record<string, string | null>> => load('/demo/icon-index.js').then(m => m.default.items ?? {}).catch(() => ({}));
 
 /** paintGameIcons() for the whole page once it has had its first contentful paint (or, where paint timing isn't available,
  *  a moment after load), so the game's icons never delay the page. The work is small (a few KB from IndexedDB or Mojang). */
