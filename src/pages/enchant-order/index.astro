@@ -1,0 +1,228 @@
+---
+// /enchant-order/ — the cheapest order to combine enchanted books on an anvil. The enchantments (which items take them,
+// their levels, costs and clashes) are read in the browser from Mojang's jar (demo/jar.js), never stored here.
+// The model and the exact search: src/lib/enchant.ts (checked by tools/calc-test.mjs).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'enchant-order';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Enchant order calculator', url: `https://seedcraft.app/${slug}/`,
+  description: 'Work out the cheapest order to combine enchanted books on an anvil in Minecraft: Java Edition, with the level cost of every step. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Enchant order calculator for Minecraft: Java Edition · Seedcraft"
+  description="The cheapest order to combine enchanted books on an anvil, step by step, without Too Expensive. Exact search, game data straight from Mojang. Free, no ads."
+  ogTitle="Enchant order calculator · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+  <div class="page-head">
+    <h1>Enchant order</h1>
+    <p class="lede">Pick an item and the enchantments you want. You get the cheapest order to combine the books on an anvil, with
+      the level cost of every step, and no step that's Too Expensive.</p>
+  </div>
+
+  <div class="layout">
+    <section class="panel" aria-labelledby="pickTitle">
+      <h2 id="pickTitle">What you're making</h2>
+      <div class="row">
+        <label class="field grow" for="item"><span class="label">Item</span><select id="item" disabled><option>Loading…</option></select></label>
+      </div>
+      <div class="row">
+        <label class="field" for="uses" title="How many times the item has already been on an anvil"><span class="label">Anvil uses so far</span>
+          <select id="uses"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+        <label class="field" for="by"><span class="label">Cheapest in</span>
+          <select id="by"><option value="levels">levels</option><option value="xp">experience</option></select></label>
+      </div>
+      <fieldset class="enchants" id="enchants" aria-describedby="status">
+        <legend class="sr-only">Enchantments</legend>
+      </fieldset>
+      <div class="row">
+        <button class="btn" type="button" id="allMax">Best set</button>
+        <button class="btn" type="button" id="none">Clear</button>
+        <span class="grow"></span>
+        <label class="field" for="ver"><span class="label">Game data</span>
+          <select id="ver"><option value="release">Latest release</option><option value="snapshot">Latest snapshot</option></select></label>
+      </div>
+      <p class="note" id="status" aria-live="polite">Reading the enchantments from Mojang…</p>
+    </section>
+
+    <section class="panel" aria-labelledby="planTitle">
+      <h2 id="planTitle">The cheapest order</h2>
+      <div id="summary" class="summary" aria-live="polite"></div>
+      <p class="note">In each step, put the first thing in the anvil's left slot and the second in the right.</p>
+      <ol id="steps" class="steps"></ol>
+    </section>
+  </div>
+
+  <section class="panel about">
+    <h2>How it works</h2>
+    <p>Every anvil step costs the levels of the enchantments on the right-hand book (each level times the enchantment's cost:
+      1 for Sharpness, 2 for Mending, 4 for Silk Touch…), plus a <b>prior work penalty</b> for each input: 0, 1, 3, 7, 15, 31
+      levels after 0, 1, 2, 3, 4, 5 anvil uses. A step of 40 levels or more is <b>Too Expensive!</b> outside Creative.</p>
+    <p>The penalty doubles with each use, so the order matters. This tool tries every order (an exact search, like iamcal's
+      enchant-order), and shows the one with the fewest levels in total, or the least experience if you choose that. Experience
+      assumes each step starts from an empty bar.</p>
+    <p>Which item takes which enchantment, the maximum levels, the costs and the clashes (Sharpness or Smite, Fortune or Silk
+      Touch, Mending or Infinity…) come from the game's own data files, read from Mojang's servers in your browser, so they're
+      right for the version you pick.</p>
+  </section>
+</Site>
+
+<style>
+  .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); align-items: start; }
+  @media (min-width: 880px) { .layout { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); } }
+  .about { margin-top: var(--s4); }
+  .about p { max-width: 75ch; }
+  select { font-size: 16px; }
+  @media (min-width: 720px) { select { font-size: inherit; } }
+  .field select { cursor: pointer; }
+  .enchants { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .enchants :global(.ench) { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: 0 var(--s2); border-radius: var(--radius); }
+  .enchants :global(.ench:hover) { background: var(--highlight); }
+  .enchants :global(.ench label) { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s2); cursor: pointer; }
+  .enchants :global(.ench input) { width: 16px; height: 16px; accent-color: var(--accent); flex: none; margin: 0; }
+  .enchants :global(.ench .why) { color: var(--text-muted); font-size: var(--fs-meta); }
+  .enchants :global(.ench.off label) { color: var(--text-muted); cursor: default; }
+  .enchants :global(.ench select) { background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); height: calc(var(--h) - 4px); padding: 0 var(--s1); }
+  .enchants :global(.ench .curse) { color: var(--danger); }
+  .summary { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s6); }
+  .summary :global(.big) { display: flex; flex-direction: column; }
+  .summary :global(.big b) { font-size: var(--fs-h1); line-height: var(--lh-h1); color: var(--text-strong); }
+  .summary :global(.big span) { color: var(--text-muted); font-size: var(--fs-meta); }
+  .summary :global(.warn) { color: var(--warn); }
+  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s2); counter-reset: step; }
+  .steps :global(li) { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: var(--s1) var(--s2); align-items: start;
+    padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .steps :global(li::before) { content: counter(step); grid-row: 1 / 3; width: 24px; height: 24px; display: grid; place-items: center;
+    background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius); font-weight: 600; }
+  .steps :global(.io) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); min-width: 0; }
+  .steps :global(.thing) { padding: 0 var(--s2); border-radius: var(--radius); background: var(--surface-raised); border: 1px solid var(--border); overflow-wrap: anywhere; }
+  .steps :global(.thing.item) { border-color: var(--accent); }
+  .steps :global(.plus) { color: var(--text-muted); }
+  .steps :global(.cost) { text-align: right; white-space: nowrap; }
+  .steps :global(.cost b) { color: var(--text-strong); }
+  .steps :global(.detail) { grid-column: 2 / 4; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+</style>
+
+<script>
+  import {readGameData, compatible, cheapestOrder, stepsOf, booksIn, levelName, ROMAN, type GameData, type Enchantment, type Book, type Node} from '../../lib/enchant';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const itemSel = $<HTMLSelectElement>('item'), usesSel = $<HTMLSelectElement>('uses'), bySel = $<HTMLSelectElement>('by'), verSel = $<HTMLSelectElement>('ver');
+  const list = $<HTMLFieldSetElement>('enchants'), status = $('status'), summary = $('summary'), stepsEl = $<HTMLOListElement>('steps');
+  const MATCH = /^(data\/minecraft\/(enchantment\/[^/]+|tags\/enchantment\/.+|tags\/item\/.+)\.json|assets\/minecraft\/lang\/en_us\.json)$/;
+  const short = (id: string) => id.replace(/^minecraft:/, ''), long = (id: string) => id.includes(':') ? id : 'minecraft:' + id;
+
+  let data: GameData | null = null;
+  const chosen = new Map<string, number>();   // enchantment id → level
+  const h0 = readHash();
+  let version = h0.get('v') || 'release';
+  if (!['release', 'snapshot'].includes(version)) verSel.add(new Option(version, version));
+  verSel.value = version;
+  usesSel.value = String(Math.min(5, Math.max(0, Number(h0.get('uses')) || 0)));
+  bySel.value = h0.get('by') === 'xp' ? 'xp' : 'levels';
+  for (const part of (h0.get('e') ?? '').split(',').filter(Boolean)) { const [id, l] = part.split('.'); chosen.set(long(id), Number(l) || 0); }
+  let itemId = long(h0.get('item') || 'netherite_sword');
+
+  async function load() {
+    status.textContent = 'Reading the enchantments from Mojang…';
+    itemSel.disabled = true;
+    try {
+      const jar = await import(/* @vite-ignore */ '/demo/jar.js');
+      const r = await jar.readJarFiles({version, tag: 'enchant', match: MATCH, onProgress: (m: string) => { status.textContent = m; }});
+      data = readGameData(r.files);
+      if (!data.items.length) throw new Error(`${r.version} has no data-driven enchantments (they arrived in 1.21)`);
+      status.textContent = `Game data: ${r.version}, ${data.enchantments.size} enchantments, ${r.source === 'cache' ? 'from this browser\'s cache' : 'read from Mojang'}.`;
+      const opt = [...verSel.options].find(o => o.value === version);
+      if (opt && (version === 'release' || version === 'snapshot')) opt.text = `${version === 'release' ? 'Latest release' : 'Latest snapshot'} (${r.version})`;
+      itemSel.innerHTML = data.items.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
+      if (!data.items.some(i => i.id === itemId)) itemId = data.items.find(i => i.id === 'minecraft:netherite_sword')?.id ?? data.items[0].id;
+      itemSel.value = itemId;
+      itemSel.disabled = false;
+      for (const [id, l] of [...chosen]) { const e = data.enchantments.get(id); if (!e) chosen.delete(id); else chosen.set(id, Math.min(e.maxLevel, Math.max(1, l || e.maxLevel))); }
+      renderList(); solve();
+    } catch (e) {
+      status.textContent = `Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`;
+    }
+  }
+
+  const item = () => data!.items.find(i => i.id === itemId)!;
+  const ench = (id: string) => data!.enchantments.get(id)!;
+  /** The chosen enchantments that clash with e. */
+  const clashes = (e: Enchantment) => [...chosen.keys()].filter(id => id !== e.id && !compatible(e, ench(id)));
+
+  function renderList() {
+    if (!data) return;
+    const it = item();
+    for (const id of [...chosen.keys()]) if (!it.enchantments.includes(id)) chosen.delete(id);
+    const ids = [...it.enchantments].sort((a, b) => Number(ench(a).curse) - Number(ench(b).curse));
+    list.innerHTML = ids.map(id => {
+      const e = ench(id), on = chosen.has(id), clash = on ? [] : clashes(e), k = short(id);
+      const levels = e.maxLevel > 1 ? `<select aria-label="${esc(e.name)} level" data-level="${esc(id)}"${on ? '' : ' disabled'}>${Array.from({length: e.maxLevel}, (_, i) => i + 1).reverse()
+        .map(l => `<option value="${l}"${(chosen.get(id) ?? e.maxLevel) === l ? ' selected' : ''}>${ROMAN[l] ?? l}</option>`).join('')}</select>` : '';
+      return `<div class="ench${clash.length ? ' off' : ''}"><label for="e-${esc(k)}"><input type="checkbox" id="e-${esc(k)}" data-ench="${esc(id)}"${on ? ' checked' : ''}${clash.length ? ' disabled' : ''}>`
+        + `<span class="${e.curse ? 'curse' : ''}">${esc(e.name)}</span>${clash.length ? `<span class="why">not with ${esc(clash.map(c => ench(c).name).join(', '))}</span>` : ''}</label>${levels}</div>`;
+    }).join('');
+  }
+
+  function save() {
+    writeHash({item: short(itemId), e: [...chosen].map(([id, l]) => `${short(id)}.${l}`).join(','), uses: usesSel.value !== '0' ? usesSel.value : '', by: bySel.value === 'xp' ? 'xp' : '', v: version !== 'release' ? version : ''});
+  }
+
+  function describe(x: Node, books: Book[]): string {
+    const names = booksIn(x).map(i => levelName({name: books[i].name, maxLevel: ench(books[i].id).maxLevel}, books[i].level));
+    if (x.kind === 'item' || (x.kind === 'step' && hasItem(x))) return `<span class="thing item">${esc(item().name)}${names.length ? ` <span class="muted">(${esc(names.join(', '))})</span>` : ''}</span>`;
+    return `<span class="thing">Book: ${esc(names.join(' + '))}</span>`;
+  }
+  const hasItem = (x: Node): boolean => x.kind === 'item' || (x.kind === 'step' && hasItem(x.left));
+
+  function solve() {
+    save();
+    if (!data) return;
+    const books: Book[] = [...chosen].map(([id, level]) => ({id, name: ench(id).name, level, anvilCost: ench(id).anvilCost}))
+      .sort((a, b) => ench(a.id).order - ench(b.id).order);
+    stepsEl.innerHTML = '';
+    if (!books.length) { summary.innerHTML = '<p class="muted">Tick the enchantments you want.</p>'; return; }
+    const uses = Number(usesSel.value), plan = cheapestOrder(books, {itemUses: uses, objective: bySel.value === 'xp' ? 'xp' : 'levels'});
+    if (!plan) {
+      const any = cheapestOrder(books, {itemUses: uses, ignoreTooExpensive: true});
+      summary.innerHTML = `<p class="warn">Every order has a step of 40 levels or more: Too Expensive! in Survival.${uses ? ' The item\'s earlier anvil uses add a big penalty: try a fresh one.' : ' Try fewer enchantments.'}</p>`
+        + (any ? `<p class="muted">In Creative it would take ${any.levels} levels, the dearest step ${any.maxStep}.</p>` : '');
+      return;
+    }
+    summary.innerHTML = `<div class="big"><b>${plan.levels}</b><span>levels in total</span></div><div class="big"><b>${plan.xp.toLocaleString('en-GB')}</b><span>experience points</span></div>`
+      + `<div class="big"><b>${plan.steps}</b><span>anvil step${plan.steps === 1 ? '' : 's'}</span></div><div class="big"><b>${plan.maxStep}</b><span>dearest step</span></div>`;
+    stepsEl.innerHTML = stepsOf(plan.root).map(s => `<li><div class="io">${describe(s.left, books)}<span class="plus" aria-label="plus">+</span>${describe(s.right, books)}</div>`
+      + `<div class="cost"><b>${s.cost}</b> level${s.cost === 1 ? '' : 's'}</div>`
+      + `<div class="detail">${s.enchantCost} for the enchantments${s.penaltyCost ? ` + ${s.penaltyCost} prior work penalty` : ''}.</div></li>`).join('');
+  }
+
+  itemSel.addEventListener('change', () => { itemId = itemSel.value; renderList(); solve(); });
+  usesSel.addEventListener('change', solve);
+  bySel.addEventListener('change', solve);
+  verSel.addEventListener('change', () => { version = verSel.value; save(); load(); });
+  list.addEventListener('change', ev => {
+    const t = ev.target as HTMLInputElement | HTMLSelectElement;
+    if (t.dataset.ench) { const e = ench(t.dataset.ench); if ((t as HTMLInputElement).checked) chosen.set(e.id, e.maxLevel); else chosen.delete(e.id); renderList(); $<HTMLInputElement>(t.id).focus(); }
+    else if (t.dataset.level) chosen.set(t.dataset.level, Number(t.value));
+    solve();
+  });
+  $('none').addEventListener('click', () => { chosen.clear(); renderList(); solve(); });
+  // "Best set": every enchantment at its top level, skipping curses, and for each clash keeping the first in the game's order
+  // (Sharpness over Smite, Protection over the others, Fortune over Silk Touch, Mending over Infinity…)
+  $('allMax').addEventListener('click', () => {
+    if (!data) return;
+    chosen.clear();
+    for (const id of item().enchantments) { const e = ench(id); if (!e.curse && !clashes(e).length) chosen.set(id, e.maxLevel); }
+    renderList(); solve();
+  });
+  load();
+</script>
