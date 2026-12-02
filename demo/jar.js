@@ -132,7 +132,7 @@ async function readEntries(readRange, entries, onProgress) {
 }
 
 /** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
-export const EARLY = /^data\/minecraft\/(worldgen|tags)\//;
+export const EARLY = /^(data\/minecraft\/(worldgen|tags)\/|assets\/minecraft\/textures\/(map\/decorations|item)\/)/;   // + the map's structure icons (a few KB)
 /** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
  *  Returns {files: Map(name -> Uint8Array), version, source, stats, key} (key: where IndexedDB keeps them).
  *  onEarly(files, version, key): the world generator's data (EARLY), as soon as it is read, before the rest. */
@@ -229,7 +229,8 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
     return {files, version, source: file ? 'file' : 'mojang', stats, key};
 }
 const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'assets/minecraft/textures/environment/clouds.png', 'data/minecraft/worldgen/noise_settings/overworld.json', 'data/minecraft/tags/worldgen/biome/is_overworld.json',
-    'data/minecraft/structure/ancient_city/city_center/city_center_1.nbt', 'assets/minecraft/font/include/default.json'];
+    'data/minecraft/structure/ancient_city/city_center/city_center_1.nbt', 'assets/minecraft/font/include/default.json',
+    'assets/minecraft/textures/map/decorations/plains_village.png', 'assets/minecraft/textures/item/campfire.png'];   // the map's structure icons
 /** Whether cached game files include everything this version of the page reads (older caches lack the entity textures,
  *  the worldgen data of the exact generator, or the GUI sprites and font). */
 export function isComplete(files) { return COMPLETE_MARKS.every(m => files?.has(m)); }

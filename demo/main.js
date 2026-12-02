@@ -512,6 +512,7 @@ async function decodePng(bytes) {
 /** The world generator's data, ahead of the rest of the game data: the workers start drawing the exact 2D map right away
  *  (the same tiles the full data gives: they stay when it arrives). files: Map name -> bytes (at least data/minecraft/worldgen). */
 async function installWorldgen(files) {
+    dispatchEvent(new CustomEvent('app-early-icons', {detail: {files}}));   // ui.js: the map's icons, before the rest
     if (assets || genPack || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
     if (unsupportedWorldgen(files, json)) return;
@@ -569,6 +570,7 @@ async function loadJar(file, want = $('gameVersion').value) {
     try {
         const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: (files, version, key) => { dataKey = key; installWorldgen(files); }});
         dataKey = r.key ?? null;
+        dispatchEvent(new CustomEvent('app-early-icons', {detail: {files: r.files}}));
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await mapFirst();
@@ -927,7 +929,7 @@ function visibleMapTiles(W, H, bpp, grow = 1) {
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: true, grid: true, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, hidden: new Set()};
 /** 1, 2 or 5 times a power of ten, at least v. */
 const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
 // (not toLocaleString: a few dozen labels a frame made it one of the map's costliest calls)
