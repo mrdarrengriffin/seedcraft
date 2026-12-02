@@ -124,7 +124,7 @@ const jsonLd = {
   .btn.small { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
   .textures { display: flex; flex-wrap: wrap; gap: var(--s4); }
   figure { margin: 0; display: flex; flex-direction: column; gap: var(--s2); }
-  figure img { image-rendering: pixelated; background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: var(--radius); }
+  figure img { align-self: flex-start; max-width: 100%; height: auto; image-rendering: pixelated; background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: var(--radius); }
   figcaption { display: flex; align-items: center; gap: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); }
   .cmd { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
   .cmd code { flex: 1; }
@@ -132,6 +132,12 @@ const jsonLd = {
 </style>
 
 <script>
+  /** A texture at its own shape (skins 64×64 or old 64×32, capes 64×32 or larger), scaled by a whole number so the pixels stay square. */
+  function showTexture(el: HTMLImageElement, img: HTMLImageElement) {
+    const k = Math.max(1, Math.floor(128 / Math.max(img.naturalWidth, img.naturalHeight)) || 1);
+    el.width = img.naturalWidth * k; el.height = img.naturalHeight * k; el.src = img.src;
+  }
+
   import {SkinViewer, type Pose} from '../../lib/skin3d';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -235,7 +241,7 @@ const jsonLd = {
       try {
         const img = await loadImage(p.skin.url);
         if (n !== seq) return;
-        ($<HTMLImageElement>('skinImg')).src = img.src;
+        showTexture($<HTMLImageElement>('skinImg'), img);
         viewer?.setSkin(img);
         const face = $<HTMLCanvasElement>('face').getContext('2d')!;
         face.clearRect(0, 0, 8, 8);
@@ -246,7 +252,7 @@ const jsonLd = {
     }
     viewer?.setCape(null);
     if (p.cape) {
-      try { const img = await loadImage(p.cape.url); if (n !== seq) return; ($<HTMLImageElement>('capeImg')).src = img.src; viewer?.setCape(img); } catch { /* the skin still shows */ }
+      try { const img = await loadImage(p.cape.url); if (n !== seq) return; showTexture($<HTMLImageElement>('capeImg'), img); viewer?.setCape(img); } catch { /* the skin still shows */ }
     }
     viewer?.set({cape: chk('cape').checked && !!p.cape, elytra: chk('elytra').checked && !!p.cape});
   }
