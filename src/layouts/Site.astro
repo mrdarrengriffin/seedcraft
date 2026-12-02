@@ -61,6 +61,8 @@ const t = tool ? toolBySlug(tool) : undefined;
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
+<!-- the game's icons are read from Mojang in the browser after the first paint (demo/game-icons.js): warm the connection -->
+<link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
 {jsonLd && <script type="application/ld+json" is:inline set:html={JSON.stringify(jsonLd)} />}
 <slot name="head" />
 </head>
@@ -68,7 +70,7 @@ const t = tool ? toolBySlug(tool) : undefined;
 <header class="site-bar surface">
   <div class="wrap">
     <a class="site-brand" href="/" aria-label={`${NAME}: all tools`}><Wordmark scale={2} /></a>
-    {t && <span class="here">{t.name}</span>}
+    {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
     <span class="grow"></span>
     <button class="btn ghost" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu"><span class="burger" aria-hidden="true"></span>Tools</button>
     <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">
@@ -88,9 +90,10 @@ const t = tool ? toolBySlug(tool) : undefined;
 </footer>
 <ToolsMenu current={tool} />
 <script>
-  import {drawWordmarks, paintIcons} from '../lib/engine';
+  import {drawWordmarks, paintIcons, gameIconsAfterPaint} from '../lib/engine';
   drawWordmarks();
   paintIcons();
+  gameIconsAfterPaint();   // then the game's own textures for every <img data-item>, swapped in place
 </script>
 </body>
 </html>

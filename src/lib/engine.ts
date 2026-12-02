@@ -2,7 +2,7 @@
 // rather than bundled (the engine stays outside Vite: see integrations/passthrough.mjs). They are the same module instances
 // the Explorer page loads, so nothing is fetched twice there.
 const load = (url: string) => import(/* @vite-ignore */ url);
-const GUI = '/demo/gui-assets.js', FONT = '/demo/pixelfont.js', SEED = '/demo/seed.js';
+const GUI = '/demo/gui-assets.js', FONT = '/demo/pixelfont.js', SEED = '/demo/seed.js', GAME_ICONS = '/demo/game-icons.js';
 
 let gui: Promise<{drawnIcon: (name: string) => string}> | null = null;
 /** Fill every <img data-icon="…"> under `root` with the project's own drawn icon (demo/gui-assets.js). */
@@ -10,7 +10,26 @@ export async function paintIcons(root: ParentNode = document) {
     const imgs = [...root.querySelectorAll<HTMLImageElement>('img[data-icon]:not([src])')];
     if (!imgs.length) return;
     const {drawnIcon} = await (gui ??= load(GUI));
-    for (const img of imgs) img.src = drawnIcon(img.dataset.icon!);
+    for (const img of imgs) if (!img.hasAttribute('data-game')) img.src = drawnIcon(img.dataset.icon!);   // not over a game icon
+}
+
+// ---- the game's own icons (demo/game-icons.js): read in the visitor's browser from their cache or Mojang, never shipped ----
+type GameIcons = {loadGameIcons: (paths: string[]) => Promise<Record<string, string>>; paintGameIcons: (root?: ParentNode) => Promise<Record<string, string>>};
+let gameIcons: Promise<GameIcons> | null = null;
+const gameIconsModule = () => gameIcons ??= load(GAME_ICONS);
+
+/** Swap every <img data-icon="…" data-item="…"> under `root` from its drawn icon to the game texture `data-item` names
+ *  ('item/spyglass', 'block/…'), once it's here; the drawn icon stays if it can't be had. Give the <img> a fixed size
+ *  (width/height, .icon) so nothing moves. A tool page calls this after adding icons of its own; the layout calls it once
+ *  for the whole page. Resolves with {path: url}. The window also fires 'game-icons' each time. */
+export const paintGameIcons = (root: ParentNode = document) => gameIconsModule().then(m => m.paintGameIcons(root)).catch(() => ({}));
+/** The game textures themselves, {path: object URL} (for a canvas, CSS…): those it can't get are left out. */
+export const loadGameIcons = (paths: string[]) => gameIconsModule().then(m => m.loadGameIcons(paths)).catch(() => ({} as Record<string, string>));
+
+/** paintGameIcons() for the whole page once it has painted and gone idle, so the game's icons never delay the page. */
+export function gameIconsAfterPaint() {
+    const idle = (cb: () => void) => 'requestIdleCallback' in window ? requestIdleCallback(cb, {timeout: 300}) : setTimeout(cb, 50);
+    requestAnimationFrame(() => setTimeout(() => idle(() => paintGameIcons()), 0));
 }
 
 export type ParseSeed = (t: string) => {seed: string; text?: boolean};

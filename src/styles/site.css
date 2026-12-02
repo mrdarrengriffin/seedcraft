@@ -125,6 +125,8 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .wordmark .txt { font-weight: 700; }   /* until the pixel font is drawn, and without JavaScript */
 .wordmark.drawn .txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .site-bar .here { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.page-head h1 > .icon { display: inline-block; width: 32px; height: 32px; vertical-align: -5px; margin-right: var(--s3); }
+.site-bar .here .icon { display: inline-block; vertical-align: -3px; margin-right: var(--s2); }
 .site-bar .here::before { content: "/"; margin-right: var(--s2); color: var(--border-strong); }
 @media (max-width: 479px) { .site-bar .here { display: none; } }
 

@@ -7,15 +7,15 @@ interface Props { current?: string }
 const {current} = Astro.props;
 ---
 <nav class="tools-menu" id="tools-menu" aria-label="Seedcraft tools" hidden>
-  <a class="tm-home" href="/"><img class="icon" data-icon="map" alt="">All tools</a>
+  <a class="tm-home" href="/"><img class="icon" data-icon="map" data-item="item/map" width="16" height="16" alt="">All tools</a>
   <div class="tm-cols">
     {CATEGORIES.map(c => (
       <section>
         <h3>{c.name}</h3>
         <ul>
           {toolsIn(c.id).map(t => t.live
-            ? <li><a href={toolUrl(t)} aria-current={t.slug === current ? 'page' : undefined}><img class="icon" data-icon={t.icon} alt="" />{t.name}</a></li>
-            : <li><span class="soon"><img class="icon" data-icon={t.icon} alt="" />{t.name}<em>Coming soon</em></span></li>)}
+            ? <li><a href={toolUrl(t)} aria-current={t.slug === current ? 'page' : undefined}><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</a></li>
+            : <li><span class="soon"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}<em>Coming soon</em></span></li>)}
         </ul>
       </section>
     ))}
@@ -49,11 +49,12 @@ const {current} = Astro.props;
   const menu = document.getElementById('tools-menu');
   let opener = null, painted = false;
 
-  async function paint() {   // the project's own drawn icons (demo/gui-assets.js), once
+  async function paint() {   // the project's own drawn icons (demo/gui-assets.js), once; then the game's (demo/game-icons.js)
     if (painted) return;
     painted = true;
     const {drawnIcon} = await import('/demo/gui-assets.js');
-    for (const img of menu.querySelectorAll('img[data-icon]')) img.src = drawnIcon(img.dataset.icon);
+    for (const img of menu.querySelectorAll('img[data-icon]:not([data-game])')) img.src = drawnIcon(img.dataset.icon);
+    import('/demo/game-icons.js').then(m => m.paintGameIcons(menu)).catch(() => {});
   }
   function open(button) {
     opener = button;

@@ -8,10 +8,10 @@
 //   - anything else is still a seed: the game turns text into a number, and so does the Explorer.
 // Options for tools that aren't live come back with enabled: false ("coming soon"); Enter takes the first enabled one.
 // parseSeed is the Explorer's (demo/seed.js), passed in so the engine's code isn't bundled into the site.
-import {TOOLS, toolUrl, type Tool, type IconName} from '../data/tools';
+import {TOOLS, toolUrl, toolBySlug, type Tool, type IconName} from '../data/tools';
 
 export type ParseSeed = (text: string) => {seed: string; text?: boolean};
-export interface Option { kind: 'seed' | 'tool' | 'player' | 'server'; label: string; detail: string; href: string | null; enabled: boolean; icon: IconName }
+export interface Option { kind: 'seed' | 'tool' | 'player' | 'server'; label: string; detail: string; href: string | null; enabled: boolean; icon: IconName; item?: string }
 
 const HOST = /^(?=.{1,253}(?::\d{1,5})?$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}(?::\d{1,5})?$/i;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?$/;
@@ -32,21 +32,21 @@ function toolScore(t: Tool, q: string) {
     return 0;
 }
 
-const toolOption = (t: Tool): Option => ({kind: 'tool', label: t.name, detail: t.live ? t.blurb : 'Coming soon', href: t.live ? toolUrl(t) : null, enabled: t.live, icon: t.icon});
+const toolOption = (t: Tool): Option => ({kind: 'tool', label: t.name, detail: t.live ? t.blurb : 'Coming soon', href: t.live ? toolUrl(t) : null, enabled: t.live, icon: t.icon, item: t.item});
 
 function routeOption(accepts: 'player' | 'server', text: string, label: string): Option | null {
     const t = TOOLS.find(x => x.accepts === accepts);
     if (!t) return null;
     const on = t.live && !!t.route;
     return {kind: accepts, label, detail: t.live ? t.name : `${t.name}: coming soon`,
-        href: on ? t.route!.replace('{q}', encodeURIComponent(text)) : null, enabled: on, icon: t.icon};
+        href: on ? t.route!.replace('{q}', encodeURIComponent(text)) : null, enabled: on, icon: t.icon, item: t.item};
 }
 
 function seedOption(text: string, parseSeed: ParseSeed): Option {
     const {seed, text: isText} = parseSeed(text);
     return {kind: 'seed', label: isText ? `Seed “${text}”` : `Seed ${seed}`,
         detail: isText ? `Open it in the Explorer (as the number ${seed})` : 'Open it in the Explorer',
-        href: `/explorer/#seed=${seed}`, enabled: true, icon: 'map'};
+        href: `/explorer/#seed=${seed}`, enabled: true, icon: 'map', item: toolBySlug('explorer')?.item};
 }
 
 /** The options for `raw`, best first (at most 6; the seed is always last). */

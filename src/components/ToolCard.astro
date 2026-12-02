@@ -5,5 +5,5 @@ interface Props { tool: Tool; feature?: boolean }
 const {tool: t, feature = false} = Astro.props;
 ---
 {t.live
-  ? <a class:list={['card', {feature}]} href={toolUrl(t)}><img class="icon" data-icon={t.icon} alt="" /><span class="name">{t.name}</span><span class="blurb">{t.blurb}</span></a>
-  : <div class="card soon"><img class="icon" data-icon={t.icon} alt="" /><span class="name">{t.name} <span class="tag">Coming soon</span></span><span class="blurb">{t.blurb}</span></div>}
+  ? <a class:list={['card', {feature}]} href={toolUrl(t)}><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" /><span class="name">{t.name}</span><span class="blurb">{t.blurb}</span></a>
+  : <div class="card soon"><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" /><span class="name">{t.name} <span class="tag">Coming soon</span></span><span class="blurb">{t.blurb}</span></div>}

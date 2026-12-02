@@ -6,7 +6,7 @@ import {CATEGORIES, toolsIn} from '../data/tools';
 <div class="cats">
   {CATEGORIES.map(c => (
     <section class="cat" aria-labelledby={`cat-${c.id}`}>
-      <header><img class="icon" data-icon={c.icon} alt="" /><div><h2 id={`cat-${c.id}`}>{c.name}</h2><p>{c.blurb}</p></div></header>
+      <header><img class="icon" data-icon={c.icon} data-item={c.item} width="32" height="32" alt="" /><div><h2 id={`cat-${c.id}`}>{c.name}</h2><p>{c.blurb}</p></div></header>
       <div class="grid">{toolsIn(c.id).map(t => <ToolCard tool={t} feature={t.slug === 'explorer'} />)}</div>
     </section>
   ))}

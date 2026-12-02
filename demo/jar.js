@@ -5,6 +5,7 @@
 
 import {ENTITY_TEXTURE_RE} from './entities.js';
 import {inflateRawSync} from './inflate.js';
+import ICON_INDEX from './icon-index.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
@@ -34,6 +35,8 @@ export const WANTED = [
     new RegExp('^assets/minecraft/textures/item/(' + ['map', 'filled_map', 'spyglass', 'elytra', 'feather', 'compass_16', 'recovery_compass_16', 'name_tag', 'painting', 'chest_minecart',
         'comparator', 'writable_book', 'written_book', 'knowledge_book', 'book', 'bell', 'crossbow_standby', 'brush', 'flint_and_steel', 'snowball', 'oak_boat', 'heart_of_the_sea',
         'bone', 'cauldron', 'totem_of_undying', 'ender_eye', 'echo_shard', 'emerald', 'clock_00', 'bundle', 'sniffer_egg', 'trial_key', 'campfire', 'nautilus_shell', 'prismarine_shard'].join('|') + ')\\.png$'),
+    // the site's game icons (game-icons.js; the tools menu, the landing page's cards): kept with the rest, so other pages find them
+    new RegExp('^assets/minecraft/textures/(' + Object.keys(ICON_INDEX.entries).join('|') + ')\\.png$'),
     /^assets\/minecraft\/textures\/map\/decorations\/[a-z_]+\.png$/,   // the explorer-map markers: villages, mansions, monuments…
     /^assets\/minecraft\/font\/(default|include\/default|include\/space)\.json$/,
     /^assets\/minecraft\/textures\/font\/(ascii|accented|nonlatin_european)\.png$/,

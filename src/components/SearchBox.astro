@@ -5,7 +5,7 @@
 ---
 <form class="search" id="search" role="search" action="/" autocomplete="off">
   <label class="field" for="q">
-    <img class="icon" data-icon="spyglass" alt="">
+    <img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt="">
     <input id="q" name="q" type="search" placeholder="A seed, player, server or tool" spellcheck="false" enterkeyhint="go"
       role="combobox" aria-label="Search: a seed, a player name, a server address or a tool" aria-autocomplete="list" aria-expanded="false" aria-controls="qOptions">
   </label>
@@ -32,7 +32,7 @@
 
 <script>
   import {interpret, best, type Option} from '../lib/search';
-  import {loadParseSeed, paintIcons, type ParseSeed} from '../lib/engine';
+  import {loadParseSeed, paintIcons, paintGameIcons, type ParseSeed} from '../lib/engine';
 
   const esc = (s: string) => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]!));
   const form = document.getElementById('search') as HTMLFormElement, input = document.getElementById('q') as HTMLInputElement;
@@ -46,8 +46,9 @@
     const go = best(options);
     active = go ? options.indexOf(go) : -1;
     list.innerHTML = options.map((o, i) => `<li role="option" id="qo${i}" data-i="${i}" aria-selected="${i === active}"${o.enabled ? '' : ' aria-disabled="true"'}>`
-      + `<img class="icon" alt="" data-icon="${o.icon}"><span class="o-text"><span class="o-label">${esc(o.label)}</span><span class="o-detail">${esc(o.detail)}</span></span></li>`).join('');
+      + `<img class="icon" alt="" width="16" height="16" data-icon="${o.icon}"${o.item ? ` data-item="${esc(o.item)}"` : ''}><span class="o-text"><span class="o-label">${esc(o.label)}</span><span class="o-detail">${esc(o.detail)}</span></span></li>`).join('');
     paintIcons(list);
+    paintGameIcons(list);
     show(options.length > 0 && document.activeElement === input);
   }
   function show(on: boolean) {

@@ -18,9 +18,16 @@
 //  8. Never host or proxy Mojang's files (textures, models, sounds, jars): read them in the browser, as the Explorer does.
 //  9. Server-side code (Cloudflare Workers) answers under /api/<tool>/…; the service worker never caches /api/.
 // 10. Pretty links such as /player/<name>: add a rewrite to public/_redirects (see the comment there).
+// 11. Icons: <img class="icon" data-icon="<drawn icon>" data-item="item/…" width="16" height="16" alt=""> shows the project's
+//     drawn icon, then the game's texture once the visitor's browser has it (demo/game-icons.js; read from their cache or
+//     Mojang, never hosted). The layout swaps every such <img> on the page after the first paint; for ones your script adds
+//     later, call paintGameIcons(container) from '@/lib/engine' (or loadGameIcons(['item/…']) for the URLs themselves).
+//     Add new textures to tools/icon-index.mjs's EXTRA and run `npm run icons` so first visits get them fast.
 import Site from '@/layouts/Site.astro';   // @/ is src/ (tsconfig.json), so this line works from any folder
+import {toolBySlug} from '@/data/tools';
 
 const slug = 'SLUG';   // ← your tool's slug from src/data/tools.ts
+const tool = toolBySlug(slug);
 const jsonLd = {
   '@context': 'https://schema.org', '@type': 'WebApplication', name: 'TOOL NAME', url: `https://seedcraft.app/${slug}/`,
   description: 'DESCRIPTION. Unofficial; not affiliated with Mojang or Microsoft.', applicationCategory: 'GameApplication', operatingSystem: 'Any',
@@ -36,7 +43,7 @@ const jsonLd = {
   jsonLd={jsonLd}
 >
   <div class="page-head">
-    <h1>TOOL NAME</h1>
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}TOOL NAME</h1>
     <p class="lede">One or two plain sentences: what this tool does and what you get.</p>
   </div>
 

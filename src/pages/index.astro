@@ -74,8 +74,11 @@ const jsonLd = {
   // "Latest: 26.3", live from Mojang's version manifest (it allows browser requests)
   import {toolBySlug, toolUrl} from '../data/tools';
   const latest = document.getElementById('latest') as HTMLAnchorElement;
-  fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-cache'})
-    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+  // shared with demo/game-icons.js, which checks the same manifest before showing the game's icons (one request, not two)
+  const manifest = (globalThis as any).__scManifest = fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-cache'})
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))));
+  manifest.catch(() => {});
+  manifest
     .then(m => {
       const {release, snapshot} = m.latest ?? {};
       if (!release) throw new Error('no release');
