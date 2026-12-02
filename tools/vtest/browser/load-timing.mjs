@@ -70,7 +70,7 @@ const PROBE = `(() => {
       if (f.want > 0 && f.have >= f.want) mark('farDone');
       const fs = globalThis.__finder?.state;
       if (fs?.cells?.size) mark('icons1');
-      if (T.marks.mapDone !== undefined && fs?.cells?.size && globalThis.__finder.loadingCells === 0) mark('iconsDone');
+      if (T.marks.icons1 !== undefined && globalThis.__finder.loadingCells === 0) mark('iconsDone');
       if (a?.ready && d.pool && d.pool.inflight === 0 && !d.stats.queued) { if (++T.quiet >= 60) mark('idle'); } else T.quiet = 0;
     }
     raf(probe);
@@ -114,7 +114,7 @@ const summarise = fr => { const js = fr.map(f => f[1]).sort((a, b) => a - b), dt
 const SC = {
     map: {hash: 'seed=20261130', until: ['mapDone'], max: 120000},
     mapmove: {hash: 'seed=20261130', until: ['mapDone'], max: 120000, move: true},
-    icons: {hash: 'seed=20261130&x=0&z=0&dist=2000', until: ['iconsDone'], max: 120000},
+    icons: {hash: 'seed=20261130&x=0&z=0&dist=2000', until: ['mapDone'], max: 120000},   // waits for the map too: both are reported
     '3d': {hash: 'seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7', until: ['done'], max: 240000, orbit: true},
     fly: {hash: 'seed=20261130&fly=-36,-2,0,0.6,-0.1', until: ['done'], max: 240000},
     far: {hash: 'seed=20261130&x=150&z=30&dist=1500&tilt=0.5&yaw=0.7', until: ['idle'], max: 180000, orbit: true},

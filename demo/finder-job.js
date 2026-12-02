@@ -49,9 +49,11 @@ export async function findJob(world, m) {
     }
     if (m.op === 'rings') {
         const all = L.sg.state.ringPositions(L.sg.sets.get(m.set).placement), out = [];
-        for (let i = m.i0; i < Math.min(m.i1, all.length); i++) {
+        for (let i = m.i0 ?? 0; i < Math.min(m.i1 ?? all.length, all.length); i++) {
+            // box: only the rings whose first guess (before the biome search moves it, ≤ 112 blocks) is in [x0, z0, x1, z1)
+            if (m.box) { const x = (all[i].ix << 4) + 8, z = (all[i].iz << 4) + 8; if (x < m.box[0] || z < m.box[1] || x >= m.box[2] || z >= m.box[3]) continue; }
             const [cx, cz] = all[i].resolve();
-            out.push({ring: i, cx, cz, start: L.startAt(m.set, cx, cz)});
+            out.push({ring: i, cx, cz, start: ann(L.startAt(m.set, cx, cz))});
         }
         return done({rings: out, count: all.length});
     }

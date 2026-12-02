@@ -89,10 +89,11 @@ function store_(key, d) {
         const set = setById.get(key.split('|')[1]);
         for (const s of d.starts) F.byCell.set(s.set + '|' + fdiv(s.cx, set.spacing) + '|' + fdiv(s.cz, set.spacing), s);
         if (F.cells.size > 6000) { const k = F.cells.keys().next().value; F.cells.delete(k); }
-    } else if (kind === 'rings') {
+    } else if (kind === 'rings' || kind === 'ringbox') {
         const r = F.rings.get(key.split('|')[1]) ?? {list: [], count: 0};
         for (const e of d.rings) r.list[e.ring] = e;
         r.count = d.count; F.rings.set(key.split('|')[1], r);
+        if (kind === 'ringbox') (F.ringBoxes ??= new Set()).add(key);
     } else if (kind === 'detail') {
         F.details.set(key, d.detail);
         if (F.details.size > 3000) F.details.delete(F.details.keys().next().value);
@@ -149,11 +150,22 @@ function ringsOf(s, pri, cb) {
     if (r && r.count && r.list.filter(Boolean).length >= r.count) { cb?.(r.list); return r.list; }
     let left = 0;
     for (let i0 = 0; i0 < 128; i0 += RING_JOB) {
-        if (r && r.list[i0]) continue;
+        if (r?.count && r.list.slice(i0, Math.min(r.count, i0 + RING_JOB)).filter(Boolean).length >= Math.min(r.count, i0 + RING_JOB) - i0) continue;
         left++;
         want(`rings|${s.id}|${i0}`, pri, {op: 'rings', set: s.id, i0, i1: i0 + RING_JOB}, cb ? () => { if (--left === 0) cb(F.rings.get(s.id)?.list ?? []); } : null);
     }
     return null;
+}
+/** The map's strongholds: only the rings whose first guess falls in boxes of RING_BOX blocks over the view (resolving a ring's
+ *  position is a biome search, ~0.2 s each: all 128 would hold the map's other icons up for seconds). */
+const RING_BOX = 8192;
+function ringsIn(s, x0, z0, x1, z1, pri) {
+    for (let bz = fdiv(z0, RING_BOX); bz <= fdiv(z1, RING_BOX); bz++) for (let bx = fdiv(x0, RING_BOX); bx <= fdiv(x1, RING_BOX); bx++) {
+        const key = `ringbox|${s.id}|${bx}|${bz}`;
+        if (F.ringBoxes?.has(key)) continue;
+        want(key, pri, {op: 'rings', set: s.id, box: [bx * RING_BOX, bz * RING_BOX, (bx + 1) * RING_BOX, (bz + 1) * RING_BOX]});
+    }
+    return (F.rings.get(s.id)?.list ?? []).filter(r => r?.start).map(r => r.start);
 }
 const ringsAsync = (s, pri) => new Promise(res => { const l = ringsOf(s, pri, res); if (l) res(l); });
 const detailKey = st => `detail|${st.set}|${st.cx}|${st.cz}`;
@@ -584,13 +596,14 @@ function drawStructures(ctx, v) {
     const R = Math.hypot(v.W, v.H) / 2 / zc, W = ctx.canvas.width, H = ctx.canvas.height;
     const scr = (x, y) => { const dx = x - cam.x, dz = y - cam.z; return [cxp + (c * dx + sn * dz) * z, cyp + (-sn * dx + c * dz) * z]; };
     const inView = ([sx, sy], m = 20) => sx > -m && sy > -m && sx < W + m && sy < H + m;
-    const labels = [], boxes = zc >= 0.3, pieces = zc >= 1.2;
+    const labels = [], boxes = zc >= 0.3, pieces = zc >= 1.2, drawnNow = [];
     let detailBudget = 40;
+    drawn = drawnNow; drawnDpr = dpr;
     ctx.globalAlpha = biome !== null && biomeOn ? 0.45 : 1;   // under a biome highlight the icons step back
     if (layers.structures) for (const s of SETS) {
-        if (layers.hidden.has(s.id) || typical(s) * zc < 64) continue;
+        if (layers.hidden.has(uidOf(s)) || typical(s) * zc < 64) continue;
         let starts = [];
-        if (s.type === 'concentric_rings') { const l = ringsOf(s, ICON_PRI); starts = (l ?? F.rings.get(s.id)?.list ?? []).filter(r => r?.start).map(r => r.start); }
+        if (s.type === 'concentric_rings') starts = ringsIn(s, cam.x - R, cam.z - R, cam.x + R, cam.z + R, ICON_PRI + 1000);
         else {
             const bs = blockSpan(s), n0x = fdiv(cam.x - R, bs), n1x = fdiv(cam.x + R, bs), n0z = fdiv(cam.z - R, bs), n1z = fdiv(cam.z + R, bs);
             if ((n1x - n0x + 1) * (n1z - n0z + 1) > 600) continue;
