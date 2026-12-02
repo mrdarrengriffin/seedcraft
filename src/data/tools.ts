@@ -84,9 +84,9 @@ export const TOOLS: Tool[] = [
         blurb: 'Write a server MOTD with colours and formatting, and see it as players will.',
         keywords: ['motd', 'colour codes', 'color codes', 'formatting', 'server list']},
     // calculators and more
-    {slug: 'nether-portal', name: 'Nether portal', category: 'more', icon: 'compass', live: false,
+    {slug: 'nether-portal', name: 'Nether portal', category: 'more', icon: 'compass', live: true,
         blurb: 'Where to build a portal in the Nether so it links to the right one in the Overworld.',
-        keywords: ['portal', 'nether', 'coordinates', 'link', 'calculator']},
+        keywords: ['portal', 'nether', 'coordinates', 'link', 'calculator', 'converter', 'overworld', 'linking', 'divide by 8']},
     {slug: 'enchant-order', name: 'Enchant order', category: 'more', icon: 'book', live: true,
         blurb: 'The cheapest order to combine enchanted books on an anvil.',
         keywords: ['enchant', 'enchanting', 'anvil', 'books', 'too expensive', 'enchantments', 'prior work', 'optimiser', 'calculator']},

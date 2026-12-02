@@ -1,0 +1,338 @@
+---
+// /nether-portal/ — Overworld ↔ Nether coordinates, and which portal each portal links to (the game's own search: the nearest
+// portal block in a square of 128 Overworld blocks, i.e. 16 Nether blocks). The model: src/lib/portal.ts (tools/calc-test.mjs).
+import Site from '@/layouts/Site.astro';
+
+const slug = 'nether-portal';
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Nether portal calculator', url: `https://seedcraft.app/${slug}/`,
+  description: 'Convert Overworld and Nether coordinates, and see which nether portal links to which in Minecraft: Java Edition, using the game\'s own portal search. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+---
+<Site
+  title="Nether portal calculator for Minecraft: Java Edition · Seedcraft"
+  description="Convert Overworld and Nether coordinates, and check which portal links to which before you build, with the game's real portal search. Free, no ads."
+  ogTitle="Nether portal calculator · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>Nether portal calculator</h1>
+    <p class="lede">Turn Overworld coordinates into Nether ones and back, then list your portals to see which one each links to,
+      and catch two portals that would share a Nether portal before you build.</p>
+  </div>
+
+  <section class="panel" aria-labelledby="convTitle">
+    <h2 id="convTitle">Convert coordinates</h2>
+    <div class="conv">
+      <fieldset class="coords" id="ow">
+        <legend>Overworld</legend>
+        <label class="field" for="owX"><span class="label">X</span><input id="owX" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="owY"><span class="label">Y</span><input id="owY" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="owZ"><span class="label">Z</span><input id="owZ" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
+      <span class="arrow" aria-hidden="true">⇄</span>
+      <fieldset class="coords" id="ne">
+        <legend>Nether</legend>
+        <label class="field" for="neX"><span class="label">X</span><input id="neX" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="neY"><span class="label">Y</span><input id="neY" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+        <label class="field" for="neZ"><span class="label">Z</span><input id="neZ" type="text" inputmode="text" autocomplete="off" spellcheck="false"></label>
+      </fieldset>
+    </div>
+    <p class="note" id="convNote" aria-live="polite"></p>
+    <div class="row"><button class="btn" type="button" id="convAdd">Add both as portals</button></div>
+  </section>
+
+  <section class="panel" aria-labelledby="listTitle">
+    <h2 id="listTitle">Your portals</h2>
+    <p class="note">X, Y, Z: the portal's bottom block at its west or north end (press F3 while standing in it). A 2 × 3 portal is
+      the smallest frame's inside.</p>
+    <div id="portals" class="portals"></div>
+    <div class="row">
+      <button class="btn" type="button" id="addOw">Add an Overworld portal</button>
+      <button class="btn" type="button" id="addNe">Add a Nether portal</button>
+      <span class="grow"></span>
+      <button class="btn ghost" type="button" id="example">Example</button>
+      <button class="btn ghost" type="button" id="clear">Clear</button>
+    </div>
+    <div id="warnings" class="warnings" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="mapTitle">
+    <h2 id="mapTitle">From above</h2>
+    <p class="note">In Nether blocks (Overworld positions ÷ 8). <span class="key ow"></span> Overworld portal (ring), <span class="key ne"></span> Nether
+      portal, arrows: where a trip lands, dashed: a new portal. The box is the search square of the portal you picked.</p>
+    <div class="diagram"><svg id="map" role="img" aria-label="Top-down map of the portals and their links"></svg></div>
+  </section>
+
+  <section class="panel about">
+    <h2>How portals pick where you land</h2>
+    <p>Going into the Nether, your X and Z are divided by 8; coming out, they're multiplied by 8. Y stays the same. The game
+      then looks for portal blocks in a square around that point: 16 blocks either way in the Nether, 128 in the Overworld
+      (the same distance once scaled), at any height. The closest portal block in a straight 3D line wins; on a tie, the lower
+      one. If there's none, it builds a new portal nearby.</p>
+    <p>So a portal links back to where you came from only if no other portal is closer to the scaled point. To keep two
+      Overworld portals apart, their Nether portals must each be the closest one to its own point: build them at the exact
+      converted coordinates, and keep the Overworld portals more than about 128 blocks apart, or check them here.</p>
+    <p class="note">This follows the search as minecraft.wiki describes it for Java Edition 1.21 and later
+      (<code>PortalForcer</code>). It wasn't checked against the decompiled 26.3 code, which wasn't to hand. It ignores the world
+      border (portals more than 29,999,984 blocks out) and assumes default dimension settings.</p>
+  </section>
+</Site>
+
+<style>
+  .panel + .panel { margin-top: var(--s4); }
+  input, select { font-size: 16px; }
+  @media (min-width: 720px) { input, select { font-size: inherit; } }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  legend { padding: 0; margin-bottom: var(--s1); color: var(--text-strong); font-weight: 600; }
+  .conv { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); align-items: end; }
+  @media (min-width: 640px) { .conv { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); } }
+  .coords { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); }
+  .coords legend { grid-column: 1 / -1; }
+  #ow legend { color: #7fd47f; } #ne legend { color: #ff8f85; }
+  .arrow { text-align: center; color: var(--text-muted); font-size: 20px; line-height: var(--h); }
+  .portals { display: flex; flex-direction: column; gap: var(--s2); }
+  .portals :global(.portal) { display: grid; gap: var(--s2); padding: var(--s2); border: 1px solid var(--border); border-left: 3px solid var(--c); border-radius: var(--radius); background: var(--sunken); }
+  .portals :global(.portal.overworld) { --c: #5fb85f; }
+  .portals :global(.portal.nether) { --c: #d9534f; }
+  .portals :global(.portal.sel) { border-color: var(--focus); border-left-color: var(--c); }
+  .portals :global(.fields) { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--s2); }
+  .portals :global(.fields .name) { grid-column: span 3; }
+  .portals :global(.fields .btn) { grid-row: 1; grid-column: 6 / 7; justify-self: end; }
+  .portals :global(.fields .dim) { grid-column: span 2; }
+  .portals :global(.fields .xyz) { grid-column: span 2; }
+  .portals :global(.fields .axis), .portals :global(.fields .size) { grid-column: span 3; }
+  @media (min-width: 900px) {
+    .portals :global(.fields) { grid-template-columns: 2.2fr 1.3fr 1fr 1fr 1fr 1.2fr 1fr auto; }
+    .portals :global(.fields > *) { grid-column: auto !important; grid-row: auto !important; }
+  }
+  .portals :global(.field select) { background: none; border: 0; cursor: pointer; }
+  .portals :global(.size input) { text-align: center; }
+  .portals :global(.link) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+  .portals :global(.link .to) { color: var(--text-strong); }
+  .portals :global(.bad) { color: var(--warn); }
+  .warnings { display: flex; flex-direction: column; gap: var(--s1); }
+  .warnings :global(p) { color: var(--warn); }
+  .warnings :global(p.ok) { color: var(--focus); }
+  .diagram { width: 100%; aspect-ratio: 4 / 3; max-height: 70vh; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  @media (min-width: 720px) { .diagram { aspect-ratio: 16 / 9; } }
+  #map { display: block; width: 100%; height: 100%; }
+  .key { display: inline-block; width: 10px; height: 10px; vertical-align: middle; margin: 0 2px 0 var(--s1); }
+  .key.ow { border: 2px solid #5fb85f; border-radius: 50%; }
+  .key.ne { background: #d9534f; }
+  .about p { max-width: 75ch; }
+</style>
+
+<script>
+  import {toNether, toOverworld, linkTarget, overlaps, WORLD_Y, RADIUS, type Portal, type Dim, type Pos} from '../../lib/portal';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  const num = (s: string | null | undefined) => { const t = (s ?? '').trim().replace(/−/g, '-'); if (!/^-?\d+(\.\d+)?$/.test(t)) return null; return Math.floor(Number(t)); };
+  const dimName = (d: Dim) => d === 'overworld' ? 'Overworld' : 'Nether';
+  const fmt = (p: Pos) => `${p.x}, ${p.y}, ${p.z}`;
+
+  // ---- state (in the hash): c=x,y,z (the converter, Overworld); p=dim,x,y,z,axis,w,h,name~… ----
+  let portals: Portal[] = [];
+  let selected = 0;
+  const conv = {x: 0, y: 64, z: 0};
+  function parse() {
+    const h = readHash();
+    const c = (h.get('c') ?? '').split(',').map(num);
+    if (c.length === 3 && c.every(v => v !== null)) [conv.x, conv.y, conv.z] = c as number[];
+    portals = (h.get('p') ?? '').split('~').filter(Boolean).map(s => {
+      const [d, x, y, z, axis, w, hh, ...name] = s.split(',');
+      return {dim: d === 'n' ? 'nether' : 'overworld', x: num(x) ?? 0, y: num(y) ?? 64, z: num(z) ?? 0, axis: axis === 'z' ? 'z' : 'x',
+        width: Math.min(21, Math.max(1, num(w) ?? 2)), height: Math.min(21, Math.max(1, num(hh) ?? 3)), name: name.join(' ').slice(0, 40)} as Portal;
+    }).slice(0, 40);
+    selected = Math.min(Math.max(0, num(h.get('s')) ?? 0), Math.max(0, portals.length - 1));
+  }
+  const clean = (s: string) => (s ?? '').replace(/[,~#&]/g, ' ').trim();
+  function save() {
+    writeHash({c: `${conv.x},${conv.y},${conv.z}`, p: portals.map(p => [p.dim === 'nether' ? 'n' : 'o', p.x, p.y, p.z, p.axis, p.width, p.height, clean(p.name ?? '')].join(',').replace(/,+$/, '')).join('~'), s: selected || ''});
+  }
+
+  // ---- converter ----
+  const ow = ['owX', 'owY', 'owZ'].map(id => $<HTMLInputElement>(id)), ne = ['neX', 'neY', 'neZ'].map(id => $<HTMLInputElement>(id));
+  const convNote = $('convNote');
+  function showConv(from: 'ow' | 'ne' | null) {
+    const n = toNether(conv);
+    if (from !== 'ow') { ow[0].value = String(conv.x); ow[1].value = String(conv.y); ow[2].value = String(conv.z); }
+    if (from !== 'ne') { ne[0].value = String(n.x); ne[1].value = String(n.y); ne[2].value = String(n.z); }
+    const back = {x: n.x * 8, z: n.z * 8};
+    convNote.textContent = `Overworld ${conv.x}, ${conv.z} is in Nether block ${n.x}, ${n.z}. That Nether block covers Overworld X ${back.x} to ${back.x + 7} and Z ${back.z} to ${back.z + 7}`
+      + `: coming back from its middle you arrive at ${fmt(toOverworld(n))}.`;
+  }
+  ow.forEach(i => i.addEventListener('input', () => {
+    const [x, y, z] = ow.map(e => num(e.value));
+    if (x === null || y === null || z === null) return;
+    Object.assign(conv, {x, y, z}); showConv('ow'); save();
+  }));
+  ne.forEach(i => i.addEventListener('input', () => {
+    const [x, y, z] = ne.map(e => num(e.value));
+    if (x === null || y === null || z === null) return;
+    Object.assign(conv, toOverworld({x, y, z})); showConv('ne'); save();
+  }));
+  $('convAdd').addEventListener('click', () => {
+    const n = toNether(conv);
+    portals.push({dim: 'overworld', ...conv, axis: 'x', width: 2, height: 3, name: ''}, {dim: 'nether', ...n, axis: 'x', width: 2, height: 3, name: ''});
+    selected = portals.length - 2; renderAll(); save();
+  });
+
+  // ---- the list ----
+  const listEl = $('portals'), warnEl = $('warnings');
+  const label = (i: number) => { const p = portals[i]; return p.name ? `“${p.name}”` : `${dimName(p.dim)} portal ${i + 1}`; };
+
+  function renderList() {
+    listEl.innerHTML = portals.map((p, i) => `<div class="portal ${p.dim}${i === selected ? ' sel' : ''}" data-i="${i}">
+      <div class="fields">
+        <label class="field name"><span class="label">Name</span><input data-k="name" value="${esc(p.name ?? '')}" placeholder="${esc(dimName(p.dim))} portal ${i + 1}" maxlength="40" autocomplete="off"></label>
+        <label class="field dim"><span class="sr-only">Dimension</span><select data-k="dim"><option value="overworld"${p.dim === 'overworld' ? ' selected' : ''}>Overworld</option><option value="nether"${p.dim === 'nether' ? ' selected' : ''}>Nether</option></select></label>
+        <label class="field xyz"><span class="label">X</span><input data-k="x" value="${p.x}" autocomplete="off" spellcheck="false"></label>
+        <label class="field xyz"><span class="label">Y</span><input data-k="y" value="${p.y}" autocomplete="off" spellcheck="false"></label>
+        <label class="field xyz"><span class="label">Z</span><input data-k="z" value="${p.z}" autocomplete="off" spellcheck="false"></label>
+        <label class="field axis"><span class="label">Spans</span><select data-k="axis" aria-label="Spans: east–west (E–W) or north–south (N–S)"><option value="x"${p.axis === 'x' ? ' selected' : ''}>E–W</option><option value="z"${p.axis === 'z' ? ' selected' : ''}>N–S</option></select></label>
+        <label class="field size"><span class="label">Size</span><input data-k="width" value="${p.width}" aria-label="Width" inputmode="numeric">×<input data-k="height" value="${p.height}" aria-label="Height" inputmode="numeric"></label>
+        <button class="btn ghost square" type="button" data-remove="${i}" aria-label="Remove ${esc(label(i))}" title="Remove">✕</button>
+      </div>
+      <div class="link" data-link="${i}"></div>
+    </div>`).join('') || '<p class="muted">No portals yet. Add the ones you have, or try the example.</p>';
+    renderLinks();
+  }
+
+  function renderLinks() {
+    portals.forEach((p, i) => {
+      const el = listEl.querySelector(`[data-link="${i}"]`);
+      if (!el) return;
+      const l = linkTarget(p, portals), [y0, y1] = WORLD_Y[p.dim];
+      let html = '';
+      if (p.y < y0 || p.y > y1) html += `<span class="bad">Y ${p.y} is outside the ${dimName(p.dim)} (${y0} to ${y1}).</span> `;
+      html += `Arrives at ${dimName(l.dim)} ${fmt(l.centre)} → `;
+      if (l.index < 0) html += `<span class="to">no ${dimName(l.dim)} portal within ${l.radius} blocks: a new one is built near there</span>`;
+      else {
+        const d = Math.sqrt(l.dist2);
+        html += `<span class="to">${esc(label(l.index))}</span> <span class="muted">(${d < 0.05 ? 'right there' : d.toFixed(1) + ' blocks away'})</span>`;
+        if (l.ties.length) html += ` <span class="bad">Tied with ${esc(l.ties.map(label).join(', '))}: the game picks whichever it reads first.</span>`;
+        const back = linkTarget(portals[l.index], portals);
+        if (back.index !== i) html += ` <span class="bad">Coming back, it goes to ${back.index < 0 ? 'a new portal' : esc(label(back.index))}, not here.</span>`;
+      }
+      el.innerHTML = html;
+    });
+    const shared = overlaps(portals);
+    warnEl.innerHTML = shared.map(s => `<p>⚠ ${esc(s.sources.map(label).join(' and '))} ${s.sources.length === 2 ? 'both' : 'all'} lead to ${esc(label(s.target))}. Build a Nether portal at each one's converted coordinates.</p>`).join('')
+      + (portals.length > 1 && !shared.length && portals.some(p => p.dim === 'overworld') ? '<p class="ok">No two Overworld portals share a Nether portal.</p>' : '');
+    drawMap();
+  }
+  const renderAll = () => { renderList(); };
+
+  listEl.addEventListener('input', ev => {
+    const t = ev.target as HTMLInputElement | HTMLSelectElement, row = t.closest<HTMLElement>('[data-i]');
+    if (!row || !t.dataset.k) return;
+    const i = Number(row.dataset.i), p = portals[i], k = t.dataset.k;
+    if (k === 'name') p.name = t.value;
+    else if (k === 'dim') { p.dim = t.value as Dim; row.className = `portal ${p.dim}${i === selected ? ' sel' : ''}`; }
+    else if (k === 'axis') p.axis = t.value as 'x' | 'z';
+    else { const v = num(t.value); if (v === null) return; (p as any)[k] = k === 'width' || k === 'height' ? Math.min(21, Math.max(1, v)) : v; }
+    selected = i;
+    listEl.querySelectorAll('.portal').forEach(el => el.classList.toggle('sel', el === row));
+    renderLinks(); save();
+  });
+  listEl.addEventListener('change', ev => { if ((ev.target as HTMLElement).tagName === 'SELECT') { renderLinks(); save(); } });
+  listEl.addEventListener('focusin', ev => {
+    const row = (ev.target as HTMLElement).closest<HTMLElement>('[data-i]');
+    if (row && Number(row.dataset.i) !== selected) { selected = Number(row.dataset.i); listEl.querySelectorAll('.portal').forEach(el => el.classList.toggle('sel', el === row)); drawMap(); save(); }
+  });
+  listEl.addEventListener('click', ev => {
+    const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-remove]');
+    if (!b) return;
+    portals.splice(Number(b.dataset.remove), 1); selected = Math.max(0, Math.min(selected, portals.length - 1)); renderAll(); save();
+  });
+  const add = (dim: Dim) => {
+    const last = [...portals].reverse().find(p => p.dim === dim);
+    const at = dim === 'overworld' ? conv : toNether(conv);
+    portals.push({dim, x: last ? last.x + 20 : at.x, y: last?.y ?? (dim === 'overworld' ? 64 : 64), z: last?.z ?? at.z, axis: 'x', width: 2, height: 3, name: ''});
+    selected = portals.length - 1; renderAll(); save();
+    (listEl.querySelector(`[data-i="${selected}"] input[data-k="name"]`) as HTMLInputElement | null)?.focus();
+  };
+  $('addOw').addEventListener('click', () => add('overworld'));
+  $('addNe').addEventListener('click', () => add('nether'));
+  $('clear').addEventListener('click', () => { portals = []; selected = 0; renderAll(); save(); });
+  $('example').addEventListener('click', () => {
+    // a base and a farm 60 blocks apart in the Overworld share the base's Nether portal; the farm's own one would fix it
+    portals = [
+      {dim: 'overworld', x: 200, y: 70, z: -40, axis: 'x', width: 2, height: 3, name: 'Base'},
+      {dim: 'overworld', x: 260, y: 64, z: 10, axis: 'z', width: 2, height: 3, name: 'Farm'},
+      {dim: 'nether', x: 25, y: 70, z: -5, axis: 'x', width: 2, height: 3, name: 'Base (Nether)'},
+      {dim: 'overworld', x: -900, y: 80, z: 600, axis: 'x', width: 4, height: 5, name: 'Mesa'},
+      {dim: 'nether', x: -113, y: 40, z: 75, axis: 'x', width: 2, height: 3, name: 'Mesa (Nether)'},
+    ];
+    selected = 1; conv.x = 260; conv.y = 64; conv.z = 10; showConv(null); renderAll(); save();
+  });
+
+  // ---- the diagram (SVG, Nether blocks) ----
+  const svg = $<SVGSVGElement & HTMLElement>('map');
+  function drawMap() {
+    const W = svg.clientWidth || 640, H = svg.clientHeight || 360;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    if (!portals.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#9aa2ad" font-size="13">Add portals to see them here.</text>`; return; }
+    const nPos = (p: Portal) => p.dim === 'nether' ? {x: p.x + 0.5, z: p.z + 0.5} : {x: (p.x + 0.5) / 8, z: (p.z + 0.5) / 8};
+    const links = portals.map(p => linkTarget(p, portals));
+    const pts = portals.map(nPos).concat(links.map(l => l.dim === 'nether' ? {x: l.centre.x + 0.5, z: l.centre.z + 0.5} : {x: (l.centre.x + 0.5) / 8, z: (l.centre.z + 0.5) / 8}));
+    const sel = portals[selected], sl = sel && links[selected];
+    if (sl) { const c = sl.dim === 'nether' ? {x: sl.centre.x + 0.5, z: sl.centre.z + 0.5} : {x: (sl.centre.x + 0.5) / 8, z: (sl.centre.z + 0.5) / 8}, r = sl.dim === 'nether' ? sl.radius : sl.radius / 8;
+      pts.push({x: c.x - r, z: c.z - r}, {x: c.x + r + 1, z: c.z + r + 1}); }
+    let x0 = Math.min(...pts.map(p => p.x)), x1 = Math.max(...pts.map(p => p.x)), z0 = Math.min(...pts.map(p => p.z)), z1 = Math.max(...pts.map(p => p.z));
+    const pad = 36, k = Math.min(24, (W - 2 * pad) / Math.max(x1 - x0, 1), (H - 2 * pad) / Math.max(z1 - z0, 1));
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, X = (x: number) => W / 2 + (x - cx) * k, Z = (z: number) => H / 2 + (z - cz) * k;
+    let out = '';
+    // grid: a line every 16 Nether blocks (a chunk) when there's room, else coarser
+    let step = 16; while (step * k < 28) step *= 2;
+    for (let gx = Math.ceil((cx - W / 2 / k) / step) * step; gx < cx + W / 2 / k; gx += step) out += `<line x1="${X(gx)}" y1="0" x2="${X(gx)}" y2="${H}" stroke="#1d222a"/>`;
+    for (let gz = Math.ceil((cz - H / 2 / k) / step) * step; gz < cz + H / 2 / k; gz += step) out += `<line x1="0" y1="${Z(gz)}" x2="${W}" y2="${Z(gz)}" stroke="#1d222a"/>`;
+    if (sl) {
+      const c = sl.dim === 'nether' ? {x: sl.centre.x, z: sl.centre.z} : {x: sl.centre.x / 8, z: sl.centre.z / 8}, r = sl.dim === 'nether' ? RADIUS.nether : RADIUS.overworld / 8;
+      out += `<rect x="${X(c.x - r)}" y="${Z(c.z - r)}" width="${(2 * r + 1) * k}" height="${(2 * r + 1) * k}" fill="rgba(165,224,124,0.06)" stroke="#a5e07c" stroke-dasharray="4 3"/>`;
+    }
+    out += '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#c9d1d9"/></marker></defs>';
+    links.forEach((l, i) => {
+      const a = nPos(portals[i]);
+      const b = l.index >= 0 ? nPos(portals[l.index]) : (l.dim === 'nether' ? {x: l.centre.x + 0.5, z: l.centre.z + 0.5} : {x: (l.centre.x + 0.5) / 8, z: (l.centre.z + 0.5) / 8});
+      const len = Math.hypot(X(b.x) - X(a.x), Z(b.z) - Z(a.z));
+      if (len < 10) return;
+      const ux = (X(b.x) - X(a.x)) / len, uz = (Z(b.z) - Z(a.z)) / len, off = portals[i].dim === 'overworld' ? 3 : -3;
+      out += `<line x1="${X(a.x) + ux * 7 - uz * off}" y1="${Z(a.z) + uz * 7 + ux * off}" x2="${X(b.x) - ux * 7 - uz * off}" y2="${Z(b.z) - uz * 7 + ux * off}" stroke="${i === selected ? '#ffffff' : '#8b949e'}" stroke-width="${i === selected ? 2 : 1.2}"${l.index < 0 ? ' stroke-dasharray="5 4"' : ''} marker-end="url(#ah)"/>`;
+      if (l.index < 0) out += `<circle cx="${X(b.x)}" cy="${Z(b.z)}" r="5" fill="none" stroke="${l.dim === 'nether' ? '#d9534f' : '#5fb85f'}" stroke-dasharray="3 2"/>`;
+    });
+    portals.forEach((p, i) => {
+      const a = nPos(p), x = X(a.x), z = Z(a.z), on = i === selected;
+      // Overworld: a ring (so a Nether portal right under it still shows), label below; Nether: a square, label above
+      out += p.dim === 'overworld'
+        ? `<circle cx="${x}" cy="${z}" r="9" fill="none" stroke="${on ? '#ffffff' : '#5fb85f'}" stroke-width="3"/>`
+        : `<rect x="${x - 4.5}" y="${z - 4.5}" width="9" height="9" fill="#d9534f" stroke="${on ? '#fff' : '#0d1117'}" stroke-width="1.5"/>`;
+      out += `<text data-p="${i}" x="${x + 12}" y="${p.dim === 'overworld' ? z + 14 : z - 6}" fill="${on ? '#ffffff' : '#c9d1d9'}" font-size="12" paint-order="stroke" stroke="#0b0d11" stroke-width="3">${esc(p.name || `${i + 1}`)}</text>`;
+    });
+    out += `<text x="8" y="${H - 8}" fill="#9aa2ad" font-size="11">grid: ${step} Nether blocks (${step * 8} Overworld)</text>`;
+    svg.innerHTML = out;
+  }
+  new ResizeObserver(() => drawMap()).observe(svg);
+  svg.addEventListener('click', ev => {   // pick the nearest portal on the map
+    const r = svg.getBoundingClientRect(), mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    let best = -1, bd = 400;
+    portals.forEach((_, i) => {
+      const t = svg.querySelector(`text[data-p="${i}"]`);
+      if (!t) return;
+      const x = Number(t.getAttribute('x')) - 12, y = Number(t.getAttribute('y')) + (portals[i].dim === 'overworld' ? -14 : 6), d = (x - mx) ** 2 + (y - my) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    });
+    if (best >= 0) { selected = best; listEl.querySelectorAll('.portal').forEach((el, i) => el.classList.toggle('sel', i === best)); drawMap(); save(); }
+  });
+
+  parse();
+  if (!readHash().has('p') && !readHash().has('c')) { conv.x = 100; conv.y = 64; conv.z = -200; }
+  showConv(null);
+  renderAll();
+</script>
