@@ -783,8 +783,9 @@ function lodPick(c, H) {
         onDone: (L, nx, nz, d) => { const S = 64 << L; uploads.push({kind: 'lod', L, nx, nz, d, epoch: me, pri: Math.hypot(nx * S + S / 2 - cam.x, nz * S + S / 2 - cam.z) * 0.5}); }};
 }
 function schedule(c, W, H) {
-    const jobs = [], mapOn = fade < 1 && !fly;
-    if (mapOn || mapLayers.minimap) {   // the 2D map's tiles; in 3D and fly only the minimap's
+    const holding = mode === '2d' && enterAskedAt > 0 && lodOn();   // waiting to go into 3D: the far view's jobs, not more map
+    const jobs = [], mapOn = fade < 1 && !fly && !holding;
+    if (mapOn || (mapLayers.minimap && !holding)) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
         const fine = mapBpp(W, H), levels = [...new Set([Math.min(MAX_BPP, fine * 16), Math.min(MAX_BPP, fine * 4), fine])];
@@ -816,7 +817,7 @@ function schedule(c, W, H) {
         for (const [key, r] of mapSent) if (!wanted.has(key)) { pool.cancel(r); mapSent.delete(key); }
         for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
     }
-    if (fade < 1 && !fly && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
+    if (fade < 1 && !fly && !holding && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
         const zc = zoomOf(H), R = Math.hypot(W, H) / 2 / zc;
         for (const st of exactSets) {
             const span = st.spacing * 16, bs = span * STARTS_BLOCK;
@@ -833,7 +834,7 @@ function schedule(c, W, H) {
         }
     }
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
-    if (exact) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
+    if (exact && !holding) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
     nearTilesReady = !lodOn(); desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
