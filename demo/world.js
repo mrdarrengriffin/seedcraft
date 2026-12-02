@@ -743,7 +743,13 @@ export async function runJob(world, m) {
     }
     finally { if (world.counters) { const c = world.counters.jobMs ??= {}; c[m.type] = Math.round((c[m.type] ?? 0) + performance.now() - tj); } }
 }
+/** A cancelled job (worker.js: world.stale() says it went stale) stops here, between two stages. */
+export const CANCELLED = Object.freeze({cancelled: true});
+function checkStale(world) { if (world.stale?.()) throw CANCELLED; }
+/** A stage boundary in the job's asynchronous part: also lets 'cancel' messages in (pages without shared memory). */
+async function checkpoint(world) { if (!world.stale) return; if (!globalThis.crossOriginIsolated) await new Promise(r => setTimeout(r, 0)); checkStale(world); }
 async function runJob0(world, m) {
+    await checkpoint(world);   // went stale while it waited in the worker's queue
     // exact: finished chunks this job needs may be in the IndexedDB chunk cache (async; generation itself is sync). The feature
     // stage's set-up (world.ready: decorator, structures) is only awaited when something has to be generated.
     let need = true;
@@ -762,6 +768,7 @@ async function runJob0(world, m) {
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
     if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed
     if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) { const r = world.ready(); if (need) await r; }
+    await checkpoint(world);
     const t0 = performance.now();
     if (m.type === 'chunk') {
         // a relight (second light pass) usually lands on the worker that built the chunk: reuse its volume
@@ -773,6 +780,7 @@ async function runJob0(world, m) {
             const px = x - m.cx * 16 + 1, pz = z - m.cz * 16 + 1;
             if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
         }
+        checkStale(world);
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
@@ -782,7 +790,8 @@ async function runJob0(world, m) {
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
     }
     if (m.type === 'terrain') {   // exact, progressive 3D: the terrain stage of a chunk, meshed (shown until its final chunk arrives)
-        const g = world.terrainPadded(m.cx, m.cz), t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz), t2 = performance.now();
+        const g = world.terrainPadded(m.cx, m.cz); checkStale(world);
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz), t2 = performance.now();
         return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
             transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer]};
     }

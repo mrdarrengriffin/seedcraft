@@ -172,7 +172,8 @@ export function packLoader(pack) {
     };
 }
 
-const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];   // neighbour order of a chunk job's `nb`
+const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+const STALE = Object.freeze({cancelled: true});   // neighbour order of a chunk job's `nb`
 // the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
 export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
 export const NB_OFFSETS = NB;
@@ -412,7 +413,9 @@ export class ExactWorld {
         const c = this.chunk(cx, cz);
         return this.padVolume(c, k => {
             if (nb?.[k]) { this.counters.fromMain++; return nb[k]; }
-            const [dx, dz] = NB[k], key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key), f = this.chunk(cx + dx, cz + dz);
+            const [dx, dz] = NB[k], key = (cx + dx) + ',' + (cz + dz), had = this.cache.has(key);
+            if (!had && this.stale?.()) throw STALE;   // a cancelled job (worker.js) stops before the next chunk it would make
+            const f = this.chunk(cx + dx, cz + dz);
             this.counters[had ? 'fromCache' : 'neighbourGen']++;
             return {s: f.sides[NB_SIDE[k]], L: f.L};
         });

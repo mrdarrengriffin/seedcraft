@@ -106,10 +106,18 @@ function exactUnavailable(reason, worker) {
 }
 
 // ---- worker pool ---------------------------------------------------------------------------------
+// Cancelling a job a worker has already started (one that has gone stale: its chunk left the render radius, or the world was
+// cleared): long jobs check between their stages (worker.js / world.js). Cross-origin isolated pages share an Int32Array with
+// every worker: slot 0 holds the page's epoch, slot 1 + (id & CANCEL_MASK) the id of a cancelled job, read with Atomics while
+// the job runs. Elsewhere a 'cancel' / 'epoch' message does the same, seen at the job's asynchronous stage boundaries.
+const CANCEL_MASK = 4095, CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod']);
 class Pool {
     /** defer: the workers start with start(): their ~70 module requests each would compete with the page's own start-up */
     constructor(n, defer = false) {
         this.cbs = new Map(); this.types = new Map(); this.next = 1; this.inline = false; this.answered = false;
+        this.running = new Map();   // id -> {type, cx, cz, worker} of the cancellable chunk jobs in flight
+        this.ctl = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4 * (CANCEL_MASK + 2))) : null;
+        this.cancelled = 0;
         this.respawns = 0; this.n = n; this.workers = [];
         if (!defer) this.start();
     }
@@ -123,7 +131,10 @@ class Pool {
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.jobs = new Set();
-        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); if (data.failed && !data.cancelled) console.error('worker job failed', data.error ?? data.exactUnavailable);
+        w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl} : {type: 'epoch', epoch});
+        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
+            if (data.cancelled) this.cancelled++;
+            else if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
             checkGenerator(data);
             const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
         w.onerror = e => {
@@ -134,7 +145,7 @@ class Pool {
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
             if (assets) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
-            for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); cb?.({id, failed: true, worker: idx}); }
+            for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); this.running.delete(id); cb?.({id, failed: true, worker: idx}); }
             pump();
         };
         return w;
@@ -185,11 +196,26 @@ class Pool {
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2 && !pref.setupWait) w = pref;
         if (!w || w.busy >= 2) return false;
-        w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id);
+        if (CANCELLABLE.has(msg.type)) this.running.set(id, {type: msg.type, cx: msg.cx, cz: msg.cz, worker: w});
+        w.postMessage({...msg, id, ep: epoch, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
         return {w, id};
     }
-    /** A job not wanted any more: if it hasn't started, its worker answers it at once (failed, cancelled) without doing it. */
-    cancel(r) { if (!this.inline && r?.w && this.workers.includes(r.w)) r.w.postMessage({type: 'cancel', id: r.id}); }
+    /** A job not wanted any more ({w, id} from run(), or a cancellable job's id): if it hasn't started, its worker answers it at
+     *  once (failed, cancelled) without doing it; a started chunk job stops at its next stage boundary. */
+    cancel(r) {
+        if (this.inline) return;
+        const id = typeof r === 'number' ? r : r?.id, j = this.running.get(id), w = j?.worker ?? r?.w;
+        if (!w || !this.workers.includes(w) || j?.cancel) return;
+        if (j) j.cancel = true;
+        if (this.ctl && j) Atomics.store(this.ctl, 1 + (id & CANCEL_MASK), id);
+        w.postMessage({type: 'cancel', id});
+    }
+    /** The page's epoch changed (clearAll): every cancellable job started before it stops. */
+    setEpoch(e) {
+        if (this.inline) return;
+        if (this.ctl) Atomics.store(this.ctl, 0, e); else this.workers.forEach(w => w.postMessage({type: 'epoch', epoch: e}));
+    }
     terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
 }
 let inlineWorld = null;
@@ -628,7 +654,7 @@ function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
-    epoch++;
+    epoch++; pool?.setEpoch(epoch);
     [...chunks.keys()].forEach(dropChunk); [...tiles.keys()].forEach(dropTile); lod.clear();
     if (!keepMap) {
         mapEpoch++;
@@ -858,10 +884,21 @@ function schedule(c, W, H) {
         for (const [key, ch] of chunks) if ((ch.cx + 0.5 - ccx2) ** 2 + (ch.cz + 0.5 - ccz2) ** 2 > keep) dropChunk(key);
         if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) edgeStore.delete(key);
     }
+    cancelStale();
     if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
     else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
     stats.queued = jobs.length; jobQueue = jobs; jobEpoch = epoch;
     pump();
+}
+/** Started chunk jobs (gen, mesh, terrain stage) whose chunk is no longer wanted: beyond the render radius (plus the ring of
+ *  neighbours a mesh job needs), or no chunks wanted at all (the 2D map). They stop at their next stage. */
+function cancelStale() {
+    if (!pool || pool.inline || !pool.running.size) return;
+    const want = desiredChunkKeys.length > 0, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16), R = opts.radius + 2;
+    for (const [id, j] of pool.running) {
+        if (j.type === 'lod' || j.cancel) continue;   // the far view's nodes: only the epoch stops them (lod-view.js picks them)
+        if (!want || (j.cx - ccx) ** 2 + (j.cz - ccz) ** 2 > R * R) pool.cancel(id);
+    }
 }
 // exact: 'gen' jobs go to the worker owning their 4x4-chunk region; mesh jobs to the worker that made the chunk (its
 // cache holds it) and carry the neighbours' edge strips, so every chunk is generated once (the border costs no extra).
@@ -1546,7 +1583,7 @@ $('flyout').onclick = () => { exitFly(); flight = {from: cam.dist, to: 4000, t0:
 $('flyMode').onclick = () => { fly ? exitFly() : enterFly(); };
 $('bench').onclick = () => {
     if (mode !== '3d' || (!fly && cam.dist > EXACT_DIST)) { stats.benchResult = 'Zoom into 3D first (Fly in), then run the benchmark.'; return; }
-    [...chunks.keys()].forEach(dropChunk); pendingChunks.clear(); uploads.length = 0; epoch++;
+    [...chunks.keys()].forEach(dropChunk); pendingChunks.clear(); uploads.length = 0; epoch++; pool.setEpoch(epoch);
     if (exact) { edgeStore.clear(); stats.exactCounters = []; pool.broadcast({type: 'flush'}); }   // cold: workers forget their chunks too
     stats.bench = {t0: performance.now(), workers: pool.size}; stats.benchResult = 'running…';
 };
@@ -1760,7 +1797,7 @@ function renderStats() {
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
         ['Generator', exact ? 'Minecraft 26.3 (exact)' + exactSummary() : 'approximate'],
-        ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted`],
+        ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
         ['Per chunk (worker, last 60)', stats.recent.length ? `gen ${(stats.recent.reduce((s, r) => s + r[0], 0) / stats.recent.length).toFixed(1)} ms · mesh+light ${(stats.recent.reduce((s, r) => s + r[1], 0) / stats.recent.length).toFixed(1)} ms` : '–'],
         ['Relit (light across edges)', `${stats.relit} (${stats.relitCached} from cache) · ${stats.relitMs.length ? (stats.relitMs.reduce((a, b) => a + b, 0) / stats.relitMs.length).toFixed(1) : '–'} ms · ${relightWanted.size + pendingRelight.size} waiting`],

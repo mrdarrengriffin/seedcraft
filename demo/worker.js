@@ -7,12 +7,28 @@ import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
 import {packLoader, generatorId, mapKeyOf, dimKey} from './exact.js';
 
 let world = null, genPack = null;
+// Cancelling a started job (main.js Pool.cancel / setEpoch): with a shared Int32Array (cross-origin isolated page) slot 0 is the
+// page's epoch and slot 1 + (id & 4095) a cancelled job's id, read between the job's stages, even mid-job; without one,
+// 'cancel' and 'epoch' messages are taken at once (outside the job queue) and seen at the job's asynchronous stage boundaries.
+let ctl = null, pageEpoch = 0;
+const cancelled = new Set();
+const CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod']);
+const staleFn = m => () => {
+    if (ctl) return Atomics.load(ctl, 0) !== m.ep || Atomics.load(ctl, 1 + (m.id & 4095)) === m.id || cancelled.has(m.id);
+    return pageEpoch !== m.ep || cancelled.has(m.id);
+};
 // Jobs run one after another: a job's async part (exact: reading finished chunks from IndexedDB) must not interleave with
 // another job's synchronous part, which could evict the chunks just read and regenerate them.
 let queue = Promise.resolve();
-// 'cancel' (map tiles that left the view) is read at once, not queued: a cancelled job still waiting here is answered without work
-const cancelled = new Set();
-self.onmessage = e => { if (e.data.type === 'cancel') { cancelled.add(e.data.id); return; } queue = queue.then(() => handle(e)); };
+// 'cancel' (a job not wanted any more: map tiles that left the view, chunks beyond the render radius) is read at once, not
+// queued: a cancelled job still waiting here is answered without work, a running one stops at its next stage (staleFn)
+self.onmessage = e => {
+    const m = e.data;
+    if (m.type === 'ctl') { ctl = m.ctl; return; }
+    if (m.type === 'cancel') { cancelled.add(m.id); if (cancelled.size > 4096) cancelled.delete(cancelled.values().next().value); return; }
+    if (m.type === 'epoch') { pageEpoch = m.epoch; return; }
+    queue = queue.then(() => handle(e));
+};
 const handle = async ({data: m}) => {
     if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }
     if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; world = null; return; }
@@ -31,8 +47,12 @@ const handle = async ({data: m}) => {
         || (m.exact && ((world.dim ?? 'overworld') !== (m.dim ?? 'overworld') || (m.dim === 'nether' && world.cut !== undefined && world.cut !== m.cut))))   // #dim: nether / end (exact generator only)
         world = makeWorld(m.seed, m.exact, genPack, {features: !!m.features, structures: m.structures !== false, persist: m.persist !== false, dim: m.dim ?? 'overworld', cut: m.cut ?? 100});
     let out;
+    // a cancellable job checks world.stale() between its stages (world.js runJob, exact.js padded): stale → it throws {cancelled}
+    world.stale = CANCELLABLE.has(m.type) && m.ep !== undefined ? staleFn(m) : null;
     try { out = await runJob(world, m); }
-    catch (e) { out = {msg: {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []}; }   // the job is dropped, not the worker
-    cancelled.delete(m.id);   // called off while it ran: answered anyway
+    catch (e) {   // the job is dropped, not the worker
+        out = {msg: e?.cancelled ? {id: m.id, failed: true, cancelled: true} : {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []};
+    }
+    finally { if (world) world.stale = null; cancelled.delete(m.id); }   // called off while it ran without a stage check: answered anyway
     self.postMessage(out.msg, out.transfer);
 };
