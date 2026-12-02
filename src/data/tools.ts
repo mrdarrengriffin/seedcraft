@@ -74,9 +74,9 @@ export const TOOLS: Tool[] = [
     {slug: 'player', name: 'Player lookup', category: 'players', icon: 'name_tag', item: 'entity/player/wide/steve', live: true, route: '/player/{q}', accepts: 'player',
         blurb: 'A player\'s UUID, skin and cape, and a /give command for their head.',
         keywords: ['uuid', 'username', 'name', 'profile', 'head', 'cape']},
-    {slug: 'skin', name: '3D skin viewer', category: 'players', icon: 'painting', item: 'item/armor_stand', live: false,
+    {slug: 'skin', name: '3D skin viewer', category: 'players', icon: 'painting', item: 'item/armor_stand', live: true,
         blurb: 'Turn a skin around in 3D, from a player name or your own file.',
-        keywords: ['skin', 'skins', 'skin viewer', 'cape']},
+        keywords: ['skin', 'skins', 'skin viewer', 'cape', 'skin preview', '3d skin', 'skin editor', 'skin template', 'avatar', 'head', 'elytra', 'steve', 'alex']},
     // servers
     {slug: 'server', name: 'Server status', category: 'servers', icon: 'comparator', item: 'block/redstone_lamp_on', live: true, route: '/server/{q}', accepts: 'server',
         blurb: 'Is a Java server online? Its MOTD, version, player count and icon.',
