@@ -11,7 +11,8 @@
 //   BRIEF=1 print one line per run (the map marks) instead of the full JSON
 //   For repeatable warm numbers serve the page like production (python serve.py <port> --prod: Cache-Control and 304s like
 //   Cloudflare's), so module scripts come from the HTTP cache the way they do on seedcraft.app.
-// scenarios: map (2D map at the default zoom), 3d (the README's hero view, then orbiting), fly (a cave fly view), far (high above
+// scenarios: map (2D map at the default zoom), icons (the map at dist 2000 until every structure icon in view is in:
+//            icons1 first block of starts back, iconsDone all of them), 3d (the README's hero view, then orbiting), fly (a cave fly view), far (high above
 //            the hero view, tilted: far terrain only), horizon (fly camera high above the hero view, looking at the horizon),
 //            nether, end (3D views of those dimensions, then orbiting)
 // Every time is in ms since navigation start, measured in the page (performance.now()):
@@ -67,6 +68,9 @@ const PROBE = `(() => {
       const f = d.lod ?? d.tiles;
       if (f.have > 0) mark('far1');
       if (f.want > 0 && f.have >= f.want) mark('farDone');
+      const fs = globalThis.__finder?.state;
+      if (fs?.cells?.size) mark('icons1');
+      if (T.marks.mapDone !== undefined && fs?.cells?.size && globalThis.__finder.loadingCells === 0) mark('iconsDone');
       if (a?.ready && d.pool && d.pool.inflight === 0 && !d.stats.queued) { if (++T.quiet >= 60) mark('idle'); } else T.quiet = 0;
     }
     raf(probe);
@@ -110,6 +114,7 @@ const summarise = fr => { const js = fr.map(f => f[1]).sort((a, b) => a - b), dt
 const SC = {
     map: {hash: 'seed=20261130', until: ['mapDone'], max: 120000},
     mapmove: {hash: 'seed=20261130', until: ['mapDone'], max: 120000, move: true},
+    icons: {hash: 'seed=20261130&x=0&z=0&dist=2000', until: ['iconsDone'], max: 120000},
     '3d': {hash: 'seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7', until: ['done'], max: 240000, orbit: true},
     fly: {hash: 'seed=20261130&fly=-36,-2,0,0.6,-0.1', until: ['done'], max: 240000},
     far: {hash: 'seed=20261130&x=150&z=30&dist=1500&tilt=0.5&yaw=0.7', until: ['idle'], max: 180000, orbit: true},

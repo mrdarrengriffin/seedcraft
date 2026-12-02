@@ -13,13 +13,19 @@ import {parseNBT} from './nbt.js';
 let mods = null;
 const load = () => mods ??= Promise.all([import('./vanilla/structures/index.js'), import('./vanilla/structures/locate.js'), import('./vanilla/biome-locate.js')]);
 
+// the last locator, kept across world rebuilds by the same generator (the block assets arriving rebuild the worker's world,
+// but structure starts don't depend on them): its caches and parsed templates stay warm
+let last = null;
 async function locatorFor(world) {
     if (world.finderLocator) return world.finderLocator;
+    if (last && last.id === world.genId) return world.finderLocator = last.L;
     const [{createStructureGenerator}, {createLocator}] = await load();
     const L = world.loader;
     const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
     const sg = createStructureGenerator({seed: BigInt(world.seed), loader: L, generator: world.gen, biomeSource: world.bs, templates});
-    return world.finderLocator = createLocator(sg);
+    world.finderLocator = createLocator(sg);
+    last = {id: world.genId, L: world.finderLocator};
+    return world.finderLocator;
 }
 
 export async function findJob(world, m) {

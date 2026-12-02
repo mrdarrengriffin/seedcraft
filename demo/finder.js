@@ -51,8 +51,9 @@ const EXTRA = {villages: [{key: 'zombie', label: 'Zombie (abandoned)', field: 's
 for (const l of Object.values(EXTRA)) for (const e of l) { const re = new RegExp(e.re); e.test = st => re.test(st.info?.[e.field] ?? ''); }
 const setById = new Map(SETS.map(s => [s.id, s]));
 const structById = new Map(SETS.flatMap(s => s.structures.map(t => [t.id, {set: s, ...t}])));
-/** Cells per worker job (n×n): ~8 for sparse sets, more for the one-chunk grids (mineshafts, buried treasure). */
-const blockN = s => s.spacing >= 16 ? 8 : s.spacing >= 4 ? 16 : 32;
+/** Cells per worker job (n×n): 4 for sparse sets (16 cells: small jobs, so the first icons come back quickly and the view's
+ *  blocks spread over every worker), more for the one-chunk grids (mineshafts, buried treasure: cheap cells). */
+const blockN = s => s.spacing >= 16 ? 4 : s.spacing >= 4 ? 16 : 32;
 const blockSpan = s => blockN(s) * s.spacing * 16;
 /** Typical distance between starts, for deciding at which zoom a set's icons are worth drawing. */
 const typical = s => s.type === 'concentric_rings' ? 6400 : s.spacing * 16 / Math.sqrt(s.frequency ?? 1);
@@ -61,6 +62,7 @@ const fdiv = (a, b) => Math.floor(a / b);
 
 // ---- state: worker results per seed/epoch ---------------------------------------------------------------------------------
 let F = fresh();
+const times = [];   // the last worker answers: [kind|set, ms in the worker, worker, page time] (tests, profiling)
 function fresh() {
     return {epoch: -1, seed: null, cells: new Map(), byCell: new Map(), rings: new Map(), details: new Map(), grids: new Map(), masks: new Map(),
         wants: new Map(), pending: new Set(), fails: new Map()};
@@ -72,9 +74,10 @@ function want(key, pri, msg, cb, sticky = !!cb) {
     F.wants.set(key, {pri, msg, cbs: cb ? [cb] : [], sticky, seen: performance.now()});
 }
 function unwant(prefix) { for (const k of F.wants.keys()) if (k.startsWith(prefix) && !F.pending.has(k)) F.wants.delete(k); }
-function finish(key, d, e) {
-    F.pending.delete(key);
-    if (e !== F.epoch) return;
+function finish(key, d, f) {
+    f.pending.delete(key);
+    if (f !== F) return;   // the world changed meanwhile
+    times.push([key.split('|').slice(0, 2).join('|'), Math.round(d.ms ?? 0), d.worker, Math.round(performance.now())]); if (times.length > 400) times.shift();
     const w = F.wants.get(key); F.wants.delete(key);
     store_(key, d);
     for (const cb of w?.cbs ?? []) cb(d);
@@ -101,9 +104,10 @@ function store_(key, d) {
 function checkEpoch() {
     const a = app();
     if (!a) return false;
-    if (a.epoch !== F.epoch || a.seed !== F.seed) {
+    // the map's epoch, not the 3D view's: finds stay while the 3D chunks are cleared (game data arriving, the nether's cut)
+    if (a.mapEpoch !== F.epoch || a.seed !== F.seed || a.dimension !== F.dim) {
         const was = F.seed;
-        F = fresh(); F.epoch = a.epoch; F.seed = a.seed;
+        F = fresh(); F.epoch = a.mapEpoch; F.seed = a.seed; F.dim = a.dimension;
         if (was === null) {   // what's shown: the visitor's own choice, else the bigger structures (the small, very common ones start hidden)
             const saved = store.get('seedx-hidden');
             const ids = saved !== null ? (() => { try { return JSON.parse(saved); } catch { return []; } })() : DEFAULT_HIDDEN;
@@ -115,13 +119,16 @@ function checkEpoch() {
     return true;
 }
 /** main.js schedule(): the finder's wanted jobs, added to the frame's ranked list. */
+// structure jobs wait for the templates they need (main.js templateLevel): starts 1 (jigsaw start pools…), pieces 2 (all)
+const NEEDS_TEMPLATES = {cells: 1, rings: 1, nearest: 1, detail: 2};
 function jobs(list, view) {
     if (!checkEpoch()) return;
-    const now = performance.now();
+    const now = performance.now(), f = F, level = app().templateLevel ?? 2;
     for (const [key, w] of F.wants) {
         if (F.pending.has(key)) continue;
         if (!w.sticky && now - w.seen > 1500) { F.wants.delete(key); continue; }   // the map moved on
-        list.push({pri: w.pri, key, set: F.pending, msg: {type: 'find', ...w.msg}, done: (d, e) => finish(key, d, e)});
+        if ((NEEDS_TEMPLATES[w.msg.op] ?? 0) > level) continue;
+        list.push({pri: w.pri, key, set: F.pending, msg: {type: 'find', ...w.msg}, done: d => finish(key, d, f)});
     }
 }
 
@@ -181,7 +188,7 @@ const hidden = () => app()?.mapLayers?.hidden ?? new Set();
 
 // ---- searches ---------------------------------------------------------------------------------------------------------------
 let searchToken = 0;
-const SEARCH_PRI = -3e7;
+const SEARCH_PRI = -3e7, ICON_PRI = -1.5e7;   // a search the visitor asked for first; the map's icons right after its first, coarse tiles
 /** The N nearest starts of a set (matching its filter) to x, z: block rings outwards until no unseen block can be nearer. */
 async function nearest(s, x, z, N, token, onProgress, maxDist = 60000) {
     const out = [];
@@ -583,12 +590,13 @@ function drawStructures(ctx, v) {
     if (layers.structures) for (const s of SETS) {
         if (layers.hidden.has(s.id) || typical(s) * zc < 64) continue;
         let starts = [];
-        if (s.type === 'concentric_rings') { const l = ringsOf(s, -0.9e7); starts = (l ?? F.rings.get(s.id)?.list ?? []).filter(r => r?.start).map(r => r.start); }
+        if (s.type === 'concentric_rings') { const l = ringsOf(s, ICON_PRI); starts = (l ?? F.rings.get(s.id)?.list ?? []).filter(r => r?.start).map(r => r.start); }
         else {
             const bs = blockSpan(s), n0x = fdiv(cam.x - R, bs), n1x = fdiv(cam.x + R, bs), n0z = fdiv(cam.z - R, bs), n1z = fdiv(cam.z + R, bs);
             if ((n1x - n0x + 1) * (n1z - n0z + 1) > 600) continue;
             for (let bz = n0z; bz <= n1z; bz++) for (let bx = n0x; bx <= n1x; bx++) {
-                const l = cellsBlock(s, bx, bz, -0.9e7 + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc);
+                // after the coarse level of the map tiles, ahead of the detailed one (main.js: -2e7 / -1e7 + distance)
+                const l = cellsBlock(s, bx, bz, ICON_PRI + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc);
                 if (l) for (const st of l) starts.push(st);
             }
         }
@@ -699,7 +707,7 @@ function drawMap(ctx, v, phase) {
 }
 
 // ---- wiring -------------------------------------------------------------------------------------------------------------------
-globalThis.__finder = {jobs, drawMap, get state() { return F; },
+globalThis.__finder = {jobs, drawMap, get state() { return F; }, times,
     /** Structure-placement jobs for the map still to come back (the loading indicator). */
     get loadingCells() { let n = 0; for (const k of F.wants.keys()) if (k.startsWith('cells|')) n++; return n; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
     locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },

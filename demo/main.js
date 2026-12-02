@@ -86,6 +86,10 @@ function checkGenerator(data) {
     if (data.failed || !data.gen) return;
     const want = exact ? generatorId(genPack, seed, FEATURES, STRUCTURES, dimKey(DIMENSION, netherCut)) : 'approx|' + seed;
     if (data.gen === want) return;
+    // the finder's answers depend on the world generator only, not on how much of the rest of the game data was in (structure
+    // templates arriving, then the block assets): the same version, code, seed and dimension is enough
+    const w0 = want.split('|'), g0 = data.gen.split('|');
+    if (data.type === 'find' && g0.length === w0.length && [0, 1, 3, 5].every(i => g0[i] === w0[i])) return;
     data.failed = true;
     // answers still in flight from before a seed / data / mode switch are expected and dropped silently; the same seed, data and
     // mode from a worker running other generator code would be a real mix
@@ -105,7 +109,7 @@ function exactUnavailable(reason, worker) {
 class Pool {
     /** defer: the workers start with start(): their ~70 module requests each would compete with the page's own start-up */
     constructor(n, defer = false) {
-        this.cbs = new Map(); this.next = 1; this.inline = false; this.answered = false;
+        this.cbs = new Map(); this.types = new Map(); this.next = 1; this.inline = false; this.answered = false;
         this.respawns = 0; this.n = n; this.workers = [];
         if (!defer) this.start();
     }
@@ -119,7 +123,7 @@ class Pool {
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.jobs = new Set();
-        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; if (data.failed && !data.cancelled) console.error('worker job failed', data.error ?? data.exactUnavailable);
+        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); if (data.failed && !data.cancelled) console.error('worker job failed', data.error ?? data.exactUnavailable);
             checkGenerator(data);
             const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
         w.onerror = e => {
@@ -181,7 +185,7 @@ class Pool {
         const pref = this.workers[msg.prefer];   // a relight goes back to the worker that has the chunk's volume cached
         if (pref && pref.busy < 2 && !pref.setupWait) w = pref;
         if (!w || w.busy >= 2) return false;
-        w.busy++; const id = this.next++; this.cbs.set(id, cb); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
+        w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id); w.postMessage({...msg, id, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut});
         return {w, id};
     }
     /** A job not wanted any more: if it hasn't started, its worker answers it at once (failed, cancelled) without doing it. */
@@ -511,18 +515,23 @@ async function decodePng(bytes) {
 }
 /** The world generator's data, ahead of the rest of the game data: the workers start drawing the exact 2D map right away
  *  (the same tiles the full data gives: they stay when it arrives). files: Map name -> bytes (at least data/minecraft/worldgen). */
-async function installWorldgen(files) {
+async function installWorldgen(files, version, stage) {
     dispatchEvent(new CustomEvent('app-early-icons', {detail: {files}}));   // ui.js: the map's icons, before the rest
-    if (assets || genPack || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
+    // called again as the structure templates arrive (jar.js: those structure starts need, then all): each stage that brings
+    // more of them replaces the map-only generator (the map stays: the same world), so the map's structure icons start early
+    const level = templateLevel(files, stage), upgrade = () => !!genPack && mapOnly && level > (genPack.templates ?? 0);
+    if (assets || (genPack && !upgrade()) || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
     if (unsupportedWorldgen(files, json)) return;
-    const pack = {...packWorldgen(files), code: await generatorFingerprint()};
-    if (assets || genPack) return;   // the full data won the race
+    const pack = {...packWorldgen(files), code: await generatorFingerprint(), templates: level};
+    if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json);
     mark('worldgen');
     pool.broadcast({type: 'worldgen', gen: genPack});
     updateExact(); checkSavedMap();
 }
+/** How much of the structure templates game files hold: 0 none, 1 those structure starts need (jar.js stage 'starts'), 2 all. */
+const templateLevel = (files, stage) => stage === 'starts' ? 1 : stage === 'worldgen' ? 0 : [...files.keys()].some(n => n.startsWith('data/minecraft/structure/')) ? 2 : 0;
 const setsOf = json => Object.entries(DIM.sets ?? EXACT_SETS).map(([n, color]) => {
     const p = json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
     return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
@@ -536,7 +545,7 @@ async function install(src, label) {
     const compiled = await compileAssets(src, {maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), extraKeys: showcase ? SHOWCASE : [],
         worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint()} : null;
+    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files)} : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
@@ -568,7 +577,7 @@ function say(text) { dispatchEvent(new CustomEvent('app-say', {detail: text})); 
 async function loadJar(file, want = $('gameVersion').value) {
     const btns = [$('loadMojang'), $('jarFile')]; btns.forEach(b => b.disabled = true);
     try {
-        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: (files, version, key) => { dataKey = key; installWorldgen(files); }});
+        const r = await loadGameFiles({file, wantVersion: want, onProgress: m => { $('dataStatus').textContent = m; }, onEarly: (files, version, key, stage) => { dataKey = key; installWorldgen(files, version, stage); }});
         dataKey = r.key ?? null;
         dispatchEvent(new CustomEvent('app-early-icons', {detail: {files: r.files}}));
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
@@ -1620,6 +1629,10 @@ globalThis.__app = {
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
+    /** The 2D map's epoch: changes only when the world generator does (seed, data, dimension), not with the 3D view. */
+    get mapEpoch() { return mapEpoch; },
+    /** How much of the structure templates the workers' generator has (finder.js: starts need 1, pieces 2). */
+    get templateLevel() { return exact ? genPack?.templates ?? 0 : 0; },
     setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
     goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },

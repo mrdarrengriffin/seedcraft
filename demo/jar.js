@@ -133,9 +133,29 @@ async function readEntries(readRange, entries, onProgress) {
 
 /** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
 export const EARLY = /^(data\/minecraft\/(worldgen|tags)\/|assets\/minecraft\/textures\/(map\/decorations|item)\/)/;   // + the map's structure icons (a few KB)
+/** Structure templates: read right after EARLY (onEarly is called again with them), for the map's structure icons and boxes. */
+export const STRUCTURES = /^data\/minecraft\/structure\//;
+/** The structure templates a structure's start needs (its position and biome check; not its pieces): every jigsaw
+ *  structure's start pool, and the small template-based structures (ruined portals, shipwrecks, igloos, ocean ruins, fossils,
+ *  end cities, wells). files: the EARLY files (worldgen JSON). → {has(jar path)}. */
+const START_DIRS = /^data\/minecraft\/structure\/(ruined_portal|shipwreck|igloo|underwater_ruin|nether_fossils|fossil|end_city|desert_well)\//;
+export function startTemplateNames(files) {
+    const dec = new TextDecoder(), json = n => { try { return JSON.parse(dec.decode(files.get(n))); } catch { return null; } };
+    const id = (l, kind, ext) => { const [ns, p] = l.includes(':') ? l.split(':') : ['minecraft', l]; return `data/${ns}/${kind}/${p}.${ext}`; };
+    const out = new Set();
+    const walk = e => { if (!e || typeof e !== 'object') return; if (typeof e.location === 'string') out.add(id(e.location, 'structure', 'nbt')); for (const x of e.elements ?? []) walk(x); };
+    for (const n of files.keys()) {
+        if (!/^data\/minecraft\/worldgen\/structure\/[^/]+\.json$/.test(n)) continue;
+        const st = json(n);
+        if (st?.type !== 'minecraft:jigsaw' || typeof st.start_pool !== 'string') continue;
+        for (const e of json(id(st.start_pool, 'worldgen/template_pool', 'json'))?.elements ?? []) walk(e.element);
+    }
+    return {has: n => out.has(n) || START_DIRS.test(n), size: out.size};
+}
 /** Load the demo's game files. source: {file} (the visitor's own jar) or {} (Mojang's latest release).
  *  Returns {files: Map(name -> Uint8Array), version, source, stats, key} (key: where IndexedDB keeps them).
- *  onEarly(files, version, key): the world generator's data (EARLY), as soon as it is read, before the rest. */
+ *  onEarly(files, version, key, stage): the world generator's data (EARLY, stage 'worldgen') as soon as it is read, before
+ *  the rest; then again with the templates structure starts need added ('starts'), and with every structure template ('structures'). */
 /** A Mojang file read with HTTP Range requests: (a, b) → bytes a..b-1.
  *  cache:'no-store': Chrome's HTTP cache mishandles repeated range reads of one URL. Only a Range header of the form
  *  bytes=a-b is sent, which needs no CORS preflight (a suffix range, bytes=-n, would). */
@@ -216,14 +236,25 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
     }
     // the world generator's data first (~0.4 MB, one run of the jar), alone on the line: the 2D map starts drawing while the
     // rest (models, textures, structure templates) downloads
-    const isEarly = e => EARLY.test(e.name), early = want.filter(isEarly), rest = want.filter(e => !isEarly(e));
+    // then the structure templates in two runs: first the few that structure starts need (jigsaw start pools, the small
+    // template structures: ~0.5 MB), so the map's structure icons can start; then the rest (~4 MB, the pieces) before the textures
+    const isEarly = e => EARLY.test(e.name), isStruct = e => STRUCTURES.test(e.name);
+    const early = want.filter(isEarly), structs = want.filter(isStruct), rest = want.filter(e => !isEarly(e) && !isStruct(e));
     onProgress(`Reading the world generator's data from the ${version} jar…`);
     // the prefetched world generator data: the same entries (nothing cached, the same jar)
     const r1 = spec ? await spec.early.catch(() => readEntries(readRange, early)) : await readEntries(readRange, early);
     mark('early');
-    if (onEarly) try { onEarly(r1.files, version, key); } catch (e) { console.warn('early game data', e); }
+    if (onEarly) try { onEarly(r1.files, version, key, 'worldgen'); } catch (e) { console.warn('early game data', e); }
+    const firstNames = startTemplateNames(r1.files), first = structs.filter(e => firstNames.has(e.name)), later = structs.filter(e => !firstNames.has(e.name));
+    const r1a = await readEntries(readRange, first);
+    const soFar = new Map([...r1.files, ...r1a.files]);
+    mark('starts');
+    if (onEarly) try { onEarly(soFar, version, key, 'starts'); } catch (e) { console.warn('early game data', e); }
+    const r1b = await readEntries(readRange, later);
+    for (const [n, b] of r1b.files) soFar.set(n, b);
+    if (onEarly) try { onEarly(soFar, version, key, 'structures'); } catch (e) { console.warn('early game data', e); }
     const r2 = await readEntries(readRange, rest, (l, t) => onProgress(`Reading ${want.length} files from the ${version} jar… ${(l / 1e6).toFixed(1)} / ${(t / 1e6).toFixed(1)} MB`));
-    const files = new Map([...r1.files, ...r2.files]), requests = r1.requests + r2.requests, bytes = r1.bytes + r2.bytes;
+    const files = new Map([...soFar, ...r2.files]), requests = r1.requests + r1a.requests + r1b.requests + r2.requests, bytes = r1.bytes + r1a.bytes + r1b.bytes + r2.bytes;
     const stats = {jarBytes: size, readBytes: bytes + cdBytes + 65557, requests: requests + 2, files: files.size, ms: Math.round(performance.now() - t0)};
     cachePut(key, {files, stats});
     return {files, version, source: file ? 'file' : 'mojang', stats, key};
