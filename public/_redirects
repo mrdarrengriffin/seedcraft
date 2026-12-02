@@ -1,0 +1,9 @@
+# Cloudflare (Workers static assets) redirects and rewrites (copied to dist/); serve.py --prod follows them locally.
+# One rule per line: <from> <to> [status]. A 200 is a rewrite: the address bar keeps <from>, the page served is <to>.
+# A trailing * in <from> matches the rest of the path (and :splat in <to> stands for it).
+#
+# Pretty links for tools whose state is in the path go here, once their page exists, e.g.
+#   /player/*  /player/  200
+#   /server/*  /server/  200
+# (astro dev doesn't apply these: open /player/#Notch-style links there, or test with `npm run build` + serve.py --prod.)
+# The page then reads the name from location.pathname. Rules are tried in order; the first match wins.

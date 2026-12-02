@@ -1,0 +1,84 @@
+---
+// The tools menu: every tool from src/data/tools.ts, grouped by category, in a popover. Rendered once per page (hidden);
+// any button with [data-tools-menu] opens it under itself: the site's top bar, and the Explorer's wordmark (demo/ui.js makes
+// that button, so the listener is delegated). Styles are global and use only tokens that demo/ui.css also defines.
+import {CATEGORIES, toolsIn, toolUrl} from '../data/tools';
+interface Props { current?: string }
+const {current} = Astro.props;
+---
+<nav class="tools-menu" id="tools-menu" aria-label="Seedcraft tools" hidden>
+  <a class="tm-home" href="/"><img class="icon" data-icon="map" alt="">All tools</a>
+  <div class="tm-cols">
+    {CATEGORIES.map(c => (
+      <section>
+        <h3>{c.name}</h3>
+        <ul>
+          {toolsIn(c.id).map(t => t.live
+            ? <li><a href={toolUrl(t)} aria-current={t.slug === current ? 'page' : undefined}><img class="icon" data-icon={t.icon} alt="" />{t.name}</a></li>
+            : <li><span class="soon"><img class="icon" data-icon={t.icon} alt="" />{t.name}<em>Coming soon</em></span></li>)}
+        </ul>
+      </section>
+    ))}
+  </div>
+</nav>
+
+<style is:global>
+  .tools-menu { position: fixed; z-index: 30; width: min(560px, calc(100vw - 16px)); max-height: calc(100vh - var(--top, 56px) - 8px);
+    max-height: calc(100dvh - var(--top, 56px) - 8px); overflow-y: auto; overscroll-behavior: contain; padding: var(--s2);
+    background: var(--surface-solid, #111317); border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); font: 400 13px / 20px var(--font); color: var(--text); }
+  .tools-menu .tm-home { display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s2); margin-bottom: var(--s1);
+    border-radius: var(--radius); color: var(--text-strong); font-weight: 600; text-decoration: none; }
+  .tools-menu .tm-cols { display: grid; grid-template-columns: 1fr; gap: var(--s2) var(--s4); }
+  @media (min-width: 560px) { .tools-menu .tm-cols { grid-template-columns: 1fr 1fr; } }
+  .tools-menu section { min-width: 0; }
+  .tools-menu h3 { margin: var(--s2) var(--s2) var(--s1); font: 600 12px / 16px var(--font); color: var(--text-muted); }
+  .tools-menu ul { list-style: none; margin: 0; padding: 0; }
+  .tools-menu li > * { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: 0 var(--s2); border-radius: var(--radius);
+    color: var(--text); text-decoration: none; }
+  .tools-menu a:hover, .tools-menu a:focus-visible { background: var(--surface-hover); color: var(--text-strong); }
+  .tools-menu a[aria-current="page"] { color: var(--focus); }
+  .tools-menu .soon { color: var(--text-muted); }
+  .tools-menu .soon .icon { opacity: 0.5; filter: grayscale(0.6); }
+  .tools-menu .soon em { margin-left: auto; font: 600 11px / 16px var(--font); font-style: normal; color: var(--text-muted); }
+  .tools-menu .icon { width: 16px; height: 16px; flex: none; image-rendering: pixelated; }
+</style>
+
+<!-- inline (no extra request, nothing bundled): on the Explorer's page every request counts towards first paint -->
+<script is:inline type="module">
+  const menu = document.getElementById('tools-menu');
+  let opener = null, painted = false;
+
+  async function paint() {   // the project's own drawn icons (demo/gui-assets.js), once
+    if (painted) return;
+    painted = true;
+    const {drawnIcon} = await import('/demo/gui-assets.js');
+    for (const img of menu.querySelectorAll('img[data-icon]')) img.src = drawnIcon(img.dataset.icon);
+  }
+  function open(button) {
+    opener = button;
+    menu.hidden = false;
+    paint();
+    const r = button.getBoundingClientRect(), top = Math.round(r.bottom + 4);
+    menu.style.setProperty('--top', top + 'px');
+    menu.style.top = top + 'px';
+    menu.style.left = Math.round(Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8))) + 'px';
+    button.setAttribute('aria-expanded', 'true');
+    menu.querySelector('a')?.focus({preventScroll: true});
+  }
+  function close(refocus = false) {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    opener?.setAttribute('aria-expanded', 'false');
+    if (refocus) opener?.focus();
+  }
+
+  document.addEventListener('click', e => {
+    const button = e.target.closest?.('[data-tools-menu]');
+    if (button) { e.preventDefault(); if (!menu.hidden && opener === button) close(); else { close(); open(button); } }
+  });
+  // a press anywhere else closes it (pointerdown: the Explorer's map takes its clicks)
+  addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target) && !opener?.contains(e.target)) close(); }, true);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) { e.preventDefault(); close(true); } }, true);
+  addEventListener('resize', () => close());
+</script>

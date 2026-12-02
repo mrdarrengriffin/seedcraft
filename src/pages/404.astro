@@ -1,0 +1,20 @@
+---
+// dist/404.html: Cloudflare serves it for any missing path (wrangler.jsonc not_found_handling); serve.py --prod does too.
+// For a tool that isn't built yet (/player/Notch, /slime-chunks/), it says the tool is coming soon.
+import Site from '../layouts/Site.astro';
+---
+<Site title="Page not found · Seedcraft" description="There's nothing at this address." noindex>
+  <div class="page-head">
+    <h1 id="nf-title">Page not found</h1>
+    <p class="lede" id="nf-text">There's nothing at this address. It may have moved, or the link may be mistyped.</p>
+  </div>
+  <div class="row"><a class="btn primary" href="/">All tools</a><a class="btn" href="/explorer/">Open the Explorer</a></div>
+</Site>
+<script>
+  import {toolBySlug} from '../data/tools';
+  const t = toolBySlug(location.pathname.split('/')[1] ?? '');
+  if (t && !t.live) {
+    document.getElementById('nf-title')!.textContent = `${t.name} is coming soon`;
+    document.getElementById('nf-text')!.textContent = `${t.blurb} It isn't ready yet: in the meantime, have a look at the tools that are.`;
+  }
+</script>

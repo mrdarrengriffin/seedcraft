@@ -29,7 +29,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 
 <header id="topbar" class="surface chrome">
   <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
-  <div class="brand">${icon('map')}<canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas></div>
+  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools">${icon('map')}<canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
   <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
   <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
@@ -316,6 +316,8 @@ function applyLayers() {
 for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini]) el.addEventListener('change', applyLayers);
 applyLayers();
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
+
+// ---- the site: the wordmark ([data-tools-menu]) opens the tools menu, which the page carries (src/components/ToolsMenu.astro) --
 
 // ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------
 

@@ -1,0 +1,19 @@
+---
+// Every category with its tools as cards (live tools first), from src/data/tools.ts.
+import ToolCard from './ToolCard.astro';
+import {CATEGORIES, toolsIn} from '../data/tools';
+---
+<div class="cats">
+  {CATEGORIES.map(c => (
+    <section class="cat" aria-labelledby={`cat-${c.id}`}>
+      <header><img class="icon" data-icon={c.icon} alt="" /><div><h2 id={`cat-${c.id}`}>{c.name}</h2><p>{c.blurb}</p></div></header>
+      <div class="grid">{toolsIn(c.id).map(t => <ToolCard tool={t} feature={t.slug === 'explorer'} />)}</div>
+    </section>
+  ))}
+</div>
+<style>
+  .cats { display: flex; flex-direction: column; gap: var(--s8); padding-top: var(--s6); }
+  .cat > header { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); }
+  .cat > header .icon { width: 32px; height: 32px; }
+  .cat > header p { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+</style>

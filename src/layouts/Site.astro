@@ -1,0 +1,96 @@
+---
+// src/layouts/Site.astro — every Seedcraft page except the Explorer: <head> (title, description, canonical, Open Graph,
+// Twitter, icons, optional JSON-LD), the top bar (wordmark linking to /, the tools menu, GitHub), <main>, and the footer with
+// the disclaimer. See src/pages/_template.astro for how a tool page uses it.
+import '../styles/site.css';
+import ToolsMenu from '../components/ToolsMenu.astro';
+import Wordmark from '../components/Wordmark.astro';
+import GitHubIcon from '../components/GitHubIcon.astro';
+import {toolBySlug, REPO, NAME, SITE, DISCLAIMER} from '../data/tools';
+
+interface Props {
+  /** The full <title>. Tool pages: "<Tool> for Minecraft: Java Edition · Seedcraft" style ("Minecraft" never leads). */
+  title: string;
+  /** Meta description: one or two plain sentences, British English, under ~160 characters. */
+  description: string;
+  /** The tool's slug from src/data/tools.ts (shows its name in the top bar, marks it in the menu). Omit on other pages. */
+  tool?: string;
+  /** Shorter title for social cards (default: title). */
+  ogTitle?: string;
+  ogImage?: string;
+  ogImageAlt?: string;
+  /** schema.org data, written as JSON-LD. */
+  jsonLd?: object;
+  noindex?: boolean;
+  /** Wide pages (a map, a 3D view) can drop the 1080 px column: <main class="wrap"> becomes <main>. */
+  fullWidth?: boolean;
+}
+const {title, description, tool, ogTitle = title, ogImage = `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
+  ogImageAlt = 'A Minecraft plains village beside a river, rendered in 3D by Seedcraft'} = Astro.props;
+const canonical = new URL(Astro.url.pathname, SITE).href;
+const t = tool ? toolBySlug(tool) : undefined;
+---
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<slot name="head-first" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{title}</title>
+<meta name="description" content={description}>
+<link rel="canonical" href={canonical}>
+<meta name="theme-color" content="#0d1117">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content={noindex ? 'noindex' : 'index, follow'}>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content={NAME}>
+<meta property="og:url" content={canonical}>
+<meta property="og:title" content={ogTitle}>
+<meta property="og:description" content={description}>
+<meta property="og:image" content={ogImage}>
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content={ogImageAlt}>
+<meta property="og:locale" content="en_GB">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content={ogTitle}>
+<meta name="twitter:description" content={description}>
+<meta name="twitter:image" content={ogImage}>
+<meta name="twitter:image:alt" content={ogImageAlt}>
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+{jsonLd && <script type="application/ld+json" is:inline set:html={JSON.stringify(jsonLd)} />}
+<slot name="head" />
+</head>
+<body data-tool={tool}>
+<header class="site-bar surface">
+  <div class="wrap">
+    <a class="site-brand" href="/" aria-label={`${NAME}: all tools`}><Wordmark scale={2} /></a>
+    {t && <span class="here">{t.name}</span>}
+    <span class="grow"></span>
+    <button class="btn ghost" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu"><span class="burger" aria-hidden="true"></span>Tools</button>
+    <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">
+      <GitHubIcon />
+    </a>
+  </div>
+</header>
+<main class={fullWidth ? undefined : 'wrap'}><slot /></main>
+<footer class="site-foot">
+  <div class="wrap">
+    <p class="disclaimer">{DISCLAIMER}</p>
+    <p>{NAME} is free and open source (MIT licence), with no ads and no sign-up. Game files are never hosted here: tools that need them read them in your browser, from Mojang's servers or your own copy.</p>
+    <nav aria-label="Site">
+      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a>
+    </nav>
+  </div>
+</footer>
+<ToolsMenu current={tool} />
+<script>
+  import {drawWordmarks, paintIcons} from '../lib/engine';
+  drawWordmarks();
+  paintIcons();
+</script>
+</body>
+</html>

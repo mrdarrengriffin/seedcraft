@@ -1,0 +1,117 @@
+---
+// The Explorer (/explorer/). The page is a shell: the engine at /demo/ (served and shipped as-is, not bundled; see
+// integrations/passthrough.mjs) builds everything from demo/app.js. Scripts here are is:inline so Astro leaves them alone.
+// The modulepreload list between the markers is written by `node tools/modulepreload.mjs`.
+// The only Astro part is the tools menu, which the wordmark in the Explorer's top bar opens ([data-tools-menu], demo/ui.js).
+import ToolsMenu from '../../components/ToolsMenu.astro';
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Seedcraft Explorer: explore any Minecraft seed in your browser</title>
+<meta name="description" content="Explore any Minecraft: Java Edition seed in your browser: a map of the whole world, 3D down to single blocks, caves, the Nether and the End, and every structure and biome, from an exact port of the 26.3 world generator. Free, open source and unofficial.">
+<link rel="canonical" href="https://seedcraft.app/explorer/">
+<meta name="application-name" content="Seedcraft Explorer">
+<meta name="theme-color" content="#16181d">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="index, follow">
+
+<!-- Open Graph (Facebook, Discord, Slack, LinkedIn, iMessage…) -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Seedcraft Explorer">
+<meta property="og:url" content="https://seedcraft.app/explorer/">
+<meta property="og:title" content="Seedcraft Explorer: explore any Minecraft seed in your browser">
+<meta property="og:description" content="The whole world on one map, 3D down to single blocks, caves, the Nether and the End, and every structure and biome, from an exact port of the game's world generator. Free and open source.">
+<meta property="og:image" content="https://seedcraft.app/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A Minecraft plains village beside a river, rendered in 3D by Seedcraft Explorer">
+<meta property="og:locale" content="en_GB">
+
+<!-- X / Twitter, Bluesky, Mastodon -->
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Seedcraft Explorer: explore any Minecraft seed in your browser">
+<meta name="twitter:description" content="The whole world on one map, 3D blocks, caves, the Nether and the End, and every structure and biome. Free and open source.">
+<meta name="twitter:image" content="https://seedcraft.app/og.jpg">
+<meta name="twitter:image:alt" content="A Minecraft plains village beside a river, rendered in 3D by Seedcraft Explorer">
+
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+
+<script type="application/ld+json" is:inline>
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "Seedcraft Explorer",
+  "url": "https://seedcraft.app/explorer/",
+  "description": "Explore any Minecraft: Java Edition seed in your browser: a whole-world map, 3D blocks, caves, the Nether and the End, and a structure and biome finder. Unofficial; not affiliated with Mojang or Microsoft.",
+  "applicationCategory": "GameApplication",
+  "operatingSystem": "Any (a browser with WebGL 2)",
+  "browserRequirements": "Requires JavaScript and WebGL 2",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "image": "https://seedcraft.app/og.jpg",
+  "license": "https://opensource.org/licenses/MIT",
+  "codeRepository": "https://github.com/mrdarrengriffin/seedcraft",
+  "isAccessibleForFree": true
+}
+</script>
+
+<link rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+<link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+<link rel="stylesheet" href="/demo/ui.css">
+<!-- first thing: the generator's code fingerprint (demo/code-fp.js), with which a repeat visit draws the map it saved, and on a
+     first visit Mojang's game data (demo/jar.js) -->
+<script type="module" async is:inline>
+import {generatorFingerprint} from '/demo/code-fp.js'; import {prefetchFirstVisit} from '/demo/jar.js';
+generatorFingerprint(); prefetchFirstVisit();
+</script>
+<!-- the whole module graph at once, not level by level -->
+<!-- modulepreload: tools/modulepreload.mjs -->
+<link rel="modulepreload" href="/demo/assets.js">
+<link rel="modulepreload" href="/demo/attach.js">
+<link rel="modulepreload" href="/demo/brand.js">
+<link rel="modulepreload" href="/demo/chunk-cache.js">
+<link rel="modulepreload" href="/demo/code-fp.js">
+<link rel="modulepreload" href="/demo/dimension.js">
+<link rel="modulepreload" href="/demo/entities.js">
+<link rel="modulepreload" href="/demo/exact.js">
+<link rel="modulepreload" href="/demo/fallback.js">
+<link rel="modulepreload" href="/demo/finder.js">
+<link rel="modulepreload" href="/demo/gui-assets.js">
+<link rel="modulepreload" href="/demo/inflate.js">
+<link rel="modulepreload" href="/demo/jar.js">
+<link rel="modulepreload" href="/demo/lod-view.js">
+<link rel="modulepreload" href="/demo/lod-voxel.js">
+<link rel="modulepreload" href="/demo/main.js">
+<link rel="modulepreload" href="/demo/nbt.js">
+<link rel="modulepreload" href="/demo/pixelfont.js">
+<link rel="modulepreload" href="/demo/seed.js">
+<link rel="modulepreload" href="/demo/structures.js">
+<link rel="modulepreload" href="/demo/ui.js">
+<link rel="modulepreload" href="/demo/vanilla/biome-locate.js">
+<link rel="modulepreload" href="/demo/vanilla/biome-parameters.js">
+<link rel="modulepreload" href="/demo/vanilla/biomes.js">
+<link rel="modulepreload" href="/demo/vanilla/block-defaults.js">
+<link rel="modulepreload" href="/demo/vanilla/carvers.js">
+<link rel="modulepreload" href="/demo/vanilla/chunkgen.js">
+<link rel="modulepreload" href="/demo/vanilla/density.js">
+<link rel="modulepreload" href="/demo/vanilla/dimensions.js">
+<link rel="modulepreload" href="/demo/vanilla/noise.js">
+<link rel="modulepreload" href="/demo/vanilla/random.js">
+<link rel="modulepreload" href="/demo/vanilla/structures/climate.js">
+<link rel="modulepreload" href="/demo/vanilla/surface.js">
+<link rel="modulepreload" href="/demo/vanilla/terrain.js">
+<link rel="modulepreload" href="/demo/world.js">
+<!-- /modulepreload -->
+</head>
+<body data-mode="2d">
+<noscript>Seedcraft Explorer needs JavaScript and WebGL 2. It's an unofficial, open-source explorer for Minecraft: Java Edition seeds; source code: https://github.com/mrdarrengriffin/seedcraft</noscript>
+<script type="module" src="/demo/app.js" is:inline></script>
+<ToolsMenu current="explorer" />
+</body>
+</html>

@@ -1,0 +1,89 @@
+---
+// The landing page (/): the hero (wordmark, pitch, search, the latest version), and every tool by category.
+import Site from '../layouts/Site.astro';
+import Wordmark from '../components/Wordmark.astro';
+import SearchBox from '../components/SearchBox.astro';
+import ToolGrid from '../components/ToolGrid.astro';
+import {SITE, REPO} from '../data/tools';
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebSite', '@id': `${SITE}/#website`, name: 'Seedcraft', url: `${SITE}/`, inLanguage: 'en-GB',
+      description: 'Free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers. Unofficial; not affiliated with Mojang or Microsoft.',
+      potentialAction: {'@type': 'SearchAction', target: {'@type': 'EntryPoint', urlTemplate: `${SITE}/?q={search_term_string}`}, 'query-input': 'required name=search_term_string'},
+    },
+    {
+      '@type': 'WebApplication', name: 'Seedcraft Explorer', url: `${SITE}/explorer/`, isPartOf: {'@id': `${SITE}/#website`},
+      applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)', codeRepository: REPO,
+      offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'}, isAccessibleForFree: true,
+    },
+  ],
+};
+---
+<Site
+  title="Seedcraft: free tools for Minecraft: Java Edition seeds, worlds, players and servers"
+  description="Free, open-source tools for Minecraft: Java Edition: explore any seed in 3D, find structures and slime chunks, look up players and check servers. Exact 26.x world generation in your browser. No ads. Unofficial."
+  ogTitle="Seedcraft: free tools for Minecraft: Java Edition"
+  jsonLd={jsonLd}
+  fullWidth
+>
+  <!-- Old Explorer links (seedcraft.app/#seed=…): the Explorer lives at /explorer/ now. Any hash goes there, before anything paints. -->
+  <script slot="head-first" is:inline>if (location.hash.length > 1) location.replace('/explorer/' + location.hash);</script>
+  <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+  <link slot="head" rel="preload" as="image" href="/hero.webp" fetchpriority="high">
+
+  <section class="hero">
+    <div class="wrap">
+      <h1><Wordmark scale={4} scaleWide={6} /></h1>
+      <p class="pitch">Free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers.</p>
+      <SearchBox />
+      <p class="hero-meta">
+        <a class="latest" id="latest" data-state="loading" href="https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" target="_blank" rel="noopener">Latest: <b>…</b></a>
+        <span>Try <button type="button" data-try="20261130">20261130</button>, <button type="button" data-try="slime">slime</button> or <button type="button" data-try="play.example.net">play.example.net</button></span>
+      </p>
+    </div>
+  </section>
+  <div class="wrap"><ToolGrid /></div>
+</Site>
+
+<style>
+  .hero { position: relative; z-index: 2; isolation: isolate; padding: var(--s8) 0 var(--s6); border-bottom: 1px solid var(--border); }   /* above the grid: the suggestions overlap it */
+  .hero::before { content: ""; position: absolute; inset: 0; z-index: -1;
+    background: linear-gradient(180deg, rgba(13, 17, 23, 0.72) 0%, rgba(13, 17, 23, 0.86) 60%, var(--bg) 100%), url(/hero.webp) center 35% / cover no-repeat; }
+  .hero .wrap { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s4); }
+  h1 { min-height: 32px; display: flex; align-items: center; font-size: 32px; line-height: 32px; }
+  h1 :global(canvas) { filter: drop-shadow(2px 2px 0 rgba(0, 0, 0, 0.6)); }
+  .pitch { font-size: var(--fs-title); line-height: 24px; color: var(--text); max-width: 34em; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+  .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .hero-meta button { padding: 0; border: 0; background: none; color: var(--focus); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .latest { display: inline-flex; align-items: center; gap: var(--s2); height: 24px; padding: 0 var(--s2); color: var(--text); text-decoration: none;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+  .latest::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hover); box-shadow: 0 0 0 2px rgba(70, 160, 73, 0.25); }
+  .latest[data-state="loading"]::before { background: var(--border-strong); box-shadow: none; }
+  .latest b { color: var(--text-strong); }
+  @media (min-width: 720px) {
+    .hero { padding: var(--s12) 0 var(--s8); }
+    h1 { min-height: 48px; font-size: 48px; line-height: 48px; }
+    .pitch { font-size: 18px; line-height: 28px; }
+  }
+</style>
+
+<script>
+  // "Latest: 26.3", live from Mojang's version manifest (it allows browser requests)
+  import {toolBySlug, toolUrl} from '../data/tools';
+  const latest = document.getElementById('latest') as HTMLAnchorElement;
+  fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-cache'})
+    .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+    .then(m => {
+      const {release, snapshot} = m.latest ?? {};
+      if (!release) throw new Error('no release');
+      latest.querySelector('b')!.textContent = release;
+      latest.dataset.state = 'ok';
+      latest.title = snapshot && snapshot !== release ? `Latest release ${release} · latest snapshot ${snapshot}` : `Latest release ${release}`;
+      const versions = toolBySlug('versions');
+      if (versions?.live) { latest.href = toolUrl(versions); latest.removeAttribute('target'); }
+    })
+    .catch(() => { latest.hidden = true; });
+</script>

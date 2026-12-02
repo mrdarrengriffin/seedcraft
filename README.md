@@ -1,22 +1,25 @@
 <div align="center">
 
-# 🌱 Seedcraft Explorer
+# 🌱 Seedcraft
 
-**Explore any Minecraft: Java Edition seed in your browser: a map of the whole world, a 3D view down to single blocks, and a camera that flies into caves.**
+**Free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers, built on an exact port of the 26.x world generator that runs in your browser.**
 
-[![Open the explorer](https://img.shields.io/badge/▶_Open_the_explorer-3b8a3e?style=for-the-badge)](https://seedcraft.app/)
+The first tool is the **Explorer**: any seed in your browser, with a map of the whole world, a 3D view down to single blocks, and a camera that flies into caves. More are on the way: a seed finder, structure finders, slime chunks, player and server lookups, and calculators.
+
+[![Open Seedcraft](https://img.shields.io/badge/▶_Open_Seedcraft-3b8a3e?style=for-the-badge)](https://seedcraft.app/)
+[![Open the Explorer](https://img.shields.io/badge/Open_the_Explorer-262a30?style=for-the-badge)](https://seedcraft.app/explorer/)
 
 [![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
-![No build step](https://img.shields.io/badge/build-none-success)
-![Dependencies: 0](https://img.shields.io/badge/dependencies-0-success)
+![Built with Astro](https://img.shields.io/badge/site-Astro-bc52ee)
+![Engine dependencies: 0](https://img.shields.io/badge/engine%20dependencies-0-success)
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
 ![Minecraft 26.3](https://img.shields.io/badge/world%20generation-26.3-62b47a)
 
-<a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
+<a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
   <img src="docs/hero.webp" alt="A plains village beside a river, cherry groves on the left, in the 3D view" width="100%">
 </a>
 
-<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
+<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
 
 </div>
 
@@ -24,7 +27,16 @@
 > **Unofficial.** Not an official Minecraft product, and not approved by or associated with Mojang or Microsoft.
 > Minecraft is a trademark of Mojang. This repository contains **no game files**: see [Game data](#-game-data).
 
-## ✨ Features
+## 🧰 The tools
+
+| | |
+|---|---|
+| **Seeds and worlds** | [Explorer](https://seedcraft.app/explorer/) · seed finder, structure finders, slime chunks, spawn and strongholds, speedrun seeds, seed cracker, seed-aware loot (coming soon) |
+| **Players** | player lookup, 3D skin viewer (coming soon) |
+| **Servers** | server status, blocked check, MOTD preview (coming soon) |
+| **Calculators and more** | nether portal, enchant order, circles and spheres, versions and notes, schematic viewer (coming soon) |
+
+## ✨ The Explorer
 
 <table>
 <tr>
@@ -83,18 +95,27 @@ Every view has its own link: seed, position, zoom, angle, even a fly camera.
 
 ## 🚀 Quick start
 
-**Online:** open **https://seedcraft.app/**, type a seed, and explore.
+**Online:** open **https://seedcraft.app/** for every tool, or **https://seedcraft.app/explorer/**, type a seed, and explore.
 
-**Locally:** you need Python 3 (or any static file server) and a browser with WebGL 2. There's nothing to build and nothing to install.
+## 🛠️ Develop
+
+The site around the Explorer (the landing page, the tool pages, the shared layout, the sitemap) is built with [Astro](https://astro.build/). You need Node.js 22.23 or newer and a browser with WebGL 2.
 
 ```sh
-git clone https://github.com/mrdarrengriffin/seedcraft-explorer.git
-cd seedcraft-explorer
-python serve.py          # → http://localhost:8765/
+git clone https://github.com/mrdarrengriffin/seedcraft.git
+cd seedcraft
+npm install
+npm run dev              # → http://localhost:4321/ (the Explorer: /explorer/), reloads as you edit
+npm run build            # → dist/, the whole static site
+npm run preview          # serves dist/
 ```
 
+The Explorer's engine (`demo/`) isn't bundled: it is served as it is and copied verbatim into `dist/demo/` (`integrations/passthrough.mjs`). Working on the engine alone needs no Node at all: `python serve.py` serves the repository with the right headers and the engine's development page is at http://localhost:8765/demo/. `python serve.py 8765 --prod` serves the built `dist/` with the site's caching.
+
+Adding a tool: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 > [!TIP]
-> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`, `_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
+> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`: `dist/`, headers from `public/_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening a page as a `file://` won't work.
 
 ## ⌨️ Controls
 
@@ -224,9 +245,17 @@ generating chunks:
 <br>
 
 ```text
-index.html               the page (a shell; demo/app.js builds everything)
-serve.py                 local static server
-demo/
+src/                     the site (Astro)
+├── data/tools.ts        the tool registry: the landing grid, the tools menu, the search box and sitemap.xml come from it
+├── layouts/Site.astro   every page but the Explorer: head and meta, top bar, footer with the disclaimer
+├── components/          ToolsMenu, ToolGrid, ToolCard, SearchBox, Wordmark
+├── lib/                 search.ts (what the search box understands), engine.ts (the engine's modules at run time)
+├── pages/               index.astro (/), explorer/index.astro (/explorer/), 404, sitemap.xml, _template.astro
+└── styles/site.css      shared look (the Explorer's tokens)
+public/                  copied as-is: _headers, _redirects, sw.js, icons, og.jpg, robots.txt, site.webmanifest
+integrations/            passthrough.mjs: serves and ships demo/ untouched
+serve.py                 local static server (COOP/COEP; --prod serves dist/)
+demo/                    the Explorer's engine, served at /demo/ (index.html: its development page)
 ├── ui.js, ui.css        interface: top bar, panel / bottom sheet, map controls, fly pad
 ├── main.js              scheduler, worker pool, WebGL 2 renderer, 2D map, cameras, input
 ├── jar.js               range-reads the client jar; IndexedDB cache
@@ -239,7 +268,7 @@ demo/
 │   └── structures/      placement, jigsaw, mansion, stronghold, monument…
 ├── world.js             approximate generator (other versions, no game data)
 └── seed.js, brand.js    seed parsing; name and version
-tools/                   reference worlds and comparison tests
+tools/                   reference worlds and comparison tests; modulepreload.mjs (the Explorer's preload list)
 ```
 
 </details>

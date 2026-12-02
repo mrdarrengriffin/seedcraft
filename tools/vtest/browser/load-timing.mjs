@@ -1,5 +1,5 @@
 // node tools/vtest/browser/load-timing.mjs <label> [scenario...]   — load-time and frame-time measurements in headless Chrome (GPU)
-// env: EXTRA (appended to every link, e.g. '&gputime' for GPU pass times), BASE (default http://127.0.0.1:8767/), PORT (devtools,
+// env: EXTRA (appended to every link, e.g. '&gputime' for GPU pass times), BASE (default http://127.0.0.1:8767/explorer/), PORT (devtools,
 //      default 9341), W/H (default 1400x850), DSF (device scale factor, default 1), MOBILE=1 (mobile emulation + touch), SHOTS (directory for screenshots)
 //   MODE   cold | warm (default warm). cold: a fresh, empty Chrome profile for every run (no HTTP cache, no IndexedDB: the game
 //          data comes from Mojang). warm: one profile (PROFILE, default %TEMP%/seedcraft-timing), primed by a first load that is
@@ -9,7 +9,7 @@
 //   CPU    CPU slow-down factor (DevTools CPU throttling; default 1)
 //   PHONE=1 the phone preset: MOBILE=1, 412x915 at DSF 2.625, CPU=4, NET=fast4g (each still overridable)
 //   BRIEF=1 print one line per run (the map marks) instead of the full JSON
-//   For repeatable warm numbers serve the page like production (python serve.py <port> --prod: Cache-Control and 304s like
+//   For repeatable warm numbers serve the page like production (npm run build, then python serve.py <port> --prod: dist/ with Cache-Control and 304s like
 //   Cloudflare's), so module scripts come from the HTTP cache the way they do on seedcraft.app.
 // scenarios: map (2D map at the default zoom), icons (the map at dist 2000 until every structure icon in view is in:
 //            icons1 first block of starts back, iconsDone all of them), 3d (the README's hero view, then orbiting), fly (a cave fly view), far (high above
@@ -28,7 +28,7 @@
 import {spawn} from 'node:child_process'; import fs from 'node:fs';
 const label = process.argv[2] ?? 'run', scenarios = process.argv.slice(3).length ? process.argv.slice(3) : ['map', '3d'];
 const PHONE = process.env.PHONE === '1', env = (k, d) => process.env[k] ?? d;
-const BASE = env('BASE', 'http://127.0.0.1:8767/'), PORT = Number(env('PORT', 9341));
+const BASE = env('BASE', 'http://127.0.0.1:8767/explorer/'), PORT = Number(env('PORT', 9341));
 const W = Number(env('W', PHONE ? 412 : 1400)), H = Number(env('H', PHONE ? 915 : 850)), DSF = Number(env('DSF', PHONE ? 2.625 : 1));
 const MOBILE = env('MOBILE', PHONE ? '1' : '0') === '1', CPU = Number(env('CPU', PHONE ? 4 : 1)), NET = env('NET', PHONE ? 'fast4g' : 'off');
 const MODE = env('MODE', 'warm'), RUNS = Math.max(1, Number(env('RUNS', 1))), BRIEF = process.env.BRIEF === '1';

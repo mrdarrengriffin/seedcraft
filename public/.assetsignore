@@ -1,0 +1,2 @@
+# Cloudflare: files in dist/ that are not served. dist/ holds only the built site, so little is needed here.
+.assetsignore

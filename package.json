@@ -1,0 +1,19 @@
+{
+  "name": "seedcraft",
+  "private": true,
+  "type": "module",
+  "description": "Seedcraft: free, open-source tools for Minecraft: Java Edition. Unofficial.",
+  "license": "MIT",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "node tools/modulepreload.mjs --check"
+  },
+  "devDependencies": {
+    "astro": "^7.4.14"
+  },
+  "engines": {
+    "node": ">=22.23.4"
+  }
+}

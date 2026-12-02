@@ -28,3 +28,8 @@ tools/vtest/probe/classpath.txt
 
 # a second game version (jar, decompiled code, extracted data): never committed
 tools/mc-*/
+
+# Astro build
+node_modules/
+dist/
+.astro/
