@@ -29,7 +29,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 
 <header id="topbar" class="surface chrome">
   <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
-  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools">${icon('map')}<canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
+  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon" data-icon="map" data-brand><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
   <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
   <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
@@ -180,7 +180,14 @@ applyLayout();
 // ---- icons, font ---------------------------------------------------------------------------------------------------------
 let icons = {};
 const iconFor = (name, color) => icons[name] ?? drawnIcon(name, color);
-function paintIcons() { for (const img of document.querySelectorAll('img[data-icon]')) img.src = iconFor(img.dataset.icon); }
+// [data-brand]: the mark beside the wordmark is the site's own branding, so it stays the drawn map even with game data in
+// (Mojang's brand guidelines: their assets are not to be used as anyone else's branding). [data-game]: the tools menu's
+// icons, already swapped to the registry's game textures by game-icons.js.
+function paintIcons() {
+    for (const img of document.querySelectorAll('img[data-icon]:not([data-game])')) img.src = img.hasAttribute('data-brand') ? drawnIcon(img.dataset.icon) : iconFor(img.dataset.icon);
+}
+/** The site's game icons (the tools menu's, and every other page's through their cache) from the game files just loaded. */
+const rememberGameIcons = files => import('./game-icons.js').then(m => m.rememberIcons(files)).catch(err => console.warn('game icons', err));
 paintIcons();
 loadFallbackFont().then(drawWordmark);
 
@@ -352,14 +359,15 @@ addEventListener('app-early-icons', e => {
     const got = gameIcons(e.detail.files);
     if (!Object.keys(got).length) return;
     icons = {...icons, ...got}; paintIcons(); dispatchEvent(new Event('ui-icons'));
+    rememberGameIcons(e.detail.files);
 });
 addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
     paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
-    // the tab icon follows the heading's map icon: the game's own map texture once the visitor's game data is in
-    // (made in their browser, never shipped); the shipped favicon is the project's drawn look-alike
-    if (icons.map) { let l = document.querySelector('link[rel="icon"][data-game]'); if (!l) { l = document.createElement('link'); l.rel = 'icon'; l.dataset.game = ''; document.head.append(l); } l.href = icons.map; }
+    rememberGameIcons(files);
+    // The favicon is never swapped for a game texture (it once became the game's map here): the tab icon is the site's
+    // branding, and Mojang's brand guidelines don't allow their assets as anyone's branding. Game icons are content only.
     const stand = /procedural/i.test(label);
     $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
