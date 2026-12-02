@@ -1,5 +1,5 @@
 // brand.js — the tool's name in one place. It must not contain "Minecraft" (an unofficial tool can't use Mojang's
-// brand in its name). Rename here; also update the <title> in index.html, demo/index.html and the README heading.
+// brand in its name). Rename here; also update the <title> in explorer/index.html, demo/index.html and the README heading.
 export const NAME = 'Seedcraft Explorer';
 export const LOGO = 'SEEDCRAFT';           // the big title-screen word
 export const EDITION = 'EXPLORER';         // the small banner under it

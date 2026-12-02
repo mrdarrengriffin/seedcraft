@@ -4,7 +4,8 @@
 
 **Explore any Minecraft: Java Edition seed in your browser: a map of the whole world, a 3D view down to single blocks, and a camera that flies into caves.**
 
-[![Open the explorer](https://img.shields.io/badge/▶_Open_the_explorer-3b8a3e?style=for-the-badge)](https://seedcraft.app/)
+[![Open the explorer](https://img.shields.io/badge/▶_Open_the_explorer-3b8a3e?style=for-the-badge)](https://seedcraft.app/explorer/)
+[![All tools](https://img.shields.io/badge/All_Seedcraft_tools-262a30?style=for-the-badge)](https://seedcraft.app/)
 
 [![MIT licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![No build step](https://img.shields.io/badge/build-none-success)
@@ -12,11 +13,11 @@
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
 ![Minecraft 26.3](https://img.shields.io/badge/world%20generation-26.3-62b47a)
 
-<a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
+<a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
   <img src="docs/hero.webp" alt="A plains village beside a river, cherry groves on the left, in the 3D view" width="100%">
 </a>
 
-<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
+<sub>Seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
 
 </div>
 
@@ -83,18 +84,18 @@ Every view has its own link: seed, position, zoom, angle, even a fly camera.
 
 ## 🚀 Quick start
 
-**Online:** open **https://seedcraft.app/**, type a seed, and explore.
+**Online:** open **https://seedcraft.app/explorer/**, type a seed, and explore. The rest of Seedcraft's tools are at **https://seedcraft.app/**.
 
 **Locally:** you need Python 3 (or any static file server) and a browser with WebGL 2. There's nothing to build and nothing to install.
 
 ```sh
 git clone https://github.com/mrdarrengriffin/seedcraft-explorer.git
 cd seedcraft-explorer
-python serve.py          # → http://localhost:8765/
+python serve.py          # → http://localhost:8765/ (the Explorer: /explorer/)
 ```
 
 > [!TIP]
-> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`, `_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening `index.html` as a `file://` won't work.
+> The site is fully static. seedcraft.app is served by Cloudflare Workers static assets (`wrangler.jsonc`, `_headers`), but any static host that can send the COOP/COEP headers works. Module workers need `http://`, so opening `explorer/index.html` as a `file://` won't work.
 
 ## ⌨️ Controls
 
@@ -224,8 +225,15 @@ generating chunks:
 <br>
 
 ```text
-index.html               the page (a shell; demo/app.js builds everything)
-serve.py                 local static server
+index.html               the landing page: search, the tool grid (site/tools.js)
+explorer/index.html      the Explorer's page (a shell; demo/app.js builds everything)
+site/                    the site around the Explorer
+├── tools.js             the tool registry: the grid, the tools menu, the search box and sitemap.xml come from it
+├── site.css, site.js    shared look, top bar and footer for every tool page
+├── menu.js              the tools menu (also opened from the Explorer's wordmark)
+├── search.js, home.js   the landing page's search box and page code
+└── page-template.html   copy to /<slug>/index.html to start a new tool
+serve.py                 local static server (COOP/COEP, _redirects, 404.html)
 demo/
 ├── ui.js, ui.css        interface: top bar, panel / bottom sheet, map controls, fly pad
 ├── main.js              scheduler, worker pool, WebGL 2 renderer, 2D map, cameras, input
@@ -239,7 +247,7 @@ demo/
 │   └── structures/      placement, jigsaw, mansion, stronghold, monument…
 ├── world.js             approximate generator (other versions, no game data)
 └── seed.js, brand.js    seed parsing; name and version
-tools/                   reference worlds and comparison tests
+tools/                   reference worlds and comparison tests; sitemap.mjs, modulepreload.mjs
 ```
 
 </details>

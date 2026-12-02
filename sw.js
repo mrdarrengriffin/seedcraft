@@ -6,7 +6,10 @@
 // files of the current generation are revalidated in the background (conditional requests: mostly 304s) into a new
 // generation, which becomes current at the next page load, never during one: a page and its workers run one consistent set of
 // modules, and a deploy shows up on the visit after the one that saw it. The game data (Mojang, IndexedDB) never passes here.
-// Registered by demo/app.js on seedcraft.app (and locally with #sw; #nosw removes it).
+// Registered by demo/app.js on seedcraft.app (and locally with #sw; #nosw removes it), with scope / : it serves every page of the
+// site the same way (the landing page, /explorer/, each tool at /<slug>/ and the shared /site/ and /demo/ modules). Server-side
+// answers (Cloudflare Workers under /api/) are never cached here. Cached responses keep their headers, COOP/COEP included, so
+// pages stay cross-origin isolated.
 const PREFIX = 'seedcraft-shell-', DONE = '/__generation-complete', SWEEP_GAP = 30e3;
 let current = null, lastSweep = 0, sweeping = null;
 
@@ -48,7 +51,8 @@ async function sweep() {
 
 self.addEventListener('fetch', e => {
     const req = e.request, url = new URL(req.url);
-    if (req.method !== 'GET' || url.origin !== location.origin || req.headers.has('range') || url.pathname.startsWith('/_blob/') || url.pathname === '/sw.js') return;
+    if (req.method !== 'GET' || url.origin !== location.origin || req.headers.has('range') || url.pathname.startsWith('/_blob/') || url.pathname.startsWith('/api/')
+        || url.pathname === '/sw.js') return;
     const navigation = req.mode === 'navigate';
     e.respondWith(respond(req, navigation).catch(() => fetch(req)));
     if (navigation && Date.now() - lastSweep > SWEEP_GAP && !sweeping) {
