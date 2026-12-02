@@ -1172,11 +1172,12 @@ if (mini) {
 // ---- clouds ------------------------------------------------------------------------------------------------
 // The game's cloud layer: textures/environment/clouds.png (256 x 256, repeating) seen from above, each pixel a 12 x 12-block
 // cell, the layer 4 blocks thick at the dimension's cloud height (overworld: minecraft:visual/cloud_height 192.33, colour
-// #ccffffff = white at 80 %), drifting 0.03 blocks a tick (0.6 a second) — the pattern slides towards -X. Faces are shaded
+// #ccffffff = white at 80 %), drifting 0.03 blocks a tick (0.6 a second) — the pattern slides towards -X (checked against the
+// 26.3 client's CloudRenderer: the texture is read at camera x + ticks × 0.03, z + 3.96, 12-block cells). Faces are shaded
 // like blocks (top 1, sides 0.9 / 0.8, bottom 0.7). Drawn as instanced cell faces (faces between two cloud cells left out)
 // in two passes, depth then colour, so only the nearest cloud surface blends over the world; faded out with distance, and
 // near an orbit camera so they never hide what it looks at.
-const CLOUD_Y = 192.33, CLOUD_H = 4, CELL = 12, CLOUD_ALPHA = 0.8, CLOUD_SPEED = 0.6, CLOUD_RANGE = 768;
+const CLOUD_Y = 192.33, CLOUD_H = 4, CELL = 12, CLOUD_ALPHA = 0.8, CLOUD_SPEED = 0.03 * 20, CLOUD_DZ = 3.96, CLOUD_RANGE = 768;
 const CLOUD_VS = `#version 300 es
 precision highp float; precision highp int;
 layout(location=0) in ivec3 aCell;   // cell x, z (from uCell0), face 0..5 (+X -X +Y -Y +Z -Z)
@@ -1253,8 +1254,8 @@ async function loadClouds(files) {
 function drawClouds(c, day, skyCol) {
     if (!cloudMask) return;
     const drift = (performance.now() / 1000 * CLOUD_SPEED) % (cloudMask.w * CELL);
-    // world x of cell i's west edge: i * 12 - drift (the texture is read at x + drift); z: j * 12 - 0.33 (the game's z nudge)
-    const ccx = Math.floor((c.pos[0] + drift) / CELL), ccz = Math.floor((c.pos[2] + 0.33) / CELL), N = Math.ceil(CLOUD_RANGE / CELL);
+    // world x of cell i's west edge: i * 12 - drift (the texture is read at x + drift); z: j * 12 - 3.96 (the game's z offset)
+    const ccx = Math.floor((c.pos[0] + drift) / CELL), ccz = Math.floor((c.pos[2] + CLOUD_DZ) / CELL), N = Math.ceil(CLOUD_RANGE / CELL);
     const key = ccx + ',' + ccz;
     if (key !== cloudKey) {   // the cells around the camera: rebuilt when it (or the drift) crosses a cell
         cloudKey = key; cloudCell0 = [ccx - N, ccz - N];
@@ -1276,7 +1277,7 @@ function drawClouds(c, day, skyCol) {
     const U = cloudProg.u, far = Math.min(CLOUD_RANGE, Math.max(320, c.radius * 1.8));
     gl.useProgram(cloudProg.p); gl.bindVertexArray(cloudVao);
     gl.uniformMatrix4fv(U.uVP, false, c.VP);
-    gl.uniform3f(U.uOrigin, cloudCell0[0] * CELL - drift - c.pos[0], CLOUD_Y - c.pos[1], cloudCell0[1] * CELL - 0.33 - c.pos[2]);
+    gl.uniform3f(U.uOrigin, cloudCell0[0] * CELL - drift - c.pos[0], CLOUD_Y - c.pos[1], cloudCell0[1] * CELL - CLOUD_DZ - c.pos[2]);
     gl.uniform4f(U.uFade, far * 0.55, far, c.fly ? 0 : cam.dist * 0.3, c.fly ? 0 : cam.dist * 0.85);
     const lit = 0.16 + 0.84 * day;
     gl.uniform3f(U.uLight, Math.min(1, lit + skyCol[0] * 0.05), Math.min(1, lit + skyCol[1] * 0.05), Math.min(1, lit * 1.02));
