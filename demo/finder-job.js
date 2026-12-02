@@ -11,7 +11,7 @@ import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
 
 let mods = null;
-const load = () => mods ??= Promise.all([import('./vanilla/structures/index.js'), import('./vanilla/structures/locate.js'), import('./vanilla/biome-locate.js')]);
+const load = () => mods ??= Promise.all([import('./vanilla/structures/index.js'), import('./vanilla/structures/locate.js'), import('./vanilla/biome-locate.js'), import('./vanilla/structures/types.js')]);
 
 // the last locator, kept across world rebuilds by the same generator (the block assets arriving rebuild the worker's world,
 // but structure starts don't depend on them): its caches and parsed templates stay warm
@@ -22,7 +22,8 @@ async function locatorFor(world) {
     const [{createStructureGenerator}, {createLocator}] = await load();
     const L = world.loader;
     const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
-    const sg = createStructureGenerator({seed: BigInt(world.seed), loader: L, generator: world.gen, biomeSource: world.bs, templates});
+    // the world's own dimension: its structure sets (nether complexes, end cities…), generator and biome source
+    const sg = createStructureGenerator({seed: BigInt(world.seed), loader: L, generator: world.gen, biomeSource: world.bs, templates, dimension: world.dim ?? 'overworld'});
     world.finderLocator = createLocator(sg);
     last = {id: world.genId, L: world.finderLocator};
     return world.finderLocator;
@@ -33,19 +34,31 @@ export async function findJob(world, m) {
     if (!world.exact) return done({failed: true, error: 'the finder needs the exact generator'});
     if (m.op === 'biome') {
         const [, , {searchRange}] = await load();
-        return done({hit: searchRange(world.bs.getNoiseBiomeId, new Set(m.ids), m.x, m.y, m.z, m.i0, m.i1)});
+        // the page's biome ids (exact.js VBIOMES) → this dimension's generator ids (world.gid maps them the other way)
+        const want = new Set(); world.gid.forEach((page, g) => { if (m.ids.includes(page)) want.add(g); });
+        return done({hit: searchRange(world.bs.getNoiseBiomeId, want, m.x, m.y, m.z, m.i0, m.i1)});
     }
     if (m.op === 'grid') {
         const S = m.S, ids = new Uint8Array(S * S), x0 = m.tx * S * m.bpp, z0 = m.tz * S * m.bpp, qy = m.y >> 2;
-        for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) ids[j * S + i] = world.bs.getNoiseBiomeId((x0 + i * m.bpp) >> 2, qy, (z0 + j * m.bpp) >> 2);
+        for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) ids[j * S + i] = world.gid[world.bs.getNoiseBiomeId((x0 + i * m.bpp) >> 2, qy, (z0 + j * m.bpp) >> 2)];   // page ids
         return done({ids});
     }
-    const L = await locatorFor(world);
-    if (m.op === 'cells') return done({starts: L.cells(m.set, m.gx, m.gz, m.n)});
-    if (m.op === 'nearest') {   // filter: {ids: [structure ids]} or {start: regex source} / {template: regex source} (variants)
+    const L = await locatorFor(world), [, , , {STRUCTURE_TYPES}] = await load();
+    // end cities: whether the city has a ship (its pieces, generated here: a few ms a city) goes into the start's info
+    const ann = st => {
+        if (!st || st.id !== 'minecraft:end_city' || st.info?.ship !== undefined) return st;
+        const s = L.sg.getStructure(st.id), stub = STRUCTURE_TYPES[s.type]?.(L.sg.makeContext(s, st.cx, st.cz), s.def);
+        const pieces = typeof stub?.pieces === 'function' ? stub.pieces() : stub?.pieces ?? [];
+        st.info = {...st.info, ship: pieces.some(q => /end_city\/ship/.test(q.templateId ?? '')) ? 'ship' : ''};
+        return st;
+    };
+    if (m.op === 'cells') return done({starts: L.cells(m.set, m.gx, m.gz, m.n).map(ann)});
+    if (m.op === 'nearest') {   // filter: {ids: [structure ids]} and/or {field, re} (variants: a village's start piece, a portal's template, a ship)
         const f = m.filter, re = f?.re ? new RegExp(f.re) : null;
-        const test = !f ? null : st => (!f.ids || f.ids.includes(st.id)) && (!re || re.test(st.info?.[f.field] ?? ''));
-        return done(L.nearest(m.set, m.x, m.z, m.n, test, m.maxDist, m.timeLimit));
+        const test = !f ? null : st => (!f.ids || f.ids.includes(st.id)) && (!re || re.test(ann(st).info?.[f.field] ?? ''));
+        const r = L.nearest(m.set, m.x, m.z, m.n, test, m.maxDist, m.timeLimit);
+        r.starts.forEach(ann);
+        return done(r);
     }
     if (m.op === 'rings') {
         const all = L.sg.state.ringPositions(L.sg.sets.get(m.set).placement), out = [];
@@ -58,8 +71,8 @@ export async function findJob(world, m) {
         return done({rings: out, count: all.length});
     }
     if (m.op === 'detail') {
-        const st = L.startAt(m.set, m.cx, m.cz);
-        return done({detail: st ? L.detail(st) : null});
+        const st = ann(L.startAt(m.set, m.cx, m.cz));
+        return done({detail: st ? {...L.detail(st), ship: st.info?.ship === 'ship'} : null});
     }
     return done({failed: true, error: 'unknown finder op ' + m.op});
 }

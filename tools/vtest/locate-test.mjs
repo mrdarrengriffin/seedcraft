@@ -1,10 +1,11 @@
 // node locate-test.mjs <seed> <answers.txt>
 // The finder's /locate (demo/vanilla/structures/locate.js, demo/vanilla/biome-locate.js) against the official server's answers
 // (tools/locate-ref.mjs writes them: "<x> <y> <z> structure|biome <id or #tag> => The nearest … is at [x, y, z] (d blocks away)").
-// VANILLA_DATA=<dir with minecraft/…> as finder-test.mjs.
+// VANILLA_DATA=<dir with minecraft/…> as finder-test.mjs. DIM=nether|end for answers locate-ref.mjs got in that dimension.
 import fs from 'node:fs'; import zlib from 'node:zlib';
 import { createGenerator } from '../../demo/vanilla/terrain.js';
 import { createBiomeSource } from '../../demo/vanilla/biomes.js';
+import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
 import { createLocator } from '../../demo/vanilla/structures/locate.js';
 import { searchRange, spiralLength, locateBiomeDist, LOCATE_BIOME } from '../../demo/vanilla/biome-locate.js';
@@ -16,9 +17,12 @@ const here = new URL('.', import.meta.url);
 const dataRoot = process.env.VANILLA_DATA ? new URL('file:///' + process.env.VANILLA_DATA.replace(/\\/g, '/').replace(/\/?$/, '/')) : new URL('../vanilla/data/', here);
 const loader = fileLoader(dataRoot);
 const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(new URL(`${ns}/structure/${p}.nbt`, dataRoot)))); };
-const generator = createGenerator(BigInt(seed), loader);
-const bs = createBiomeSource(generator);
-const sg = createStructureGenerator({ seed, loader, generator, biomeSource: bs, templates });
+// DIM=nether|end: answers locate-ref.mjs got in that dimension (its generator, biome source and structure sets)
+const dim = process.env.DIM ?? 'overworld';
+let generator, bs;
+if (dim === 'overworld') { generator = createGenerator(BigInt(seed), loader); bs = createBiomeSource(generator); }
+else { const cg = createChunkGenerator(seed, loader, { dimension: dim }); generator = cg.gen; bs = cg.biomes; }
+const sg = createStructureGenerator({ seed, loader, generator, biomeSource: bs, templates, dimension: dim });
 const L = createLocator(sg);
 const setOfStructure = id => [...sg.sets.values()].find(s => s.structures.some(o => o.id === id))?.id;
 
@@ -44,5 +48,5 @@ for (const line of fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
   good ? ok++ : bad++;
   console.log(good ? 'OK  ' : 'DIFF', q.padEnd(58), 'game', theirs.padEnd(36), good ? '' : 'mine ' + mine, `${(performance.now() - t0).toFixed(0)} ms`);
 }
-console.log(`seed ${seed}: ${ok} of ${ok + bad} /locate answers match the official server`);
+console.log(`seed ${seed} ${dim}: ${ok} of ${ok + bad} /locate answers match the official server`);
 process.exitCode = bad ? 1 : 0;

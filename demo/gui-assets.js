@@ -35,6 +35,8 @@ export const ITEMS = {
     echo_shard: 'item/echo_shard', emerald: 'item/emerald', clock: 'item/clock_00', bundle: 'item/bundle', trial_key: 'item/trial_key',
     sandstone: 'block/chiseled_sandstone', mossy_cobblestone: 'block/mossy_cobblestone', prismarine: 'block/prismarine_bricks', sand: 'block/sand',
     filled_map: 'item/filled_map', rail: 'block/rail', campfire: 'item/campfire',   // finder.js: buried treasure, mineshafts, abandoned camps
+    nether_brick: 'item/nether_brick', gilded_blackstone: 'block/gilded_blackstone', bone_block: 'block/bone_block_side', purpur: 'block/purpur_block',   // Nether, End
+    amethyst_shard: 'item/amethyst_shard', spawner: 'block/spawner', water_bucket: 'item/water_bucket',   // decoration finds: geodes, dungeons, wells
 };
 
 let urls = [];

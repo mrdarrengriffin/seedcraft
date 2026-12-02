@@ -14,7 +14,7 @@ import {spiralLength, LOCATE_BIOME, locateBiomeDist} from './vanilla/biome-locat
 const app = () => globalThis.__app, ui = () => globalThis.__ui;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-const DEFAULT_HIDDEN = ['mineshafts', 'ruined_portals', 'shipwrecks', 'ocean_ruins', 'buried_treasures'].map(k => 'minecraft:' + k);
+const DEFAULT_HIDDEN = ['mineshafts', 'ruined_portals', 'shipwrecks', 'ocean_ruins', 'buried_treasures', 'nether_fossils'].map(k => 'minecraft:' + k);
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('./finder.css', import.meta.url).href; document.head.append(css);
 
@@ -23,7 +23,7 @@ const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = n
 const S = (set, label, icon, color, under, structures, place) => ({id: 'minecraft:' + set, key: set, label, icon, color, under,
     structures: structures.map(([id, v]) => ({id: 'minecraft:' + id, label: v})), ...place});
 const CAMPS = 'bamboo_jungle birch_forest cherry_grove dappled_forest flower_forest forest meadow old_growth_pine_taiga old_growth_birch_forest old_growth_spruce_taiga pale_garden savanna snowy_taiga sparse_jungle swamp taiga windswept_forest wooded_badlands'.split(' ');
-const SETS = [
+const OVERWORLD = [
     S('villages', 'Village', 'bell', '#f5c542', false, [['village_plains', 'Plains'], ['village_desert', 'Desert'], ['village_savanna', 'Savanna'], ['village_snowy', 'Snowy'], ['village_taiga', 'Taiga']], {type: 'random_spread', spacing: 34}),
     S('pillager_outposts', 'Pillager Outpost', 'crossbow', '#e74c3c', false, [['pillager_outpost', '']], {type: 'random_spread', spacing: 32, frequency: 0.2}),
     S('woodland_mansions', 'Woodland Mansion', 'totem', '#b0703c', false, [['mansion', '']], {type: 'random_spread', spacing: 80}),
@@ -43,21 +43,44 @@ const SETS = [
     S('buried_treasures', 'Buried Treasure', 'filled_map', '#ffd54f', true, [['buried_treasure', '']], {type: 'random_spread', spacing: 1, frequency: 0.01}),
     S('mineshafts', 'Mineshaft', 'rail', '#a1887f', true, [['mineshaft', ''], ['mineshaft_mesa', 'Badlands']], {type: 'random_spread', spacing: 1, frequency: 0.004}),
 ];
+// the Nether: fortresses and bastions share one structure set (nether_complexes, a weighted choice per start): two rows here,
+// each showing its own structure (only), the set's placement jobs shared between them
+const NETHER = [
+    {...S('nether_complexes', 'Nether Fortress', 'nether_brick', '#c0392b', false, [['fortress', '']], {type: 'random_spread', spacing: 27}), key: 'fortress', uid: 'minecraft:fortress', only: 'minecraft:fortress'},
+    {...S('nether_complexes', 'Bastion Remnant', 'gilded_blackstone', '#5d4c63', false, [['bastion_remnant', '']], {type: 'random_spread', spacing: 27}), key: 'bastion', uid: 'minecraft:bastion_remnant', only: 'minecraft:bastion_remnant'},
+    {...S('nether_fossils', 'Nether Fossil', 'bone_block', '#e8e0c8', false, [['nether_fossil', '']], {type: 'random_spread', spacing: 2}), key: 'nether_fossils'},
+    {...S('ruined_portals', 'Ruined Portal', 'flint_and_steel', '#9b59b6', false, [['ruined_portal_nether', '']], {type: 'random_spread', spacing: 40}), key: 'nether_portals'},
+];
+// the End: cities (a ship with an elytra in some of them: the pieces tell, finder-job.js)
+const END = [S('end_cities', 'End City', 'purpur', '#c39bd3', false, [['end_city', '']], {type: 'random_spread', spacing: 20})];
+const SETS_BY = {overworld: OVERWORLD, nether: NETHER, end: END};
+let SETS = OVERWORLD, setById, structById, setsDim = null;
+/** The current dimension's sets (main.js app.dimension; it can change in place). */
+function useDim(dim = app()?.dimension ?? 'overworld') {
+    if (dim === setsDim) return;
+    setsDim = dim; SETS = SETS_BY[dim] ?? OVERWORLD;
+    setById = new Map(SETS.map(s => [s.id, s]));
+    structById = new Map(SETS.flatMap(s => s.structures.map(t => [t.id, {set: s, ...t}])));
+    if (selected && !SETS.includes(selected)) { selected = null; results = []; }
+}
+const uidOf = s => s.uid ?? s.id;
 // the /locate argument for "any variant": a structure tag when the game has one, else none (a set of several structures)
 const LOCATE_TAG = {abandoned_camp: '#minecraft:abandoned_camp', villages: '#minecraft:village', ruined_portals: '#minecraft:ruined_portal', shipwrecks: '#minecraft:shipwreck', ocean_ruins: '#minecraft:ocean_ruin', mineshafts: '#minecraft:mineshaft'};
 // extra variants that only the start's pieces tell apart
 const EXTRA = {villages: [{key: 'zombie', label: 'Zombie (abandoned)', field: 'start', re: '/zombie/'}],
-    ruined_portals: [{key: 'giant', label: 'Giant portal', field: 'template', re: 'giant_portal'}]};
+    ruined_portals: [{key: 'giant', label: 'Giant portal', field: 'template', re: 'giant_portal'}],
+    nether_portals: [{key: 'giant', label: 'Giant portal', field: 'template', re: 'giant_portal'}],
+    end_cities: [{key: 'ship', label: 'With a ship', field: 'ship', re: 'ship'}]};
 for (const l of Object.values(EXTRA)) for (const e of l) { const re = new RegExp(e.re); e.test = st => re.test(st.info?.[e.field] ?? ''); }
-const setById = new Map(SETS.map(s => [s.id, s]));
-const structById = new Map(SETS.flatMap(s => s.structures.map(t => [t.id, {set: s, ...t}])));
 /** Cells per worker job (n×n): 4 for sparse sets (16 cells: small jobs, so the first icons come back quickly and the view's
  *  blocks spread over every worker), more for the one-chunk grids (mineshafts, buried treasure: cheap cells). */
 const blockN = s => s.spacing >= 16 ? 4 : s.spacing >= 4 ? 16 : 32;
 const blockSpan = s => blockN(s) * s.spacing * 16;
 /** Typical distance between starts, for deciding at which zoom a set's icons are worth drawing. */
 const typical = s => s.type === 'concentric_rings' ? 6400 : s.spacing * 16 / Math.sqrt(s.frequency ?? 1);
-const label = st => { const t = structById.get(st.id), s = t?.set; if (!s) return st.id; const v = t.label, z = EXTRA[s.key]?.find(e => e.test(st)); return (z ? (s.key === 'villages' ? 'Zombie ' : 'Giant ') : '') + (v && s.key !== 'abandoned_camp' ? v + ' ' : '') + s.label; };
+const label = st => { const t = structById.get(st.id), s = t?.set; if (!s) return st.id; const v = t.label, z = EXTRA[s.key]?.find(e => e.test(st));
+    if (s.key === 'end_cities') return 'End City' + (st.info?.ship === 'ship' ? ' with a ship' : '');
+    return (z ? (s.key === 'villages' ? 'Zombie ' : 'Giant ') : '') + (v && s.key !== 'abandoned_camp' ? v + ' ' : '') + s.label; };
 const fdiv = (a, b) => Math.floor(a / b);
 
 // ---- state: worker results per seed/epoch ---------------------------------------------------------------------------------
@@ -105,6 +128,7 @@ function store_(key, d) {
 function checkEpoch() {
     const a = app();
     if (!a) return false;
+    useDim(a.dimension);
     // the map's epoch, not the 3D view's: finds stay while the 3D chunks are cleared (game data arriving, the nether's cut)
     if (a.mapEpoch !== F.epoch || a.seed !== F.seed || a.dimension !== F.dim) {
         const was = F.seed;
@@ -182,6 +206,7 @@ let filters = {};
 try { filters = JSON.parse(store.get('seedx-finder-filter') ?? '{}') ?? {}; } catch { filters = {}; }
 const filterOf = s => filters[s.key] ?? 'any';
 function matches(s, st, f = filterOf(s)) {
+    if (s.only && st.id !== s.only) return false;
     if (f === 'any') return true;
     const ex = EXTRA[s.key]?.find(e => e.key === f);
     return ex ? ex.test(st) : st.id === f;
@@ -193,9 +218,10 @@ function locateArg(s, f = filterOf(s)) {
 }
 /** The filter as the workers take it (finder-job.js 'nearest'). */
 function workerFilter(s, f = filterOf(s)) {
-    if (f === 'any') return null;
+    const only = s.only ? {ids: [s.only]} : {};
+    if (f === 'any') return s.only ? only : null;
     const ex = EXTRA[s.key]?.find(e => e.key === f);
-    return ex ? {field: ex.field, re: ex.re} : {ids: [f]};
+    return ex ? {...only, field: ex.field, re: ex.re} : {ids: [f]};
 }
 const hidden = () => app()?.mapLayers?.hidden ?? new Set();
 
@@ -343,6 +369,7 @@ const structUI = {
     refresh() { this.list(); if (selected) this.open(selected); },
     list() {
         if (!this.root) return;
+        useDim();
         const a = app(), q = $('flStructQ').value.trim().toLowerCase(), exact = !!a?.exact;
         const ul = $('flSets'), note = $('flStructNote');
         if (!exact) {   // the approximate world: its own structure list and nearest-structure jump (main.js)
@@ -363,14 +390,14 @@ const structUI = {
         ul.replaceChildren(...SETS.filter(s => !q || s.label.toLowerCase().includes(q) || s.structures.some(t => t.label.toLowerCase().includes(q))).map(s => {
             const li = document.createElement('li'), f = filterOf(s), fl = f === 'any' ? '' : (structById.get(f)?.label || EXTRA[s.key]?.find(e => e.key === f)?.label || '');
             li.className = 'fl-set' + (selected === s ? ' on' : '');
-            li.innerHTML = `<label class="check"><input type="checkbox"${H.has(s.id) ? '' : ' checked'} aria-label="Show ${esc(s.label)} on the map"><span class="box" aria-hidden="true"></span></label>
+            li.innerHTML = `<label class="check"><input type="checkbox"${H.has(uidOf(s)) ? '' : ' checked'} aria-label="Show ${esc(s.label)} on the map"><span class="box" aria-hidden="true"></span></label>
                 <img alt="" class="icon"><button class="fl-name" type="button" aria-expanded="${selected === s}" data-tip="${esc(s.label)}${s.under ? '\nUnderground' : ''}\nShow the nearest, /locate and variants">${esc(s.label)}${fl ? `<span class="fl-tag">${esc(fl)}</span>` : ''}</button>
                 <span class="dot${s.under ? ' under' : ''}" aria-hidden="true"></span>
                 <button class="btn ghost square go" type="button" aria-label="Go to the nearest ${esc(s.label)}" data-tip="Go to the nearest">→</button>`;
             li.querySelector('img').src = iconFor(s.icon, s.color);
             li.style.setProperty('--dot', s.color);
             li.querySelector('input').addEventListener('change', e => {
-                const h = hidden(); if (e.target.checked) h.delete(s.id); else h.add(s.id);
+                const h = hidden(); if (e.target.checked) h.delete(uidOf(s)); else h.add(uidOf(s));
                 store.set('seedx-hidden', JSON.stringify([...h]));
             });
             li.querySelector('.fl-name').addEventListener('click', () => { if (selected === s) this.close(); else this.open(s); });
@@ -497,6 +524,10 @@ Portal room at ${d.portal.join(', ')}`;
 };
 
 // ---- the Biomes section -------------------------------------------------------------------------------------------------------
+// the biomes each dimension's generator places (the list shows the current dimension's)
+const DIM_BIOMES = {nether: new Set(['nether_wastes', 'soul_sand_valley', 'crimson_forest', 'warped_forest', 'basalt_deltas'].map(n => 'minecraft:' + n)),
+    end: new Set(['the_end', 'end_highlands', 'end_midlands', 'small_end_islands', 'end_barrens'].map(n => 'minecraft:' + n))};
+const NOT_OVERWORLD = new Set([...DIM_BIOMES.nether, ...DIM_BIOMES.end, 'minecraft:the_void']);
 const CAVE = new Set(['minecraft:lush_caves', 'minecraft:dripstone_caves', 'minecraft:deep_dark', 'minecraft:sulfur_caves']);
 const LAYER_Y = {'minecraft:deep_dark': -40};
 let biome = null, biomeLayer = 'surface', biomeOn = true, biomeHit = null, coverage = null;
@@ -518,7 +549,8 @@ const biomeUI = {
         if (!this.root) return;
         const q = $('flBiomeQ').value.trim().toLowerCase(), exact = !!app()?.exact;
         $('flBiomeNote').textContent = exact ? '' : 'The biome finder needs the game data (Minecraft 26.3).';
-        const ids = VBIOMES.map((n, i) => i).filter(i => !q || biomeLabel(VBIOMES[i]).toLowerCase().includes(q) || VBIOMES[i].includes(q))
+        const dim = app()?.dimension ?? 'overworld', inDim = n => (DIM_BIOMES[dim] ? DIM_BIOMES[dim].has(n) : !NOT_OVERWORLD.has(n));
+        const ids = VBIOMES.map((n, i) => i).filter(i => inDim(VBIOMES[i])).filter(i => !q || biomeLabel(VBIOMES[i]).toLowerCase().includes(q) || VBIOMES[i].includes(q))
             .sort((a, b) => biomeLabel(VBIOMES[a]).localeCompare(biomeLabel(VBIOMES[b])));
         $('flBiomes').replaceChildren(...(exact ? ids : []).map(b => {
             const li = document.createElement('li');
@@ -653,7 +685,8 @@ function drawStructures(ctx, v) {
             const bs = blockSpan(s), n0x = fdiv(cam.x - R, bs), n1x = fdiv(cam.x + R, bs), n0z = fdiv(cam.z - R, bs), n1z = fdiv(cam.z + R, bs);
             if ((n1x - n0x + 1) * (n1z - n0z + 1) > 600) continue;
             for (let bz = n0z; bz <= n1z; bz++) for (let bx = n0x; bx <= n1x; bx++) {
-                // after the coarse level of the map tiles, ahead of the detailed one (main.js: -2e7 / -1e7 + distance)
+                // after the coarse levels of the map, ahead of the detailed one (main.js: -3e7 / -2e7 / -1e7 + distance): a
+                // view's icons are a second or two of the workers' time
                 const l = cellsBlock(s, bx, bz, ICON_PRI + Math.hypot((bx + 0.5) * bs - cam.x, (bz + 0.5) * bs - cam.z) * zc);
                 if (l) for (const st of l) starts.push(st);
             }
