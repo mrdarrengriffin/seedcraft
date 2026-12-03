@@ -92,7 +92,7 @@ an on-screen pad) and every view has its own link.
 <td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="A village in the 3D view on a phone" width="260"></td>
 </tr>
 <tr>
-<td><img src="docs/caves.webp" alt="Fly mode in a lush cave under seed 20261130: glow berry vines, moss and dripleaf over a stream, at Y −33"></td>
+<td><img src="docs/caves.webp" alt="Fly mode in a lush cave under seed 20261130: glow berry vines and moss over stone steps and a trickle of water, at Y −33"></td>
 </tr>
 </table>
 
