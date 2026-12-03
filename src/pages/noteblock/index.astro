@@ -1,0 +1,643 @@
+---
+// /noteblock/ — the note block music maker: a step sequencer over the note block's 25 pitches, one instrument per layer,
+// played in the browser, with the right-clicks and the block beneath for every note, a build guide (repeater delays), a
+// shareable link (#s=…) and Note Block Studio (.nbs) files.
+// The model: src/lib/noteblock.ts (tested by test/noteblock.test.ts); the sound: src/lib/noteblock-audio.ts; the examples:
+// src/lib/noteblock-demos.ts. Block textures are read at run time in the visitor's browser (demo/game-icons.js), never
+// shipped; the game's sounds only ever come from the visitor's own game folder.
+import Site from '@/layouts/Site.astro';
+import {toolBySlug} from '@/data/tools';
+import {INSTRUMENTS} from '@/lib/noteblock';
+import {DEMOS} from '@/lib/noteblock-demos';
+
+const slug = 'noteblock';
+const tool = toolBySlug(slug);
+const jsonLd = {
+  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Note block music maker', url: `https://seedcraft.app/${slug}/`,
+  description: 'Write music for note blocks, play it in the browser, and see the right-clicks and blocks each note needs. Unofficial; not affiliated with Mojang or Microsoft.',
+  applicationCategory: 'GameApplication', operatingSystem: 'Any',
+  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
+  isAccessibleForFree: true,
+};
+const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitches' : `F♯${3 + i.octave} to F♯${5 + i.octave}`;
+---
+<Site
+  title="Note block music maker for Minecraft: Java Edition · Seedcraft"
+  description="Write tunes for note blocks on a piano roll, hear them in your browser, and get the right-clicks and the block beneath for every note. Free, no ads."
+  ogTitle="Note block music maker · Seedcraft"
+  tool={slug}
+  jsonLd={jsonLd}
+>
+  <div class="page-head">
+    <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Note block music</h1>
+    <p class="lede">Write a tune on the grid, hear it, then build it: every note shows how many times to right-click its note
+      block, and the block beneath picks the instrument. Share it as a link or as a Note Block Studio file.</p>
+  </div>
+
+  <section class="panel transport" aria-label="Song">
+    <div class="row">
+      <button class="btn primary play" type="button" id="play" aria-keyshortcuts="Space"><span class="tri" aria-hidden="true"></span><span id="playLabel">Play</span></button>
+      <label class="check"><input type="checkbox" id="loop" checked> Loop</label>
+      <label class="field" for="ticks" title="Redstone ticks a step (a tick is 0.1 seconds)"><span class="label">Step</span><input id="ticks" type="number" min="1" max="40" inputmode="numeric"><span class="unit">ticks</span></label>
+      <label class="field" for="length"><span class="label">Length</span><input id="length" type="number" min="1" max="2048" inputmode="numeric"><span class="unit">steps</span></label>
+      <span class="note" id="tempoNote"></span>
+    </div>
+    <div class="row">
+      <label class="field grow name" for="name"><span class="label">Name</span><input id="name" type="text" maxlength="60" spellcheck="false" autocomplete="off" placeholder="Untitled"></label>
+      <label class="field" for="demo"><span class="label">Examples</span>
+        <select id="demo"><option value="">Choose…</option>{DEMOS.map(d => <option value={d.id}>{d.name}</option>)}<option value="new">A blank song</option></select></label>
+    </div>
+    <div class="row">
+      <button class="btn" type="button" id="share">Copy link</button>
+      <button class="btn" type="button" id="undo" aria-keyshortcuts="Control+Z" disabled>Undo</button>
+      <button class="btn" type="button" id="redo" aria-keyshortcuts="Control+Y" disabled>Redo</button>
+      <button class="btn" type="button" id="importBtn">Open .nbs</button>
+      <input type="file" id="importFile" accept=".nbs" hidden>
+      <button class="btn" type="button" id="exportBtn">Save .nbs</button>
+    </div>
+    <p class="note msg" id="msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="layersTitle">
+    <div class="row head">
+      <h2 id="layersTitle">Layers</h2>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="addLayer">Add a layer</button>
+    </div>
+    <p class="note">Each layer is one instrument. Pick a layer, then put notes on the grid below. Number keys 1 to 9 pick a layer too.</p>
+    <ol class="layers" id="layers"></ol>
+    <div class="mc-panel palette" role="group" aria-labelledby="paletteTitle">
+      <p class="mc-title" id="paletteTitle">The block beneath the note block</p>
+      <div class="slots" id="slots">
+        {INSTRUMENTS.map((I, i) => (
+          <button type="button" class="mc-slot has-tip" data-inst={i} aria-label={`${I.name}: ${I.blocks}`}>
+            <img class="mc-icon" data-item={I.item} alt="" width="32" height="32" style={`background:${I.color}`} />
+            <span class="mc-tip" aria-hidden="true"><span>{I.name}</span><span class="c-gray">{I.blocks}</span><span class="c-dark">{range(I)}</span></span>
+          </button>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="gridTitle">
+    <div class="row head">
+      <h2 id="gridTitle">Notes</h2>
+      <span class="layer-now" id="layerNow"></span>
+      <span class="grow"></span>
+      <label class="check"><input type="checkbox" id="hoverSound" checked> Hear notes on hover</label>
+      <label class="check"><input type="checkbox" id="follow" checked> Follow the playhead</label>
+    </div>
+    <div class="roll">
+      <div class="keys" id="keys" role="group" aria-label="Pitches: play one to hear it"></div>
+      <div class="scroller" id="scroller">
+        <div class="track" id="track">
+          <canvas id="grid" tabindex="0" aria-roledescription="note grid"
+            aria-label="Notes. Arrow keys move, Enter puts or takes away a note, Space plays, Shift and Space plays from here."
+            aria-describedby="status"></canvas>
+        </div>
+      </div>
+    </div>
+    <p class="note status" id="status" aria-live="polite">Click or tap a square to put a note there; click it again to take it away. Drag to draw several.
+      The number on a note is how many times to right-click its note block.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="guideTitle">
+    <h2 id="guideTitle">Build guide</h2>
+    <p id="summary"></p>
+    <ul class="counts" id="counts"></ul>
+    <details id="guideBox">
+      <summary>Step by step: what plays when, and the repeaters between</summary>
+      <p class="note">Steps are counted from 1. A repeater delays 1 to 4 redstone ticks; the delay before each step is from the step that
+        played before it (from the start for the first).</p>
+      <ol class="guide" id="guide"></ol>
+    </details>
+  </section>
+
+  <section class="panel" aria-labelledby="soundTitle">
+    <h2 id="soundTitle">Sounds</h2>
+    <p id="soundState"></p>
+    <p class="note">Mojang's servers don't let web pages read the game's sounds, so by default each instrument is made in your browser:
+      close to the game, not the same. If you have the game on this computer, pick its <b>assets</b> folder (in your game folder,
+      for example <code>%APPDATA%\.minecraft\assets</code> on Windows) and the page plays the real note block sounds. They're read on
+      this device and kept in this browser; nothing is uploaded.</p>
+    <div class="row">
+      <button class="btn" type="button" id="soundsBtn">Use my game's sounds…</button>
+      <input type="file" id="soundsDir" hidden multiple webkitdirectory>
+      <button class="btn" type="button" id="forgetBtn" hidden>Go back to made-up sounds</button>
+    </div>
+  </section>
+
+  <section class="panel about">
+    <h2>How note blocks work</h2>
+    <p>A note block plays when it's powered or hit, and only if the block above it is air. Right-clicking it raises it a semitone, from
+      0 clicks (F♯) up to 24 (F♯ two octaves higher); one more click goes back to 0. The note plays at 2<sup>(clicks − 12) / 12</sup>
+      times the sound's own pitch, so 12 clicks is the sound as recorded.</p>
+    <p>The block beneath picks the instrument: wood gives the bass, sand the snare, glass clicks and sticks, stone the bass drum, gold
+      the bell, and so on (point at a block above to see). Most instruments span the harp's F♯3 to F♯5; the bass and didgeridoo sit
+      two octaves lower, the guitar one lower, the flute and cow bell one higher, and the bell, chime and xylophone two higher.
+      The copper blocks (and their weathered stages) give a trumpet.</p>
+    <p>Each step of the song lasts a whole number of redstone ticks (0.1 s each), because repeaters delay in redstone ticks: chain
+      repeaters set to 1 to 4 ticks between the note blocks of one step and the next. Notes in the same step are wired to the same
+      line. <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
+  </section>
+</Site>
+
+<style>
+  .panel + .panel { margin-top: var(--s4); }
+  .transport { display: flex; flex-direction: column; gap: var(--s3); }
+  input, select { font-size: 16px; }
+  @media (min-width: 720px) { input, select { font-size: inherit; } }
+  .field input[type="number"] { width: 5ch; }
+  .field .unit { color: var(--text-muted); }
+  .field select { background: none; cursor: pointer; color: inherit; border: 0; }
+  .field select option { background: var(--surface-solid); }
+  .name { min-width: 200px; }
+  .name input { width: 100%; }
+  .check { display: inline-flex; align-items: center; gap: var(--s2); height: var(--h); cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+  .play { min-width: 96px; }
+  .tri { width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 9px; border-color: transparent transparent transparent currentColor; }
+  .play.on .tri { width: 9px; height: 10px; border: 0; background: currentColor; }
+  .msg:empty { display: none; }
+  .head h2 { line-height: var(--h); }
+  .layer-now { color: var(--text-muted); }
+
+  .layers { list-style: none; margin: var(--s3) 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .layers :global(li) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2); border: 1px solid transparent; border-radius: var(--radius); }
+  .layers :global(li.on) { border-color: var(--accent); background: var(--surface-raised); }
+  .layers :global(.pick) { display: inline-flex; align-items: center; gap: var(--s2); min-width: 0; flex: 1 1 180px; background: none; border: 0; color: var(--text); cursor: pointer; padding: 2px 0; text-align: left; font: inherit; }
+  .layers :global(.pick:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .layers :global(.sw) { width: 12px; height: 28px; flex: none; border-radius: var(--radius); }
+  .layers :global(.pick img) { width: 32px; height: 32px; image-rendering: pixelated; flex: none; }
+  .layers :global(.pick .t) { display: flex; flex-direction: column; min-width: 0; }
+  .layers :global(.pick .t span) { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .layers :global(input[type="range"]) { width: 90px; accent-color: var(--accent); }
+  .layers :global(li.muted .pick) { opacity: 0.5; }
+
+  .palette { margin-top: var(--s3); }
+  .palette .mc-title { margin: 0 0 var(--s2); }
+  .slots { display: flex; flex-wrap: wrap; gap: 0; }
+  .slots .mc-slot { padding: 0; cursor: pointer; font: inherit; }
+  .slots .mc-slot.on::after { content: ""; position: absolute; inset: -2px; border: 2px solid #fff; pointer-events: none; z-index: 3; }
+  .slots .mc-slot:hover::before, .slots .mc-slot:focus-visible::before { content: ""; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: calc(16 * var(--px)); height: calc(16 * var(--px)); background: rgba(255, 255, 255, 0.45); z-index: 2; pointer-events: none; }
+  .slots .mc-slot:focus-visible { outline: 2px solid #000; }
+  .slots .mc-tip { left: 0; top: calc(100% + 6px); }
+  .slots .mc-slot:nth-child(n+11) .mc-tip { left: auto; right: 0; }
+  @media (min-width: 720px) { .slots .mc-slot:nth-child(n+11) .mc-tip { left: 0; right: auto; } .slots .mc-slot:nth-child(n+15) .mc-tip { left: auto; right: 0; } }
+
+  .roll { display: flex; margin-top: var(--s2); border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); overflow: hidden; }
+  .keys { flex: none; width: 64px; display: flex; flex-direction: column; padding-top: 20px; border-right: 1px solid var(--border); background: var(--surface-solid); }
+  .keys :global(button) { height: 20px; display: flex; align-items: center; justify-content: space-between; gap: 2px; padding: 0 6px; border: 0; border-top: 1px solid #0003;
+    background: #d9dde2; color: #111; font: 11px/1 var(--mono); cursor: pointer; }
+  .keys :global(button.sharp) { background: #2a2e34; color: #e6e8eb; }
+  .keys :global(button:hover), .keys :global(button.hot) { background: var(--accent-hover); color: #fff; }
+  .keys :global(button:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .keys :global(button span) { opacity: 0.7; }
+  .scroller { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+  .track { position: relative; min-width: 100%; }
+  #grid { position: sticky; left: 0; display: block; touch-action: pan-x pan-y; cursor: pointer; }
+  #grid:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .status { min-height: 32px; margin-top: var(--s2); }
+
+  .counts { list-style: none; margin: var(--s2) 0 var(--s3); padding: 0; display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); }
+  .counts :global(li) { display: inline-flex; align-items: center; gap: var(--s2); }
+  .counts :global(img), .guide :global(img) { width: 16px; height: 16px; image-rendering: pixelated; vertical-align: middle; }
+  details summary { cursor: pointer; width: fit-content; }
+  .guide { margin: var(--s2) 0 0; padding: 0; list-style: none; max-height: 480px; overflow: auto; font-size: var(--fs-body); }
+  .guide :global(li) { padding: var(--s1) 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); align-items: baseline; }
+  .guide :global(li > b) { min-width: 6ch; }
+  .guide :global(.when) { color: var(--text-muted); font-size: var(--fs-meta); min-width: 15ch; }
+  .guide :global(.n) { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .guide :global(.n b) { color: var(--text-strong); }
+  .about p { max-width: 75ch; }
+  .about sup { line-height: 0; }
+  code { font-family: var(--mono); font-size: 0.95em; }
+</style>
+
+<script>
+  import {INSTRUMENTS, KEYS, MAX_LAYERS, MAX_LENGTH, MAX_TICKS, code, stepOf, noteName, isSharp, newLayer, emptySong, cloneSong, tidy, noteCount,
+    encodeSong, decodeSong, readNbs, writeNbs, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
+  import {demoSong, DEMOS} from '../../lib/noteblock-demos';
+  import {createEngine, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
+  import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {paintGameIcons, loadGameIcons} from '../../lib/engine';
+
+  const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+  const COLOURS = ['#4fc3f7', '#ffb74d', '#aed581', '#f06292', '#ba68c8', '#fff176', '#4db6ac', '#ff8a65', '#90a4ae', '#9575cd', '#81c784', '#e57373', '#64b5f6', '#dce775', '#f48fb1', '#a1887f'];
+  const CW = 24, RH = 20, HEAD = 20;
+
+  // ---- state ----
+  let song: Song = emptySong(), active = 0, demoId: string | null = null;
+  let undo: Song[] = [], redo: Song[] = [];
+  let cursor = {step: 0, key: 12}, hover: {step: number; key: number} | null = null;
+  let engine: Engine | null = null, gameSounds: Map<string, ArrayBuffer> | null = null;
+  const eng = () => {
+    if (!engine) { engine = createEngine(); if (gameSounds) engine.useGameSounds(gameSounds).then(showSounds); }
+    return engine;
+  };
+  const say = (t: string) => { $('msg').textContent = t; };
+
+  // ---- the URL ----
+  let hashTimer = 0;
+  function saveHash() {
+    clearTimeout(hashTimer);
+    hashTimer = window.setTimeout(async () => {
+      if (demoId) writeHash({demo: demoId});
+      else writeHash({n: song.name || undefined, s: await encodeSong(song)});
+    }, 250);
+  }
+  /** After any change to the notes or settings: redraw, rebuild the guide, update the link. */
+  function changed(edit = true) {
+    if (edit) demoId = null;
+    $<HTMLButtonElement>('undo').disabled = !undo.length; $<HTMLButtonElement>('redo').disabled = !redo.length;
+    draw(); guideSoon(); saveHash();
+  }
+  function remember() { undo.push(cloneSong(song)); if (undo.length > 200) undo.shift(); redo = []; }
+  function restore(from: Song[], to: Song[]) {
+    const s = from.pop(); if (!s) return;
+    to.push(cloneSong(song)); song = s; active = Math.min(active, song.layers.length - 1);
+    renderAll(); changed();
+  }
+
+  // ---- the controls ----
+  const ticksIn = $<HTMLInputElement>('ticks'), lengthIn = $<HTMLInputElement>('length'), nameIn = $<HTMLInputElement>('name');
+  function tempoNote() {
+    const sec = song.ticks / 10, total = song.length * sec;
+    $('tempoNote').textContent = `${sec.toFixed(1)} s a step, ${(10 / song.ticks).toFixed(2).replace(/\.?0+$/, '')} a second · repeaters: ${repeaters(song.ticks).join(' + ')} · ${total >= 60 ? `${Math.floor(total / 60)} min ${Math.round(total % 60)} s` : `${total.toFixed(1).replace(/\.0$/, '')} s`} in all`;
+  }
+  function renderControls() {
+    ticksIn.value = String(song.ticks); lengthIn.value = String(song.length); nameIn.value = song.name; tempoNote();
+    track.style.width = song.length * CW + 'px';
+  }
+  ticksIn.addEventListener('change', () => {
+    const v = Math.max(1, Math.min(MAX_TICKS, Math.round(Number(ticksIn.value)) || song.ticks));
+    if (v !== song.ticks) { remember(); song.ticks = v; changed(); }
+    renderControls();
+  });
+  lengthIn.addEventListener('change', () => {
+    const v = Math.max(1, Math.min(MAX_LENGTH, Math.round(Number(lengthIn.value)) || song.length));
+    if (v !== song.length) {
+      remember(); const lost = song.layers.reduce((n, l) => n + [...l.notes].filter(c => stepOf(c) >= v).length, 0);
+      song.length = v; tidy(song); cursor.step = Math.min(cursor.step, v - 1); changed();
+      say(lost ? `${lost} note${lost === 1 ? '' : 's'} past the new end went with it (Undo brings them back).` : '');
+    }
+    renderControls();
+  });
+  nameIn.addEventListener('input', () => { song.name = nameIn.value.slice(0, 60); demoId = null; saveHash(); });
+  $<HTMLSelectElement>('demo').addEventListener('change', e => {
+    const sel = e.target as HTMLSelectElement, id = sel.value; sel.value = '';
+    if (!id) return;
+    stop(); remember();
+    if (id === 'new') { song = emptySong(); demoId = null; } else { song = demoSong(id)!; demoId = id; }
+    active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
+    renderAll(); changed(false);
+    say(id === 'new' ? 'A blank song. Undo brings the last one back.' : `Loaded “${song.name}”. Press Play or Space to hear it.`);
+  });
+  $('undo').addEventListener('click', () => restore(undo, redo));
+  $('redo').addEventListener('click', () => restore(redo, undo));
+  $('share').addEventListener('click', async () => {
+    const url = location.origin + location.pathname + `#${new URLSearchParams({...(song.name ? {n: song.name} : {}), s: await encodeSong(song)})}`;
+    try { await navigator.clipboard.writeText(url); say(`Link copied (${url.length} characters). Anyone who opens it gets this song.`); }
+    catch { say('Copy this link: ' + url); }
+  });
+  $('importBtn').addEventListener('click', () => $('importFile').click());
+  $<HTMLInputElement>('importFile').addEventListener('change', async e => {
+    const f = (e.target as HTMLInputElement).files?.[0]; (e.target as HTMLInputElement).value = '';
+    if (!f) return;
+    try {
+      const {song: s, notes} = readNbs(new Uint8Array(await f.arrayBuffer()));
+      if (!s.name) s.name = f.name.replace(/\.nbs$/i, '');
+      stop(); remember(); song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
+      renderAll(); changed();
+      say(`Opened “${s.name}”: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'} (one per instrument).${notes.length ? ' ' + notes.join(' ') : ''}`);
+    } catch (err) { say(`That file couldn't be read: ${(err as Error).message}`); }
+  });
+  $('exportBtn').addEventListener('click', () => {
+    const b = writeNbs(song), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([b as BlobPart], {type: 'application/octet-stream'}));
+    a.download = (song.name.trim().replace(/[\\/:*?"<>|]+/g, '').slice(0, 60) || 'note block song') + '.nbs';
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    say(INSTRUMENTS.some((I, i) => I.nbs < 0 && song.layers.some(l => l.inst === i && l.notes.size))
+      ? 'Saved. Note Block Studio has no copper trumpets of its own: they are saved as custom instruments, so give it their sounds.' : 'Saved as a Note Block Studio file.');
+  });
+
+  // ---- layers ----
+  const layersEl = $('layers');
+  const instLabel = (i: number) => `${INSTRUMENTS[i].name} (${INSTRUMENTS[i].block.toLowerCase()})`;
+  function renderLayers() {
+    layersEl.innerHTML = song.layers.map((l, i) => `<li class="${i === active ? 'on' : ''}${l.mute ? ' muted' : ''}" data-i="${i}">
+      <button type="button" class="pick" aria-pressed="${i === active}" aria-label="Layer ${i + 1}: ${esc(INSTRUMENTS[l.inst].name)}, ${l.notes.size} notes${l.mute ? ', muted' : ''}">
+        <span class="sw" style="background:${COLOURS[i % COLOURS.length]}"></span>
+        <img data-item="${INSTRUMENTS[l.inst].item}" alt="" width="32" height="32" style="background:${INSTRUMENTS[l.inst].color}">
+        <span class="t">${i + 1}. ${esc(INSTRUMENTS[l.inst].name)}<span>on ${esc(INSTRUMENTS[l.inst].block.toLowerCase())} · ${l.notes.size} note${l.notes.size === 1 ? '' : 's'}</span></span>
+      </button>
+      <label class="field"><span class="sr-only">Instrument of layer ${i + 1}</span><select data-act="inst">${INSTRUMENTS.map((I, j) => `<option value="${j}"${j === l.inst ? ' selected' : ''}>${esc(instLabel(j))}</option>`).join('')}</select></label>
+      <label class="check" title="Volume"><span class="sr-only">Volume of layer ${i + 1}</span><input type="range" min="0" max="100" step="5" value="${l.vol}" data-act="vol"></label>
+      <label class="check"><input type="checkbox" data-act="mute"${l.mute ? ' checked' : ''}> Mute</label>
+      <button type="button" class="btn ghost" data-act="del"${song.layers.length < 2 ? ' disabled' : ''} aria-label="Remove layer ${i + 1}">Remove</button>
+    </li>`).join('');
+    paintGameIcons(layersEl);
+    $<HTMLButtonElement>('addLayer').disabled = song.layers.length >= MAX_LAYERS;
+    for (const b of document.querySelectorAll<HTMLElement>('#slots .mc-slot')) b.classList.toggle('on', Number(b.dataset.inst) === song.layers[active].inst);
+    const L = song.layers[active];
+    $('layerNow').textContent = `· layer ${active + 1}: ${INSTRUMENTS[L.inst].name.toLowerCase()} on ${INSTRUMENTS[L.inst].block.toLowerCase()}`;
+    renderKeys();
+  }
+  function setActive(i: number) { if (i < 0 || i >= song.layers.length) return; active = i; renderLayers(); draw(); }
+  function setInst(i: number) {
+    const L = song.layers[active]; if (L.inst === i) return;
+    remember(); L.inst = i; renderLayers(); changed();
+    eng().note(i, 12, 0.6);
+  }
+  layersEl.addEventListener('click', e => {
+    const t = e.target as HTMLElement, li = t.closest('li'); if (!li) return;
+    const i = Number(li.dataset.i);
+    if (t.closest('.pick')) setActive(i);
+    else if (t.closest('[data-act="del"]')) {
+      remember(); song.layers.splice(i, 1); active = Math.min(active, song.layers.length - 1); renderLayers(); changed();
+      say(`Layer ${i + 1} removed (Undo brings it back).`);
+    }
+  });
+  layersEl.addEventListener('change', e => {
+    const t = e.target as HTMLInputElement, li = t.closest('li'); if (!li) return;
+    const i = Number(li.dataset.i), L = song.layers[i];
+    remember();
+    if (t.dataset.act === 'inst') { L.inst = Number(t.value); active = i; renderLayers(); eng().note(L.inst, 12, 0.6); }
+    else if (t.dataset.act === 'vol') L.vol = Number(t.value);
+    else if (t.dataset.act === 'mute') { L.mute = t.checked; li.classList.toggle('muted', L.mute); }
+    changed();
+  });
+  $('addLayer').addEventListener('click', () => {
+    if (song.layers.length >= MAX_LAYERS) return;
+    remember();
+    const used = new Set(song.layers.map(l => l.inst)), inst = INSTRUMENTS.findIndex((_, i) => !used.has(i));
+    song.layers.push(newLayer(Math.max(0, inst))); active = song.layers.length - 1;
+    renderLayers(); changed();
+  });
+  $('slots').addEventListener('click', e => { const b = (e.target as HTMLElement).closest<HTMLElement>('.mc-slot'); if (b) setInst(Number(b.dataset.inst)); });
+
+  // ---- the pitch column ----
+  const keysEl = $('keys');
+  function renderKeys() {
+    const inst = song.layers[active].inst;
+    keysEl.innerHTML = Array.from({length: KEYS}, (_, r) => {
+      const k = KEYS - 1 - r, nm = noteName(inst, k);
+      return `<button type="button" data-k="${k}" class="${isSharp(k) ? 'sharp' : ''}" aria-label="${nm}, ${k} clicks">${nm}<span>${k}</span></button>`;
+    }).join('');
+  }
+  keysEl.addEventListener('click', e => { const b = (e.target as HTMLElement).closest<HTMLElement>('button'); if (b) eng().note(song.layers[active].inst, Number(b.dataset.k), 0.7); });
+  keysEl.addEventListener('pointerover', e => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('button');
+    if (b && e.pointerType === 'mouse' && hoverSound.checked) eng().note(song.layers[active].inst, Number(b.dataset.k), 0.35);
+  });
+
+  // ---- the grid ----
+  const scroller = $('scroller'), track = $('track'), canvas = $<HTMLCanvasElement>('grid'), g = canvas.getContext('2d')!;
+  const hoverSound = $<HTMLInputElement>('hoverSound'), follow = $<HTMLInputElement>('follow');
+  let viewW = 0, dpr = 1, drawQueued = false;
+  const H = HEAD + KEYS * RH;
+  function size() {
+    dpr = Math.min(3, devicePixelRatio || 1);
+    viewW = Math.max(1, Math.min(scroller.clientWidth, song.length * CW + 1, 4000));
+    canvas.style.width = viewW + 'px'; canvas.style.height = H + 'px';
+    canvas.width = Math.round(viewW * dpr); canvas.height = Math.round(H * dpr);
+    track.style.height = H + 'px';
+    draw();
+  }
+  new ResizeObserver(size).observe(scroller);
+  scroller.addEventListener('scroll', () => draw(), {passive: true});
+  function draw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(paint); } }
+
+  function paint() {
+    drawQueued = false;
+    const sl = scroller.scrollLeft, first = Math.floor(sl / CW), last = Math.min(song.length - 1, Math.ceil((sl + viewW) / CW));
+    g.setTransform(dpr, 0, 0, dpr, -sl * dpr, 0);
+    g.fillStyle = '#0b0d11'; g.fillRect(sl, 0, viewW, H);
+    // rows: white and black keys
+    for (let r = 0; r < KEYS; r++) {
+      const k = KEYS - 1 - r;
+      g.fillStyle = isSharp(k) ? '#14171c' : '#1b1f25';
+      g.fillRect(sl, HEAD + r * RH, Math.min(viewW, song.length * CW - sl), RH);
+      if (k === 12 || k === 0 || k === 24) { g.fillStyle = '#2a3a2a'; g.fillRect(sl, HEAD + r * RH, Math.min(viewW, song.length * CW - sl), RH); }
+    }
+    // playhead column
+    const pos = engine?.position() ?? -1;
+    if (pos >= 0) { g.fillStyle = 'rgba(165, 224, 124, 0.10)'; g.fillRect(Math.floor(pos) * CW, HEAD, CW, KEYS * RH); }
+    // the header and the step lines
+    g.font = '10px ui-monospace, Consolas, monospace'; g.textBaseline = 'middle';
+    for (let s = first; s <= last; s++) {
+      const x = s * CW;
+      g.fillStyle = s % 16 === 0 ? '#5c6470' : s % 4 === 0 ? '#3a4049' : '#22262c';
+      g.fillRect(x, HEAD, 1, KEYS * RH);
+      if (s % 4 === 0) { g.fillStyle = '#9aa2ad'; g.fillText(String(s + 1), x + 3, HEAD / 2); }
+    }
+    g.fillStyle = '#3a4049'; g.fillRect(sl, HEAD - 1, viewW, 1);
+    for (let r = 1; r < KEYS; r++) { g.fillStyle = '#0b0d11'; g.fillRect(first * CW, HEAD + r * RH, (last - first + 1) * CW, 1); }
+    // notes: other layers faint, the chosen layer on top with its clicks
+    g.textAlign = 'center';
+    const drawLayer = (li: number, strong: boolean) => {
+      const L = song.layers[li]; if (!L.notes.size) return;
+      const col = COLOURS[li % COLOURS.length];
+      for (let s = first; s <= last; s++) for (let k = 0; k < KEYS; k++) {
+        if (!L.notes.has(code(s, k))) continue;
+        const x = s * CW, y = HEAD + (KEYS - 1 - k) * RH;
+        if (strong) {
+          g.globalAlpha = L.mute ? 0.45 : 1; g.fillStyle = col; g.fillRect(x + 1, y + 1, CW - 1, RH - 1);
+          g.fillStyle = '#0b0d11'; g.font = 'bold 11px ui-monospace, Consolas, monospace'; g.fillText(String(k), x + CW / 2 + 0.5, y + RH / 2 + 1);
+        } else { g.globalAlpha = L.mute ? 0.2 : 0.5; g.fillStyle = col; g.fillRect(x + 5, y + 5, CW - 9, RH - 9); }
+      }
+      g.globalAlpha = 1;
+    };
+    song.layers.forEach((_, i) => { if (i !== active) drawLayer(i, false); });
+    drawLayer(active, true);
+    g.textAlign = 'start';
+    // hover, cursor, playhead line
+    if (hover) { g.strokeStyle = 'rgba(255,255,255,0.6)'; g.lineWidth = 1; g.strokeRect(hover.step * CW + 0.5, HEAD + (KEYS - 1 - hover.key) * RH + 0.5, CW, RH); }
+    if (document.activeElement === canvas) { g.strokeStyle = '#a5e07c'; g.lineWidth = 2; g.strokeRect(cursor.step * CW + 1, HEAD + (KEYS - 1 - cursor.key) * RH + 1, CW - 1, RH - 1); }
+    if (pos >= 0) { g.fillStyle = '#a5e07c'; g.fillRect(Math.round(pos * CW), 0, 2, H); }
+    // past the end
+    if ((last + 1) * CW < sl + viewW) { g.fillStyle = '#07080a'; g.fillRect(song.length * CW + 1, 0, sl + viewW, H); }
+  }
+
+  const cellAt = (e: PointerEvent) => {
+    const r = canvas.getBoundingClientRect(), x = e.clientX - r.left + scroller.scrollLeft, y = e.clientY - r.top - HEAD;
+    const step = Math.floor(x / CW), key = KEYS - 1 - Math.floor(y / RH);
+    return y < 0 || step < 0 || step >= song.length || key < 0 || key >= KEYS ? null : {step, key};
+  };
+  function describe(c: {step: number; key: number}) {
+    const L = song.layers[active], I = INSTRUMENTS[L.inst], here = song.layers.map((l, i) => l.notes.has(code(c.step, c.key)) ? i : -1).filter(i => i >= 0);
+    return `Step ${c.step + 1} (${(c.step * song.ticks / 10).toFixed(1)} s) · ${noteName(L.inst, c.key)} · ${c.key} click${c.key === 1 ? '' : 's'} · ${I.name.toLowerCase()} on ${I.block.toLowerCase()}`
+      + (here.length ? ` · notes here on layer${here.length > 1 ? 's' : ''} ${here.map(i => i + 1).join(', ')}` : '');
+  }
+  let stroke: {add: boolean; done: Set<number>} | null = null, touchStart: {x: number; y: number; c: {step: number; key: number}} | null = null;
+  function apply(c: {step: number; key: number}, add: boolean) {
+    const L = song.layers[active], id = code(c.step, c.key);
+    if (add === L.notes.has(id)) return;
+    if (add) { L.notes.add(id); if (!L.mute) eng().note(L.inst, c.key, L.vol / 100 * 0.7); } else L.notes.delete(id);
+    draw();
+  }
+  canvas.addEventListener('pointerdown', e => {
+    const c = cellAt(e); if (!c) return;
+    cursor = {...c};
+    if (e.pointerType === 'touch') { touchStart = {x: e.clientX, y: e.clientY, c}; return; }
+    if (e.button !== 0) return;
+    e.preventDefault(); canvas.focus({preventScroll: true});
+    remember();
+    stroke = {add: !song.layers[active].notes.has(code(c.step, c.key)), done: new Set([code(c.step, c.key)])};
+    apply(c, stroke.add);
+    canvas.setPointerCapture(e.pointerId);
+    $('status').textContent = describe(c);
+  });
+  canvas.addEventListener('pointermove', e => {
+    const c = cellAt(e);
+    if (stroke && c && !stroke.done.has(code(c.step, c.key))) { stroke.done.add(code(c.step, c.key)); apply(c, stroke.add); }
+    if (e.pointerType !== 'mouse') return;
+    const moved = !hover || !c || hover.step !== c.step || hover.key !== c.key;
+    if (moved) {
+      const rowChanged = c && (!hover || hover.key !== c.key);
+      hover = c; draw();
+      if (c) $('status').textContent = describe(c);
+      if (c && rowChanged && !stroke && hoverSound.checked) eng().note(song.layers[active].inst, c.key, 0.25);
+    }
+  });
+  canvas.addEventListener('pointerleave', () => { if (!stroke) { hover = null; draw(); } });
+  const endStroke = () => { if (stroke) { stroke = null; renderLayers(); changed(); } };
+  canvas.addEventListener('pointerup', e => {
+    if (e.pointerType === 'touch' && touchStart) {
+      const t = touchStart; touchStart = null;
+      if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10) {
+        remember(); apply(t.c, !song.layers[active].notes.has(code(t.c.step, t.c.key)));
+        $('status').textContent = describe(t.c); renderLayers(); changed();
+      }
+      return;
+    }
+    endStroke();
+  });
+  canvas.addEventListener('pointercancel', () => { touchStart = null; endStroke(); });
+  canvas.addEventListener('focus', () => { draw(); $('status').textContent = describe(cursor); });
+  canvas.addEventListener('blur', () => draw());
+  canvas.addEventListener('keydown', e => {
+    const big = e.shiftKey ? 4 : 1;
+    let handled = true;
+    switch (e.key) {
+      case 'ArrowLeft': cursor.step = Math.max(0, cursor.step - big); break;
+      case 'ArrowRight': cursor.step = Math.min(song.length - 1, cursor.step + big); break;
+      case 'ArrowUp': cursor.key = Math.min(KEYS - 1, cursor.key + (e.shiftKey ? 12 : 1)); break;
+      case 'ArrowDown': cursor.key = Math.max(0, cursor.key - (e.shiftKey ? 12 : 1)); break;
+      case 'Home': cursor.step = 0; break;
+      case 'End': cursor.step = song.length - 1; break;
+      case 'Enter': { remember(); apply(cursor, !song.layers[active].notes.has(code(cursor.step, cursor.key))); renderLayers(); changed(); break; }
+      case 'Delete': case 'Backspace': { if (song.layers[active].notes.has(code(cursor.step, cursor.key))) { remember(); apply(cursor, false); renderLayers(); changed(); } break; }
+      default: handled = false;
+    }
+    if (!handled) return;
+    e.preventDefault();
+    if (e.key.startsWith('Arrow') && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && hoverSound.checked) eng().note(song.layers[active].inst, cursor.key, 0.3);
+    const x = cursor.step * CW;
+    if (x < scroller.scrollLeft) scroller.scrollLeft = x - CW * 2; else if (x + CW > scroller.scrollLeft + viewW) scroller.scrollLeft = x + CW * 3 - viewW;
+    $('status').textContent = describe(cursor) + (song.layers[active].notes.has(code(cursor.step, cursor.key)) ? ' · note on' : '');
+    draw();
+  });
+
+  // ---- playback ----
+  const playBtn = $('play');
+  function setPlaying(on: boolean) { playBtn.classList.toggle('on', on); $('playLabel').textContent = on ? 'Stop' : 'Play'; playBtn.setAttribute('aria-pressed', String(on)); }
+  let raf = 0;
+  function frame() {
+    const p = engine?.position() ?? -1;
+    if (p >= 0 && follow.checked) {
+      const x = p * CW;
+      if (x < scroller.scrollLeft || x > scroller.scrollLeft + viewW - CW * 2) scroller.scrollLeft = x - CW * 2;
+    }
+    paint();
+    if (engine?.playing() || p >= 0) raf = requestAnimationFrame(frame); else { raf = 0; draw(); }
+  }
+  function play(from = 0) {
+    const e = eng();
+    e.play(() => song, from, () => $<HTMLInputElement>('loop').checked, () => { setPlaying(false); draw(); });
+    setPlaying(true);
+    if (!raf) raf = requestAnimationFrame(frame);
+  }
+  function stop() { engine?.stop(); setPlaying(false); draw(); }
+  playBtn.addEventListener('click', () => engine?.playing() ? stop() : play(0));
+  document.addEventListener('keydown', e => {
+    const t = e.target as HTMLElement, typing = t.closest('input, textarea, select, [contenteditable]') && !(t instanceof HTMLInputElement && (t.type === 'checkbox' || t.type === 'range'));
+    if (e.key === ' ' && !typing && !t.closest('button, summary, a')) {
+      e.preventDefault();
+      if (engine?.playing()) stop(); else play(e.shiftKey ? cursor.step : 0);
+    } else if ((e.ctrlKey || e.metaKey) && !typing && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+      e.preventDefault();
+      if (e.key === 'y' || e.shiftKey) restore(redo, undo); else restore(undo, redo);
+    } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-9]$/.test(e.key) && !t.closest('button, summary, a')) {
+      setActive(Number(e.key) - 1);
+    }
+  });
+
+  // ---- the build guide ----
+  let guideTimer = 0;
+  const guideSoon = () => { clearTimeout(guideTimer); guideTimer = window.setTimeout(renderGuide, 200); };
+  const icon = (i: number) => `<img data-item="${INSTRUMENTS[i].item}" alt="" width="16" height="16" style="background:${INSTRUMENTS[i].color}">`;
+  function renderGuide() {
+    const counts = blockCounts(song), total = counts.reduce((a, b) => a + b, 0), steps = buildGuide(song);
+    $('summary').textContent = total
+      ? `${total} note block${total === 1 ? '' : 's'} over ${steps.length} step${steps.length === 1 ? '' : 's'}; each needs air above it. Muted layers are left out.`
+      : 'No notes yet (or every layer is muted).';
+    $('counts').innerHTML = counts.map((n, i) => n ? `<li>${icon(i)}<span><b>${n}</b> on ${esc(INSTRUMENTS[i].block.toLowerCase())} (${esc(INSTRUMENTS[i].name.toLowerCase())})</span></li>` : '').join('');
+    const box = $<HTMLDetailsElement>('guideBox');
+    if (box.open) {
+      const MAX = 600;
+      $('guide').innerHTML = steps.slice(0, MAX).map((s, n) => `<li><b>Step ${s.step + 1}</b><span class="when">${s.time.toFixed(1)} s · ${s.delay
+        ? `${n ? 'after' : 'start +'} ${s.delay} tick${s.delay === 1 ? '' : 's'} (${repeaters(s.delay).join(' + ')})` : 'at the start'}</span>`
+        + s.notes.map(x => `<span class="n">${icon(x.inst)}<b>${x.clicks}</b> ${x.clicks === 1 ? 'click' : 'clicks'} <span class="muted">(${esc(noteName(x.inst, x.clicks))})</span></span>`).join('') + '</li>').join('')
+        + (steps.length > MAX ? `<li class="muted">…and ${steps.length - MAX} more steps (save it as .nbs for the whole song).</li>` : '');
+    }
+    paintGameIcons($('counts')); if (box.open) paintGameIcons($('guide'));
+  }
+  $('guideBox').addEventListener('toggle', renderGuide);
+
+  // ---- sounds ----
+  function showSounds() {
+    const src = engine?.source(), n = src?.count ?? 0;
+    $('soundState').innerHTML = n || gameSounds
+      ? `<b>Your game's own sounds</b>${n && n < INSTRUMENTS.length ? ` (${n} of ${INSTRUMENTS.length} instruments; the rest are made up)` : ''}.`
+      : '<b>Made-up sounds</b>: each instrument is synthesised in your browser.';
+    $('forgetBtn').hidden = !gameSounds;
+  }
+  const dirIn = $<HTMLInputElement>('soundsDir');
+  if (!('webkitdirectory' in dirIn)) $('soundsBtn').hidden = true;
+  $('soundsBtn').addEventListener('click', () => dirIn.click());
+  dirIn.addEventListener('change', async () => {
+    const files = dirIn.files; if (!files?.length) return;
+    $('soundState').textContent = 'Looking for the note block sounds…';
+    try {
+      const m = await soundsFromFolder(files);
+      gameSounds = m; await saveSounds(m).catch(() => {});
+      const n = await eng().useGameSounds(m);
+      showSounds();
+      say(n ? `Using your game's note block sounds (${n} of ${INSTRUMENTS.length}).` : 'Found the sounds, but this browser can\'t play them; the made-up ones stay.');
+      eng().note(song.layers[active].inst, 12, 0.7);
+    } catch (err) { showSounds(); say((err as Error).message); }
+    dirIn.value = '';
+  });
+  $('forgetBtn').addEventListener('click', async () => {
+    gameSounds = null; await forgetSounds().catch(() => {}); await engine?.useGameSounds(null); showSounds(); say('Back to the made-up sounds; the game\'s are no longer kept in this browser.');
+  });
+
+  // ---- start ----
+  function renderAll() { renderControls(); renderLayers(); size(); }
+  async function load() {
+    const h = readHash();
+    try {
+      if (h.get('s')) { song = await decodeSong(h.get('s')!); song.name = (h.get('n') ?? '').slice(0, 60); }
+      else if (h.get('demo') && demoSong(h.get('demo')!)) { demoId = h.get('demo'); song = demoSong(demoId!)!; }
+      else { demoId = DEMOS[0].id; song = demoSong(demoId)!; }
+    } catch (e) { song = demoSong(DEMOS[0].id)!; say(`That link couldn't be read (${(e as Error).message}); here's an example instead.`); }
+    renderAll(); changed(false);
+    gameSounds = await savedSounds(); showSounds();
+  }
+  addEventListener('hashchange', () => { if (readHash().get('s') || readHash().get('demo')) { stop(); load(); } });
+  paintGameIcons($('slots'));
+  loadGameIcons(INSTRUMENTS.map(i => i.item));
+  load();
+</script>

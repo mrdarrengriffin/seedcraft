@@ -53,6 +53,7 @@ Everything is at **[seedcraft.app](https://seedcraft.app/)**. Every tool runs in
 | [Nether portal](https://seedcraft.app/nether-portal/) | Where to build a portal in the Nether so it links to the right one in the Overworld. |
 | [Enchant order](https://seedcraft.app/enchant-order/) | The cheapest order to combine enchanted books on an anvil. |
 | [Circles and spheres](https://seedcraft.app/circles/) | Block-by-block plans for circles, ovals, spheres and domes. |
+| [Note block music](https://seedcraft.app/noteblock/) | Write a tune for note blocks, hear it, and get the clicks and blocks to build it. |
 | [Versions and notes](https://seedcraft.app/versions/) | Every Java Edition release and snapshot, with its patch notes. |
 | [Schematic viewer](https://seedcraft.app/schematic/) | Open a schematic, Litematica or level.dat file in 3D. |
 
