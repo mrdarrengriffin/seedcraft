@@ -216,9 +216,9 @@ class Pool {
     canRun() { return !this.inline && this.workers.some(w => !w.setupWait && w.busy < 2); }
     /** A worker for a conductor job: idle, or busy with one conductor job only (a lent job never waits behind a long one: the
      *  records it holds would stall every job around them). -1 if none. */
-    lentWorker() {
+    lentWorker(n = this.workers.length) {
         let wi = -1;
-        this.workers.forEach((w, i) => { if (!w.setupWait && (w.busy === 0 || (w.busy === 1 && w.lent === 1)) && (wi < 0 || w.busy < this.workers[wi].busy)) wi = i; });
+        this.workers.forEach((w, i) => { if (i < n && !w.setupWait && (w.busy === 0 || (w.busy === 1 && w.lent === 1)) && (wi < 0 || w.busy < this.workers[wi].busy)) wi = i; });
         return wi;
     }
     run(msg, cb, transfer = []) {
@@ -831,7 +831,9 @@ function schedule(c, W, H) {
     // waiting to go into 3D: the far view's jobs (and the exact chunks), not more map — unless the map in view isn't drawn at all
     // yet (a first visit: the hold can last a while, never over a black map)
     const mapBlank = !stats.mapWant || (stats.mapHave ?? 0) + (stats.mapFallback ?? 0) < stats.mapWant;
-    const holding = mode === '2d' && enterAskedAt > 0 && lodOn();
+    // (a link straight into 3D holds from the moment the world generator's data is in, before the block assets: the workers make
+    // its chunks, not map detail and structure icons nobody will look at)
+    const holding = mode === '2d' && enterAskedAt > 0 && (lodOn() || (!assets && useConductor() && opts.exact));
     const jobs = [], mapOn = fade < 1 && !fly && (!holding || mapBlank);
     if (mapOn || (mapLayers.minimap && !holding)) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
@@ -854,13 +856,14 @@ function schedule(c, W, H) {
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         } };
-        if (mapOn) levels.forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        // holding (the map is only the backdrop of "Loading 3D"): the coarse levels only, a few tiles
+        if (mapOn) (holding ? levels.slice(0, -1) : levels).forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
         // the minimap: the area around the camera, at the level its pixels need
         if (mapLayers.minimap) { const f = miniFrame(W, H); want(f.bpp, miniTiles(f), -1.6e7); }
         // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
         // depth finds a map already made, and a thin margin around the view at 4x, for panning
-        if (mapOn) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
-        if (mapOn) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
+        if (mapOn && !holding) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
+        if (mapOn && !holding) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
         // tiles sent to the workers that have left the view (a pan, a zoom) are called off: nothing offscreen holds up what's on it
         for (const [key, r] of mapSent) if (!wanted.has(key)) { pool.cancel(r); mapSent.delete(key); }
         for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
@@ -1020,8 +1023,10 @@ function cancelStale() {
 const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
-const NEAR_BLOCKS = 6.5 * 16;   // the hand-off into 3D waits for every final chunk this close to the target (centres)
-let nearExact = {have: 0, want: 0}, exactInAt = 0;
+// the hand-off into 3D waits for every final chunk this close to the target (centres): the ones the view centres on; the rest
+// come in nearest first, each dissolving in over the far view (draw3D chunkHide)
+const NEAR_BLOCKS = 3.5 * 16;
+let nearExact = {have: 0, want: 0}, exactInAt = 0, lodReserve = 0;
 const LENT_TYPES = new Set(['proto', 'deco', 'final']);
 // (not waiting for the workers to have started: the entry gate and the hand-off distance must not change when they do)
 const useConductor = () => exact && FEATURES && !!pool && !pool.inline && !!pool.reg;
@@ -1039,9 +1044,14 @@ function idbHas(key) {
 function conduct() {
     if (!useConductor()) return;
     const spare = mode === '3d' && jobQueue.length && pool.size > 2 ? 2 : 0;
+    // the far view around the target is part of what the 3D view opens on: while it's missing it has workers of its own
+    // (the last ones), so it comes in alongside the exact chunks instead of after them
+    // (half the pool once the exact chunks the view opens on are in: then the far view is all it waits for)
+    const reserve = lodReserve = lodOn() && !nearTilesReady && !fly && pool.size >= 4
+        ? (nearExact.want > 0 && nearExact.have >= nearExact.want ? pool.size >> 1 : pool.size >= 8 ? 2 : 1) : 0;
     while (pool.inflight < pool.size * 2 - spare) {
         // an idle worker takes it (the conductor prefers a job of that worker's own regions)
-        const wi = pool.lentWorker(); if (wi < 0) return;
+        const wi = pool.lentWorker(pool.size - reserve); if (wi < 0) return;
         const j = conductor.next(wi, pool.size); if (!j) return;
         const g = conductorGen, transfer = j.recs.flatMap(r => [r.blocks.buffer, r.hm.buffer]);
         if (!stats.conducted++) mark('cond1');
@@ -1101,7 +1111,7 @@ function pump() {
     let conducted = false;
     // while the conductor has chunks to make, everything after it (the far view's nodes) gets at most two idle workers: a long
     // job ahead of a conductor job would hold its records, and the far view still comes up around the exact chunks
-    const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? 2 : Infinity;
+    const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? Math.max(2, lodReserve) : Infinity;
     for (let k = 0; k < jobQueue.length;) {
         if (pool.inflight >= pool.size * 2) break;
         const job = jobQueue[k];

@@ -5,6 +5,8 @@
 // env: BASE (default http://127.0.0.1:8790/explorer/), PORT (devtools, 9581), PROFILE (Chrome profile, keeps the game data),
 //      W/H (1400x850), DSF, MOBILE=1, CPU (throttling factor), OUT (screenshot directory), SHOT (ms, 500), MAX (ms, 90000),
 //      CLEARCHUNKS=1 (forget the finished-chunk cache first: a first visit to the spot), PREWAIT (ms on the map before zooming, 4000)
+//      KEEPCACHE=1: keep the HTTP cache (the page's modules as a repeat visitor has them; a local server under load can take
+//      tens of seconds over the ~100 module requests of 8 starting workers, which no CDN visitor sees)
 //      LINK=1: open the 3D link itself (dist 130) instead, times from navigation; FLY=1 the same for a fly view (fly=-36,-2,0,0.6,-0.1)
 // Also prints the first exact chunk and the first final chunk on the GPU, and the longest frame (rAF interval, ms) per shot.
 import {spawn} from 'node:child_process'; import fs from 'node:fs';
@@ -23,7 +25,7 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) 
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });
 const ev = async e => (await send('Runtime.evaluate', {expression: e, awaitPromise: true, returnByValue: true})).result?.result?.value;
 try {
-    await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable'); await send('Network.clearBrowserCache');   // the page's code as it is now
+    await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable'); if (process.env.KEEPCACHE !== '1') await send('Network.clearBrowserCache');   // the page's code as it is now (KEEPCACHE=1: a repeat visit's HTTP cache)
     await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: DSF, mobile: MOBILE});
     if (MOBILE) await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     if (process.env.CLEARCHUNKS === '1') {
