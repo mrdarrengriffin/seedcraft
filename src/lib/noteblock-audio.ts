@@ -1,11 +1,10 @@
 // src/lib/noteblock-audio.ts — the note block music maker's sound (/noteblock/): one sample per instrument, played at the
 // game's pitch 2^((clicks − 12) / 12), as the game does, and a look-ahead scheduler for playback.
 //
-// The samples: Mojang serves the game's sounds (resources.download.minecraft.net) without CORS headers, so a page can't
-// read them. By default each instrument is synthesised here (an approximation, made in the browser). A visitor who has the
-// game can pick their own game folder's `assets` folder: the page reads the asset index and the note block sounds from it,
-// on their device, and keeps them in this browser (IndexedDB) for next time. Nothing is uploaded, and nothing of Mojang's is
-// ever shipped with the site.
+// The samples, best first: the visitor's own game folder (if they picked one), the game's sounds passed through from Mojang
+// by our Worker (/api/sound/note/<name>: Mojang's sound server sends no CORS headers, so the page can't read it directly),
+// and a synthesised approximation made here (while those load, offline, or where the browser can't decode Ogg). Nothing of
+// Mojang's is ever shipped with the site.
 import {INSTRUMENTS, pitchOf, type Song} from './noteblock.ts';
 
 const F_HARP = 369.994;   // F♯4: what the harp sample plays at pitch 1
@@ -171,12 +170,24 @@ export async function savedSounds(): Promise<Map<string, ArrayBuffer> | null> {
     try { const v = await idbDo<[string, ArrayBuffer][] | undefined>('readonly', s => s.get('game')); return v?.length ? new Map(v) : null; } catch { return null; }
 }
 
+// ---- the game's sounds, through /api/sound ----
+let online: Promise<Map<string, ArrayBuffer>> | null = null;
+/** Start fetching every instrument's sound from /api/sound (once); missing ones are left out. */
+export function fetchOnlineSounds(): Promise<Map<string, ArrayBuffer>> {
+    return online ??= Promise.all(INSTRUMENTS.map(async I => {
+        try { const r = await fetch(`/api/sound/${I.sound}`); return r.ok && /ogg/.test(r.headers.get('content-type') ?? '') ? [I.id, await r.arrayBuffer()] as const : null; }
+        catch { return null; }
+    })).then(l => new Map(l.filter(x => x !== null) as [string, ArrayBuffer][]));
+}
+
 // ---- the player ----
 
 export interface Engine {
     ctx: AudioContext;
-    /** 'synth' or 'game' (with how many of the instruments came from the game). */
-    source(): {kind: 'synth' | 'game'; count: number};
+    /** Where the sounds come from: 'game' (the visitor's folder), 'online' (/api/sound) or 'synth', with how many instruments. */
+    source(): {kind: 'synth' | 'game' | 'online'; count: number};
+    /** Resolves once the online sounds are decoded (or failed): how many there are. */
+    onlineReady: Promise<number>;
     useGameSounds(m: Map<string, ArrayBuffer> | null): Promise<number>;
     note(inst: number, clicks: number, vol?: number, when?: number): void;
     play(song: () => Song, from: number, loop: () => boolean, onEnd: () => void): void;
@@ -193,7 +204,16 @@ export function createEngine(): Engine {
     const master = ctx.createGain(); master.gain.value = 0.8;
     master.connect(out); out.connect(ctx.destination);
     const synth: (AudioBuffer | null)[] = INSTRUMENTS.map(() => null), game: (AudioBuffer | null)[] = INSTRUMENTS.map(() => null);
-    const buffer = (i: number) => game[i] ?? (synth[i] ??= synthBuffer(ctx, i));
+    const remote: (AudioBuffer | null)[] = INSTRUMENTS.map(() => null);
+    const buffer = (i: number) => game[i] ?? remote[i] ?? (synth[i] ??= synthBuffer(ctx, i));
+    const onlineReady = fetchOnlineSounds().then(async m => {
+        let n = 0;
+        await Promise.all(INSTRUMENTS.map(async (I, i) => {
+            const b = m.get(I.id); if (!b) return;
+            try { remote[i] = await ctx.decodeAudioData(b.slice(0)); n++; } catch { /* can't decode Ogg here: keep the synthesised one */ }
+        }));
+        return n;
+    });
 
     const note = (inst: number, clicks: number, vol = 1, when = 0) => {
         if (ctx.state === 'suspended') ctx.resume();
@@ -225,7 +245,11 @@ export function createEngine(): Engine {
     };
     return {
         ctx,
-        source: () => { const n = game.filter(Boolean).length; return {kind: n ? 'game' : 'synth', count: n}; },
+        source: () => {
+            const g = game.filter(Boolean).length, r = remote.filter(Boolean).length;
+            return g ? {kind: 'game', count: g} : r ? {kind: 'online', count: r} : {kind: 'synth', count: 0};
+        },
+        onlineReady,
         async useGameSounds(m) {
             game.fill(null);
             if (!m) return 0;

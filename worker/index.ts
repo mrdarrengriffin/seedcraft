@@ -4,11 +4,15 @@
 //   GET /api/player/<name or UUID>          UUID, name, skin (URL, classic/slim), cape            (Mojang, PlayerDB fallback)
 //   GET /api/server/<host[:port]>[?edition=bedrock]   Java server list ping over TCP (or Bedrock via mcstatus.io)
 //   GET /api/blocked                         Mojang's blocklist of server-address hashes
+//   GET /api/sound/note/<name>               one of the game's note block sounds (.ogg), passed through from Mojang
 //
 // Each answer is cached at the edge with the Cache API (and sent with Cache-Control), and lookups that reach Mojang or a
 // server are rate-limited per IP (the LIMIT_* bindings in wrangler.jsonc, with an in-memory fallback). Server lookups only
 // reach public addresses on ports 1024–65535: private, loopback and link-local addresses (and names that resolve to them)
 // are refused. Textures are never fetched or proxied here: the page loads them from textures.minecraft.net itself.
+// The one exception is /api/sound: Mojang's sound server (resources.download.minecraft.net) sends no CORS headers, so the
+// note block music maker can't read it from the page. This passes the note block sounds only (note/<name>, looked up in
+// the latest release's asset index) through from Mojang, unchanged; nothing is stored in the repository.
 import {mojangUuid, mojangProfile, playerDb, HttpError, NAME, UUID, undash, type Player} from './mojang.ts';
 import {parseTarget, portAllowed, isBlockedName, isBlockedIP, resolveSrv, resolveAddresses, parseIPv4} from './net.ts';
 import {javaPing} from './ping.ts';
@@ -206,6 +210,32 @@ async function blocked(ip: string, origin: string, env: Env, ctx: Ctx): Promise<
     return json(out, 200, 5 * MIN);
 }
 
+// ---- /api/sound/note/<name>: a note block sound, from the latest release's asset index ----
+const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
+async function noteSound(name: string, req: Request, origin: string, ctx: Ctx): Promise<Response> {
+    const hit = await caches.default.match(req).catch(() => undefined);
+    if (hit) return hit;
+    let hash = await cached<string>(origin, `sound:${name}`);
+    if (!hash) {
+        const get = async (u: string) => { const r = await fetch(u, {headers: {'user-agent': UA}}); if (!r.ok) throw new Error(String(r.status)); return r.json() as Promise<any>; };
+        const manifest = await get(MANIFEST), release = manifest.latest?.release;
+        const v = manifest.versions?.find((x: {id: string}) => x.id === release);
+        if (!v) return fail(502, 'upstream', 'Could not read the version list.');
+        const index = await get((await get(v.url)).assetIndex.url);
+        hash = index.objects?.[`minecraft/sounds/${name}.ogg`]?.hash as string | undefined;
+        if (!hash || !/^[0-9a-f]{40}$/.test(hash)) return fail(404, 'no_such_sound', 'No such note block sound.', 60 * MIN);
+        store(ctx, origin, `sound:${name}`, hash, 24 * 60 * MIN);
+    }
+    const up = await fetch(`https://resources.download.minecraft.net/${hash.slice(0, 2)}/${hash}`, {headers: {'user-agent': UA}});
+    if (!up.ok || !up.body) return fail(502, 'upstream', 'Could not fetch the sound.');
+    const len = Number(up.headers.get('content-length') ?? 0);
+    if (len > 2e6) return fail(502, 'upstream', 'That sound is too big.');
+    const res = new Response(up.body, {headers: {'content-type': 'audio/ogg', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin',
+        'cache-control': 'public, max-age=604800, s-maxage=604800', ...(len ? {'content-length': String(len)} : {})}});
+    ctx.waitUntil(caches.default.put(req, res.clone()).catch(() => {}));
+    return res;
+}
+
 export default {
     async fetch(req: Request, env: Env, ctx: Ctx): Promise<Response> {
         const url = new URL(req.url), path = url.pathname;
@@ -218,6 +248,7 @@ export default {
             if ((m = path.match(/^\/api\/player\/([^/]+)\/?$/))) return await player(m[1], ip, url.origin, env, ctx);
             if ((m = path.match(/^\/api\/server\/([^/]+)\/?$/))) return await server(m[1], url.searchParams.get('edition') === 'bedrock' ? 'bedrock' : 'java', ip, url.origin, env, ctx);
             if (path === '/api/blocked' || path === '/api/blocked/') return await blocked(ip, url.origin, env, ctx);
+            if ((m = path.match(/^\/api\/sound\/(note\/[a-z0-9_]{1,32})$/))) return await noteSound(m[1], new Request(url.origin + path), url.origin, ctx);
         } catch {
             return fail(500, 'error', 'Something went wrong. Try again in a minute.');
         }

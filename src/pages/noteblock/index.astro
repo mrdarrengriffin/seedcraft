@@ -4,7 +4,7 @@
 // shareable link (#s=…) and Note Block Studio (.nbs) files.
 // The model: src/lib/noteblock.ts (tested by test/noteblock.test.ts); the sound: src/lib/noteblock-audio.ts; the examples:
 // src/lib/noteblock-demos.ts. Block textures are read at run time in the visitor's browser (demo/game-icons.js), never
-// shipped; the game's sounds only ever come from the visitor's own game folder.
+// shipped; the game's sounds come through /api/sound (worker/index.ts), from Mojang, or from the visitor's own game folder.
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {INSTRUMENTS} from '@/lib/noteblock';
@@ -116,14 +116,14 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   <section class="panel" aria-labelledby="soundTitle">
     <h2 id="soundTitle">Sounds</h2>
     <p id="soundState"></p>
-    <p class="note">Mojang's servers don't let web pages read the game's sounds, so by default each instrument is made in your browser:
-      close to the game, not the same. If you have the game on this computer, pick its <b>assets</b> folder (in your game folder,
-      for example <code>%APPDATA%\.minecraft\assets</code> on Windows) and the page plays the real note block sounds. They're read on
-      this device and kept in this browser; nothing is uploaded.</p>
+    <p class="note">The page plays the game's own note block sounds, fetched from Mojang when the page opens. If they can't be
+      loaded (offline, or a browser that can't play Ogg), each instrument is made in your browser instead: close to the game, not the
+      same. You can also pick your game's <b>assets</b> folder (for example <code>%APPDATA%\.minecraft\assets</code> on Windows) to
+      use the sounds from your own game; they're read on this device and nothing is uploaded.</p>
     <div class="row">
-      <button class="btn" type="button" id="soundsBtn">Use my game's sounds…</button>
+      <button class="btn" type="button" id="soundsBtn">Use my game folder's sounds…</button>
       <input type="file" id="soundsDir" hidden multiple webkitdirectory>
-      <button class="btn" type="button" id="forgetBtn" hidden>Go back to made-up sounds</button>
+      <button class="btn" type="button" id="forgetBtn" hidden>Stop using my game folder</button>
     </div>
   </section>
 
@@ -219,7 +219,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   import {INSTRUMENTS, KEYS, MAX_LAYERS, MAX_LENGTH, MAX_TICKS, code, stepOf, noteName, isSharp, newLayer, emptySong, cloneSong, tidy, noteCount,
     encodeSong, decodeSong, readNbs, writeNbs, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
   import {demoSong, DEMOS} from '../../lib/noteblock-demos';
-  import {createEngine, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
+  import {createEngine, fetchOnlineSounds, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
 
@@ -233,7 +233,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   let cursor = {step: 0, key: 12}, hover: {step: number; key: number} | null = null;
   let engine: Engine | null = null, gameSounds: Map<string, ArrayBuffer> | null = null;
   const eng = () => {
-    if (!engine) { engine = createEngine(); if (gameSounds) engine.useGameSounds(gameSounds).then(showSounds); }
+    if (!engine) { engine = createEngine(); engine.onlineReady.then(showSounds); if (gameSounds) engine.useGameSounds(gameSounds).then(showSounds); }
     return engine;
   };
   const say = (t: string) => { $('msg').textContent = t; };
@@ -599,9 +599,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   // ---- sounds ----
   function showSounds() {
     const src = engine?.source(), n = src?.count ?? 0;
-    $('soundState').innerHTML = n || gameSounds
-      ? `<b>Your game's own sounds</b>${n && n < INSTRUMENTS.length ? ` (${n} of ${INSTRUMENTS.length} instruments; the rest are made up)` : ''}.`
-      : '<b>Made-up sounds</b>: each instrument is synthesised in your browser.';
+    const part = n && n < INSTRUMENTS.length ? ` (${n} of ${INSTRUMENTS.length} instruments; the rest are made up)` : '';
+    $('soundState').innerHTML = src?.kind === 'game' || (!engine && gameSounds) ? `<b>Your game's own sounds</b>, from your game folder${part}.`
+      : src?.kind === 'online' ? `<b>The game's sounds</b>${part}.`
+      : !engine ? `<b>The game's sounds</b> load when you first play a note.`
+      : `<b>Made-up sounds</b>: the game's couldn't be loaded, so each instrument is synthesised in your browser.`;
     $('forgetBtn').hidden = !gameSounds;
   }
   const dirIn = $<HTMLInputElement>('soundsDir');
@@ -621,7 +623,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     dirIn.value = '';
   });
   $('forgetBtn').addEventListener('click', async () => {
-    gameSounds = null; await forgetSounds().catch(() => {}); await engine?.useGameSounds(null); showSounds(); say('Back to the made-up sounds; the game\'s are no longer kept in this browser.');
+    gameSounds = null; await forgetSounds().catch(() => {}); await engine?.useGameSounds(null); showSounds(); say('Your game folder\'s sounds are no longer kept in this browser.');
   });
 
   // ---- start ----
@@ -634,6 +636,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       else { demoId = DEMOS[0].id; song = demoSong(demoId)!; }
     } catch (e) { song = demoSong(DEMOS[0].id)!; say(`That link couldn't be read (${(e as Error).message}); here's an example instead.`); }
     renderAll(); changed(false);
+    fetchOnlineSounds();   // fetch now; decoded when the first note plays (an AudioContext needs a click first)
     gameSounds = await savedSounds(); showSounds();
   }
   addEventListener('hashchange', () => { if (readHash().get('s') || readHash().get('demo')) { stop(); load(); } });

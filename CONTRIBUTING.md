@@ -84,7 +84,7 @@ their generator id; the service worker (`public/sw.js`) switches file generation
 
 ## Change the Worker
 
-`worker/index.ts` answers `/api/player/…`, `/api/server/…` and `/api/blocked`; nothing else runs it
+`worker/index.ts` answers `/api/player/…`, `/api/server/…`, `/api/blocked` and `/api/sound/note/…`; nothing else runs it
 (`run_worker_first: ["/api/*"]` in `wrangler.jsonc`).
 
 - Keep the helpers pure and unit-tested (`worker/net.ts` → `test/net.test.ts`, `worker/ping.ts` → `test/ping.test.ts`,
