@@ -851,8 +851,8 @@ function schedule(c, W, H) {
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         } };
         if (mapOn) levels.forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
-        // the minimap: the whole world in the coarsest level's 2 x 2 tiles
-        if (mapLayers.minimap) want(MAX_BPP, [[-1, -1], [0, -1], [-1, 0], [0, 0]], -1.6e7);
+        // the minimap: the area around the camera, at the level its pixels need
+        if (mapLayers.minimap) { const f = miniFrame(W, H); want(f.bpp, miniTiles(f), -1.6e7); }
         // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
         // depth finds a map already made, and a thin margin around the view at 4x, for panning
         if (mapOn) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
@@ -1292,51 +1292,69 @@ function drawMap(W, H, dpr) {
     }
 }
 
-// ---- minimap: the whole world (inside the border) from the map's coarsest tiles, the view marked; click to go there --------
+// ---- minimap: the area around you (not the whole world: at 160 px a pixel would be ~375,000 blocks), north up, drawn every
+// frame from the map's own tiles (a coarser tile stands in until the right one is made); your view marked: the map's footprint
+// in 2D, a view cone in 3D and fly. Click to go there.
 const mini = $('minimap'), mctx = mini?.getContext('2d');
-let miniAt = 0;
+const MINI_3D = 1536;   // blocks across the minimap in 3D and fly: the exact chunks plus a good stretch of the far view
+let miniLast = null;
+function miniFrame(W, H) {
+    const S = Math.max(1, Math.round((mini?.offsetWidth || 160) * (devicePixelRatio || 1)));
+    const across = mode === '2d' && !fly ? Math.min(2 * BORDER, Math.max(512, 5 * Math.max(W, H) / zoomOf(H))) : MINI_3D;
+    let bpp = 1; while (bpp < MAX_BPP && bpp * S < across) bpp *= 2;   // the level whose pixels are at least the minimap's
+    const p = fly ?? cam;
+    return {S, across, bpp, x0: p.x - across / 2, z0: p.z - across / 2};
+}
+function miniTiles(f) {
+    const span = MAP_TILE * f.bpp, out = [];
+    for (let tz = Math.floor(f.z0 / span); tz <= Math.floor((f.z0 + f.across) / span); tz++)
+        for (let tx = Math.floor(f.x0 / span); tx <= Math.floor((f.x0 + f.across) / span); tx++) out.push([tx, tz]);
+    return out;
+}
 function drawMinimap(now, W, H, dpr) {
-    if (!mctx || !mapLayers.minimap || !mini.offsetWidth || now - miniAt < 120) return;
-    miniAt = now;
-    const S = Math.round(mini.offsetWidth * dpr); if (mini.width !== S) { mini.width = S; mini.height = S; }
-    const k = S / (2 * BORDER), m = w => (w + BORDER) * k, span = MAP_TILE * MAX_BPP;
+    if (!mctx || !mapLayers.minimap || !mini.offsetWidth) return;
+    const f = miniLast = miniFrame(W, H), S = f.S;
+    if (mini.width !== S) { mini.width = S; mini.height = S; }
+    const k = S / f.across, span = MAP_TILE * f.bpp;
     mctx.setTransform(1, 0, 0, 1, 0, 0); mctx.globalAlpha = 1; mctx.fillStyle = '#0b0d11'; mctx.fillRect(0, 0, S, S);
-    mctx.imageSmoothingEnabled = true;
-    for (const tz of [-1, 0]) for (const tx of [-1, 0]) {
-        const key = MAX_BPP + ',' + tx + ',' + tz, b = mapTiles.get(key);
-        if (b) mctx.drawImage(b, m(tx * span), m(tz * span), span * k, span * k);
-    }
-    mctx.fillStyle = 'rgba(8,10,14,0.25)'; mctx.fillRect(0, 0, S, S);   // the biomes stay quiet under the marker
-    // the view: the map's footprint in 2D (turned with it), else the camera's spot and heading
-    const p = fly ?? cam, cx = m(p.x), cz = m(p.z), yaw = fly ? fly.yaw : cam.yaw;
-    let quad = null;
-    if (mode === '2d' && !fly) {
-        const zc = zoomOf(H), c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
-        quad = [[-W / 2, -H / 2], [W / 2, -H / 2], [W / 2, H / 2], [-W / 2, H / 2]].map(([u, v]) => [m(cam.x + (c * u - s * v) / zc), m(cam.z + (s * u + c * v) / zc)]);
-    }
-    const size = quad ? Math.hypot(quad[2][0] - quad[0][0], quad[2][1] - quad[0][1]) : 0;
-    mctx.lineWidth = Math.max(1, dpr);
-    if (size < 8 * dpr) {   // smaller than the marker: crosshairs through the minimap, so the spot is easy to find
-        mctx.strokeStyle = 'rgba(255,255,255,0.35)'; mctx.beginPath(); mctx.moveTo(cx, 0); mctx.lineTo(cx, S); mctx.moveTo(0, cz); mctx.lineTo(S, cz); mctx.stroke();
-        if (mode !== '2d' || fly) {   // which way the 3D camera looks
-            const dx = Math.sin(yaw), dz = -Math.cos(yaw);
-            mctx.beginPath(); mctx.moveTo(cx, cz); mctx.lineTo(cx + dx * 11 * dpr, cz + dz * 11 * dpr); mctx.strokeStyle = '#ffffff'; mctx.lineWidth = 2 * dpr; mctx.stroke();
-            mctx.lineWidth = Math.max(1, dpr);
+    mctx.imageSmoothingEnabled = false;
+    for (const [tx, tz] of miniTiles(f)) {
+        const dx = (tx * span - f.x0) * k, dz = (tz * span - f.z0) * k, dw = span * k + 0.5;
+        for (let pb = f.bpp; pb <= MAX_BPP * 4; pb *= 2) {   // the tile, else its finest ready ancestor, cropped
+            const ps = MAP_TILE * pb, ptx = Math.floor(tx * span / ps), ptz = Math.floor(tz * span / ps), bmp = mapTiles.get(pb + ',' + ptx + ',' + ptz);
+            if (!bmp) continue;
+            mctx.drawImage(bmp, (tx * span - ptx * ps) / pb, (tz * span - ptz * ps) / pb, span / pb, span / pb, dx, dz, dw, dw);
+            break;
         }
-        mctx.beginPath(); mctx.arc(cx, cz, 3.5 * dpr, 0, Math.PI * 2); mctx.fillStyle = '#ffffff'; mctx.fill(); mctx.strokeStyle = '#11161b'; mctx.stroke();
-    } else {
-        mctx.beginPath(); quad.forEach(([x, y], i) => i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)); mctx.closePath();
-        mctx.fillStyle = 'rgba(255,255,255,0.12)'; mctx.fill(); mctx.strokeStyle = '#ffffff'; mctx.stroke();
     }
-    mctx.strokeStyle = '#ff5a4f'; mctx.strokeRect(0.5 * dpr, 0.5 * dpr, S - dpr, S - dpr);   // the world border
+    // the world border, where it's in reach
+    mctx.strokeStyle = '#ff5a4f'; mctx.lineWidth = Math.max(1, dpr);
+    mctx.strokeRect((-BORDER - f.x0) * k, (-BORDER - f.z0) * k, 2 * BORDER * k, 2 * BORDER * k);
+    const p = fly ?? cam, cx = (p.x - f.x0) * k, cz = (p.z - f.z0) * k;
+    if (mode === '2d' && !fly) {   // the map's footprint, turned with it
+        const zc = zoomOf(H), c = Math.cos(cam.yaw), s = Math.sin(cam.yaw);
+        const quad = [[-W / 2, -H / 2], [W / 2, -H / 2], [W / 2, H / 2], [-W / 2, H / 2]].map(([u, v]) => [(cam.x + (c * u - s * v) / zc - f.x0) * k, (cam.z + (s * u + c * v) / zc - f.z0) * k]);
+        mctx.beginPath(); quad.forEach(([x, y], i) => i ? mctx.lineTo(x, y) : mctx.moveTo(x, y)); mctx.closePath();
+        mctx.fillStyle = 'rgba(255,255,255,0.14)'; mctx.fill(); mctx.strokeStyle = '#ffffff'; mctx.lineWidth = Math.max(1, dpr); mctx.stroke();
+    } else {   // where the 3D camera looks: a cone the width of the field of view
+        const yaw = fly ? fly.yaw : cam.yaw, half = Math.min(1.2, (fovDeg * Math.PI / 180) * 0.75), r = S * 0.22;
+        mctx.beginPath(); mctx.moveTo(cx, cz);
+        mctx.arc(cx, cz, r, yaw - Math.PI / 2 - half, yaw - Math.PI / 2 + half); mctx.closePath();
+        mctx.fillStyle = 'rgba(255,255,255,0.22)'; mctx.fill();
+    }
+    mctx.beginPath(); mctx.arc(cx, cz, 3.5 * dpr, 0, Math.PI * 2); mctx.fillStyle = '#ffffff'; mctx.fill();
+    mctx.strokeStyle = '#11161b'; mctx.lineWidth = Math.max(1, dpr); mctx.stroke();
+    // north
+    mctx.fillStyle = 'rgba(255,255,255,0.75)'; mctx.font = `600 ${Math.round(10 * dpr)}px system-ui, sans-serif`; mctx.textAlign = 'center'; mctx.textBaseline = 'top';
+    mctx.fillText('N', S / 2, 3 * dpr); mctx.textAlign = 'start';
 }
 if (mini) {
     let down = null;
     mini.addEventListener('pointerdown', e => { down = {x: e.offsetX, y: e.offsetY}; e.stopPropagation(); });
     mini.addEventListener('pointerup', e => {
-        if (!down || Math.hypot(e.offsetX - down.x, e.offsetY - down.y) > 6) { down = null; return; }
+        if (!down || !miniLast || Math.hypot(e.offsetX - down.x, e.offsetY - down.y) > 6) { down = null; return; }
         down = null;
-        const k = 2 * BORDER / mini.offsetWidth, x = Math.round(e.offsetX * k - BORDER), z = Math.round(e.offsetY * k - BORDER);
+        const k = miniLast.across / mini.offsetWidth, x = Math.round(miniLast.x0 + e.offsetX * k), z = Math.round(miniLast.z0 + e.offsetY * k);
         globalThis.__app.goto(x, z); say(`Going to X ${fmtCoord(x)}, Z ${fmtCoord(z)}`);
     });
 }

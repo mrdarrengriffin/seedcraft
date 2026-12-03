@@ -1,21 +1,179 @@
-# 26.3 worldgen port — notes
+# Testing the world generator
 
-JS port: `demo/vanilla/{random,noise,density,terrain}.js`. Tests here; reference values come from
-`probe/Probe.java` (the game's own classes, bootstrapped with `VanillaRegistries.createWorldLookup()`, no server).
+How `demo/vanilla/` (the JavaScript port of the 26.3 / 26.4 world generator) is checked against the official game, what each
+test does, the numbers it gives today, and what was learned matching each stage. The rule: **generator output matches the
+server, and these numbers never go down.**
 
-## Running
+- [Quick start](#quick-start)
+- [Reference data (`TOOLS_DIR`)](#reference-data-tools_dir)
+- [Making reference worlds and probe dumps](#making-reference-worlds-and-probe-dumps)
+- [Test catalogue](#test-catalogue)
+- [Baseline](#baseline)
+- [Port notes, stage by stage](#port-notes-stage-by-stage)
+
+## Quick start
+
+```sh
+# from the repository root; TOOLS_DIR is the folder that holds the reference data (default: this checkout's tools/)
+TOOLS_DIR=/path/to/tools node tools/vtest/suite.mjs quick   # ~4 min: one line per test, `ok` or `FAIL`
+TOOLS_DIR=/path/to/tools node tools/vtest/suite.mjs         # adds the slow region-file sweeps
 ```
-probe/build.sh                                   # javac against server-inner.jar + libraries
-probe/run.sh rng|noise <seed> > ref/<mode>-<seed>.txt
-probe/run.sh df <seed> <density fn ids…|noise_settings:<aquifer part>> > ref/df-<seed>.txt
-probe/run.sh chunk <seed> <cx> <cz> <ABSOLUTE out.bin> …   # final_density float32 + fill codes, Beardifier.EMPTY
-node rng-test.mjs | noise-test.mjs | df-test.mjs | chunk-test.mjs [seed]
-node refgen-stripped.mjs <seed> -8 -8 7 7 [carvers,features,structures]   # reference worlds without later stages
-node terrain-diff.mjs [seed]      # vs region files: stripped / carvers-only / no-carvers / full worlds
-node bench.mjs                    # steady-state ms/chunk
+
+- Every line compares with the game (probe dumps or region files). Compare the numbers with the [baseline](#baseline).
+- `suite.mjs` always exits 0: read the lines, a `FAIL` doesn't fail the command.
+- `biome point path` (`biome-point-test.mjs`) runs the Java probe live (it starts the JDK): it is the one "heavy" step of the
+  quick suite. `probe/run.sh` and `probe/runs.sh` look for the JDK at `../../jdk-25.0.5.1+2` relative to `probe/`, i.e. in the
+  checkout's own `tools/`, even when `TOOLS_DIR` is set, so in a worktree without that folder this test fails with "No such
+  file or directory".
+- For speed work, also run `golden-test.mjs` against a frozen copy of the previous `demo/vanilla/` (bit-identical or it
+  doesn't land), and bump `GENERATOR_VERSION` in `demo/exact.js` whenever output changes.
+
+## Reference data (`TOOLS_DIR`)
+
+Nothing here is committed (`.gitignore`): it is Mojang's code and data, or worlds made by Mojang's server. `tools-dir.mjs`
+resolves it from `TOOLS_DIR` (default `tools/`). In a git worktree, set `TOOLS_DIR` to the main checkout's `tools/`; **never
+junction or symlink it in** (deleting the worktree can follow the link and wipe the data).
+
+| Path under `TOOLS_DIR` | What | Made by |
+|---|---|---|
+| `vanilla/data/` | The 26.3 client jar's `data/` (worldgen JSON, tags, structure templates, loot tables) | `node tools/extract.mjs '^data/' <TOOLS_DIR>/vanilla` (range-reads Mojang's 26.3 client jar) |
+| `server-26.3.jar` | The official dedicated server (you accept Mojang's EULA yourself) | Download from Mojang (`SERVER_JAR=<file>` picks another) |
+| `jdk-25*/` | A Java 25 JDK (26.x needs Java 25) | Unzip a JDK 25 build here |
+| `inner/server-inner.jar` | The server's own classes (the jar bundled inside `server-26.3.jar`) | Extract it from the server jar's bundle |
+| `server-*/libraries/` | The server's libraries (unpacked on its first run) | Any run of `server-26.3.jar` |
+| `datagen/gen/reports/` | Data generator reports (`biome_parameters`, `blocks`, item components) | `java -DbundlerMainClass=net.minecraft.data.Main -jar server-26.3.jar --reports` |
+| `server-<seed>-<name>/` | Reference worlds (region files) | The `refgen*` scripts below |
+| `vtest/ref/` | Probe dumps (rng, noise, density, chunk volumes, starts, block flags) | `probe/run.sh`, `probe/runs.sh`, `FeatProbe` |
+| `vtest/probe/classes/`, `classpath.txt` | Compiled probes | `probe/build.sh` |
+| `mc-26.4/` | The same layout for 26.4 (`server-26.4-pre-2.jar`, its data, worlds, probe output) | As above, with the 26.4 jars |
+| `decompiled*/` | Decompiled game code, **for reading only**; never copied into the port | A decompiler of your choice |
+
+`tools-dir.mjs` also reads `SERVER_JAR` (default: the only `server-*.jar`, or `server-26.3.jar` when there are several) and
+`PACK_FORMAT` (data-pack format for the stripping packs; 121 for 26.3, 128 for 26.4).
+
+## Making reference worlds and probe dumps
+
+All of these start the Java server or JVM: **heavy**. Run one at a time on a low-memory machine, and stop it when done.
+
+### Reference worlds (official server)
+
+Each script writes `server.properties` (offline, peaceful, `eula=true` for local reference generation), force-loads the
+chunk rectangles, waits until they are saved at status `full`, then stops the server. Output:
+`<TOOLS_DIR>/server-<seed>-<name>/world/dimensions/minecraft/<dim>/region/`.
+
+| Script | Use it for |
+|---|---|
+| `node tools/vtest/refgen-stripped.mjs <seed> <cx0> <cz0> <cx1> <cz1> [strip]` | One rectangle with carvers / features / structures stripped by a data pack (`server-<seed>-stripped` or `-no-<list>`): noise fill + material rules only. |
+| `node tools/vtest/refgen-areas.mjs <seed> <name> <strip\|none> <cx0,cz0,cx1,cz1>…` | Several rectangles at once (`areas.txt` is the biome-diverse set). |
+| `node tools/vtest/refgen-features.mjs <seed> <name> <strip\|none> <rects…>` | As `refgen-areas`, with ticking frozen (`tick freeze`, random tick speed 0) so saved chunks show generation, not growth or flow. The one to use for feature tests. `EXTRA_PACK=<dir>` adds a data pack (experiments). |
+| `node tools/vtest/refgen-seq.mjs <seed> <name> <strip> <delayMs> <rects…>` | One forceload per chunk, in sequence (decoration order is still not fully deterministic, see Features). |
+| `node tools/vtest/refgen-dims.mjs <seed> <name> <strip> <dim:cx0,cz0,cx1,cz1>…` | Any dimension: `overworld:…`, `the_nether:…`, `the_end:…`. |
+| `node tools/refgen.mjs <seed> <cx0> <cz0> <cx1> <cz1>` | The original full-world script. Run it **from inside the tools folder** (it looks for `server-26.3.jar` and `jdk-25*` in the current directory and writes `server-<seed>/`); it ignores `TOOLS_DIR`. |
+| `node tools/locate-ref.mjs <seed> <out.txt> [queries.txt]` | The server's `/locate` answers (for `locate-test`, `finder-api-test`, `strongholds-test`). Reads its folder from `TOOLS` (not `TOOLS_DIR`); `DIM=nether\|end`. |
+| `node tools/loot/ref.mjs <seed> <areas.json>` | A loot reference world (`server-loot-<seed>/loot-ref.json`); `tools/loot/areas.mjs <seed>` picks the areas. |
+
+Typical names the tests expect, for seed 20261130: `stripped`, `no-carvers`, `no-features-structures`,
+`areas-no-features-structures`, `nostruct` (features on, structures off), `struct`, `struct2`, `dims-feat`, `dims-sf`,
+`dims-stripped`, `dims-struct`, and the unstripped `server-20261130`. Example:
+
+```sh
+TOOLS_DIR=/path/to/tools node tools/vtest/refgen-features.mjs 20261130 nostruct structures -8,-8,7,7
 ```
 
-## 26.x behaviour that differs from 1.18–1.21
+### Probes (the game's own classes, no server)
+
+`probe/Probe.java` (rng, noise, density functions, chunk fill, point biomes), `probe/StructProbe.java` (structure starts,
+heights, rings, beardifier; loads registries with tags the way `WorldLoader` does) and `probe/FeatProbe.java` (block flags,
+block classes, feature order) bootstrap the game with `VanillaRegistries.createWorldLookup()`.
+
+```sh
+tools/vtest/probe/build.sh                                        # javac against inner/server-inner.jar + the server's libraries
+tools/vtest/probe/run.sh rng|noise <seed> > <TOOLS_DIR>/vtest/ref/<mode>-<seed>.txt
+tools/vtest/probe/run.sh df <seed> <density fn ids…|noise_settings:<aquifer part>> > <TOOLS_DIR>/vtest/ref/df-<seed>.txt
+tools/vtest/probe/run.sh chunk <seed> <cx> <cz> <ABSOLUTE out.bin> …     # final_density float32 + fill codes, Beardifier.EMPTY
+tools/vtest/probe/runs.sh starts <seed> x0 z0 x1 z1                       # StructProbe; DIM=nether|end for other dimensions
+```
+
+`Probe` and `StructProbe` don't compile against 26.4 (`RandomState.create`, `NoiseChunk`, `getBaseHeight` changed); `FeatProbe`
+does.
+
+### Generated tables in `demo/`
+
+| Command | Writes | From |
+|---|---|---|
+| `node tools/vtest/gen-biome-params.mjs` | `demo/vanilla/biome-parameters.js` | `datagen` report `biome_parameters/minecraft/overworld.json` (+ `mc-26.4` patches) |
+| `node tools/vtest/gen-block-defaults.mjs` | `demo/vanilla/block-defaults.js` | `datagen` blocks report |
+| `node tools/vtest/gen-block-info.mjs` | `demo/vanilla/features/block-info.js` | `ref/block-flags.txt`, `ref/block-classes.txt` (`FeatProbe blocks`/`classes`) |
+| `node tools/loot/items.mjs <reports dir>` | `demo/loot-items.js` | `datagen` item component reports |
+| `node tools/vtest/wasm/build.mjs` | `PERLIN_WASM` in `demo/vanilla/noise.js` | `tools/vtest/wasm/perlin.wat` (needs the `wabt` npm package) |
+
+These hold numbers and names only, never Mojang's files.
+
+## Test catalogue
+
+Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read from the current folder). `[seed]` defaults to
+20261130; each script's header comment lists its arguments.
+
+| Area | Script | Compares with |
+|---|---|---|
+| **Suite** | `suite.mjs [quick]` | Runs the tests marked ✓ below |
+| Random | `rng-test.mjs` ✓ | Probe `rng` dump |
+| Noise | `noise-test.mjs` ✓ | Probe `noise` dump (layers, `get`, `addToVolume`) |
+| Density functions | `df-test.mjs` ✓ | Probe `df` dump (point + volume) |
+| Chunk fill | `chunk-test.mjs [seed]` ✓ | Probe `chunk` dumps (final density, fill codes) |
+| Biomes | `biome-point-test.mjs [seed]` ✓ (runs Java), `biome-test.mjs [seed] [world]` ✓ | Probe `biomepoint`; region files |
+| Terrain | `terrain-diff.mjs [seed]` ✓ (full suite) | Stripped / no-carvers / full worlds |
+| Surface, carvers | `surface-diff.mjs [seed] [world] [carvers\|surface] [rects\|@areas.txt]` ✓ | Region files, every block state |
+| Features | `feature-diff.mjs [seed] [world\|full] [rects\|@areas.txt] [--structures] [--explain] [--mode=isolated]` ✓ | Tick-frozen worlds |
+| Feature order / types | `feature-order-test.mjs`, `feature-types-test.mjs` ✓ | `FeatProbe order`; the data's feature types |
+| Decoration order | `deco-order.mjs`, `lent-test.mjs` | Infers server order; lent records vs shared mode |
+| Structures | `structure-test.mjs`, `beard-test.mjs`, `structure-blocks-test.mjs` | StructProbe starts / beardifier; `struct` worlds |
+| Nether / End | `dim-diff.mjs`, `dim-feature-diff.mjs`, `dim-structure-test.mjs`, `dim-structure-blocks-test.mjs` | `dims-*` worlds, StructProbe with `DIM=` |
+| Finder, locate | `finder-test.mjs`, `finds-test.mjs`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files; `locate-ref.mjs` answers |
+| Spawn, strongholds | `spawn-test.mjs [--full]`, `strongholds-test.mjs`, `triangulate-test.mjs` | `level.dat` spawns; `/locate` answers; synthetic throws |
+| Slime chunks | `slime-test.mjs` | `slime-vectors.json` (the game's own answers) |
+| Regression | `golden-test.mjs <old vanilla dir>` | A frozen copy of the earlier generator, bit for bit |
+| Sweeps | `find-areas.mjs`, `sweep.mjs`, `user-loc.mjs`, `bone-scan.mjs`, `snowy-scan.mjs` | Far-coordinate reference worlds; spot checks |
+| Speed | `bench.mjs`, `stage-bench.mjs`, `feature-bench.mjs`, `pipeline-bench.mjs`, `pipeline-threads.mjs` (`CHECK=2`), `ab-bench.mjs` | Timings (`ab-bench` interleaves an old copy) |
+| Browser | `browser/*.mjs` (`load-timing`, `entry-shots`, `entry-trace`, `demo-bench`, `fps`, `wprof`, `cdp-run`, `probe`, `run-bench`), `ui-audit.mjs` | Headless Chrome (heavy: one at a time) |
+
+Other checks outside `vtest/`: `tools/seedfinder/*-test.mjs` (seed finder shortcuts vs the full engine; `spawn-test` vs server
+spawns), `tools/loot/verify.mjs` (loot vs a server world), `tools/calc-test.mjs`, `tools/cracker-test.mjs`,
+`tools/schematic-test.mjs`.
+
+## Baseline
+
+`suite.mjs quick` on 2026-12-02 (commit bcaebf0), 26.3 data:
+
+| Test | Result |
+|---|---|
+| rng | 51/51 exact |
+| noise | layers 62/62, layer 314/314, get 496/496, vol 1860/1860 exact |
+| density fns | 2627/2627 exact |
+| feature types | lists agree (55); no unknown data types |
+| chunk fill (seeds 20261130, 1, −4172144997902289642) | density and blocks exact: 786,432 / 491,520 / 491,520 |
+| biome point path | 16,336/16,336 vs probe (last run with a JDK; see Quick start) |
+| biomes stored | 393,216/393,216 quarts (100%) |
+| blocks 256 chunks, carvers | 25,165,736/25,165,824 (99.99965%) |
+| blocks seed −417…, carvers | 7,962,624/7,962,624 (100%) |
+| features 196 chunks (`nostruct`) | 99.73625% of blocks; feature blocks reproduced 97.573% |
+| features + structures (`full`, −4..3) | 99.63833% of blocks |
+
+The full suite adds terrain vs stripped worlds (99.99995%), the biome-diverse areas with carvers (99.99969%) and stripped
+surface. Per-stage numbers, other seeds, the Nether, the End and 26.4 are in the sections below.
+
+---
+
+## Port notes, stage by stage
+
+What the port had to match, and how it was verified. Dates are when a stage was matched; numbers are seed 20261130 unless noted.
+
+### Noise, density functions and terrain fill (26.3) — `demo/vanilla/{random,noise,density,terrain}.js`
+
+Reference values from `probe/Probe.java`. Tests: `rng-test.mjs`, `noise-test.mjs`, `df-test.mjs`, `chunk-test.mjs [seed]`,
+`terrain-diff.mjs [seed]` (vs stripped / carvers-only / no-carvers / full worlds), `bench.mjs` (steady-state ms/chunk).
+
+#### 26.x behaviour that differs from 1.18–1.21
 - **Noise is float32.** `PerlinNoise` computes relative coords (cast from double), gradient dots, smoothstep and
   lerps in `float`; `NoiseStack` accumulates `value += amp * noise` in float; density functions are float.
   Coordinates (wrap, offsets, `block * scale * freq`) stay double. Every float op is `Math.fround`ed.
@@ -59,24 +217,25 @@ node bench.mjs                    # steady-state ms/chunk
 - **Final density** = `squeeze(interpolated(blend_density(…) * 0.64))` min noodle + `beardifier` (now a
   context-bound sampler; `Beardifier.EMPTY` without structures).
 
-## Verification status (seed 20261130 unless noted)
+#### Verification
 - rng 51/51, noise (all 62 overworld noises: layers, get, addToVolume) exact, density functions
-  (30 overworld fns + 6 aquifer fns, point + 3 volume shapes) 2556/2556 exact.
+  (30 overworld fns + 6 aquifer fns, point + 3 volume shapes) 2556/2556 exact at the time (2627/2627 in today's suite).
 - chunk fill vs the game's NoiseChunk+Aquifer: final density and block codes bit-exact for 8 chunks of seed
   20261130 and 5 chunks each of seeds 1 and -4172144997902289642 (incl. |x| ≈ 30M, noise wrap path).
 - vs real region files (256 chunks): stripped world 99.99995% — the 13 differing blocks are water that flowed
   after generation (level=1 / new sources from scheduled fluid ticks). Carvers explain 163,928 blocks (0.65%);
   features/structures the rest of the full-world gap.
 
-## Approximate / not ported
+#### Approximate / not ported
 - Blending with old chunks (`blend_density`, `blend_alpha/offset`) — pass-through (no Blender), as for new worlds.
 - Beardifier — supplied via `fillChunk(cx, cz, { beardifier })` by the structure stage; default 0.
 - min/max interval-range compile shortcuts and the range-based point short-circuit are not computed (no effect on
   vanilla data). `pow` uses JS `Math.pow` (Java's may differ in the last double bit before the float cast; unused in vanilla).
-- Nether legacy biome noise (`createForLegacyNetherBiome`), SimplexNoise, end islands: not ported.
+- Nether legacy biome noise (`createForLegacyNetherBiome`), SimplexNoise, end islands: not ported at this stage; all three
+  were ported with the Nether and the End (see that section).
 - `shouldScheduleFluidUpdate` is computed but the post-generation fluid ticking it triggers is not simulated.
 
-## Biomes, material rules, carvers (26.3) — `demo/vanilla/{biomes,surface,carvers,chunkgen}.js`
+### Biomes, material rules, carvers (26.3) — `demo/vanilla/{biomes,surface,carvers,chunkgen}.js`
 ```
 node gen-biome-params.mjs / gen-block-defaults.mjs   # regenerate demo/vanilla/biome-parameters.js / block-defaults.js from datagen reports
 node biome-test.mjs [seed]                            # stored chunk biomes vs region files
@@ -131,20 +290,7 @@ node surface-diff.mjs [seed] [world] [carvers|surface] [rects|@areas.txt]   # fu
   WorldgenRandom; features see zoomed stored biomes (`biomeAt`) and need WORLD_SURFACE_WG + OCEAN_FLOOR_WG
   (motion-blocking) heightmaps after carving, plus the fluid post-processing positions.
 
-## Browser integration (demo/exact.js)
-- jar.js fetches `data/minecraft/worldgen/**` + `tags/{block,fluid,worldgen/*}` (CACHE_VERSION 4; an older cache is topped up,
-  ~1300 files / 0.4 MB). main.js packs `data/**` into one buffer (exact.js `packWorldgen`) for the workers' sync loader.
-- assets.js registers every block's default state + every state spelled out in the worldgen JSON, reduced to render-relevant
-  properties (`renderKey`, `payload.renderProps`); quads are shared between states with the same model (2224 states, 18.7k quads).
-  Workers map vanilla STATES ids → renderer ids (exact key, else best property match).
-- Workers: 'gen' jobs (by 4x4-chunk region) make a chunk once and return its 4 edge strips; the mesh job runs on the worker
-  holding the chunk once its 8 neighbours exist, with their strips from the main thread. Tint table: column 16 + vanilla biome
-  id, per-chunk 16-entry palette uniform (`uPal`). LOD heights: final_density at cell corners every 8+ blocks (~0.3 ms/column;
-  preliminary_surface_level is cheaper but up to ~15 blocks low). Map: point-path surface biome per pixel + 9x9 height grid.
-- `#approx` forces the approximate generator; `#features` turns on demo/vanilla/decorate.js (opt-in while it's ported).
-- Check: `__demo.column(x, z)` in the page returns a column's states as the workers generate it (6/6 columns = Node = server).
-
-## Structures (demo/vanilla/structures/)
+### Structures (demo/vanilla/structures/)
 Files: `index.js` (createStructureGenerator: placement, starts, references, beardifier), `placement.js` (random_spread /
 concentric_rings / frequency reducers / exclusion zones), `jigsaw.js` (pools, aliases, JigsawPlacement), `mineshaft.js`,
 `stronghold.js`, `simple.js` (buried treasure, swamp hut, desert pyramid, jungle temple, igloo, shipwreck, ocean ruins, ruined
@@ -214,7 +360,7 @@ Status (seed 20261130 unless noted):
   propagation of template waterlogging (`toFill`) approximated.
 
 
-## Features / decoration step (26.3) — `demo/vanilla/decorate.js`, `demo/vanilla/features/*`
+### Features / decoration step (26.3) — `demo/vanilla/decorate.js`, `demo/vanilla/features/*`
 ```
 node feature-order-test.mjs                 # FeatureSorter port vs the game's per-step order (ref/feature-order.txt, FeatProbe order): 171/171
 node gen-block-info.mjs                     # demo/vanilla/features/block-info.js from ref/block-flags.txt + ref/block-classes.txt (FeatProbe blocks/classes)
@@ -282,101 +428,7 @@ probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/soli
   neighbour ring (25–35 ms of it); a decoration alone ~10–20 ms (sculk/geode chunks more). One chunk record = 196 KB;
   `cacheChunks` (default 1024) bounds it; only finalised records are evicted (decorations never touch a final chunk again).
 
-## Performance (2026-12-01) — every change bit-exact (suite.mjs + golden-test.mjs against a frozen copy of the earlier code)
-```
-node suite.mjs [quick]                 # the whole exactness suite, one line per test (incl. feature-diff with/without structures)
-node golden-test.mjs <old vanilla dir>  # blocks / heightmaps / biomes / final density / router / base columns / point biomes vs a frozen copy
-node stage-bench.mjs [seed] [n]         # steady ms/chunk per stage (VANILLA=<dir> benches another copy; X=, Z= move the area)
-browser/: make-pack.mjs + bench.html?workers=N[&w=deco-worker] (generator only, in Chrome workers), demo-bench.mjs (time to a full
-view of the real demo; COLD=1 forgets the IndexedDB chunk cache), fps.mjs (frame times), wprof.mjs (CPU profiles of every worker)
-run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8799.
-```
-- density.js: pointwise sub-trees (unary/binary/const/clamp/range_choice/lerp/interval_select/round) are wrapped in FusedSampler:
-  one generated loop (new Function) per sub-tree; interpolated leaves sharing a cell grid are filled cell by cell inside that loop
-  (same z→x→y-accumulation rounding as fillCell), other leaves are sampled in the per-node order, so cache cells see the same
-  volumes. Point path unchanged. Without eval (CSP) the per-node path runs.
-- noise.js: perlin.wat (tools/vtest/wasm, `node build.mjs` re-embeds it) — bulk octave loop and NoiseStack.get in WebAssembly f32/f64
-  arithmetic (Java float rounding natively, same operation order). y terms hoisted per call in the JS fallback (NO_WASM=1).
-- biomes.js: RTree searched over flat typed arrays; chunkZoom(cx, cz) for the material rules (per-chunk fiddle/neighbour tables, lazy
-  neighbour chunk biomes in the old order so RTree lastResult ties are unchanged) + biome-presence bitsets per quart column.
-- surface.js: runs of biome conditions in a sequence become one biome switch; biome conditions skip the zoom for block columns whose
-  reachable quart columns hold none of the set. carvers.js skips unmarked mask columns. beardifier.js culls pieces > 12 blocks away
-  per column (their terms are exactly 0).
-- ms/chunk (Node, one thread, base chunk = biomes+fill+rules+carvers): 35–40 → ~15 (fill 15 → 6, rules 13 → 5, carvers 3 → 2.5).
-- Browser: worker count min(8, cores/2) (#workers=N): the decorated pipeline stops scaling at ~6 workers (memory bandwidth), more
-  workers only starve the main thread. LOD heights sample one corner-grid volume (SamplerContext cornerGrid) instead of a column
-  each (3–5× faster, identical values). Finished chunks persist in IndexedDB (demo/chunk-cache.js; key = GENERATOR_VERSION + data
-  fingerprint + seed + pipeline flags; #nochunkcache disables) — bump GENERATOR_VERSION in exact.js whenever output changes.
-- Features/structures in the browser: decorate.js shared mode with bounded memory (features/world.js packs idle records per section,
-  4/8-bit palettes, ~27 KB; ≤ 200 records, 12 unpacked per worker); a chunk whose record was evicted after neighbours wrote into it
-  is rebuilt in isolation (never re-decorated in the shared world). Gen jobs are routed by 8×8-chunk region in features mode.
-- Browser loading details: worker jobs run strictly one after another (worker.js queue), so a job's IndexedDB read can't be undone by
-  another job evicting what it read; reads are batched per 8×8-chunk region in one transaction; mesh/relight jobs always try the disk
-  for their own chunk (another worker may have made it); the feature-stage set-up is only awaited when a job must generate; the
-  data pack is sorted so the cache fingerprint doesn't depend on how the files were loaded. Relights wait until all wanted
-  neighbours are on the GPU (≈1 per chunk, 6–15 ms). The page shows a neutral loading screen until the real data is installed (the
-  procedural stand-in world only if that fails / #procedural, labelled); old map tiles stay drawn until new ones cover the view.
-  Game data whose overworld density functions this port doesn't implement (exact.js unsupportedWorldgen, e.g. 26.4 `upscale`)
-  gets the approximate generator with a status line.
-
-## The 3D pipeline: one proto-chunk store (2026-12-02) — `demo/conductor.js`
-```
-node pipeline-bench.mjs [seed] [cx] [cz] [r] [workers]    # the pool simulated on one thread, per-stage times (PIPE=conductor: the store)
-node pipeline-threads.mjs [seed] [cx] [cz] [r] [threads]  # the store with real worker threads; CHECK=2 replays the job order (must be 100%)
-node lent-test.mjs [seed] [cx] [cz] [n] [--structures]    # decorate.js lent records vs shared mode, same order (identical)
-node ab-bench.mjs <old vanilla dir> [seed] [cx] [cz] [n]  # an old copy of the generator vs this one, interleaved per chunk (noisy machines)
-browser/entry-shots.mjs <label>                            # the way into 3D: zoom in on the map, screenshot + progress every SHOT ms
-browser/load-timing.mjs: CLEARCHUNKS=1 forgets the finished-chunk cache (a first visit to the spot)
-```
-- Before: each worker decorated its own 8x8-chunk regions on its own proto-chunk world. A radius-10 view (317 chunks, 405 with the
-  mesh ring) made 2331 proto chunks for 605 distinct ones (3.9x), 1159 decorations for 501, 317 terrain-stage previews on top,
-  and left workers idle (regions hash unevenly; one worker had 0 of them). A mesh job whose chunk had left a worker's 64-chunk
-  cache rebuilt it in isolation (25 proto chunks + 9 decorations).
-- Now the main thread keeps the records (conductor.js) and lends the 3x3 around a decoration to whichever worker is idle (buffers
-  transferred). Proto chunk once, decoration once; finals once their 9 decorations ran; stored biomes handed round; one shared
-  block-state registry (surface.js STATES.share over a SharedArrayBuffer: the records' ids mean the same in every worker; needs a
-  cross-origin isolated page, else the old path). The view's outer ring of chunks is meshed with its own edge standing in for the
-  neighbours outside the view (re-meshed when those come): 501 proto chunks, 405 decorations, 317 finals for the view.
-- Order: the decorator's shared mode in the page's order (dispatch order); pipeline-threads CHECK=2 shows the threaded result is
-  exactly a sequential replay of that order. Decorations/finals are picked before proto chunks, nearest target first; a lent
-  job only goes to an idle worker (one queued behind a map tile or far-view node held its records for seconds).
-- Records and decorations start once the world generator data with all structure templates is in (before the block assets);
-  zoomed in under 1800 on the map the target's chunks are made ahead. The 3D view opens (at 500 or closer) once every final
-  chunk within 6.5 chunks of the target is on the GPU; meanwhile the map shows "Loading 3D... n%". Map tiles are cancellable
-  mid-run and called off while it waits; far-view nodes only on idle workers (none while waiting, two in 3D).
-- Node, seed 20261130, chunk (9, 1), r10, 8 simulated workers: CPU 88 s -> 28 s, slowest worker 43 s (10.7 s without the
-  cache-miss rebuilds) -> 3.6 s. Browser (this shared, loaded machine): link into 3D, done 43.5 s -> 15.4 s from navigation;
-  done - assets 35.8 s -> 1.7 s; the way in from the map: complete view 50 s -> 17 s after the zoom began.
-- Left: the per-worker structure starts (each worker generates the village jigsaw etc. for the area: ~20% of CPU with 8 workers),
-  JIT warm-up per worker, and the proto chunk itself (noise ~40%, material rules ~25%, carvers + aquifer ~25%).
-
-## Generator integrity + far-coordinate sweep (2026-12-01, the "desert disk" report)
-- Report: seed 20261130 at x −2,490,822 z 11,496,765 showed a circular desert inside forest. Not reproducible with the current
-  generator: Node, the browser workers (fresh profile, reload from IndexedDB) and the server all give forest/plains/river there
-  (server diff of 16×16 chunks: terrain 99.99993%, full pipeline 99.81%). The user's downloaded client.jar is **26.4-pre-2**
-  (minecraft:upscale → approximate stand-in, correctly labelled). The page could, however, show chunks that were not made by
-  the current exact generator: (1) the IndexedDB chunk cache was keyed by a hand-bumped GENERATOR_VERSION — today's many
-  generator edits (served live by the dev server) kept the same key, so chunks stored by an intermediate build were shown
-  forever, in the disk of chunks loaded at that time; (2) a worker whose ExactWorld constructor threw silently became an
-  approximate world, and its mesh/relight jobs painted approximate chunks among exact ones; (3) a failed feature-stage set-up
-  (dynamic import) silently produced undecorated chunks that were cached as final.
-- Fixes: cache key = version tag + **fingerprint of the generator source** (exact.js crawls its import graph, comments
-  skipped) + full-byte data fingerprint + seed + flags; every entry carries its full key and is checked on read (malformed /
-  foreign entries ignored). world.js makeWorld never falls back: UnavailableWorld answers `exactUnavailable`; runJob tags every
-  answer with the generator id; main.js checkGenerator drops answers from any other generator and switches the whole page to
-  the approximate world with a status line when a worker can't run exact. Feature set-up retries, then reports unavailable.
-- Seeds are 64-bit decimal strings end to end (demo/seed.js: Long.parseLong rules, else String.hashCode; the approximate
-  generator folds to 32 bits).
-- Sweep (`find-areas.mjs`, `sweep.mjs`, `refgen-features.mjs <seed> sweep[-terrain] …`): 26 areas, |x|,|z| up to 29M, seeds
-  20261130, 1, −4172144997902289642 — results in evidence/sweep-*.md. Terrain/surface/carvers 99.9993–100% everywhere.
-- **Open: jungles** (full pipeline 99.0–99.5%, feature blocks 90–96%). Isolated with datapack overlays (loader.mjs
-  DATA_OVERLAY + refgen EXTRA_PACK): trees_jungle → gold blocks: positions 100%; jungle_tree without decorators: trees identical
-  per chunk; with only trunk_vine or only cocoa: the random sequence diverges after the first decorated tree; leave_vine alone
-  mostly matches. So the number of RandomSource draws of the log-iterating decorators (= 4 × logs, cocoa: logs within 2 of the
-  lowest) differs from the game for jungle trees — the `logs` list differs (below-trunk dirt handling looked equal; needs a Java
-  trace of TreeDecorator.Context.logs()).
-
-## Nether and End (2026-12-01) — `createChunkGenerator(seed, loader, {dimension: 'nether' | 'end'})`
+### Nether and End (2026-12-01) — `createChunkGenerator(seed, loader, {dimension: 'nether' | 'end'})`
 ```
 node refgen-dims.mjs <seed> <name> <strip> <dim:cx0,cz0,cx1,cz1>…   # reference worlds in any dimension (TOOLS_DIR=<dir> puts them elsewhere)
 node dim-diff.mjs <nether|end> [seed] [world] [carvers|surface] [rects]    # biomes + terrain/surface/carvers vs region files
@@ -416,7 +468,7 @@ node dim-structure-blocks-test.mjs <nether|end> [seed] [world] [rects] # blocks 
   Full pipeline with structures vs full server worlds: end 162 chunks 100%, nether 227 chunks 99.72%.
 - Not ported: the dragon fight's exit portal / obsidian platform written when a player enters (not world generation).
 
-## Game versions: 26.4 (2026-12-02) — `demo/vanilla/version.js`
+### Game versions: 26.4 (2026-12-02) — `demo/vanilla/version.js`
 ```
 TOOLS_DIR=<tools>/mc-26.4 node <any test>       # the same tests against 26.4 files: tools/mc-26.4/{vanilla/data, inner, datagen,
                                                  # server-26.4-pre-2.jar, server-<seed>-<name>/, vtest/ref, vtest/probe}
@@ -440,3 +492,114 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
   caves (-11..2, -227..-214) 99.888% / 98.83%, features + structures (64 chunks) 99.646%.
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
+
+### Browser integration (demo/exact.js)
+First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where
+they differ: features and structures are now on by default (`#nofeatures`, `#nostructures` turn them off), the exact pipeline's
+jobs are handed out by `demo/conductor.js`, and 26.4 data runs the exact generator.
+- jar.js fetches `data/minecraft/worldgen/**` + `tags/{block,fluid,worldgen/*}` (`CACHE_VERSION` in jar.js, 6 today; an older
+  cache is topped up, ~1300 files / 0.4 MB). main.js packs `data/**` into one buffer (exact.js `packWorldgen`) for the workers' sync loader.
+- assets.js registers every block's default state + every state spelled out in the worldgen JSON, reduced to render-relevant
+  properties (`renderKey`, `payload.renderProps`); quads are shared between states with the same model (2224 states, 18.7k quads).
+  Workers map vanilla STATES ids → renderer ids (exact key, else best property match).
+- Workers: 'gen' jobs (by 4x4-chunk region) make a chunk once and return its 4 edge strips; the mesh job runs on the worker
+  holding the chunk once its 8 neighbours exist, with their strips from the main thread. Tint table: column 16 + vanilla biome
+  id, per-chunk 16-entry palette uniform (`uPal`). LOD heights: final_density at cell corners every 8+ blocks (~0.3 ms/column;
+  preliminary_surface_level is cheaper but up to ~15 blocks low). Map: point-path surface biome per pixel + 9x9 height grid.
+- `#approx` forces the approximate generator. (At the time `#features` turned on demo/vanilla/decorate.js; it is on by default now.)
+- Check: `__demo.column(x, z)` in the page returns a column's states as the workers generate it (6/6 columns = Node = server).
+
+### Performance (2026-12-01) — every change bit-exact (suite.mjs + golden-test.mjs against a frozen copy of the earlier code)
+```
+node suite.mjs [quick]                 # the whole exactness suite, one line per test (incl. feature-diff with/without structures)
+node golden-test.mjs <old vanilla dir>  # blocks / heightmaps / biomes / final density / router / base columns / point biomes vs a frozen copy
+node stage-bench.mjs [seed] [n]         # steady ms/chunk per stage (VANILLA=<dir> benches another copy; X=, Z= move the area)
+browser/: make-pack.mjs + bench.html?workers=N[&w=deco-worker] (generator only, in Chrome workers), demo-bench.mjs (time to a full
+view of the real demo; COLD=1 forgets the IndexedDB chunk cache), fps.mjs (frame times), wprof.mjs (CPU profiles of every worker)
+run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8799.
+```
+- density.js: pointwise sub-trees (unary/binary/const/clamp/range_choice/lerp/interval_select/round) are wrapped in FusedSampler:
+  one generated loop (new Function) per sub-tree; interpolated leaves sharing a cell grid are filled cell by cell inside that loop
+  (same z→x→y-accumulation rounding as fillCell), other leaves are sampled in the per-node order, so cache cells see the same
+  volumes. Point path unchanged. Without eval (CSP) the per-node path runs.
+- noise.js: perlin.wat (tools/vtest/wasm, `node build.mjs` re-embeds it) — bulk octave loop and NoiseStack.get in WebAssembly f32/f64
+  arithmetic (Java float rounding natively, same operation order). y terms hoisted per call in the JS fallback (NO_WASM=1).
+- biomes.js: RTree searched over flat typed arrays; chunkZoom(cx, cz) for the material rules (per-chunk fiddle/neighbour tables, lazy
+  neighbour chunk biomes in the old order so RTree lastResult ties are unchanged) + biome-presence bitsets per quart column.
+- surface.js: runs of biome conditions in a sequence become one biome switch; biome conditions skip the zoom for block columns whose
+  reachable quart columns hold none of the set. carvers.js skips unmarked mask columns. beardifier.js culls pieces > 12 blocks away
+  per column (their terms are exactly 0).
+- ms/chunk (Node, one thread, base chunk = biomes+fill+rules+carvers): 35–40 → ~15 (fill 15 → 6, rules 13 → 5, carvers 3 → 2.5).
+- Browser: worker count min(8, cores/2) (#workers=N): the decorated pipeline stops scaling at ~6 workers (memory bandwidth), more
+  workers only starve the main thread. LOD heights sample one corner-grid volume (SamplerContext cornerGrid) instead of a column
+  each (3–5× faster, identical values). Finished chunks persist in IndexedDB (demo/chunk-cache.js; key = GENERATOR_VERSION + data
+  fingerprint + seed + pipeline flags; #nochunkcache disables) — bump GENERATOR_VERSION in exact.js whenever output changes.
+- Features/structures in the browser: decorate.js shared mode with bounded memory (features/world.js packs idle records per section,
+  4/8-bit palettes, ~27 KB; ≤ 200 records, 12 unpacked per worker); a chunk whose record was evicted after neighbours wrote into it
+  is rebuilt in isolation (never re-decorated in the shared world). Gen jobs are routed by 8×8-chunk region in features mode.
+- Browser loading details: worker jobs run strictly one after another (worker.js queue), so a job's IndexedDB read can't be undone by
+  another job evicting what it read; reads are batched per 8×8-chunk region in one transaction; mesh/relight jobs always try the disk
+  for their own chunk (another worker may have made it); the feature-stage set-up is only awaited when a job must generate; the
+  data pack is sorted so the cache fingerprint doesn't depend on how the files were loaded. Relights wait until all wanted
+  neighbours are on the GPU (≈1 per chunk, 6–15 ms). The page shows a neutral loading screen until the real data is installed (the
+  procedural stand-in world only if that fails / #procedural, labelled); old map tiles stay drawn until new ones cover the view.
+  Game data whose overworld density functions this port doesn't implement (exact.js unsupportedWorldgen; at the time
+  26.4's `upscale`, ported since: see Game versions) gets the approximate generator with a status line.
+
+### The 3D pipeline: one proto-chunk store (2026-12-02) — `demo/conductor.js`
+```
+node pipeline-bench.mjs [seed] [cx] [cz] [r] [workers]    # the pool simulated on one thread, per-stage times (PIPE=conductor: the store)
+node pipeline-threads.mjs [seed] [cx] [cz] [r] [threads]  # the store with real worker threads; CHECK=2 replays the job order (must be 100%)
+node lent-test.mjs [seed] [cx] [cz] [n] [--structures]    # decorate.js lent records vs shared mode, same order (identical)
+node ab-bench.mjs <old vanilla dir> [seed] [cx] [cz] [n]  # an old copy of the generator vs this one, interleaved per chunk (noisy machines)
+browser/entry-shots.mjs <label>                            # the way into 3D: zoom in on the map, screenshot + progress every SHOT ms
+browser/load-timing.mjs: CLEARCHUNKS=1 forgets the finished-chunk cache (a first visit to the spot)
+```
+- Before: each worker decorated its own 8x8-chunk regions on its own proto-chunk world. A radius-10 view (317 chunks, 405 with the
+  mesh ring) made 2331 proto chunks for 605 distinct ones (3.9x), 1159 decorations for 501, 317 terrain-stage previews on top,
+  and left workers idle (regions hash unevenly; one worker had 0 of them). A mesh job whose chunk had left a worker's 64-chunk
+  cache rebuilt it in isolation (25 proto chunks + 9 decorations).
+- Now the main thread keeps the records (conductor.js) and lends the 3x3 around a decoration to whichever worker is idle (buffers
+  transferred). Proto chunk once, decoration once; finals once their 9 decorations ran; stored biomes handed round; one shared
+  block-state registry (surface.js STATES.share over a SharedArrayBuffer: the records' ids mean the same in every worker; needs a
+  cross-origin isolated page, else the old path). The view's outer ring of chunks is meshed with its own edge standing in for the
+  neighbours outside the view (re-meshed when those come): 501 proto chunks, 405 decorations, 317 finals for the view.
+- Order: the decorator's shared mode in the page's order (dispatch order); pipeline-threads CHECK=2 shows the threaded result is
+  exactly a sequential replay of that order. Decorations/finals are picked before proto chunks, nearest target first; a lent
+  job only goes to an idle worker (one queued behind a map tile or far-view node held its records for seconds).
+- Records and decorations start once the world generator data with all structure templates is in (before the block assets);
+  zoomed in under 1800 on the map the target's chunks are made ahead. The 3D view opens (at 500 or closer) once every final
+  chunk within 6.5 chunks of the target is on the GPU; meanwhile the map shows "Loading 3D... n%". Map tiles are cancellable
+  mid-run and called off while it waits; far-view nodes only on idle workers (none while waiting, two in 3D).
+- Node, seed 20261130, chunk (9, 1), r10, 8 simulated workers: CPU 88 s -> 28 s, slowest worker 43 s (10.7 s without the
+  cache-miss rebuilds) -> 3.6 s. Browser (this shared, loaded machine): link into 3D, done 43.5 s -> 15.4 s from navigation;
+  done - assets 35.8 s -> 1.7 s; the way in from the map: complete view 50 s -> 17 s after the zoom began.
+- Left: the per-worker structure starts (each worker generates the village jigsaw etc. for the area: ~20% of CPU with 8 workers),
+  JIT warm-up per worker, and the proto chunk itself (noise ~40%, material rules ~25%, carvers + aquifer ~25%).
+
+### Generator integrity + far-coordinate sweep (2026-12-01, the "desert disk" report)
+- Report: seed 20261130 at x −2,490,822 z 11,496,765 showed a circular desert inside forest. Not reproducible with the current
+  generator: Node, the browser workers (fresh profile, reload from IndexedDB) and the server all give forest/plains/river there
+  (server diff of 16×16 chunks: terrain 99.99993%, full pipeline 99.81%). The user's downloaded client.jar is **26.4-pre-2**
+  (minecraft:upscale → approximate stand-in, correctly labelled). The page could, however, show chunks that were not made by
+  the current exact generator: (1) the IndexedDB chunk cache was keyed by a hand-bumped GENERATOR_VERSION — today's many
+  generator edits (served live by the dev server) kept the same key, so chunks stored by an intermediate build were shown
+  forever, in the disk of chunks loaded at that time; (2) a worker whose ExactWorld constructor threw silently became an
+  approximate world, and its mesh/relight jobs painted approximate chunks among exact ones; (3) a failed feature-stage set-up
+  (dynamic import) silently produced undecorated chunks that were cached as final.
+- Fixes: cache key = version tag + **fingerprint of the generator source** (demo/code-fp.js crawls exact.js's import graph;
+  comment lines are skipped when finding imports, but the hash covers every module's whole text, comments too) + full-byte data fingerprint + seed + flags; every entry carries its full key and is checked on read (malformed /
+  foreign entries ignored). world.js makeWorld never falls back: UnavailableWorld answers `exactUnavailable`; runJob tags every
+  answer with the generator id; main.js checkGenerator drops answers from any other generator and switches the whole page to
+  the approximate world with a status line when a worker can't run exact. Feature set-up retries, then reports unavailable.
+- Seeds are 64-bit decimal strings end to end (demo/seed.js: Long.parseLong rules, else String.hashCode; the approximate
+  generator folds to 32 bits).
+- Sweep (`find-areas.mjs`, `sweep.mjs`, `refgen-features.mjs <seed> sweep[-terrain] …`): 26 areas, |x|,|z| up to 29M, seeds
+  20261130, 1, −4172144997902289642 — results in evidence/sweep-*.md. Terrain/surface/carvers 99.9993–100% everywhere.
+- **Open: jungles** (full pipeline 99.0–99.5%, feature blocks 90–96%). Isolated with datapack overlays (loader.mjs
+  DATA_OVERLAY + refgen EXTRA_PACK): trees_jungle → gold blocks: positions 100%; jungle_tree without decorators: trees identical
+  per chunk; with only trunk_vine or only cocoa: the random sequence diverges after the first decorated tree; leave_vine alone
+  mostly matches. So the number of RandomSource draws of the log-iterating decorators (= 4 × logs, cocoa: logs within 2 of the
+  lowest) differs from the game for jungle trees — the `logs` list differs (below-trunk dirt handling looked equal; needs a Java
+  trace of TreeDecorator.Context.logs()).
+

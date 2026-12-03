@@ -22,6 +22,7 @@ const T = [
   ['features+structures', ['feature-diff.mjs', '20261130', 'full', '-4,-4,3,3', '--structures'], /blocks: .*|time: [^(]*/g],
 ].filter(t => !quick || !/^(terrain|blocks areas|blocks stripped)/.test(t[0]));
 
+const failed = [];
 for (const [name, args, re] of T) {
   const t0 = performance.now();
   let out, fail = false;
@@ -29,4 +30,7 @@ for (const [name, args, re] of T) {
   catch (e) { out = String(e.stdout ?? '') + String(e.stderr ?? ''); fail = true; }
   const m = re.global ? [...out.matchAll(re)].map(x => x[0]) : [out.match(re)?.[0] ?? '??'];
   console.log(`${fail ? 'FAIL' : 'ok  '} ${name.padEnd(24)} ${m.join(' | ')}  (${((performance.now() - t0) / 1000).toFixed(0)} s)`);
+  if (fail) failed.push(name);
 }
+if (failed.length) { console.log(`
+${failed.length} failed: ${failed.join(', ')}`); process.exitCode = 1; }
