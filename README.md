@@ -89,7 +89,7 @@ an on-screen pad) and every view has its own link.
 <table>
 <tr>
 <td width="62%"><img src="docs/map.webp" alt="The 2D map of seed 20261130: biomes, rivers, structure icons with their names, the coordinate grid and the minimap"></td>
-<td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="A village in the 3D view on a phone" width="260"></td>
+<td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="The same village in the 3D view on a phone: the compact top bar, the minimap, the Map, 3D and Fly switch and the Controls sheet" width="260"></td>
 </tr>
 <tr>
 <td><img src="docs/caves.webp" alt="Fly mode in a lush cave under seed 20261130: glow berry vines and moss over stone steps and a trickle of water, at Y −33"></td>
