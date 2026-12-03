@@ -55,7 +55,7 @@ const handle = async ({data: m}) => {
         if (before?.mapKey && before.mapKey === world.mapKey && before.cut === world.cut) for (const k of ['lodMem', 'treeCtx', 'lodKnown', 'lodPool']) if (before[k] !== undefined) world[k] = before[k];
         before = null;
     }
-    let out;
+    let out; const t0 = performance.now();
     // a cancellable job checks world.stale() between its stages (world.js runJob, exact.js padded): stale → it throws {cancelled}
     world.stale = CANCELLABLE.has(m.type) && m.ep !== undefined ? staleFn(m) : null;
     try { out = await runJob(world, m); }
@@ -63,5 +63,6 @@ const handle = async ({data: m}) => {
         out = {msg: e?.cancelled ? {id: m.id, failed: true, cancelled: true} : {id: m.id, failed: true, error: String(e?.stack ?? e)}, transfer: []};
     }
     finally { if (world) world.stale = null; cancelled.delete(m.id); }   // called off while it ran without a stage check: answered anyway
+    if (out.msg) out.msg.wms = performance.now() - t0;   // the job's time here (main.js stats.jobMs)
     self.postMessage(out.msg, out.transfer);
 };

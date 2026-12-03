@@ -1,5 +1,5 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, PAIR, ALL_PAIRS} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
@@ -168,6 +168,7 @@ class Pool {
         w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg} : {type: 'epoch', epoch});
         w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
             if (LENT_TYPES.has(data.type)) w.lent--;
+            if (data.wms !== undefined) { const t = stats.jobMs[data.type] ??= [0, 0, 0]; t[0]++; t[1] += data.wms; t[2] = Math.max(t[2], data.wms); }   // per job type: count, total, longest (ms)
             if (data.finds) globalThis.__finder?.addFinds?.(data.finds, DIMENSION);   // wells, fossils, geodes, dungeons met while decorating
             if (data.cancelled) this.cancelled++;
             else if (data.failed) console.error('worker job failed', data.error ?? data.exactUnavailable);
@@ -451,7 +452,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass; uniform float uDay, uLamp, uCutY;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass; uniform float uDay, uLamp, uCutY, uHide;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -460,6 +461,9 @@ float curve(float l) {   // Minecraft's light curve, then its brightness setting
 void main() {
   vec4 t = vHi == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
+  // pixel shows one of the two, so there is never a gap and nothing pops
+  if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
   if (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02) discard;
   if (uPass == 2) { o = vec4(mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }   // a back face seen through the cut: the solid's cap
   vec3 light;
@@ -691,7 +695,7 @@ const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' 
 const pendingTerrain = new Set(), terrainSkip = new Set();
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
-const stats = {conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
+const stats = {jobMs: {}, conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
 // one vertex array for every chunk: no attributes, only the shared index buffer (faces come from each chunk's texture)
 const faceVao = gl.createVertexArray(), faceIdx = gl.createBuffer(), multiDraw = gl.getExtension('WEBGL_multi_draw');
 let faceIdxCap = 0;
@@ -1114,6 +1118,7 @@ function pump() {
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+        if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
         const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
@@ -1541,17 +1546,18 @@ function sectionVisibility(c, pl) {
     stats.sections = qt;
     return true;
 }
-const runCounts = new Int32Array(GROUPS * SECTIONS), runOffsets = new Int32Array(GROUPS * SECTIONS);
+const runCounts = new Int32Array(2 * GROUPS * SECTIONS), runOffsets = new Int32Array(2 * GROUPS * SECTIONS);
 const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /** The index ranges of a chunk's visible faces (visible sections; groups that can face the camera; edge faces where the
  *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count. */
-function chunkRuns(ch, ox, oz, cy) {
-    const off = ch.groups, vis = ch.vis;
+function chunkRuns(ch, ox, oz, cy, caves = true) {
+    const off = ch.groups, vis = ch.vis, ng = caves && off.length > CAVE_KEY + 1 ? GROUPS + EDGE_GROUP : GROUPS;   // groups past GROUPS: the cave faces' 0-6
     let n = 0, a0 = -1, a1 = -1, faces = 0;
-    for (let g = 0; g < GROUPS; g++) {
+    for (let gg = 0; gg < ng; gg++) {
+        const g = gg < GROUPS ? gg : gg - GROUPS;
         if ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0)) continue;   // all facing away
-        if (g >= EDGE_GROUP) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
-        const base = g * SECTIONS;
+        if (gg >= EDGE_GROUP && gg < GROUPS) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
+        const base = gg * SECTIONS;
         for (let sy = 0; sy < SECTIONS; sy++) {
             if (!(vis >> sy & 1)) continue;
             const s0 = off[base + sy], s1 = off[base + sy + 1];
@@ -1581,6 +1587,22 @@ function gpuPoll() {
 }
 
 // ---- 3D frame -------------------------------------------------------------------------------------
+/** Whether the chunks' cave faces (world.js CAVE_KEY: open only to air the sky can't reach) are drawn: with the camera
+ *  underground, or within a few blocks of the ground there (a cave mouth just ahead shows its inside before you enter). */
+/** How much of a chunk that just came in is still dissolving in (1 .. 0 over DISSOLVE_MS), over the far view dissolving out
+ *  beneath it (lod-view.js, same pattern and timing). None without the far view (nothing under it) or with reduced motion. */
+const DISSOLVE_MS = 350, reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)');
+function chunkHide(ch, now, lodDraw) {
+    if (!lodDraw || reduceMotion?.matches) return 0;
+    return Math.max(0, 1 - (now - (ch.covSince ?? 0)) / DISSOLVE_MS);
+}
+let caveForce = null;   // (caveDiff: the frame drawn both ways)
+function caveView(c) {
+    if (caveForce !== null) return caveForce;
+    if (params.has('allcaves') || underground) return true;
+    const h = exact ? exactInfo(c.pos[0], c.pos[2])?.h : world.sample(c.pos[0], c.pos[2]);
+    return h === undefined || h === null || c.pos[1] < h + 10;
+}
 function draw3D(c) {
     programsReady();
     if (timerExt) gpuPoll();
@@ -1606,7 +1628,8 @@ function draw3D(c) {
         c = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, c.near, SPLIT_D, c.tan), zfar: SPLIT_D, split: true};
     }
     const pl = frustumPlanes(c.VP);
-    const visible = [];
+    const visible = [], caves = caveView(c);
+    stats.caves = caves;
     if (opts.exact) for (const ch of chunks.values()) {
         const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
         if (boxVisible(pl, ox, MINY - c.pos[1], oz, ox + 16, ch.maxY + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
@@ -1626,10 +1649,11 @@ function draw3D(c) {
     gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
-        const runs = chunkRuns(ch, ox, oz, c.pos[1]);
+        const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
         if (!runs) continue;
         const age = (now - ch.born) / 700;
         gl.uniform4f(U.uTint, 0.2, 1, 0.35, opts.tint ? Math.max(0.18, 0.75 * (1 - age)) : 0);
+        gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
         gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
         gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
         if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
@@ -1637,7 +1661,7 @@ function draw3D(c) {
         calls++; faces += runCounts.faces; solids += ch.solids;
     }
     if (sliced && visible.length) {   // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark
-        gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
             if (!ch.opaque || ch.maxY <= netherCut) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
@@ -1674,7 +1698,7 @@ function draw3D(c) {
         visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
         for (const [ch, ox, oz] of visible) {
             if (!ch.water || !ch.vis) continue;
-            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal); gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
             gl.bindTexture(gl.TEXTURE_2D, ch.water.tex); gl.drawElements(gl.TRIANGLES, ch.water.count * 6, gl.UNSIGNED_INT, 0);
             calls++; faces += ch.water.count;
         }
@@ -2169,7 +2193,32 @@ function renderStats() {
 }
 
 // debugging/profiling hook (read-only use from the console)
-globalThis.__demo = {get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+/** Test hooks: this frame drawn two ways (same camera and clock), the pixels that differ. caveDiff: with every chunk face, then
+ *  without the cave faces. lodDiff: the far view whole, then only its faces that can face the eye. */
+function drawTwice(setA, setB) {
+    const c = lastCam; if (!c || fade <= 0) return null;
+    const t = performance.now(), realNow = performance.now, W = glCanvas.width, H = glCanvas.height, a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
+    try {
+        performance.now = () => t;
+        setA(); draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); const A = {faces: stats.faces, tris: stats.tris, calls: stats.calls};
+        setB(); draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b); const B = {faces: stats.faces, tris: stats.tris, calls: stats.calls};
+        let diff = 0; for (let i = 0; i < a.length; i += 4) if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) diff++;
+        let mask = null;
+        if (diff) {   // where they differ (red, over the second frame dimmed), as a PNG data URL: for a look at what changed
+            const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx2 = cv.getContext('2d'), im = cx2.createImageData(W, H);
+            for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = ((H - 1 - y) * W + x) * 4, o = (y * W + x) * 4, d = a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2];
+                im.data[o] = d ? 255 : b[i] >> 2; im.data[o + 1] = d ? 0 : b[i + 1] >> 2; im.data[o + 2] = d ? 0 : b[i + 2] >> 2; im.data[o + 3] = 255; }
+            cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
+        }
+        return {diff, pixels: W * H, A, B, mask};
+    } finally { performance.now = realNow; caveForce = null; lod.faceCull = true; }
+}
+function caveDiff() {
+    const r = drawTwice(() => { caveForce = true; }, () => { caveForce = false; });
+    return r && {diff: r.diff, pixels: r.pixels, facesAll: r.A.faces, facesSurf: r.B.faces, caveNow: caveView(lastCam), mask: r.mask};
+}
+const lodDiff = () => drawTwice(() => { lod.faceCull = false; }, () => { lod.faceCull = true; });
+globalThis.__demo = {caveDiff, lodDiff, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
