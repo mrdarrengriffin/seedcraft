@@ -13,11 +13,11 @@
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
 ![Minecraft 26.3 and 26.4](https://img.shields.io/badge/world%20generation-26.3%20%7C%2026.4-62b47a)
 
-<a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">
-  <img src="docs/hero.webp" alt="A plains village beside a river, cherry groves on the left, in the Explorer's 3D view" width="100%">
+<a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=150&tilt=1.15&yaw=3.6">
+  <img src="docs/hero.webp" alt="The Explorer's 3D view of seed 20261130: a plains village on a river bank under a cliff, with the far view running out to the sea and the horizon" width="100%">
 </a>
 
-<sub>The Explorer: seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7">Open this view →</a></sub>
+<sub>The Explorer: seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=150&tilt=1.15&yaw=3.6">Open this view →</a></sub>
 
 </div>
 
