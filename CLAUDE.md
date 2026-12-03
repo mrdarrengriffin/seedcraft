@@ -30,7 +30,7 @@ Node ≥ 22.23 (`.node-version`: 24; the tests import `.ts` directly, so Node ne
 | `npm run check` | `tools/modulepreload.mjs --check`: fails if the Explorer's `<link rel="modulepreload">` list is stale. `node tools/modulepreload.mjs` rewrites it. |
 | `npm run icons` / `npm run icons:check` | `tools/icon-index.mjs`: writes / checks `demo/icon-index.js` (byte offsets of game icons inside Mojang's jar; numbers only). Needs the network (reads Mojang's manifest and jar index). |
 | `node tools/brand-icons.mjs` | Rebuilds `public/favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `icon-512.png` and `brand-mark.svg` from `brand/seedcraft-icon.json`. |
-| `node tools/vtest/suite.mjs quick` | The exactness suite (~4 min), one line per test, `ok` or `FAIL` (`quick` skips the slow region-file sweeps). Always exits 0: read the lines. Its `biome point path` test starts the Java probe (heavy). Needs the reference data below. |
+| `node tools/vtest/suite.mjs quick` | The exactness suite (~4 min), one line per test, `ok` or `FAIL` (`quick` skips the slow region-file sweeps). Exits non-zero if any test fails. Its `biome point path` test starts the Java probe (heavy). Needs the reference data below. |
 
 **Reference data (`TOOLS_DIR`).** The exactness tests compare against the official game, so they need local, gitignored files
 under `tools/` (see `.gitignore`): `vanilla/data/` (the client jar's `data/`), `inner/server-inner.jar`, `datagen/` reports,
@@ -42,8 +42,8 @@ layout for 26.4). They are never committed. `tools/vtest/tools-dir.mjs` reads th
 TOOLS_DIR=/path/to/main-checkout/tools node tools/vtest/suite.mjs quick
 ```
 
-Not everything honours `TOOLS_DIR` yet: `tools/vtest/probe/run.sh` / `runs.sh` look for the JDK in the checkout's own
-`tools/`, `tools/locate-ref.mjs` reads `TOOLS`, and `tools/refgen.mjs` works in the current directory.
+`tools/vtest/probe/run.sh` / `runs.sh` and `tools/locate-ref.mjs` honour `TOOLS_DIR` too; `tools/refgen.mjs` works in the
+current directory.
 `tools/vtest/NOTES.md` is the testing guide (every test, how to regenerate reference worlds, the baseline numbers).
 
 ## Architecture map
