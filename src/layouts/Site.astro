@@ -26,7 +26,7 @@ interface Props {
   fullWidth?: boolean;
 }
 const {title, description, tool, ogTitle = title, ogImage = `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
-  ogImageAlt = 'A Minecraft plains village beside a river, rendered in 3D by Seedcraft'} = Astro.props;
+  ogImageAlt = "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers"} = Astro.props;
 const canonical = new URL(Astro.url.pathname, SITE).href;
 const t = tool ? toolBySlug(tool) : undefined;
 ---
