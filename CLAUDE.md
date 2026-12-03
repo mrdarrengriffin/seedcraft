@@ -5,7 +5,7 @@ Guidance for AI coding agents (and humans) working on this repository. Read it b
 ## What this is
 
 Seedcraft ([seedcraft.app](https://seedcraft.app/), [github.com/mrdarrengriffin/seedcraft](https://github.com/mrdarrengriffin/seedcraft))
-is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 18 tools for seeds, worlds, players and servers. It is
+is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 19 tools for seeds, worlds, players and servers. It is
 an Astro static site on Cloudflare Workers static assets, plus one small Worker for `/api/*`. Its core is the **Explorer**
 (`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`), checked block by block against
 the official server, with a WebGL2 renderer and module workers (`demo/`). Several other tools (seed finder, structure finders,
