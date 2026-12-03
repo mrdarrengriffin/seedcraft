@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🌱 Seedcraft
+<img src="public/favicon.svg" alt="" width="96" height="96">
+
+# Seedcraft
 
 **Free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers, built on an exact port of the
 26.x world generator that runs in your browser.**

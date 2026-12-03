@@ -4,7 +4,15 @@ import Site from '../layouts/Site.astro';
 import Wordmark from '../components/Wordmark.astro';
 import SearchBox from '../components/SearchBox.astro';
 import ToolGrid from '../components/ToolGrid.astro';
-import {SITE, REPO} from '../data/tools';
+import {SITE, REPO, TOOLS} from '../data/tools';
+const liveCount = TOOLS.filter(t => t.live).length;
+// the four things that make Seedcraft different, under the hero (icons: the project's own, swapped for the game's when it loads)
+const points = [
+  {icon: 'map', item: 'item/filled_map', title: 'Exact world generation', text: 'A line-by-line port of the 26.x generator: the same terrain, caves, trees and structures the game makes.'},
+  {icon: 'compass', item: 'item/compass_00', title: 'Runs in your browser', text: 'No downloads, no accounts, no game files stored. Worlds are generated on your own computer.'},
+  {icon: 'name_tag', item: 'item/name_tag', title: 'Every result has a link', text: 'Share a seed, a structure, a player or a server with one link that opens exactly what you saw.'},
+  {icon: 'book', item: 'item/emerald', title: 'Free and open source', text: 'MIT licensed, no ads, no tracking. Found a problem? Report it on GitHub.'},
+];
 
 const jsonLd = {
   '@context': 'https://schema.org',
@@ -36,8 +44,17 @@ const jsonLd = {
 
   <section class="hero">
     <div class="wrap">
-      <h1><Wordmark scale={4} scaleWide={6} /></h1>
+      <a class="shot" href="/explorer/#seed=20261130&x=150&z=30" aria-label="Open this seed in the Explorer">
+        <img src="/explorer-map.webp" alt="The Explorer's 2D map of seed 20261130, with structure icons and labels" width="1600" height="900" loading="lazy" decoding="async">
+        <span class="shot-cap">Seed 20261130 in the Explorer →</span>
+      </a>
+      <h1><img class="mark" src="/favicon.svg" alt="" width="96" height="96"><Wordmark scale={4} scaleWide={6} /></h1>
       <p class="pitch">Free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers.</p>
+      <div class="cta">
+        <a class="btn primary big" href="/explorer/"><img class="icon" data-icon="map" data-item="item/filled_map" width="16" height="16" alt="" />Open the Explorer</a>
+        <a class="btn big" href="#tools">All {liveCount} tools</a>
+        <a class="btn ghost big" href={REPO} target="_blank" rel="noopener">GitHub</a>
+      </div>
       <SearchBox />
       <p class="hero-meta">
         <a class="latest" id="latest" data-state="loading" href="https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" target="_blank" rel="noopener">Latest: <b>…</b></a>
@@ -45,7 +62,14 @@ const jsonLd = {
       </p>
     </div>
   </section>
-  <div class="wrap"><ToolGrid /></div>
+  <section class="points" aria-label="Why Seedcraft">
+    <div class="wrap">
+      {points.map(p => (
+        <div class="point"><img class="icon" data-icon={p.icon} data-item={p.item} width="32" height="32" alt="" /><div><h2>{p.title}</h2><p>{p.text}</p></div></div>
+      ))}
+    </div>
+  </section>
+  <div class="wrap" id="tools"><ToolGrid /></div>
 </Site>
 
 <style>
@@ -55,6 +79,33 @@ const jsonLd = {
   .hero .wrap { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s4); }
   h1 { min-height: 32px; display: flex; align-items: center; font-size: 32px; line-height: 32px; }
   h1 :global(canvas) { filter: drop-shadow(2px 2px 0 rgba(0, 0, 0, 0.6)); }
+  h1 { gap: var(--s4); }
+  .mark { width: 64px; height: 64px; image-rendering: pixelated; filter: drop-shadow(4px 4px 0 rgba(0, 0, 0, 0.45)); animation: bob 4s ease-in-out infinite; }
+  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+  @media (prefers-reduced-motion: reduce) { .mark { animation: none; } }
+  .cta { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .btn.big { height: 36px; padding: 0 var(--s4); font-size: var(--fs-title); }
+  .btn.big .icon { width: 16px; height: 16px; image-rendering: pixelated; }
+  .points { border-bottom: 1px solid var(--border); background: var(--sunken); }
+  .points .wrap { display: grid; grid-template-columns: 1fr; gap: var(--s4) var(--s6); padding-top: var(--s6); padding-bottom: var(--s6); }
+  .point { display: flex; gap: var(--s3); align-items: flex-start; }
+  .point .icon { width: 32px; height: 32px; flex: none; image-rendering: pixelated; }
+  .point h2 { font-size: var(--fs-title); line-height: var(--lh-title); color: var(--text-strong); }
+  .point p { color: var(--text-muted); font-size: var(--fs-body); line-height: var(--lh-body); }
+  #tools { scroll-margin-top: calc(var(--bar-h) + var(--s4)); }
+  @media (min-width: 640px) { .points .wrap { grid-template-columns: 1fr 1fr; } }
+  @media (min-width: 1000px) { .points .wrap { grid-template-columns: repeat(4, 1fr); } }
+  .shot { display: none; }
+  @media (min-width: 1100px) {
+    .hero .wrap { display: grid; grid-template-columns: minmax(0, 1fr) 420px; column-gap: var(--s8); align-items: center; }
+    .hero .wrap > :not(.shot) { grid-column: 1; }
+    .shot { display: block; grid-column: 2; grid-row: 1 / span 6; position: relative; border: 2px solid var(--border-strong); background: var(--sunken);
+      box-shadow: 6px 6px 0 rgba(0, 0, 0, 0.5); transition: transform 0.15s, border-color 0.15s; }
+    .shot:hover { transform: translate(-2px, -2px); border-color: var(--focus); }
+    .shot img { display: block; width: 100%; height: auto; }
+    .shot-cap { position: absolute; left: 0; right: 0; bottom: 0; padding: var(--s2) var(--s3); font-size: var(--fs-meta); color: var(--text-strong);
+      background: linear-gradient(0deg, rgba(0, 0, 0, 0.8), transparent); }
+  }
   .pitch { font-size: var(--fs-title); line-height: 24px; color: var(--text); max-width: 34em; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
   .hero-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
   .hero-meta button { padding: 0; border: 0; background: none; color: var(--focus); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -66,6 +117,7 @@ const jsonLd = {
   @media (min-width: 720px) {
     .hero { padding: var(--s12) 0 var(--s8); }
     h1 { min-height: 48px; font-size: 48px; line-height: 48px; }
+    .mark { width: 96px; height: 96px; }
     .pitch { font-size: 18px; line-height: 28px; }
   }
 </style>
