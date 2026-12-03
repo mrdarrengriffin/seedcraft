@@ -157,6 +157,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
     const keyOf = (L, nx, nz) => L * 2 ** 42 + (nx + 2 ** 20) * 2 ** 21 + nz + 2 ** 20;   // a number: |nx|, |nz| < 2^20 inside the world border
     function free(key) { const n = nodes.get(key); if (!n) return; if (n.buf) { gl.deleteVertexArray(n.vao); gl.deleteVertexArray(n.wvao); gl.deleteBuffer(n.buf); } bytes -= n.bytes; quads -= n.count + n.water; nodes.delete(key); }
     const api = {
+        plainWide: true,   // nodes clear of every exact chunk drawn with the plain shader (lodDiff compares with the old rule)
         faceCull: true,   // draw only the face directions a node can show the eye (main.js lodDiff turns it off to compare)
         prog, get bytes() { return bytes; }, get nodes() { return nodes; },
         get progress() { return {have, want}; }, get nearReady() { return !nearGap; },
@@ -334,7 +335,8 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             shown = next;
         },
         /** Draw the picked nodes: pass 0 the opaque faces (near first), pass 1 the water, blended over them (far first).
-         *  u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, clampY (no vertex above it: the nether's cut), visible, range, tick, pass} */
+         *  u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, clampY (no vertex above it: the nether's cut), visible, range, tick, pass,
+         *  exactBox ([x0, z0, x1, z1] blocks round every exact chunk on the GPU, or null)} */
         draw(u) {
             if (!drawList.length || !api.hasFaces) return {calls: 0, tris: 0};
             const c = u.c, ex = c.pos[0], ey = c.pos[1], ez = c.pos[2], water = u.pass === 1;
@@ -366,7 +368,10 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 const fo = fadeOf.get(n), fin = Math.min(1, (now - (n.fadeIn ?? 0)) / FADE);
                 // nothing to discard: not fading, no exact chunk can be over it (the coverage test's range), no skirts
                 const plain = !water && progX.ready() && !fo && fin >= 1 && !((n.edges ?? 31) & 16)
-                    && Math.max(Math.abs(x0 + S / 2 - ex), Math.abs(z0 + S / 2 - ez)) - S / 2 > (COV_RANGE + 2) * 16;
+                    && (Math.max(Math.abs(x0 + S / 2 - ex), Math.abs(z0 + S / 2 - ez)) - S / 2 > (COV_RANGE + 2) * 16
+                        // or no exact chunk on the GPU anywhere over the node (u.exactBox: their bounds in blocks, null if none): its
+                        // coverage is 0 throughout, so the discarding shader would discard nothing (and costs the early depth test)
+                        || api.plainWide && (!u.exactBox || x0 >= u.exactBox[2] || x0 + S <= u.exactBox[0] || z0 >= u.exactBox[3] || z0 + S <= u.exactBox[1]));
                 use(plain ? progX : prog);
                 gl.uniform3f(U.uOrigin, x0 - ex, u.yBase - ey, z0 - ez); gl.uniform1f(U.uScale, s);
                 gl.uniform1f(U.uFluid, u.fluidY - u.yBase); gl.uniform1f(U.uClamp, (u.clampY ?? 1e9) - u.yBase); gl.uniform2i(U.uNodeChunk, x0 / 16, z0 / 16);

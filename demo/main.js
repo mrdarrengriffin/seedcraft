@@ -1619,7 +1619,9 @@ function draw3D(c) {
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
     const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
-    const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, clampY: DIMENSION === 'nether' ? netherCut + 1 : 1e9, visible: (...b) => boxVisible(p, ...b)}; };
+    let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
+    for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
+    const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, clampY: DIMENSION === 'nether' ? netherCut + 1 : 1e9, visible: (...b) => boxVisible(p, ...b), exactBox}; };
     if (lodDraw && c.zfar / c.near > 4000 && c.zfar > SPLIT_D * 1.3) {
         gpuEnd(); gpuBegin('lodFar');
         const fc = {...c, VP: mat(c.pos, c.r, c.u, c.d, c.aspect, SPLIT_D, c.zfar, c.tan)};
@@ -2211,13 +2213,13 @@ function drawTwice(setA, setB) {
             cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
         }
         return {diff, pixels: W * H, A, B, mask};
-    } finally { performance.now = realNow; caveForce = null; lod.faceCull = true; }
+    } finally { performance.now = realNow; caveForce = null; lod.faceCull = true; lod.plainWide = true; }
 }
 function caveDiff() {
     const r = drawTwice(() => { caveForce = true; }, () => { caveForce = false; });
     return r && {diff: r.diff, pixels: r.pixels, facesAll: r.A.faces, facesSurf: r.B.faces, caveNow: caveView(lastCam), mask: r.mask};
 }
-const lodDiff = () => drawTwice(() => { lod.faceCull = false; }, () => { lod.faceCull = true; });
+const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
