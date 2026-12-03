@@ -74,10 +74,11 @@ function makeSubTree(children) {
   return { min, max, value: -1, children };
 }
 const center = (n, d) => Math.trunc((n.min[d] + n.max[d]) / 2);   // Java long division
+// the centres of a node, worked out once (sortNodes compares them a few million times while the tree is built)
+const centers = n => { let c = n._c; if (!c) { c = n._c = new Float64Array(7); for (let d = 0; d < 7; d++) c[d] = center(n, d); } return c; };
 function sortNodes(nodes, dim, absolute) {
-  const keys = new Map();
-  for (const n of nodes) { const k = new Float64Array(7); for (let i = 0; i < 7; i++) { const c = center(n, (dim + i) % 7); k[i] = absolute ? Math.abs(c) : c; } keys.set(n, k); }
-  nodes.sort((a, b) => { const ka = keys.get(a), kb = keys.get(b); for (let i = 0; i < 7; i++) if (ka[i] !== kb[i]) return ka[i] < kb[i] ? -1 : 1; return 0; });
+  for (const n of nodes) { const c = centers(n), k = n._k ??= new Float64Array(7); for (let i = 0; i < 7; i++) { const v = c[(dim + i) % 7]; k[i] = absolute ? Math.abs(v) : v; } }
+  nodes.sort((a, b) => { const ka = a._k, kb = b._k; for (let i = 0; i < 7; i++) if (ka[i] !== kb[i]) return ka[i] < kb[i] ? -1 : 1; return 0; });
 }
 function bucketize(nodes, per) {
   const expected = Math.trunc(Math.pow(per, Math.floor(Math.log(nodes.length - 0.01) / Math.log(per))));
@@ -91,7 +92,7 @@ function build(children, per) {
   if (children.length === 1) return children[0];
   if (children.length <= per) {
     const mag = new Map();
-    for (const c of children) { let t = 0; for (let d = 0; d < 7; d++) t += Math.abs(center(c, d)); mag.set(c, t); }
+    for (const c of children) { let t = 0; const cc = centers(c); for (let d = 0; d < 7; d++) t += Math.abs(cc[d]); mag.set(c, t); }
     children.sort((a, b) => mag.get(a) - mag.get(b));
     return makeSubTree(children);
   }

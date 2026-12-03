@@ -577,6 +577,48 @@ browser/load-timing.mjs: CLEARCHUNKS=1 forgets the finished-chunk cache (a first
 - Left: the per-worker structure starts (each worker generates the village jigsaw etc. for the area: ~20% of CPU with 8 workers),
   JIT warm-up per worker, and the proto chunk itself (noise ~40%, material rules ~25%, carvers + aquifer ~25%).
 
+### Entry, reveal, cave faces, far-view faces (2026-12-03)
+```
+browser/entry-shots.mjs <label>         # LINK=1 the 3D link from navigation, FLY=1 a fly view, KEEPCACHE=1 keeps the HTTP cache; prints the
+                                        # first final chunk, in 3D, complete, the longest frame, job times per type and the page's memory
+browser/cave-check.mjs [view…]          # each view drawn with / without the cave faces (__demo.caveDiff) and the far view whole / culled
+                                        # (__demo.lodDiff): must be 0 differing pixels wherever the page hides them
+browser/zoom-frames.mjs <label> [dist…] # orbit cost at 130 / 500 / 1000 / 1500: intervals, GPU per pass (#gputime), tris, calls, far-view diff
+starts-bench.mjs, world-setup-bench.mjs # a worker's structure starts for a view; a worker's ExactWorld set-up, cold
+```
+- Measuring on this PC: runs are bimodal. With ~1 GB of RAM free the page pages to disk and jobs take 10-20x longer (proto
+  chunks 0.7-1.4 s instead of ~100 ms, CPU near idle); and with the HTTP cache cleared, 8 starting workers' ~100 module requests
+  each can stall on the local server for tens of seconds. entry-shots waits for free RAM (scratch memgate), KEEPCACHE=1, and
+  prints `jobs`: compare only runs whose proto average is ~100-130 ms.
+- What the visitor waits for (desktop, before -> after, ms; zoom: from the zoom's start; link: from navigation):
+
+  | | first final chunk | 3D opens | view complete | longest frame |
+  |---|---|---|---|---|
+  | zoom in from the map | 5491 -> 5917 | 10981 -> 7895 | 12573 -> 13373 | 100 -> 50 |
+  | 3D link | 8870 -> 7044..8474 | 16957 -> 13793..15139 | 16262 -> 16167..21402 | 867 -> 851 |
+  | fly link | 8401 -> 7293 | (fly) | 15434 -> 15475 | 617 -> 700 |
+  | phone link (412 px, CPU x4) | 81077 -> 74446 | 85426 -> 78836 | 84001 -> 107225 | 851 -> 784 |
+
+  The hand-off now waits for the 39 chunks within 3.5 chunks (was 133 within 6.5) and the far view around the target (made
+  alongside on 2 reserved workers, half the pool once those chunks are in); the rest dissolve in nearest first. Where the
+  time goes (jobs, link): proto 61 s of worker CPU, far view 29-37 s, deco 17 s, meshes 15 s, finder 5 s, map 3 s: 8 workers
+  are busy ~15 s. The whole radius isn't faster: that needs less work per proto chunk (below).
+- "Chunky" was the pop: the far view dissolved out under a new chunk while the chunk itself (trees, houses) appeared at once,
+  chunk by chunk in the order the workers finished. Both now dissolve with complementary screen-space patterns on one clock
+  (every pixel shows one of the two: no gap, no pop; off under prefers-reduced-motion). Frame sequences: scratch shots-f2-*.
+- Cave faces (world.js CAVE_KEY): per chunk, flood-fill from every cell with sky light through non-opaque cells; faces open only
+  to other air are keyed apart; connection through a neighbour comes back through the relight ring (innerConn / padConn). Skipped
+  unless the camera is underground or within 10 blocks above the ground under it. From above 0 differing pixels (hero, hills,
+  nether, End); 4-6% fewer faces from above (the section BFS already hid most cave sections); in the fly cave view they are drawn.
+  Nether and End aren't split.
+- Far view: nodes were already cave-free (lod-voxel fills unlit air). Quads come face by face, so only directions that can
+  face the eye are drawn (4-8% fewer triangles), and nodes clear of every exact chunk use the plain shader. 0 differing pixels.
+  Zoomed out (desktop) the GPU frame is ~25-35 ms: far view 14-24 ms (noisy), exact chunks still on the GPU ~8 ms.
+- Left: structure starts are made in every worker (Node, 8 simulated workers vs 1: 83 s vs 63 s of CPU for the r10 view; a start
+  is a graph of piece objects with template references: sharing needs a serialiser per piece type); the density / aquifer core
+  in WebAssembly; JIT warm-up per worker; occlusion for the far view (HiZ from the last frame's depth) and a cheaper far-view
+  fragment shader; dropping exact chunks from the draw when zoomed far out.
+
 ### Generator integrity + far-coordinate sweep (2026-12-01, the "desert disk" report)
 - Report: seed 20261130 at x −2,490,822 z 11,496,765 showed a circular desert inside forest. Not reproducible with the current
   generator: Node, the browser workers (fresh profile, reload from IndexedDB) and the server all give forest/plains/river there

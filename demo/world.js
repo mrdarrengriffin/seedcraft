@@ -374,6 +374,11 @@ export function computeLight(vol, maxY, seeds = null, seedL = 0) {
     return {sky, blk, top};
 }
 /** Light (sky | blk << 4) on a ring of columns, layers 1..L, layer-major. */
+function ringBits(a, ring, L) {
+    const out = new Uint8Array(ring.length * L);
+    for (let l = 1; l <= L; l++) for (let k = 0; k < ring.length; k++) out[(l - 1) * ring.length + k] = a[ring[k] + LAYER * l];
+    return out;
+}
 function ringLight(sky, blk, ring, L) {
     const out = new Uint8Array(ring.length * L);
     for (let l = 1; l <= L; l++) for (let k = 0; k < ring.length; k++) { const i = ring[k] + LAYER * l; out[(l - 1) * ring.length + k] = sky[i] | blk[i] << 4; }
@@ -389,7 +394,7 @@ export const PAD_SOURCE = Array.from(PAD_RING, c => {
  *  get(cx, cz) -> {ring: {L, inner, pad}} | undefined */
 export function relightSeeds(cx, cz, get) {
     const me = get(cx, cz); if (!me?.ring) return null;
-    const {L, pad} = me.ring, R = PAD_RING.length, IR = INNER_RING.length, seeds = new Uint8Array(R * L);
+    const {L, pad, padConn} = me.ring, R = PAD_RING.length, IR = INNER_RING.length, seeds = new Uint8Array(R * L), conn = padConn ? new Uint8Array(R * L) : null;
     let brighter = false;
     // every padding cell gets its owner's light (a rebuild starts from scratch, so it needs all of it, not just what changed)
     for (let k = 0; k < R; k++) {
@@ -399,9 +404,14 @@ export function relightSeeds(cx, cz, get) {
             const v = l <= nb.L ? nb.inner[(l - 1) * IR + ik] : 15, a = pad[(l - 1) * R + k];
             if ((v & 15) > (a & 15) || (v >> 4) > (a >> 4)) brighter = true;
             seeds[(l - 1) * R + k] = v;
+            if (conn && nb.innerConn) {   // the sky reaches this padding cell through the neighbour, and this chunk didn't know
+                const cv = l <= nb.L ? nb.innerConn[(l - 1) * IR + ik] : 1;
+                if (cv && !padConn[(l - 1) * R + k]) brighter = true;
+                conn[(l - 1) * R + k] = cv;
+            }
         }
     }
-    return brighter ? {seeds, seedL: L} : null;
+    return brighter ? {seeds, seedL: L, connSeeds: conn} : null;
 }
 
 // ---- Minecraft's per-block randomness ---------------------------------------------------------------
@@ -475,7 +485,10 @@ class Grow {
 // Opaque faces are drawn in groups (main.js draw3D): key = group * SECTIONS + section (16-block slice of the chunk's height).
 // Groups 0-5: faces whose normal is +X -X +Y -Y +Z -Z (skipped when the camera is behind all of them); 6: other faces;
 // 7-10: "edge" faces on the chunk's +X -X +Z -Z border that a neighbour hides (drawn only while that neighbour isn't).
-export const SECTIONS = 24, GROUPS = 11, EDGE_GROUP = 7;
+// With caves on (the Explorer's overworld), faces whose open side is air the sky can't reach through this chunk's
+// non-opaque cells (or any cell with sky light) get keys CAVE_KEY + group * SECTIONS + section (groups 0-6 only): drawn
+// only when the camera is underground or close to the ground (main.js caveView); from above nothing of them can be seen.
+export const SECTIONS = 24, GROUPS = 11, EDGE_GROUP = 7, CAVE_KEY = GROUPS * SECTIONS, ALL_KEYS = 2 * GROUPS * SECTIONS;
 const EDGE_SIDE = [0, 1, -1, -1, 2, 3];   // cull direction -> edge side (+X -X +Z -Z)
 // Section visibility (main.js): which pairs of a section's 6 faces are connected through cells that aren't full opaque cubes
 // (as the game's VisGraph): bit PAIR[a * 6 + b] of a section's mask.
@@ -526,7 +539,7 @@ function fcorner(vol, h0, ha, hb, dj) {
     return n ? sum / n : 0;
 }
 const q15 = h => Math.round(Math.min(1, h) * 15);
-function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec) {
+function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec, cave = 0) {
     FT = ft;
     const own = (SAM[s] & 15) / 9, up = SFL[vol[i + LAYER]] === ft;
     let hb = 0xffff;   // corner heights (x0,z0) (x1,z0) (x0,z1) (x1,z1), 4 bits each
@@ -551,13 +564,46 @@ function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec) {
             }
             if (Math.abs(fx) > 1e-6 || Math.abs(fz) > 1e-6) { q = q0 + 6; ang = Math.round(((Math.atan2(fz, fx) - Math.PI / 2) / (2 * Math.PI)) * 16) & 15; }
         }
-        out.key = d * SECTIONS + sec;
+        out.key = cave + d * SECTIONS + sec;
         out.push3((pos | (hb & 255) << 16 | lw0) >>> 0, (q | w1 | (hb >> 8) << 20 | ang << 28) >>> 0, lw2);
     }
 }
-export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0) {
+let skyBuf = null;
+/** Cells (padded volume) the sky reaches: every cell with sky light, then flood-filled through non-opaque cells. */
+function skyConnected(vol, sky, top, conn0 = null, connL = 0) {
+    const N = LAYER * PH;
+    skyBuf ??= {conn: new Uint8Array(N), q: new Int32Array(N)};
+    const {conn, q} = skyBuf, lim = Math.min(PH - 1, top) * LAYER + LAYER;
+    let qt = 0;
+    conn.fill(1, lim); conn.fill(0, 0, lim);
+    for (let i = LAYER; i < lim; i++) if (sky[i]) { conn[i] = 1; q[qt++] = i; }
+    // padding cells a neighbour found connected to the sky (through its own chunk: a cave mouth over there, relightSeeds)
+    if (conn0) for (let l = 1, le = Math.min(connL, top); l <= le; l++) for (let k = 0; k < PAD_RING.length; k++) {
+        const i = PAD_RING[k] + LAYER * l;
+        if (conn0[(l - 1) * PAD_RING.length + k] && !conn[i] && !(SF[vol[i]] & 1)) { conn[i] = 1; q[qt++] = i; }
+    }
+    for (let qh = 0; qh < qt; qh++) {
+        const i = q[qh], l = (i / LAYER) | 0, c = i - l * LAYER, z = (c / P) | 0, x = c - z * P;
+        if (x > 0) { const j = i - 1; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+        if (x < P - 1) { const j = i + 1; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+        if (z > 0) { const j = i - P; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+        if (z < P - 1) { const j = i + P; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+        if (l > 1) { const j = i - LAYER; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+        if (l < PH - 1) { const j = i + LAYER; if (!conn[j] && !(SF[vol[j]] & 1)) { conn[j] = 1; q[qt++] = j; } }
+    }
+    return conn;
+}
+export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0, caves = false, connSeeds = null) {
     const bx = cx * 16, bz = cz * 16;
     const {sky, blk, top} = computeLight(vol, maxY, seeds, seedL);
+    const skyC = caves ? skyConnected(vol, sky, top, connSeeds, seedL) : null;
+    // whether a face whose open side is cell o (else its own cell i) shows cave air only
+    const caveFace = (o, i) => {
+        if (!(SF[vol[o]] & 1)) return !skyC[o];
+        if (!(SF[vol[i]] & 1)) return !skyC[i];
+        for (let d = 0; d < 6; d++) { const j = i + DIR_OFF[d]; if (!(SF[vol[j]] & 1) && skyC[j]) return false; }
+        return true;
+    };
     const opaque = new Grow(12288, true), trans = new Grow();
     let solids = 0, quads = 0;
     const yMax = Math.min(MINY + HEIGHT - 1, maxY);
@@ -590,7 +636,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
         if (ft) {   // the fluid in this cell (water, lava, or a waterlogged block's water)
             let faces = 0;
             for (let d = 0; d < 6; d++) { const nv = vol[i + DIR_OFF[d]]; if (SFL[nv] !== ft && (d === 2 || !(SF[nv] & 1)) && !(d === 3 && y === MINY)) faces |= 1 << d; }
-            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque, sec);
+            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque, sec, skyC && !skyC[i] ? CAVE_KEY : 0);
             for (let f2 = faces; f2; f2 &= f2 - 1) quads++;
         }
         const ns = SSN[s]; if (!ns) continue;
@@ -642,6 +688,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
                 }
             } else { const li = cull >= 0 ? i + DIR_OFF[cull] : i; flat(sky[li], blk[li]); }
             opaque.key = (dir >= 0 ? dir : 6) * SECTIONS + sec;
+            if (skyC && !(info & 2) && caveFace(cull >= 0 ? i + DIR_OFF[cull] : dir >= 0 && info & 16 ? i + DIR_OFF[dir] : i, i)) opaque.key += CAVE_KEY;
             (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
             quads++;
           }
@@ -651,7 +698,13 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     // what this chunk was told about its padding counts as seen, even where its own view of a cell differs (so the second pass always settles)
     if (seeds) for (let k = 0, n = Math.min(seeds.length, ring.pad.length); k < n; k++) { const a = ring.pad[k], b = seeds[k];
         ring.pad[k] = Math.max(a & 15, b & 15) | Math.max(a >> 4, b >> 4) << 4; }
-    const {faces, off} = opaque.sorted(GROUPS * SECTIONS);
+    // with caves apart: which ring cells the sky reaches through this chunk (a neighbour's cave can be open to the sky only
+    // here: it is meshed again, those cells seeded, as for light)
+    if (skyC) {
+        ring.innerConn = ringBits(skyC, INNER_RING, top); ring.padConn = ringBits(skyC, PAD_RING, top);
+        if (connSeeds) for (let k = 0, n = Math.min(connSeeds.length, ring.padConn.length); k < n; k++) ring.padConn[k] |= connSeeds[k];   // (settles, as the light)
+    }
+    const {faces, off} = opaque.sorted(caves ? ALL_KEYS : GROUPS * SECTIONS);
     return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
 }
 
@@ -812,17 +865,17 @@ async function runJob0(world, m) {
             if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
         }
         checkStale(world);
-        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL), t2 = performance.now();
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL, !!m.caves, m.connSeeds ?? null), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
-        const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer];
+        const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer, ...(r.ring.innerConn ? [r.ring.innerConn.buffer, r.ring.padConn.buffer] : [])];
         if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
         return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
     }
     if (m.type === 'terrain') {   // exact, progressive 3D: the terrain stage of a chunk, meshed (shown until its final chunk arrives)
         const g = world.terrainPadded(m.cx, m.cz); checkStale(world);
-        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz), t2 = performance.now();
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, !!m.caves), t2 = performance.now();
         return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
             transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer]};
     }

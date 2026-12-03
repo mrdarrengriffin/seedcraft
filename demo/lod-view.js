@@ -133,6 +133,14 @@ void main() {
 
 /** gl: the page's WebGL 2 context; program(vs, fs) → {p, u}; covUnit: the texture unit of the chunk coverage texture;
  *  px: a node splits while its voxels would be bigger than this on screen (CSS pixels); faceUnit: the face table's texture unit. */
+/** Where each face direction's quads start among a node's opaque ones (lod-voxel.js emits them face by face, 0..5), as 7
+ *  offsets; null if they aren't in that order (then the node is drawn whole). */
+function faceRuns(q, n) {
+    const off = new Uint32Array(7); let last = 0;
+    for (let i = 0; i < n; i++) { const f = (q[i * 3] >>> 18) & 7; if (f < last || f > 5) return null; if (f > last) { for (let g = last + 1; g <= f; g++) off[g] = i; last = f; } }
+    for (let g = last + 1; g <= 6; g++) off[g] = n;
+    return off;
+}
 export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}) {
     // two builds of the fragment shader: with its discards (fades, the dissolve under exact chunks, skirts), and without them for
     // the nodes that need none (most of the far view): a shader that can discard loses the GPU's early depth test, and the far
@@ -149,6 +157,8 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
     const keyOf = (L, nx, nz) => L * 2 ** 42 + (nx + 2 ** 20) * 2 ** 21 + nz + 2 ** 20;   // a number: |nx|, |nz| < 2^20 inside the world border
     function free(key) { const n = nodes.get(key); if (!n) return; if (n.buf) { gl.deleteVertexArray(n.vao); gl.deleteVertexArray(n.wvao); gl.deleteBuffer(n.buf); } bytes -= n.bytes; quads -= n.count + n.water; nodes.delete(key); }
     const api = {
+        plainWide: true,   // nodes clear of every exact chunk drawn with the plain shader (lodDiff compares with the old rule)
+        faceCull: true,   // draw only the face directions a node can show the eye (main.js lodDiff turns it off to compare)
         prog, get bytes() { return bytes; }, get nodes() { return nodes; },
         get progress() { return {have, want}; }, get nearReady() { return !nearGap; },
         stats() { const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; return {nodes: nodes.size, drawn: drawList.length, have, want, haveAll, wantAll, gaps, quads, made, cached, genMs: avg(genMs), meshMs: avg(meshMs), MB: bytes / 1048576}; },
@@ -212,6 +222,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 }
                 gl.bindVertexArray(null);
             }
+            n.faceOff = faceRuns(d.quads, n.count);
             nodes.set(key, n); bytes += n.bytes; quads += d.count; made++; if (d.cached) cached++;
             genMs.push(d.genMs); meshMs.push(d.meshMs); if (genMs.length > 60) { genMs.shift(); meshMs.shift(); }
             if ((api.log ??= []).length > 300) api.log.shift();   // the last jobs' timings (debugging: __demo.lodView.log)
@@ -324,7 +335,8 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             shown = next;
         },
         /** Draw the picked nodes: pass 0 the opaque faces (near first), pass 1 the water, blended over them (far first).
-         *  u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, clampY (no vertex above it: the nether's cut), visible, range, tick, pass} */
+         *  u: {c, fog, tgt, day, skyCol, cover, tint, fluidY, yBase, clampY (no vertex above it: the nether's cut), visible, range, tick, pass,
+         *  exactBox ([x0, z0, x1, z1] blocks round every exact chunk on the GPU, or null)} */
         draw(u) {
             if (!drawList.length || !api.hasFaces) return {calls: 0, tris: 0};
             const c = u.c, ex = c.pos[0], ey = c.pos[1], ez = c.pos[2], water = u.pass === 1;
@@ -356,7 +368,10 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 const fo = fadeOf.get(n), fin = Math.min(1, (now - (n.fadeIn ?? 0)) / FADE);
                 // nothing to discard: not fading, no exact chunk can be over it (the coverage test's range), no skirts
                 const plain = !water && progX.ready() && !fo && fin >= 1 && !((n.edges ?? 31) & 16)
-                    && Math.max(Math.abs(x0 + S / 2 - ex), Math.abs(z0 + S / 2 - ez)) - S / 2 > (COV_RANGE + 2) * 16;
+                    && (Math.max(Math.abs(x0 + S / 2 - ex), Math.abs(z0 + S / 2 - ez)) - S / 2 > (COV_RANGE + 2) * 16
+                        // or no exact chunk on the GPU anywhere over the node (u.exactBox: their bounds in blocks, null if none): its
+                        // coverage is 0 throughout, so the discarding shader would discard nothing (and costs the early depth test)
+                        || api.plainWide && (!u.exactBox || x0 >= u.exactBox[2] || x0 + S <= u.exactBox[0] || z0 >= u.exactBox[3] || z0 + S <= u.exactBox[1]));
                 use(plain ? progX : prog);
                 gl.uniform3f(U.uOrigin, x0 - ex, u.yBase - ey, z0 - ez); gl.uniform1f(U.uScale, s);
                 gl.uniform1f(U.uFluid, u.fluidY - u.yBase); gl.uniform1f(U.uClamp, (u.clampY ?? 1e9) - u.yBase); gl.uniform2i(U.uNodeChunk, x0 / 16, z0 / 16);
@@ -364,8 +379,20 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 gl.uniform1i(U.uEdges, fadeOf.has(n) ? 31 : n.edges ?? 31); gl.uniform2f(U.uSink, ...(n.sink ?? [0, 0]));
                 if (fo) gl.uniform2f(U.uFade, fo[0], 0); else gl.uniform2f(U.uFade, fin, 1);
                 const k = water ? n.water : n.count;
-                gl.bindVertexArray(water ? n.wvao : n.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, k);
-                calls++; tris += k * 2;
+                gl.bindVertexArray(water ? n.wvao : n.vao);
+                const fo2 = !water && api.faceCull && n.faceOff;
+                if (fo2) {   // only the faces that can face the eye: +X faces only east of the node's west side, and so on
+                    const can = [ex > x0, ex < x0 + S, ey > n.y0 - 2 * s - 16, ey < n.y1 + 16, ez > z0, ez < z0 + S];   // (y: room for a near node sunk under the exact chunks, uSink)
+                    gl.bindBuffer(gl.ARRAY_BUFFER, n.buf);
+                    for (let f = 0; f < 6;) {
+                        if (!can[f]) { f++; continue; }
+                        let g = f; while (g < 6 && can[g]) g++;
+                        const a = fo2[f], b = fo2[g];
+                        if (b > a) { gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_INT, 12, a * 12); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b - a); calls++; tris += (b - a) * 2; }
+                        f = g;
+                    }
+                    gl.vertexAttribIPointer(0, 3, gl.UNSIGNED_INT, 12, 0);
+                } else { gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, k); calls++; tris += k * 2; }
             }
             gl.bindVertexArray(null); gl.disable(gl.CULL_FACE); gl.bindSampler(0, null);
             if (water) { gl.depthMask(true); gl.disable(gl.BLEND); }
