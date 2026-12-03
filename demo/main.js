@@ -28,7 +28,10 @@ const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9
 // into 3D: with the exact pipeline the hand-off waits on the 2D map until the exact chunks near the target are in, so the 3D view
 // opens close enough to show them (never on the far view's coarse voxels); the far view fills in behind them afterwards
 const enterDist = () => Math.min(lodOn() ? exitDist() - 300 : ENTER, useConductor() && opts.exact ? EXACT_DIST - 60 : Infinity);
-const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);                           // zoomed right out, the whole world fits the screen height
+// zoomed right out: no further than MAX_VIEW_BPP blocks a pixel. Further out the coarse tiles turn biomes into squares and then
+// noise (a pixel covers many biomes): the whole world at once looked like mush. The scale bar still says how far you are.
+const MAX_VIEW_BPP = 8, viewH = () => { try { return sizeOf()[1] || 900; } catch { return 900; } };   // (sizeOf is defined further down)
+const maxDist = () => Math.min(Math.ceil(BORDER * 1.12 / TAN3), Math.ceil(MAX_VIEW_BPP * viewH() / (2 * TAN3)));
 const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
@@ -2088,7 +2091,7 @@ function frame(now) {
         if (keys.has('=') || keys.has('+')) cam.dist = Math.max(MIN_DIST, cam.dist * (1 - 0.0015 * dt));
         if (keys.has('-')) cam.dist = Math.min(maxDist(), cam.dist * (1 + 0.0015 * dt));
         if (flight) { const t = Math.min(1, (now - flight.t0) / flight.ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; cam.dist = flight.from * (flight.to / flight.from) ** e; if (t >= 1) flight = null; }
-        cam.x = clampB(cam.x); cam.z = clampB(cam.z);
+        cam.x = clampB(cam.x); cam.z = clampB(cam.z); if (cam.dist > maxDist()) cam.dist = maxDist();
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
