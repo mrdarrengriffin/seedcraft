@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'; import fs from 'node:fs'; import pat
 
 const [seed, outFile, qFile] = process.argv.slice(2);
 if (!seed || !outFile) { console.log('usage: node locate-ref.mjs <seed> <out.txt> [queries.txt]'); process.exit(2); }
-const TOOLS = path.resolve(process.env.TOOLS ?? path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')));
+const TOOLS = path.resolve(process.env.TOOLS_DIR ?? process.env.TOOLS ?? path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')));
 const ORIGINS = [[0, 64, 0], [5000, 70, -3000], [-21000, 64, 12500]];
 const WHAT = ['structure #minecraft:village', 'structure minecraft:village_plains', 'structure minecraft:village_snowy', 'structure minecraft:pillager_outpost',
   'structure minecraft:mansion', 'structure minecraft:monument', 'structure minecraft:stronghold', 'structure minecraft:ancient_city', 'structure minecraft:trial_chambers',
