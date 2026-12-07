@@ -831,6 +831,7 @@ function groundAt(c, px, py, w, h) {
 function frustumPlanes(m) { const pl = []; for (const [s, k] of [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, 2], [-1, 2]]) pl.push([m[3] + s * m[k], m[7] + s * m[4 + k], m[11] + s * m[8 + k], m[15] + s * m[12 + k]]); return pl; }
 const boxVisible = (pl, x0, y0, z0, x1, y1, z1) => pl.every(p => p[0] * (p[0] > 0 ? x1 : x0) + p[1] * (p[1] > 0 ? y1 : y0) + p[2] * (p[2] > 0 ? z1 : z0) + p[3] >= 0);
 function enterFly() {
+    wheelZoom = null;
     const [W, H] = sizeOf(), c = camera(W, H);
     fly = {x: c.pos[0], y: c.pos[1], z: c.pos[2], yaw: cam.yaw, pitch: Math.asin(Math.max(-1, Math.min(1, c.d[1]))), speed: 14};
     if (fly.y > ground + 120) { fly.y = ground + 40; fly.pitch = -0.5; }
@@ -1853,6 +1854,9 @@ function drawBoxes3D(c, list) {
 // ---- input ----------------------------------------------------------------------------------------
 const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
+// a wheel zoom in 3D still to go: {left (log of the factor), px, py}, eased out over ~0.3 s by the frame loop (instant in 2D
+// and with reduced motion)
+let wheelZoom = null;
 // read once per layout change, not every frame: clientWidth after the interface has touched the DOM forces a layout
 let viewSize = null;
 try { new ResizeObserver(() => { viewSize = null; }).observe(view); } catch { /* no ResizeObserver: measured every time */ }
@@ -1875,7 +1879,7 @@ function startGesture() {
 let tap = null;
 const TAP_PX = 6;
 view.addEventListener('pointerdown', e => {
-    flight = null;
+    flight = null; wheelZoom = null;
     const touch = e.pointerType === 'touch';
     tap = !fly && (e.button === 0 || touch) && (!touch || touches.size === 0) ? {id: e.pointerId, x: e.offsetX, y: e.offsetY} : null;
     if (fly) {
@@ -1958,7 +1962,9 @@ for (const b of document.querySelectorAll('#flypad [data-toggle]')) b.addEventLi
 view.addEventListener('wheel', e => {
     e.preventDefault(); flight = null;
     if (fly) { fly.speed = Math.max(2, Math.min(200, fly.speed * Math.exp(-e.deltaY * 0.002))); return; }
-    zoomAt(Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0016)), e.offsetX, e.offsetY);
+    const f = Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0016));
+    if (mode !== '3d' || reduceMotion?.matches) { wheelZoom = null; zoomAt(f, e.offsetX, e.offsetY); return; }
+    wheelZoom = {left: (wheelZoom?.left ?? 0) + Math.log(f), px: e.offsetX, py: e.offsetY};
 }, {passive: false});
 function zoomAt(factor, px, py) {
     const [W, H] = sizeOf(), before = groundAt(camera(W, H), px, py, W, H);
@@ -2139,7 +2145,7 @@ globalThis.__app = {
     /** The ground point (x, z) under a view pixel. */
     pick(px, py) { const [W, H] = sizeOf(); return groundAt(camera(W, H), px, py, W, H); },
     /** Zoom about the middle of the view (factor < 1 zooms in). */
-    zoomBy(f) { flight = null; if (fly) return; const [W, H] = sizeOf(); zoomAt(f, W / 2, H / 2); },
+    zoomBy(f) { flight = null; wheelZoom = null; if (fly) return; const [W, H] = sizeOf(); zoomAt(f, W / 2, H / 2); },
     /** CSS pixels per block on the 2D map (and the orbit camera's ground plane at the centre). */
     get pxPerBlock() { return zoomOf(sizeOf()[1]); },
     /** 2D map tiles in view: drawn at the view's detail, covered by a coarser stand-in, wanted. */
@@ -2215,6 +2221,11 @@ function frame(now) {
         if (keys.has('e')) cam.yaw += 0.0015 * dt;
         if (keys.has('=') || keys.has('+')) cam.dist = Math.max(MIN_DIST, cam.dist * (1 - 0.0015 * dt));
         if (keys.has('-')) cam.dist = Math.min(maxDist(), cam.dist * (1 + 0.0015 * dt));
+        if (wheelZoom) {
+            const step = Math.abs(wheelZoom.left) < 1e-3 ? wheelZoom.left : wheelZoom.left * (1 - Math.exp(-dt / 90));
+            zoomAt(Math.exp(step), wheelZoom.px, wheelZoom.py); wheelZoom.left -= step;
+            if (wheelZoom.left === 0) wheelZoom = null;
+        }
         if (flight) { const t = Math.min(1, (now - flight.t0) / flight.ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; cam.dist = flight.from * (flight.to / flight.from) ** e; if (t >= 1) flight = null; }
         cam.x = clampB(cam.x); cam.z = clampB(cam.z); if (cam.dist > maxDist()) cam.dist = maxDist();
         // zooming out of 3D: the camera turns north-up and looks straight down on the way, so the map takes over without a jump
