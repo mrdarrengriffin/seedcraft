@@ -11,6 +11,8 @@
 //   s.screenshot() -> Promise<Blob>; s.camera (yaw, pitch, dist, target) and s.setCamera({…})
 // Blocks are drawn at their volume position: block (x, y, z) fills x..x+1 etc. A chunk (cx, cz) covers x cx*16..cx*16+15.
 
+import {QUAD_GLSL} from './assets.js';
+
 const FACE_W = 1024;
 const FACE_VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
@@ -18,12 +20,13 @@ uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform float uTick;
 uniform sampler2D uQuads, uTexInfo, uTints;
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
+${QUAD_GLSL}
 out vec3 vUV; out vec3 vTint; out vec2 vSL; out float vShade; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
   uint a = face.x, b = face.y, l2 = face.z;
-  int q = int(b & 0x7FFFu), biome = int((b >> 16u) & 15u);
+  int q = quadOf(b), biome = int((b >> 16u) & 15u);
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);

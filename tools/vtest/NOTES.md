@@ -46,6 +46,7 @@ junction or symlink it in** (deleting the worktree can follow the link and wipe 
 | `vtest/ref/` | Probe dumps (rng, noise, density, chunk volumes, starts, block flags) | `probe/run.sh`, `probe/runs.sh`, `FeatProbe` |
 | `vtest/probe/classes/`, `classpath.txt` | Compiled probes | `probe/build.sh` |
 | `mc-26.4/` | The same layout for 26.4 (`server-26.4-pre-2.jar`, its data, worlds, probe output) | As above, with the 26.4 jars |
+| `client-assets/` | The client jar's `assets/minecraft/blockstates/` and `models/block/` (for `render-states-test.mjs`) | `node tools/extract.mjs '^assets/minecraft/(blockstates\|models/block)/' <TOOLS_DIR>/client-assets` |
 | `decompiled*/` | Decompiled game code, **for reading only**; never copied into the port | A decompiler of your choice |
 
 `tools-dir.mjs` also reads `SERVER_JAR` (default: the only `server-*.jar`, or `server-26.3.jar` when there are several) and
@@ -135,6 +136,7 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Regression | `golden-test.mjs <old vanilla dir>` | A frozen copy of the earlier generator, bit for bit |
 | Sweeps | `find-areas.mjs`, `sweep.mjs`, `user-loc.mjs`, `bone-scan.mjs`, `snowy-scan.mjs` | Far-coordinate reference worlds; spot checks |
 | Speed | `bench.mjs`, `stage-bench.mjs`, `feature-bench.mjs`, `pipeline-bench.mjs`, `pipeline-threads.mjs` (`CHECK=2`), `ab-bench.mjs` | Timings (`ab-bench` interleaves an old copy) |
+| Renderer states | `render-states-test.mjs [world] [rects]` | Region files: every block's state, as the workers map it onto the renderer's registry (renderKey props kept) |
 | Browser | `browser/*.mjs` (`load-timing`, `entry-shots`, `entry-trace`, `demo-bench`, `fps`, `wprof`, `cdp-run`, `probe`, `run-bench`), `ui-audit.mjs` | Headless Chrome (heavy: one at a time) |
 
 Other checks outside `vtest/`: `tools/seedfinder/*-test.mjs` (seed finder shortcuts vs the full engine; `spawn-test` vs server
@@ -158,6 +160,11 @@ spawns), `tools/loot/verify.mjs` (loot vs a server world), `tools/calc-test.mjs`
 | blocks seed −417…, carvers | 7,962,624/7,962,624 (100%) |
 | features 196 chunks (`nostruct`) | 99.73625% of blocks; feature blocks reproduced 97.573% |
 | features + structures (`full`, −4..3) | 99.63833% of blocks |
+
+Not in the suite (it needs `client-assets/`): `render-states-test.mjs` on 2026-12-07, every block drawn in its own state:
+`struct` world 100,073,472/100,073,472 (100%, 729 distinct states), `full` world 39,321,600/39,321,600 (100%, 403 states). Before
+the renderer registered every render-relevant state (commit c1188a0) it was 99.99288% / 99.97411%: east_west rails drawn
+north_south, stairs facing north, logs upright, lit copper bulbs unlit.
 
 The full suite adds terrain vs stripped worlds (99.99995%), the biome-diverse areas with carvers (99.99969%) and stripped
 surface. Per-stage numbers, other seeds, the Nether, the End and 26.4 are in the sections below.
@@ -500,8 +507,10 @@ jobs are handed out by `demo/conductor.js`, and 26.4 data runs the exact generat
 - jar.js fetches `data/minecraft/worldgen/**` + `tags/{block,fluid,worldgen/*}` (`CACHE_VERSION` in jar.js, 6 today; an older
   cache is topped up, ~1300 files / 0.4 MB). main.js packs `data/**` into one buffer (exact.js `packWorldgen`) for the workers' sync loader.
 - assets.js registers every block's default state + every state spelled out in the worldgen JSON, reduced to render-relevant
-  properties (`renderKey`, `payload.renderProps`); quads are shared between states with the same model (2224 states, 18.7k quads).
-  Workers map vanilla STATES ids → renderer ids (exact key, else best property match).
+  properties (`renderKey`, `payload.renderProps`), and (since 2026-12-07) every combination of those properties (`renderStates`);
+  quads are shared between states with the same model (29.6k states, 93k quads; was 2224 / 18.7k, when states set by code fell
+  back to the default look). Faces hold a 15-bit quad index plus 12 more bits for quads at or above `QUAD_LOW` (assets.js
+  `quadCode`, shaders' `quadOf`). Workers map vanilla STATES ids → renderer ids (exact key, else best property match).
 - Workers: 'gen' jobs (by 4x4-chunk region) make a chunk once and return its 4 edge strips; the mesh job runs on the worker
   holding the chunk once its 8 neighbours exist, with their strips from the main thread. Tint table: column 16 + vanilla biome
   id, per-chunk 16-entry palette uniform (`uPal`). LOD heights: final_density at cell corners every 8+ blocks (~0.3 ms/column;

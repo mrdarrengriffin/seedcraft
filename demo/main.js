@@ -1,6 +1,6 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
 import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
-import {compileAssets, jarSource, canonical} from './assets.js';
+import {compileAssets, jarSource, canonical, QUAD_GLSL} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
@@ -404,12 +404,13 @@ uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
+${QUAD_GLSL}
 out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
   uint a = face.x, b = face.y, l2 = face.z;
-  int q = int(b & 0x7FFFu), biome = uPal[int((b >> 16u) & 15u)];
+  int q = quadOf(b), biome = uPal[int((b >> 16u) & 15u)];
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);

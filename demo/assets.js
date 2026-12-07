@@ -8,6 +8,7 @@
 // Without a jar, buildFallbackAssets() feeds the same compiler procedural textures and hand-written models.
 import {gunzip, parseNBT, compactTemplate, stateKeyOf} from './nbt.js';
 import {blockEntityModel, DYE_RGB} from './entities.js';
+import {defaultState} from './vanilla/block-defaults.js';
 
 export const T = {   // the terrain generator's blocks, by Minecraft state key
     air: 'minecraft:air', stone: 'minecraft:stone', deepslate: 'minecraft:deepslate[axis=y]', bedrock: 'minecraft:bedrock', dirt: 'minecraft:dirt',
@@ -123,10 +124,45 @@ let lastYield = 0;
 const yieldTask = () => new Promise(r => setTimeout(() => { lastYield = performance.now(); r(); }, 0));
 /** src: {json(path) -> object|null, image(name) -> Promise<{w,h,data}|null>, mcmeta(name) -> object|null,
  *        structures: Map(name -> nbt bytes) | null}. Returns {worker payload, gpu data, stats}. */
+/** A face (world.js meshChunk) names its quad in 15 bits of its second word, plus, for quads at or above QUAD_LOW, 12 more
+ *  bits at 20..31 (free on those faces: only fluid and offset-plant faces use them, and their quads all lie below QUAD_LOW).
+ *  quadCode(q) is what a face stores; the shaders (main.js, scene.js) undo it. */
+export const QUAD_LOW = 8192;
+export const quadCode = q => q < QUAD_LOW ? q : (QUAD_LOW + (q - QUAD_LOW) % (32768 - QUAD_LOW) | Math.floor((q - QUAD_LOW) / (32768 - QUAD_LOW)) << 20) >>> 0;
+/** GLSL for the same: the quad index of a face's second word b. */
+export const QUAD_GLSL = `int quadOf(uint b) { int ql = int(b & 0x7FFFu); return ql < ${QUAD_LOW} ? ql : ql + int((b >> 20u) & 4095u) * ${32768 - QUAD_LOW}; }`;
+const SIX = [...HORIZ, 'up', 'down'];
+const TURNS = /[[,](facing|axis|rotation|orientation|north|shape)=/;   // properties rotateKey turns
+/** Every state of a block that looks different: the product of the values its blockstates file selects on (variants and
+ *  multipart conditions, `a|b` included), plus the values of the always-kept properties (booleans both ways, rotation 0..15,
+ *  fluid levels, block-entity facings, halves, bed parts, chest types). Keys come out as renderKey makes them. */
+export function renderStates(name, bs, keep) {
+    const D = parseKey(defaultState(name)).props, dom = {}, inJson = new Set();
+    const add = (k, v) => { if (D[k] !== undefined && keep.includes(k)) (dom[k] ??= new Set()).add(String(v)); };
+    if (bs?.variants) for (const k of Object.keys(bs.variants)) for (const kv of k.split(',')) if (kv) { const [a, b] = kv.split('='); add(a, b); inJson.add(a); }
+    const walk = w => { if (!w || typeof w !== 'object') return; if (w.OR) w.OR.forEach(walk); else if (w.AND) w.AND.forEach(walk); else for (const [k, v] of Object.entries(w)) { inJson.add(k); String(v).split('|').forEach(x => add(k, x)); } };
+    for (const part of bs?.multipart ?? []) walk(part.when);
+    for (const k of keep) {
+        const d = D[k];
+        if (d === undefined) continue;
+        add(k, d);
+        if (d === 'true' || d === 'false') { add(k, 'true'); add(k, 'false'); }
+        else if (inJson.has(k)) continue;
+        else if (k === 'rotation' || (k === 'level' && /^minecraft:(water|lava)$/.test(name))) for (let i = 0; i < 16; i++) add(k, i);
+        else if (k === 'facing') (/shulker_box$/.test(name) ? SIX : HORIZ.includes(d) ? HORIZ : []).forEach(v => add(k, v));
+        else if (k === 'half') (d === 'lower' || d === 'upper' ? ['lower', 'upper'] : d === 'bottom' || d === 'top' ? ['bottom', 'top'] : []).forEach(v => add(k, v));
+        else if (k === 'part' && (d === 'head' || d === 'foot')) { add(k, 'head'); add(k, 'foot'); }
+        else if (k === 'type' && /chest$/.test(name)) ['single', 'left', 'right'].forEach(v => add(k, v));
+    }
+    let out = [{}];
+    for (const [k, vs] of Object.entries(dom)) out = out.flatMap(o => [...vs].map(v => ({...o, [k]: v})));
+    return out.map(p => stateKeyOf({Name: name, Properties: Object.keys(p).length ? p : undefined}));
+}
 export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worldgenKeys = [], biomes = []} = {}) {
     const t0 = performance.now();
     const keys = ['minecraft:air'], index = new Map([['minecraft:air', 0], ['minecraft:cave_air', 0], ['minecraft:void_air', 0]]);
-    const id = key => { const k = canonical(key); let i = index.get(k); if (i === undefined) { i = keys.length; keys.push(k); index.set(k, i); } return i; };
+    const idOfCanonical = k => { let i = index.get(k); if (i === undefined) { i = keys.length; keys.push(k); index.set(k, i); } return i; };
+    const id = key => idOfCanonical(canonical(key));
     Object.values(T).forEach(id);
 
     // structures first: their palettes add to the universe of block states
@@ -164,6 +200,8 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // the exact generator's states (no rotations needed), each reduced to the properties that change how it looks
     // (the blockstates file's selectors + fluid/light ones): leaves of every distance share one state here.
     // Workers map any vanilla state onto this registry the same way (renderKey with payload.renderProps).
+    // stateRot (the approximate generator's template pieces, structures.js) only ever turns these states
+    const nTemplateKeys = keys.length;
     const renderProps = {};
     const propsOf = name => {
         if (renderProps[name]) return renderProps[name];
@@ -174,6 +212,17 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         return (renderProps[name] = [...used].sort());
     };
     for (const [n, k] of worldgenKeys.entries()) { if ((n & 63) === 0 && performance.now() - lastYield > 40) await yieldTask(); const name = parseKey(k).name; propsOf(name); id(renderKey(k, renderProps)); }
+    // ...and every other look each of those blocks can take. The generator also sets states by code (mineshaft rails, logs laid
+    // along x or z, stairs and fences shaped by their neighbours, rotated and mirrored template pieces) that no JSON spells
+    // out: without them here a worker would map such a state onto the closest registered one (a rail always north_south, a
+    // log always upright).
+    if (worldgenKeys.length) {
+        let n = 0;
+        for (const name of Object.keys(renderProps)) { for (const k of renderStates(name, src.json(`assets/minecraft/blockstates/${name.slice(10)}.json`), renderProps[name])) {
+            if ((++n & 255) === 0 && performance.now() - lastYield > 40) await yieldTask();
+            idOfCanonical(k);   // renderStates' keys are canonical already
+        } }
+    }
 
     // ---- models ----
     const modelCache = new Map();
@@ -193,13 +242,15 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     };
     const str = r => typeof r === 'object' && r ? (r.sprite ?? r.texture ?? null) : r;
     const resolveTex = (textures, ref) => { ref = str(ref); for (let i = 0; i < 8 && ref?.startsWith?.('#'); i++) ref = str(textures[ref.slice(1)]); if (typeof ref !== 'string') return null; return ref ? ref.replace('minecraft:', '').replace(/^block\//, '') : null; };
+    const variantConds = new Map();
     const applies = (name, props) => {
         const bs = src.json(`assets/minecraft/blockstates/${name.slice(10)}.json`);
         if (!bs) return [];
         const all = v => (Array.isArray(v) ? v : [v]).filter(o => o?.model);
         if (bs.variants) {
-            const ks = Object.keys(bs.variants);
-            const k = ks.find(k => k === '' || k.split(',').every(kv => { const [a, b] = kv.split('='); return props[a] === b; })) ?? ks[0];
+            let vs = variantConds.get(bs);   // [key, [[property, value]…]] per variant, parsed once per file
+            if (!vs) variantConds.set(bs, vs = Object.keys(bs.variants).map(k => [k, k.split(',').filter(Boolean).map(kv => kv.split('='))]));
+            const k = vs.find(([, c]) => c.every(([a, b]) => props[a] === b))?.[0] ?? vs[0][0];
             return [all(bs.variants[k])];
         }
         const match = w => w.OR ? w.OR.some(match) : w.AND ? w.AND.every(match) : Object.entries(w).every(([k, v]) => String(v).split('|').includes(props[k]));
@@ -394,14 +445,29 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // per-state flags that depend on textures: a full opaque cube hides its neighbours' faces
     for (let s = 1; s < N; s++) {
         if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask();
-        let full = 0; for (let d = 0; d < 6; d++) if ([...fullDirs[s]].some(e => { const [dd, tex] = e.split(':'); return +dd === d && opaqueTex[texIndex.get(tex)]; })) full++;
+        let dirs = 0; for (const e of fullDirs[s]) { const c = e.indexOf(':'); if (opaqueTex[texIndex.get(e.slice(c + 1))]) dirs |= 1 << +e.slice(0, c); } const full = dirs === 63 ? 6 : 0;
         if (full === 6 && !(stateFlags[s] & (2 | 16))) stateFlags[s] |= 1;
     }
 
+    // ---- quad order: the faces' quad index (see QUAD_LOW) ----
+    // Quads whose faces use the high bits of a face's second word for something else (fluids: corner heights and flow angle;
+    // offset plants: their random offset) go first, below QUAD_LOW; every other quad can sit anywhere. Each model's quads
+    // stay together (a model's quads are all of one kind), so the ranges below only move.
+    {
+        const special = q => (q.fl & 16) !== 0 || stateOffset[q.s] > 0, to = new Int32Array(quads.length);
+        const order = [...quads.keys()].filter(i => special(quads[i])), nLow = order.length;
+        for (let i = 0; i < quads.length; i++) if (!special(quads[i])) order.push(i);
+        order.forEach((o, n) => { to[o] = n; });
+        if (nLow > QUAD_LOW) console.warn(`${nLow} fluid and offset quads: more than the ${QUAD_LOW} the face format keeps below QUAD_LOW`);
+        const old = quads.slice(); order.forEach((o, n) => { quads[n] = old[o]; });
+        for (let i = 0; i < optQ0.length; i++) if (optQN[i]) optQ0[i] = to[optQ0[i]];
+        for (let i = 0; i < fluidQ0.length; i++) fluidQ0[i] = to[fluidQ0[i]];
+        for (let i = 0; i < N; i++) if (stateQuadCount[i]) stateQuadStart[i] = to[stateQuadStart[i]];
+    }
     // ---- GPU tables ----
     // per quad, 5 RGBA32F texels: 4 corners (x, y, z, packed uv) + (texture, tint, shade, flags)
     //   flags: 1 emissive | 2,4 offset type | 8 hi texture array | 16 fluid | 32 fluid side | 64 fluid top, flowing
-    if (quads.length > 32767) console.warn('More than 32767 quads: the instance format holds a 15-bit quad index');
+    if (quads.length > QUAD_LOW + (32768 - QUAD_LOW) * 4096) console.warn('Too many quads for the face format');
     const Q = quads.length, quadTex = new Float32Array(Math.ceil(Q / 256) * 256 * 5 * 4), quadCull = new Int8Array(Q), quadInfo = new Uint8Array(Q), quadAO = new Uint8Array(Q), quadDir = new Int8Array(Q);
     for (let i = 0; i < quads.length; i++) {
         const q = quads[i], o = i * 20, k = texScale[q.tex];
@@ -459,13 +525,13 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const stateTopColor = new Uint8Array(N * 3);
     for (let s = 1; s < N; s++) if (stateTopTex[s] >= 0) stateTopColor.set(avgColor.subarray(stateTopTex[s] * 3, stateTopTex[s] * 3 + 3), s * 3);
     const stateRot = new Uint16Array(N * 4);
-    for (let s = 0; s < N; s++) { if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask(); for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = index.get(rotateKey(keys[s], r)) ?? s; }
+    for (let s = 0; s < N; s++) { if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask(); const k = keys[s], turns = s < nTemplateKeys && TURNS.test(k); for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = turns && r ? index.get(rotateKey(k, r)) ?? s : s; }
     const terrain = Object.fromEntries(Object.entries(T).map(([k, v]) => [k, index.get(canonical(v))]));
 
     return {
         payload: {N, keys, stateFlags, stateEmit, stateQuadStart, stateQuadCount, stateSlot0, stateSlotN, stateOffset, stateFluid, stateAmount, fluidQ0,
             slotOpt0: Uint32Array.from(slotOpt0), slotOptN: Uint8Array.from(slotOptN), slotTotal: Uint16Array.from(slotTotal),
-            optQ0: Uint32Array.from(optQ0), optQN: Uint16Array.from(optQN), optW: Uint16Array.from(optW), stateBlock, blockNames, stateRot, quadCull, quadInfo, quadAO, quadDir, terrain,
+            optQ0: Uint32Array.from(optQ0), optQN: Uint16Array.from(optQN), optW: Uint16Array.from(optW), stateBlock, blockNames, stateRot, quadCull, quadInfo, quadAO, quadDir, quadCodes: Uint32Array.from({length: Q}, (_, q) => quadCode(q)), terrain,
             stateTopColor, stateTopTint, tintTable, tintW, renderProps, templates, pools, processors},
         gpu: {leafLayers: Uint8Array.from(leafLayer), quadTex, quadCount: Q, stateFace, texData, layers: layers.length, hiData, hiLayers: Math.max(1, hiLayers.length), texInfo, animW, animRows: 1 + anims.length, tintTable, tintW, tintRows: TINT_ROWS},
         stats: {states: N, quads: Q, textures: texNames.length, layers: layers.length, hiLayers: hiLayers.length, animated: anims.length, templates: Object.keys(templates).length,

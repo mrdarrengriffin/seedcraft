@@ -27,10 +27,10 @@ export const BIOMES = [
 ];
 
 // ---- assets (block states, quads) from assets.js ----------------------------------------------
-let A = null, S = null, SF = null, QC = null, QI = null, QS = null, QN = null, EM = null, QA = null, QD = null, SFL = null, SAM = null, FQ0 = null, SS0, SSN, SO0, SON, ST, OQ0, OQN, OW, SOFF;
+let QE = null, A = null, S = null, SF = null, QC = null, QI = null, QS = null, QN = null, EM = null, QA = null, QD = null, SFL = null, SAM = null, FQ0 = null, SS0, SSN, SO0, SON, ST, OQ0, OQN, OW, SOFF;
 export function setAssets(payload) {
     A = payload; S = A.terrain; SF = A.stateFlags; QC = A.quadCull; QI = A.quadInfo; QS = A.stateQuadStart; QN = A.stateQuadCount; EM = A.stateEmit; QA = A.quadAO;
-    QD = A.quadDir; SFL = A.stateFluid; SAM = A.stateAmount; FQ0 = A.fluidQ0;
+    QD = A.quadDir; SFL = A.stateFluid; SAM = A.stateAmount; FQ0 = A.fluidQ0; QE = A.quadCodes;
     SS0 = A.stateSlot0; SSN = A.stateSlotN; SO0 = A.slotOpt0; SON = A.slotOptN; ST = A.slotTotal; OQ0 = A.optQ0; OQN = A.optQN; OW = A.optW; SOFF = A.stateOffset;
     setStructureAssets(payload); volCache.clear();
 }
@@ -565,7 +565,7 @@ function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec, cave = 0) 
             if (Math.abs(fx) > 1e-6 || Math.abs(fz) > 1e-6) { q = q0 + 6; ang = Math.round(((Math.atan2(fz, fx) - Math.PI / 2) / (2 * Math.PI)) * 16) & 15; }
         }
         out.key = cave + d * SECTIONS + sec;
-        out.push3((pos | (hb & 255) << 16 | lw0) >>> 0, (q | w1 | (hb >> 8) << 20 | ang << 28) >>> 0, lw2);
+        out.push3((pos | (hb & 255) << 16 | lw0) >>> 0, (QE[q] | w1 | (hb >> 8) << 20 | ang << 28) >>> 0, lw2);
     }
 }
 let skyBuf = null;
@@ -666,7 +666,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
                     if (y > colTop[c] || y < Math.min(colTop[c], colTop[nc]) - 16) continue;
                     lw0 = 0; lw2 = 30 * 0x8421;   // lit as open sky
                     opaque.key = (EDGE_GROUP + side) * SECTIONS + sec;
-                    opaque.push3((pos | 0xff << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
+                    opaque.push3((pos | 0xff << 16 | lw0) >>> 0, (QE[q] | w1) >>> 0, lw2 >>> 0);
                     continue;
                 }
                 if ((f & 16) && ns === s) continue;                      // leaves/glass against themselves
@@ -689,7 +689,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
             } else { const li = cull >= 0 ? i + DIR_OFF[cull] : i; flat(sky[li], blk[li]); }
             opaque.key = (dir >= 0 ? dir : 6) * SECTIONS + sec;
             if (skyC && !(info & 2) && caveFace(cull >= 0 ? i + DIR_OFF[cull] : dir >= 0 && info & 16 ? i + DIR_OFF[dir] : i, i)) opaque.key += CAVE_KEY;
-            (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (q | w1) >>> 0, lw2 >>> 0);
+            (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (QE[q] | w1) >>> 0, lw2 >>> 0);
             quads++;
           }
         }
