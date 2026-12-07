@@ -1626,9 +1626,9 @@ function draw3D(c) {
     gpuBegin('clear');
     const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-    gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    if (!DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    if (!holeTest && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
     const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
@@ -1679,16 +1679,6 @@ function draw3D(c) {
         else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
         calls++; faces += runCounts.faces; solids += ch.solids;
     }
-    if (holeTest) {   // the same faces' back sides, behind every front side: one shows only through a hole into the solid
-        gl.cullFace(gl.FRONT); gl.depthFunc(gl.LESS); gl.uniform1i(U.uBack, 2);
-        for (const [ch, ox, oz] of visible) {
-            if (!ch.opaque || !ch.vis) continue;
-            const runs = chunkRuns(ch, ox, oz, c.pos[1], caves); if (!runs) continue;
-            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
-            for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
-        }
-        gl.cullFace(gl.BACK); gl.depthFunc(gl.LEQUAL); gl.uniform1i(U.uBack, 0);
-    }
     if (sliced && visible.length) {   // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark
         gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
@@ -1720,8 +1710,8 @@ function draw3D(c) {
         }
     }
     gpuEnd(); gpuBegin('translucent');
-    if (visible.length && !holeTest) {   // translucent: water, stained glass, ice — blended, no depth writes
-        gl.useProgram(faceProg.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    if (visible.length) {   // translucent: water, stained glass, ice — blended, no depth writes (holes: drawn solid)
+        gl.useProgram(faceProg.p); if (!holeTest) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
         gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
         gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
         visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
@@ -1732,6 +1722,16 @@ function draw3D(c) {
             calls++; faces += ch.water.count;
         }
         gl.depthMask(true); gl.disable(gl.BLEND);
+    }
+    if (holeTest && visible.length) {   // the chunk faces' back sides, behind every front side: one shows only through a hole into the solid
+        gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.depthFunc(gl.LESS); gl.uniform1i(U.uBack, 2); gl.uniform1i(U.uPass, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.opaque || !ch.vis) continue;
+            const runs = chunkRuns(ch, ox, oz, c.pos[1], caves); if (!runs) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+            for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
+        }
+        gl.cullFace(gl.BACK); gl.depthFunc(gl.LEQUAL); gl.uniform1i(U.uBack, 0); gl.disable(gl.CULL_FACE);
     }
     gl.bindVertexArray(null);
     gpuEnd();
@@ -2249,15 +2249,20 @@ function caveDiff() {
 }
 /** Every chunk section drawn, then only those the section walk reaches: hidden sections only, so (next to) nothing may change. */
 const cullDiff = () => drawTwice(() => { noCull = true; }, () => { noCull = false; });
-/** Test hook: this frame (far view included, no water or clouds, cut-outs drawn whole) with the chunk faces' back sides drawn
- *  magenta: a magenta pixel looks into a chunk's solid through a hole (a missing face, a crack). Returns the count and a mask. */
+/** Test hook: this frame (far view included; no sky, water or clouds; cut-outs drawn whole) over magenta, with the chunk faces'
+ *  back sides drawn magenta: a magenta pixel below the horizon looks into a chunk's solid, or through the terrain, by a hole. Returns the count and a mask. */
 function holes() {
     const c = lastCam; if (!c || fade <= 0) return null;
     const t = performance.now(), realNow = performance.now, W = glCanvas.width, H = glCanvas.height, a = new Uint8Array(W * H * 4);
     try { performance.now = () => t; holeTest = true; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); }
     finally { performance.now = realNow; holeTest = false; }
-    const hole = i => a[i] === 255 && a[i + 1] === 0 && a[i + 2] === 255;
-    let n = 0; for (let i = 0; i < a.length; i += 4) if (hole(i)) n++;
+    // magenta reached from the top edge (rows are bottom-up) is the open sky; what is left is holes
+    const mag = new Uint8Array(W * H); for (let k = 0; k < W * H; k++) mag[k] = a[k * 4] === 255 && a[k * 4 + 1] === 0 && a[k * 4 + 2] === 255 ? 1 : 0;
+    const stack = []; for (let x = 0; x < W; x++) { const k = (H - 1) * W + x; if (mag[k] === 1) { mag[k] = 2; stack.push(k); } }
+    while (stack.length) { const k = stack.pop(), x = k % W;
+        for (const j of [x > 0 ? k - 1 : -1, x < W - 1 ? k + 1 : -1, k - W, k + W]) if (j >= 0 && j < W * H && mag[j] === 1) { mag[j] = 2; stack.push(j); } }
+    const hole = i => mag[i >> 2] === 1;
+    let n = 0; for (let k = 0; k < W * H; k++) if (mag[k] === 1) n++;
     let mask = null;
     if (n) {   // the holes (magenta) over the frame dimmed, as a PNG data URL
         const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx2 = cv.getContext('2d'), im = cx2.createImageData(W, H);
