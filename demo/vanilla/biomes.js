@@ -183,17 +183,23 @@ function flatDistB(F, i, t, bound) {
 }
 function flatSearch(F, node, t, candidate) {
   if (F.VAL[node] >= 0) return node;
-  let minD = candidate < 0 ? Infinity : flatDistB(F, candidate, t, Infinity), best = candidate;
-  const CH = F.CH;
+  sBest = candidate; sD = candidate < 0 ? Infinity : flatDistB(F, candidate, t, Infinity);
+  searchIn(F, node, t);
+  return sBest;
+}
+// The game's RTree search (Climate.RTree.Node.search with lastResult), with the best leaf and its distance carried down
+// instead of worked out again at every level: a child is searched only if it could hold something strictly nearer, and a leaf
+// replaces the best only if strictly nearer, so the leaf found is the game's (ties included).
+let sBest = -1, sD = Infinity;
+function searchIn(F, node, t) {
+  const CH = F.CH, VAL = F.VAL;
   for (let k = F.CS[node], e = F.CS[node + 1]; k < e; k++) {
-    const child = CH[k], cd = flatDistB(F, child, t, minD);
-    if (minD > cd) {
-      const leaf = flatSearch(F, child, t, best);
-      const ld = child === leaf ? cd : flatDistB(F, leaf, t, minD);
-      if (minD > ld) { minD = ld; best = leaf; }
+    const child = CH[k], cd = flatDistB(F, child, t, sD);
+    if (sD > cd) {
+      if (VAL[child] >= 0) { sD = cd; sBest = child; }
+      else searchIn(F, child, t);
     }
   }
-  return best;
 }
 
 // ---------------------------------------------------------------- BiomeManager zoom seed: sha256(long LE) first 8 bytes LE
@@ -246,6 +252,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   const zoomSeed = obfuscateSeed(gen.seed);
   const target = new Float64Array(7);
   const F = end ? null : flatTree(table, atLeast(gen.version ?? '26.3', '26.4') ? 1 : 0);
+  const pointCtx = new SamplerContext({ caches: true });
   let last = -1;   // Climate.RTree.lastResult (ThreadLocal in the game), a flat node index
   const find = () => { last = flatSearch(F, 0, target, last); return F.VAL[last]; };
   // TheEndBiomeSource.getNoiseBiome: the_end within 64 chunks of the origin, else by erosion (= end/islands) at the
@@ -260,8 +267,11 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
 
   // point path: Climate.Sampler.sample → sampleValue per function (uncached context)
   function getNoiseBiomeId(qx, qy, qz) {
-    const ctx = new SamplerContext(), x = qx << 2, y = qy << 2, z = qz << 2;
-    if (end) return endBiomeId(ctx, qx, qy, qz);
+    const x = qx << 2, y = qy << 2, z = qz << 2;
+    if (end) return endBiomeId(new SamplerContext(), qx, qy, qz);
+    // one caching context for the six: their shared parts (the shift noises; continents, erosion and ridges again inside
+    // depth) are worked out once per point. A cache cell only answers for the same x, y, z, so the values are the same.
+    const ctx = pointCtx;
     for (let i = 0; i < 6; i++) target[i] = quant(fns[i].sampleValue(ctx, x, y, z));
     target[6] = 0;
     return find();

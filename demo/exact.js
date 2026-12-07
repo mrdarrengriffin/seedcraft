@@ -652,9 +652,10 @@ export class ExactWorld {
         return {px, ids, heights: Hc, hg: HG};
     }
     /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
-    async mapTile(tx, tz, bpp, S) {
+    async mapTile(tx, tz, bpp, S, tried = false) {   // tried: the page already looked it up in IndexedDB (and missed)
         const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
-        if (key) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp); if (t) return t; }
+        // (that lookup here, a miss, was ~70% of a tile's time in the browser: IndexedDB reads from eight workers queue up)
+        if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
         if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
         return r;

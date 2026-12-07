@@ -855,8 +855,8 @@ function schedule(c, W, H) {
             if (!assets && !genPack) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
             const me = mapEpoch;
-            jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp},
-                done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); if (!stats.mapBuilt) mark('tile1'); mapTiles.set(key, d.bitmap); stats.mapBuilt++;
+            jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp, tried: !!prefix},
+                done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); if (!stats.mapBuilt) mark('tile1'); mapTiles.set(key, d.bitmap); stats.mapBuilt++; stats.mapMs = (stats.mapMs ?? 0) + (d.ms ?? 0);
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
                     while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
         } };
@@ -1147,9 +1147,15 @@ function pump() {
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
 const zoomOf = H => H / (2 * cam.dist * TAN3);
-// one map pixel per screen pixel (or finer), point-sampled and drawn crisp at every zoom; zoomed right out the coarsest
-// level's pixels are drawn a few screen pixels wide
-function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
+// about one map pixel per device pixel (the nearest level; device pixels up to 2 a CSS pixel), point-sampled and drawn crisp
+// at every zoom, as other seed maps do; coarser only if the view would need more than ~700 tiles (very large screens).
+// Zoomed right out the coarsest level's pixels are drawn a few screen pixels wide.
+function mapBpp(W, H) {
+    const z = zoomOf(H), dpr = Math.min(2, globalThis.devicePixelRatio || 1);
+    let b = Math.max(2, 2 ** Math.round(Math.log2(1 / (z * dpr))));
+    while (b < MAX_BPP && (W / (z * b * MAP_TILE) + 1) * (H / (z * b * MAP_TILE) + 1) > 700) b *= 2;
+    return Math.min(MAX_BPP, b);
+}
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
  *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
 function visibleMapTiles(W, H, bpp, grow = 1) {

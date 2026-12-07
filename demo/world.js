@@ -904,7 +904,7 @@ async function runJob0(world, m) {
         return {msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: [r.pos.buffer, r.col.buffer, r.nrm.buffer, r.idx.buffer]};
     }
     if (world.exact) {
-        const r = await world.mapTile(m.tx, m.tz, m.bpp, MAP_TILE), bitmap = await createImageBitmap(new ImageData(r.px, MAP_TILE, MAP_TILE));
+        const r = await world.mapTile(m.tx, m.tz, m.bpp, MAP_TILE, !!m.tried), bitmap = await createImageBitmap(new ImageData(r.px, MAP_TILE, MAP_TILE));
         return {msg: {id: m.id, bitmap, ids: r.ids, heights: r.heights, hg: r.hg, ms: performance.now() - t0}, transfer: [bitmap, r.ids.buffer, r.heights.buffer]};
     }
     const bitmap = await createImageBitmap(new ImageData(biomeTile(world, m.tx, m.tz, m.bpp), MAP_TILE, MAP_TILE));
