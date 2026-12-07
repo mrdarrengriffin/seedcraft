@@ -101,7 +101,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <h2 id="gridTitle">Notes</h2>
       <span class="layer-now" id="layerNow"></span>
       <span class="grow"></span>
-      <label class="check"><input type="checkbox" id="hoverSound" checked> Hear notes on hover</label>
+      <label class="check"><input type="checkbox" id="hoverSound"> Hear notes on hover</label>
       <label class="check"><input type="checkbox" id="follow" checked> Follow the playhead</label>
     </div>
     <div class="roll">
@@ -543,6 +543,10 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   // ---- the grid ----
   const scroller = $('scroller'), track = $('track'), canvas = $<HTMLCanvasElement>('grid'), g = canvas.getContext('2d')!;
   const hoverSound = $<HTMLInputElement>('hoverSound'), follow = $<HTMLInputElement>('follow');
+  // off unless the visitor turned it on (their choice is kept in this browser)
+  const HOVER_KEY = 'seedcraft-noteblock-hover';
+  try { hoverSound.checked = localStorage.getItem(HOVER_KEY) === '1'; } catch { /* storage off */ }
+  hoverSound.addEventListener('change', () => { try { localStorage.setItem(HOVER_KEY, hoverSound.checked ? '1' : '0'); } catch { /* storage off */ } });
   let viewW = 0, dpr = 1, drawQueued = false;
   const H = HEAD + KEYS * RH;
   function size() {
