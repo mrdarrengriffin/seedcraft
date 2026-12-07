@@ -242,6 +242,12 @@ body.minimap-on #minimapBox { display: block; }
 #maploading.big { top: 42%; padding: var(--s2) var(--s4); font-size: 15px; color: var(--text); box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
 #maploading.big #maploadingTxt { white-space: normal; text-align: center; }
 #maploading.big .spin { width: 16px; height: 16px; }
+/* "Loading 3D…": the house turning from a drawing into 3D above the text (house-loader.js draws it), no spinner */
+#maploading.house { flex-direction: column; gap: var(--s1); top: 36%; padding: var(--s3) var(--s6) var(--s3); }
+#maploading.house .spin { display: none; }
+#maploadingHouse { display: block; width: 120px; height: 120px; }
+#maploadingHouse[hidden] { display: none; }
+html.narrow #maploading.house { top: 30%; }
 html.narrow #maploading.big { top: 40%; bottom: auto; }
 #maploading .spin { width: 12px; height: 12px; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -6,9 +6,11 @@ import {NAME, VERSION, REPO} from './brand.js';
 import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
+import {houseLoader, setHouseFiles} from './house-loader.js';
 
 const app = () => globalThis.__app;
 const $ = id => document.getElementById(id);
+let houseView = null;   // the "Loading 3D…" picture (house-loader.js), made the first time it shows
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 document.title = NAME;
@@ -93,7 +95,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 </aside>
 
 <div id="toasts" class="chrome" aria-live="polite"></div>
-<div id="maploading" class="surface chrome" role="status" aria-live="polite" hidden><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
+<div id="maploading" class="surface chrome" role="status" aria-live="polite" hidden><canvas id="maploadingHouse" aria-hidden="true" hidden></canvas><span class="spin" aria-hidden="true"></span><span id="maploadingTxt">Drawing the map…</span></div>
 <div id="viewbar" class="seg surface chrome" role="group" aria-label="View mode">${VIEWS.map(([id, ic, name, tip]) =>
     `<button class="btn" id="${id}" type="button" data-view="${id}" aria-pressed="false" data-tip="${esc(name)}\n${esc(tip)}">${icon(ic)}${name}</button>`).join('')}</div>
 <div id="minimapBox" class="surface chrome"><canvas id="minimap" role="img" aria-label="Minimap of the whole world, with your view marked. Click to go there"></canvas></div>
@@ -410,6 +412,7 @@ addEventListener('app-gamedata', async e => {
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
     paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
     rememberGameIcons(files);
+    setHouseFiles(/procedural/i.test(label) ? null : files);   // the loading banner's house (house-loader.js), from the same files
     // The favicon is never swapped for a game texture (it once became the game's map here): the tab icon is the site's
     // branding, and Mojang's brand guidelines don't allow their assets as anyone's branding. Game icons are content only.
     const stand = /procedural/i.test(label);
@@ -452,7 +455,7 @@ function tick(now) {
         } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
-        let big = false;
+        let big = false, turn = -1;
         const segs = [], pct = (have, want) => Math.min(99, Math.floor(100 * have / Math.max(1, want))) + '%';
         if (a.ready || a.mapReady) {
             const lp = a.loadProgress ?? {chunks: 0, structures: 0, far: {have: 0, want: 0}};
@@ -469,13 +472,21 @@ function tick(now) {
                 if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant land ${pct(lp.far.have, lp.far.want)}`);
             }
             // while the 3D view can't show much yet, say so plainly in the middle of the screen; once its ground is in, the small pill
-            if (lp.entering) segs.unshift(`Loading 3D… ${lp.near ? pct(lp.near.have, lp.near.want || 1) : pct(lp.far.have, lp.far.want || 1)}`);
+            if (lp.entering) {
+                const [have, want] = lp.near ? [lp.near.have, lp.near.want] : [lp.far.have, lp.far.want];
+                segs.unshift(`Loading 3D… ${pct(have, want || 1)}`);
+                turn = Math.min(0.99, have / Math.max(1, want));
+            }
             // (with the exact pipeline the 3D view opens once the chunks near the target are in: then the small pill only)
             big = lp.entering || (mode !== '2d' && !lp.near && ((lp.chunks && lp.terrain < lp.chunks * 0.8) || (lp.far.want && lp.far.have < lp.far.want * 0.6)));
             if (big && !lp.entering && mode !== '2d') segs.unshift('Still loading the 3D view:');
         } else segs.push('Loading game data…');
         $('maploading').hidden = !segs.length;
         $('maploading').classList.toggle('big', !!segs.length && big);
+        // the "Loading 3D…" banner: a little house that turns from a flat drawing into 3D as the chunks come in (house-loader.js)
+        const showHouse = turn >= 0 && !!segs.length && big;
+        if ($('maploadingHouse').hidden === showHouse) { $('maploadingHouse').hidden = !showHouse; $('maploading').classList.toggle('house', showHouse); if (!showHouse) houseView?.stop(); }
+        if (showHouse) (houseView ??= houseLoader($('maploadingHouse'))).set(turn);
         if (segs.length) { const t = segs.join(' · '); if ($('maploadingTxt').textContent !== t) $('maploadingTxt').textContent = t; }
         if (mode === '2d') { const ppb = a.pxPerBlock, len = niceLen(110 / ppb); $('scaleBar').style.width = Math.round(len * ppb) + 'px'; $('scaleTxt').textContent = fmtLen(len) + (ppb * 6e7 < innerWidth * 3 ? ' · world 60,000 km' : ''); $('readout').classList.remove('noscale'); }
         else $('readout').classList.add('noscale');
