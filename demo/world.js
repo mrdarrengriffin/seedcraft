@@ -641,7 +641,10 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
         }
         const ns = SSN[s]; if (!ns) continue;
         if (!(f & 6)) solids++;
-        if ((f & 1) && SF[vol[i + 1]] & SF[vol[i - 1]] & SF[vol[i + P]] & SF[vol[i - P]] & SF[vol[i + LAYER]] & SF[vol[i - LAYER]] & 1) continue;
+        // a buried cube shows nothing, except on the chunk's border up to its column's top: there its side is an edge face (the
+        // chunk's side while that neighbour isn't drawn; without them the far terrain beside the chunk's rim shows a crack)
+        if ((f & 1) && SF[vol[i + 1]] & SF[vol[i - 1]] & SF[vol[i + P]] & SF[vol[i - P]] & SF[vol[i + LAYER]] & SF[vol[i - LAYER]] & 1
+            && (px > 1 && px < 16 && pz > 1 && pz < 16 || y > colTop[px + P * pz])) continue;
         let seeded = false;
         if (SOFF[s]) {   // plant offset: bits of getSeed(x, 0, z) >> 16
             const i = mcSeed(wx, 0, wz)[1];
