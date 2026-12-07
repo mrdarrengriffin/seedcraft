@@ -160,24 +160,16 @@ export function decodeMapTile(b, S, dim = 'overworld', bpp = 0) {
     const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
     return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000, bpp), ids, heights, hg: HG, cached: true};
 }
-/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours; water in depth steps). Zoomed far out
- *  (bpp ≥ 512 blocks a pixel) biomes are smaller than a pixel: each pixel's colour is then the mean of its neighbourhood's
- *  (3 x 3, 5 x 5 from 4096), so the map shows the regions' tones (oceans, deserts, snow) rather than speckle. */
-export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0) {
-    const px = new Uint8ClampedArray(S * S * 4), r = bpp >= 4096 ? 2 : bpp >= 512 ? 1 : 0;
+/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours, hill shading; water in depth steps).
+ *  Every zoom level stays crisp: each pixel shows its own biome (zoomed far out, the one the tile job chose for it by
+ *  vote), never a blend of its neighbours (that blurred the far-out map; the owner prefers it sharp). */
+export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0) {   // bpp: kept for callers; every level draws alike
+    const px = new Uint8ClampedArray(S * S * 4);
     for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
         const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-        let c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]];
-        if (r) {
-            let R = 0, G = 0, B = 0, n = 0;
-            for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
-                const q = BIOME_COLORS[ids[Math.min(S - 1, Math.max(0, j + dj)) * S + Math.min(S - 1, Math.max(0, i + di))]];
-                R += q[0]; G += q[1]; B += q[2]; n++;
-            }
-            c = [R / n, G / n, B / n];
-        }
-        const s = r ? 1 : mapShade(h, sea), o = (j * S + i) * 4;
+        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]];
+        const s = mapShade(h, sea), o = (j * S + i) * 4;
         px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
     }
     return px;
