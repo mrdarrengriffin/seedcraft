@@ -36,6 +36,8 @@ export class Conductor {
         this.stats = {proto: 0, deco: 0, final: 0, dropped: 0, failed: 0};
         this.inflight = 0;
     }
+    /** protoReady(cx, cz): whether a proto chunk can be made now (main.js: the jigsaw starts within 8 chunks are shared), or null. */
+    protoReady = null;
     /** The wanted final chunks (nearest first), each {cx, cz, pri}; isFinal(key) says whether the page has it already. */
     want(targets, isFinal) {
         this.isFinal = isFinal;
@@ -76,6 +78,7 @@ export class Conductor {
                     const x = nx + ex, z = nz + ez, k = K(x, z);
                     if (R.has(k) || protoSeen.has(k)) continue;
                     protoSeen.add(k);
+                    if (this.protoReady && !this.protoReady(x, z)) continue;   // (the structure starts it reads aren't handed round yet)
                     consider('proto', x, z, t.pri);
                 }
             }

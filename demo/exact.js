@@ -203,6 +203,19 @@ const CACHE_CHUNKS = 96;   // a worker's chunks wait here for their mesh job (~3
 // decorated mode, per worker: proto records kept by decorate.js (packed ~27 KB, `hot` of them unpacked at 196 KB) ≈ 8 MB
 const DECO_RECORDS = 200, DECO_HOT = 12;
 
+// jigsaw structure starts other workers made (main.js hands each block of them to every worker once): kept here, outside any
+// one world, so a world built later (the block assets arriving, a dimension switch) starts with them too
+const sharedStarts = {key: null, lists: [], worlds: new Set()};
+/** A list from structures/index.js jigsawStartsIn (another worker's), for the worlds of `key` (seed and dimension); a new key
+ *  forgets the lists of the old one, and so does a null list (main.js: the game data changed). */
+export function addSharedStarts(key, list) {
+    if (sharedStarts.key !== key || !list) { sharedStarts.key = key; sharedStarts.lists = []; }   // (list null: a new world's)
+    if (!list) return;
+    sharedStarts.lists.push(list);
+    for (const w of sharedStarts.worlds) if (w.startsKey === key) w.sgFull?.addSharedStarts(list);
+}
+export const startsKeyOf = (seed, dim) => String(seed) + '|' + (dim ?? 'overworld');
+
 export class ExactWorld {
     constructor(seed, pack, A, {features = false, structures = true, persist = true, dim = 'overworld', cut = 100} = {}) {
         this.cut = cut;   // the nether: everything above this Y is left out (the roof), so the map and 3D view look inside
@@ -256,7 +269,11 @@ export class ExactWorld {
                 if (t === undefined) { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; t = L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; parsed.set(id, t); }
                 return t;
             };
-            return this.sg = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            const sg = this.sg = this.sgFull = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            this.startsKey = startsKeyOf(this.seed, this.dim);
+            if (sharedStarts.key === this.startsKey) for (const l of sharedStarts.lists) sg.addSharedStarts(l);
+            sharedStarts.worlds.clear(); sharedStarts.worlds.add(this);   // (one world per worker: the latest)
+            return sg;
         })().catch(e => { this.sgP = null; throw e; });
     }
     async setup() {
@@ -355,6 +372,8 @@ export class ExactWorld {
         if (this.deco) { const d = this.deco.decorateChunk(cx, cz), st = this.deco.stats; Object.assign(this.counters, {decorations: st.decorations, decoMs: Math.round(st.decoMs), rebuilt: st.rebuilt, records: this.deco.world.chunks.size}); return this.toFinal({blocks: d.blocks, heightmap: d.heightmaps.WORLD_SURFACE}, cx, cz); }
         return this.toFinal(this.proto(cx, cz), cx, cz);
     }
+    /** The jigsaw starts of n x n chunks from (x0, z0), for the other workers (main.js: made once, handed round). */
+    async jigsawStarts(x0, z0, n) { return (await this.structureGen()).jigsawStartsIn(x0, z0, n); }
     // ---- the page's shared proto-chunk store (main.js Conductor): every chunk's no-features record is made once, by any
     // worker; each decoration runs once on the 3x3 records around its chunk, lent to the worker for the job; a chunk is finished
     // (post-processing, renderer ids, saved, edges reported) once the 9 decorations around it ran. Records travel as

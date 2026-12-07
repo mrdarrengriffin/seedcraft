@@ -850,6 +850,10 @@ async function runJob0(world, m) {
         if (!world.exact) return {msg: {id: m.id, failed: true, error: 'lod: exact world only'}, transfer: []};
         return lodJob(world, m, s => A.stateTopTint[s]);   // biome-tinted states: their faces merge per biome
     }
+    if (m.type === 'jstarts') {   // exact: a block of jigsaw structure starts, made here for every worker (main.js hands them round)
+        const list = world.exact && world.jigsawStarts && !world.unavailable ? await world.jigsawStarts(m.x0, m.z0, m.n) : null;
+        return {msg: {id: m.id, list}, transfer: []};
+    }
     if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
     if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed

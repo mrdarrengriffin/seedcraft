@@ -4,7 +4,7 @@
 // exact chunks near the target and in the view. Stops when every chunk in the view is final (+2 s) or after MAX ms.
 // env: BASE (default http://127.0.0.1:8790/explorer/), PORT (devtools, 9581), PROFILE (Chrome profile, keeps the game data),
 //      W/H (1400x850), DSF, MOBILE=1, CPU (throttling factor), OUT (screenshot directory), SHOT (ms, 500), MAX (ms, 90000),
-//      CLEARCHUNKS=1 (forget the finished-chunk cache first: a first visit to the spot), PREWAIT (ms on the map before zooming, 4000)
+//      EXTRA (appended to the link, e.g. '&workers=4'), CLEARCHUNKS=1 (forget the finished-chunk cache first: a first visit to the spot), PREWAIT (ms on the map before zooming, 4000)
 //      KEEPCACHE=1: keep the HTTP cache (the page's modules as a repeat visitor has them; a local server under load can take
 //      tens of seconds over the ~100 module requests of 8 starting workers, which no CDN visitor sees)
 //      LINK=1: open the 3D link itself (dist 130) instead, times from navigation; FLY=1 the same for a fly view (fly=-36,-2,0,0.6,-0.1)
@@ -38,10 +38,10 @@ try {
         const f = t => { if (last) globalThis.__worst = Math.max(globalThis.__worst, t - last); last = t; raf(f); }; raf(f); })();`});
     if (LINK) {
         if (CPU > 1) await send('Emulation.setCPUThrottlingRate', {rate: CPU});
-        await send('Page.navigate', {url: BASE + (process.env.FLY === '1' ? '#seed=20261130&fly=-36,-2,0,0.6,-0.1' : '#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7')});
+        await send('Page.navigate', {url: BASE + (process.env.FLY === '1' ? '#seed=20261130&fly=-36,-2,0,0.6,-0.1' : '#seed=20261130&x=150&z=30&dist=130&tilt=0.3&yaw=0.7') + (process.env.EXTRA ?? '')});
         for (let t = Date.now(); Date.now() - t < 20000; await sleep(100)) if (await ev(`!!globalThis.__demo && !!globalThis.__app`)) break;
     } else {
-    await send('Page.navigate', {url: BASE + '#seed=20261130&x=150&z=30&dist=3200&tilt=0.3&yaw=0.7'});
+    await send('Page.navigate', {url: BASE + '#seed=20261130&x=150&z=30&dist=3200&tilt=0.3&yaw=0.7' + (process.env.EXTRA ?? '')});
     // the map drawn and the game data in (a profile that has them: they come from IndexedDB)
     for (let t = Date.now(); Date.now() - t < 120000; await sleep(250)) if (await ev(`!!(globalThis.__app?.ready && __demo?.stats?.mapWant && __demo.stats.mapHave === __demo.stats.mapWant)`)) break;
     await sleep(Number(env('PREWAIT', 4000)));

@@ -313,3 +313,43 @@ function place(ctx, pool, alias, maxDepth, expansionHack, r, centerPiece, pieces
   tryPlacingChildren(centerPiece, free, 0);
   while (count > 0) { const st = pop(); tryPlacingChildren(st.piece, st.free, st.depth); }
 }
+
+// ---------------------------------------------------------------- starts shared between workers
+// A jigsaw start travels as plain data (structured clone): its pieces' boxes, positions, rotations and junctions, and each
+// pool element's JSON; the receiving worker rebuilds the same pieces with its own elements (made from that JSON, as the
+// pool made them). Anything unexpected on a piece throws: the start then isn't shared and each worker makes its own.
+const PIECE_KEYS = new Set(['type', 'gd', 'bb', 'o', 'rotation', 'mirror', 'element', 'pos', 'groundLevelDelta', 'rot', 'junctions', 'liquid']);
+const ELEMENT_KEYS = new Set(['json', 'projection', 'ctx', 'location', '_t', 'elements']);
+const JUNCTION_KEYS = ['x', 'groundY', 'z', 'deltaY', 'proj'];
+/** A jigsaw start ({structure, cx, cz, pieces, bb, set}) as plain data; throws if it holds anything this can't carry. */
+export function wireJigsawStart(st) {
+  if (st.extra !== undefined) throw new Error('jigsaw start: extra');
+  const els = [], elIndex = new Map();
+  const wireEl = el => {
+    for (const k of Object.keys(el)) if (!ELEMENT_KEYS.has(k)) throw new Error('jigsaw element: ' + k);
+    if (!(el instanceof SingleElement || el instanceof FeatureElement || el instanceof ListElement)) throw new Error('jigsaw element type');
+    let i = elIndex.get(el);
+    if (i === undefined) { i = els.length; els.push(el.json); elIndex.set(el, i); }
+    return i;
+  };
+  const pieces = st.pieces.map(p => {
+    if (!(p instanceof JigsawPiece) || p.type !== 'minecraft:jigsaw' || p.gd !== 0 || p.o !== null) throw new Error('jigsaw piece');
+    for (const k of Object.keys(p)) if (!PIECE_KEYS.has(k)) throw new Error('jigsaw piece: ' + k);
+    const junctions = p.junctions.map(j => {
+      if (Object.keys(j).length !== JUNCTION_KEYS.length) throw new Error('jigsaw junction');
+      return JUNCTION_KEYS.map(k => j[k]);
+    });
+    return { e: wireEl(p.element), pos: p.pos.slice(), gld: p.groundLevelDelta, rot: p.rot, bb: p.bb.toArray(), liquid: p.liquid, junctions };
+  });
+  return { structure: st.structure, cx: st.cx, cz: st.cz, set: st.set, bb: st.bb.toArray(), els, pieces };
+}
+/** The start wireJigsawStart(st) described, rebuilt; def from the receiving generator, elements made with ctx (templates). */
+export function unwireJigsawStart(w, def, ctx) {
+  const els = w.els.map(json => makeElement(json, ctx));
+  const pieces = w.pieces.map(p => {
+    const piece = new JigsawPiece(els[p.e], p.pos.slice(), p.gld, p.rot, BB.fromArray(p.bb), p.liquid);
+    piece.junctions = p.junctions.map(j => ({ x: j[0], groundY: j[1], z: j[2], deltaY: j[3], proj: j[4] }));
+    return piece;
+  });
+  return { structure: w.structure, cx: w.cx, cz: w.cz, pieces, bb: BB.fromArray(w.bb), def, extra: undefined, set: w.set };
+}

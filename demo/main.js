@@ -4,7 +4,7 @@ import {compileAssets, jarSource, canonical, QUAD_GLSL} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey, startsKeyOf} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -1066,15 +1066,57 @@ function idbHas(key) {
     if (p !== idbPrefix) { idbPrefix = p; idbKnown = null; cacheKeys(p).then(s => { if (idbPrefix === p) idbKnown = s; }); }
     return idbKnown ? idbKnown.has(p + key) : null;
 }
+// jigsaw structure starts (villages, outposts, ancient cities, trail ruins, trial chambers, camps): every proto chunk reads
+// the starts within 8 chunks, and laying out a village (its pieces fitted to the terrain) was half of what the workers did
+// while the 3D view opened, made again by every worker its chunks reached. Now one worker makes each 8x8-chunk block's
+// starts and every worker is handed them (exact.js addSharedStarts) before a proto chunk that reads them is sent.
+const JSTARTS_N = 8;
+const jstarts = {key: null, done: new Set(), asked: new Set(), want: new Map(), gen: 0};
+const jstartsKeyNow = () => `${seed}|${DIMENSION}|${netherCut}|${genPack?.templates ?? 0}`;
+function jstartsSync() {
+    const key = jstartsKeyNow();
+    if (jstarts.key === key && jstarts.pool === pool && jstarts.pack === genPack) return;
+    jstarts.key = key; jstarts.pool = pool; jstarts.pack = genPack; jstarts.gen++; jstarts.done.clear(); jstarts.asked.clear(); jstarts.want.clear();
+    pool.broadcast({type: 'sstarts', key: startsKeyOf(seed, DIMENSION), list: null});   // (a new world: the old lists are dropped)
+}
+/** Whether the jigsaw starts a proto chunk at (cx, cz) reads are handed round; if not, they're asked for (nearest first). */
+function jstartsReady(cx, cz) {
+    let ok = true;
+    for (let bz = (cz - 8) >> 3; bz <= (cz + 8) >> 3; bz++) for (let bx = (cx - 8) >> 3; bx <= (cx + 8) >> 3; bx++) {
+        const k = bx + ',' + bz;
+        if (jstarts.done.has(k)) continue;
+        ok = false;
+        if (!jstarts.asked.has(k) && !jstarts.want.has(k)) jstarts.want.set(k, [bx, bz]);
+    }
+    return ok;
+}
+function jstartsSend(reserve) {
+    for (const [k, [bx, bz]] of jstarts.want) {
+        const wi = pool.lentWorker(pool.size - reserve); if (wi < 0) return;
+        const g = jstarts.gen, key = startsKeyOf(seed, DIMENSION);
+        const sent = pool.run({type: 'jstarts', x0: bx * JSTARTS_N, z0: bz * JSTARTS_N, n: JSTARTS_N, prefer: wi}, d => {
+            if (g !== jstarts.gen) return;
+            jstarts.asked.delete(k);
+            if (d.failed && d.cancelled) return;   // (asked again)
+            if (d.list?.length) pool.broadcast({type: 'sstarts', key, list: d.list});   // before any job that reads them
+            jstarts.done.add(k);   // (a failed block too: then each worker makes those starts itself, as before)
+        });
+        if (!sent) return;
+        jstarts.want.delete(k); jstarts.asked.add(k);
+    }
+}
 /** Hand the conductor's next jobs to free workers (their records transferred, not copied). */
 function conduct() {
     if (!useConductor()) return;
+    jstartsSync();
+    conductor.protoReady = (genPack?.templates ?? 0) >= 2 ? jstartsReady : null;
     const spare = mode === '3d' && jobQueue.length && pool.size > 2 ? 2 : 0;
     // the far view around the target is part of what the 3D view opens on: while it's missing it has workers of its own
     // (the last ones), so it comes in alongside the exact chunks instead of after them
     // (half the pool once the exact chunks the view opens on are in: then the far view is all it waits for)
     const reserve = lodReserve = lodOn() && !nearTilesReady && !fly && pool.size >= 4
         ? (nearExact.want > 0 && nearExact.have >= nearExact.want ? pool.size >> 1 : pool.size >= 8 ? 2 : 1) : 0;
+    jstartsSend(reserve);
     while (pool.inflight < pool.size * 2 - spare) {
         // an idle worker takes it (the conductor prefers a job of that worker's own regions)
         const wi = pool.lentWorker(pool.size - reserve); if (wi < 0) return;

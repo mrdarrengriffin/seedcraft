@@ -8,6 +8,8 @@
 //     biomeSource             -> { getNoiseBiome(qx, qy, qz) -> "minecraft:..." } (biomes.js createBiomeSource)
 //     dimension               -> 'overworld' | 'nether' | 'end': which structure sets (STRUCTURE_SETS) are placed
 //   sg.startsInChunk(cx, cz)  -> [{ structure, set, cx, cz, pieces: [Piece...], bb, def }]   (ChunkGenerator.createStructures)
+//   sg.jigsawStartsIn(x0, z0, n) -> the jigsaw starts of n x n chunks as plain data; sg.addSharedStarts(list) uses them
+//                                   (made once by one worker, not by every worker whose chunks reach them)
 //   sg.startTag(start)        -> plain object comparable with the chunk NBT "starts" entry
 //   sg.referencesForChunk(cx, cz) -> Map structure -> [start...] (createReferences, 8-chunk radius; start.cx/cz = the reference)
 //   sg.beardifier(cx, cz)     -> sampler for terrain.fillChunk(cx, cz, { beardifier }) / chunkgen, or null
@@ -17,6 +19,7 @@ import { largeFeatureRandom, quart, BB } from './util.js';
 import { createTags } from './tags.js';
 import { STRUCTURE_TYPES } from './types.js';
 import { forChunk } from './beardifier.js';
+import { wireJigsawStart, unwireJigsawStart } from './jigsaw.js';
 
 export const OVERWORLD_SETS = ['abandoned_camp', 'ancient_cities', 'buried_treasures', 'desert_pyramids', 'igloos', 'jungle_temples', 'mineshafts',
   'ocean_monuments', 'ocean_ruins', 'pillager_outposts', 'ruined_portals', 'shipwrecks', 'strongholds', 'swamp_huts', 'trail_ruins', 'trial_chambers',
@@ -138,6 +141,27 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     return { structure: structureId, cx, cz, pieces, bb: BB.encapsulating(pieces.map(p => p.bb)), def: s.def, extra: stub.extra };
   }
 
+  // ChunkGenerator.tryGenerateStructure for one set in a structure chunk: its start, or null
+  function startForSet(set, cx, cz) {
+    const opts = set.structures.slice();
+    if (opts.length === 1) { const st = generate(opts[0].id, cx, cz); return st ? { ...st, set: set.id } : null; }
+    const r = largeFeatureRandom(seed, cx, cz);
+    let total = opts.reduce((a, o) => a + o.weight, 0);
+    while (opts.length) {
+      let choice = r.nextIntBound(total), idx = 0;
+      for (const o of opts) { choice -= o.weight; if (choice < 0) break; idx++; }
+      const sel = opts[idx];
+      const st = generate(sel.id, cx, cz);
+      if (st) return { ...st, set: set.id };
+      opts.splice(idx, 1); total -= sel.weight;
+    }
+    return null;
+  }
+  // jigsaw starts made by another worker (or by this one for the others): set id + chunk → start | null
+  const shared = new Map();
+  const sharedKey = (setId, cx, cz) => setId + '|' + cx + ',' + cz;
+  const jigsawSet = set => set.jigsaw ??= set.structures.every(o => getStructure(o.id).type === 'jigsaw');
+
   // ChunkGenerator.createStructures for one chunk (no previously stored starts)
   const startCache = new Map();
   function startsInChunk(cx, cz) {
@@ -147,22 +171,44 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     res = [];
     for (const set of sets.values()) {
       if (!set.placement.isStructureChunk(state, cx, cz)) continue;
-      const opts = set.structures.slice();
-      if (opts.length === 1) { const st = generate(opts[0].id, cx, cz); if (st) res.push({ ...st, set: set.id }); continue; }
-      const r = largeFeatureRandom(seed, cx, cz);
-      let total = opts.reduce((a, o) => a + o.weight, 0);
-      while (opts.length) {
-        let choice = r.nextIntBound(total), idx = 0;
-        for (const o of opts) { choice -= o.weight; if (choice < 0) break; idx++; }
-        const sel = opts[idx];
-        const st = generate(sel.id, cx, cz);
-        if (st) { res.push({ ...st, set: set.id }); break; }
-        opts.splice(idx, 1); total -= sel.weight;
-      }
+      const got = shared.size ? shared.get(sharedKey(set.id, cx, cz)) : undefined;
+      const st = got !== undefined ? got : startForSet(set, cx, cz);
+      if (st) res.push(st);
     }
     if (startCache.size > 20000) startCache.clear();
     startCache.set(key, res);
     return res;
+  }
+  /** The jigsaw starts (villages, outposts, ancient cities, trail ruins, trial chambers, camps: the slow ones) of the n x n
+   *  chunks from (x0, z0), as plain data for the other workers: [{set, cx, cz, start: wired start | null}] for every
+   *  structure chunk of a jigsaw set. A start that can't be carried is left out (each worker then makes its own). */
+  function jigsawStartsIn(x0, z0, n) {
+    const out = [];
+    for (let cz = z0; cz < z0 + n; cz++) for (let cx = x0; cx < x0 + n; cx++) {
+      for (const set of sets.values()) {
+        if (!jigsawSet(set) || !set.placement.isStructureChunk(state, cx, cz)) continue;
+        const k = sharedKey(set.id, cx, cz);
+        let st = shared.get(k);
+        if (st === undefined) {
+          const cached = startCache.get(cx + ',' + cz);
+          st = cached ? cached.find(s => s.set === set.id) ?? null : startForSet(set, cx, cz);
+          shared.set(k, st);
+        }
+        try { out.push({ set: set.id, cx, cz, start: st && wireJigsawStart(st) }); }
+        catch { /* not carried: made where it's needed */ }
+      }
+    }
+    return out;
+  }
+  /** Starts from jigsawStartsIn (another worker's): used instead of making them here. */
+  function addSharedStarts(list) {
+    for (const { set, cx, cz, start } of list) {
+      const k = sharedKey(set, cx, cz);
+      if (shared.has(k)) continue;
+      const s = start && getStructure(start.structure);
+      shared.set(k, start ? unwireJigsawStart(start, s.def, makeContext(s, cx, cz)) : null);
+    }
+    if (shared.size > 40000) shared.clear();   // (far behind the view by then: made again where needed)
   }
 
   function startTag(st) {
@@ -223,6 +269,6 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     return starts.length ? forChunk(starts, cx, cz) : null;
   }
 
-  return { seed, dimension, sets, state, tags, templates, getStructure, generate, startsInChunk, startTag, referencesForChunk, beardifier, startBox,
+  return { seed, dimension, sets, state, tags, templates, getStructure, generate, startsInChunk, jigsawStartsIn, addSharedStarts, startTag, referencesForChunk, beardifier, startBox,
     baseHeight, column, biomeAt, makeContext, minY, height, seaLevel, loader, generator };
 }
