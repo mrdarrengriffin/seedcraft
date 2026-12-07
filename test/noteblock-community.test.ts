@@ -1,7 +1,7 @@
 // The note block music maker's community songs (src/lib/noteblock-community.ts): names and links. Run: npm test
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {communityTitle, isCommunityName, parseListing} from '../src/lib/noteblock-community.ts';
+import {communityTitle, communityParts, isCommunityName, parseListing} from '../src/lib/noteblock-community.ts';
 
 test('community titles read as "Artist – Title"', () => {
     assert.equal(communityTitle('Alan Walker - Fade.nbs'), 'Alan Walker – Fade');
@@ -30,4 +30,10 @@ test('an opened .nbs keeps its own tempo for playback, and saves it back', () =>
     assert.equal(song.tps, 8); assert.equal(stepSeconds(song), 0.125); assert.ok(notes.some(n => n.includes('own speed')));
     const plain = emptySong(); plain.ticks = 2; plain.layers[0].notes.add(12);
     assert.equal(readNbs(writeNbs(plain)).song.tps, undefined);
+});
+
+test('community names split into artist and title', () => {
+    assert.deepEqual(communityParts('Alan Walker - Fade.nbs'), {artist: 'Alan Walker', title: 'Fade'});
+    assert.deepEqual(communityParts('Africa.nbs'), {artist: '', title: 'Africa'});
+    assert.deepEqual(communityParts('A - B - C.nbs'), {artist: 'A', title: 'B - C'});
 });

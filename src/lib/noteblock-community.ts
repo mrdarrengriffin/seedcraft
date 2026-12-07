@@ -8,8 +8,18 @@ const LIST = `https://data.jsdelivr.com/v1/packages/gh/flytegg/nbs-songs@${COMMU
 const FILE = `https://cdn.jsdelivr.net/gh/flytegg/nbs-songs@${COMMUNITY_COMMIT}/`;
 
 /** A file's display name: "Artist - Title.nbs" → "Artist – Title" (underscores, as in "A _ B", become "&"). */
-export const communityTitle = (file: string) =>
-    file.replace(/^\//, '').replace(/\.nbs$/i, '').replace(/ _ /g, ' & ').replace(/ - /, ' – ').trim();
+export const communityTitle = (file: string) => {
+    let t = file.replace(/^\//, '').replace(/\.nbs$/i, '').replace(/ _ /g, ' & ').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    // all-lowercase names ("angels we have heard on high") get capitals
+    if (t === t.toLowerCase()) t = t.replace(/(^|\s)(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+    return t.replace(/ - /, ' – ');
+};
+
+/** A file's artist and title: "Artist - Title.nbs" (artist '' when the name has no " - "). */
+export function communityParts(file: string): {artist: string; title: string} {
+    const t = communityTitle(file), i = t.indexOf(' – ');
+    return i < 0 ? {artist: '', title: t} : {artist: t.slice(0, i).trim(), title: t.slice(i + 3).trim()};
+}
 
 /** Only plain .nbs file names at the top of the repository (what a #nbs= link may name). */
 export const isCommunityName = (file: string) => /^[^/\\]{1,120}\.nbs$/i.test(file) && !file.includes('..');

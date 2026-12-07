@@ -58,15 +58,22 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     <p class="note msg" id="msg" role="status" aria-live="polite"></p>
   </section>
 
-  <details class="panel community" id="community">
-    <summary><h2>Community songs</h2> <span class="note">hundreds of songs made by players</span></summary>
-    <p class="note">From <a href="https://github.com/flytegg/nbs-songs" target="_blank" rel="noopener">flytegg/nbs-songs</a> on GitHub:
-      not made by Seedcraft, and loaded from GitHub (through jsDelivr) only when you pick one. More songs are on
-      <a href="https://noteblock.world" target="_blank" rel="noopener">Note Block World</a>; open any <code>.nbs</code> file with <b>Open .nbs</b>.</p>
-    <label class="field grow" for="communityQ"><span class="label">Search</span><input id="communityQ" type="search" spellcheck="false" autocomplete="off" placeholder="Song or artist"></label>
-    <p class="note" id="communityState" role="status" aria-live="polite"></p>
-    <ul class="community-list" id="communityList"></ul>
-  </details>
+  <section class="panel community" id="community" aria-labelledby="communityTitle">
+    <header class="c-head">
+      <img class="c-icon" data-icon="writable_book" data-item="block/note_block" width="32" height="32" alt="">
+      <div>
+        <h2 id="communityTitle">Community songs <span class="c-count" id="communityCount"></span></h2>
+        <p class="note">Songs made by players, from&#32;<a href="https://github.com/flytegg/nbs-songs" target="_blank" rel="noopener">flytegg/nbs-songs</a>&#32;on GitHub. Not made by Seedcraft: each one loads from GitHub when you pick it. Find more on&#32;<a href="https://noteblock.world" target="_blank" rel="noopener">Note Block World</a>&#32;and open them with <b>Open .nbs</b>.</p>
+      </div>
+    </header>
+    <div class="c-tools">
+      <label class="field grow" for="communityQ"><span class="label">Search</span><input id="communityQ" type="search" spellcheck="false" autocomplete="off" placeholder="Song or artist"></label>
+      <label class="field" for="communitySort"><span class="label">Sort</span><select id="communitySort"><option value="title">Title</option><option value="artist">Artist</option></select></label>
+      <button class="btn" type="button" id="communityRandom">Surprise me</button>
+    </div>
+    <p class="note c-state" id="communityState" role="status" aria-live="polite"></p>
+    <div class="c-scroll"><ol class="c-list" id="communityList"></ol></div>
+  </section>
 
   <section class="panel" aria-labelledby="layersTitle">
     <div class="row head">
@@ -223,20 +230,51 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .about p { max-width: 75ch; }
   .about sup { line-height: 0; }
   code { font-family: var(--mono); font-size: 0.95em; }
-  .community > summary { display: flex; align-items: baseline; gap: var(--s3); cursor: pointer; list-style: none; }
-  .community > summary::-webkit-details-marker { display: none; }
-  .community > summary::before { content: "▸"; color: var(--text-muted); }
-  .community[open] > summary::before { content: "▾"; }
-  .community > .field { margin: var(--s3) 0 var(--s2); max-width: 420px; }
-  .community-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s1); max-height: 360px; overflow: auto; }
-  .community-list .btn { width: 100%; justify-content: flex-start; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+<style is:global>
+  /* the community songs list: built by the page script, so these are global (scoped under #community) */
+  #community .c-head { display: flex; gap: var(--s3); align-items: flex-start; margin-bottom: var(--s3); }
+  #community .c-icon { width: 32px; height: 32px; flex: none; image-rendering: pixelated; }
+  #community .c-head h2 { display: flex; align-items: center; gap: var(--s2); }
+  #community .c-count { font: 600 var(--fs-meta)/16px var(--font); color: var(--text); background: var(--surface-raised); border: 1px solid var(--border);
+    padding: 0 var(--s2); border-radius: 999px; }
+  #community .c-count:empty { display: none; }
+  #community .c-head .note { max-width: 60em; }
+  #community .c-tools { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+  #community .c-tools .grow { flex: 1 1 220px; }
+  #community .c-state { margin: var(--s2) 0; min-height: 16px; }
+  #community .c-scroll { max-height: min(560px, 70vh); overflow: auto; border: 1px solid var(--border); background: var(--sunken); padding: var(--s2);
+    scrollbar-gutter: stable; }
+  #community .c-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--s2); }
+  #community .c-letter { grid-column: 1 / -1; position: sticky; top: calc(-1 * var(--s2)); z-index: 1; padding: var(--s1) var(--s1); margin-top: var(--s1);
+    font: 700 var(--fs-meta)/16px var(--font); letter-spacing: 0.08em; color: var(--focus); background: var(--sunken); border-bottom: 1px solid var(--border); }
+  #community .c-letter:first-child { margin-top: 0; }
+  #community .c-song { display: grid; grid-template-columns: 1fr auto; align-items: center; align-content: center; column-gap: var(--s2); width: 100%; min-height: 48px;
+    padding: var(--s2) var(--s3); text-align: left; cursor: pointer; color: var(--text);
+    background: var(--surface-raised); border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius);
+    transition: background 0.1s, border-color 0.1s; }
+  #community .c-song:hover, .c-song:focus-visible { background: var(--surface-hover); border-color: var(--border-strong); border-left-color: var(--accent-hover); }
+  #community .c-song:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+  #community .c-title { grid-column: 1; font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #community .c-artist { grid-column: 1; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #community .c-play { grid-column: 2; grid-row: 1 / span 2; width: 24px; height: 24px; display: grid; place-items: center; font-size: 11px; color: var(--text-muted);
+    border: 1px solid var(--border); border-radius: 50%; }
+  #community .c-song:hover .c-play { color: var(--text-strong); border-color: var(--accent-hover); background: var(--accent); }
+  #community .c-song[aria-current="true"] { border-color: var(--accent-hover); border-left-color: var(--focus); background: rgba(59, 138, 62, 0.18); }
+  #community .c-song[aria-current="true"] .c-play { color: var(--text-strong); background: var(--accent); border-color: var(--accent-hover); }
+  #community .c-song[aria-busy="true"] .c-play { animation: c-spin 0.8s linear infinite; }
+  @keyframes c-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .c-song[aria-busy="true"] .c-play { animation: none; } }
+  #community .c-skel { height: 48px; border-radius: var(--radius); background: linear-gradient(90deg, var(--surface-raised), var(--surface-hover), var(--surface-raised));
+    background-size: 200% 100%; animation: c-shine 1.2s ease-in-out infinite; }
+  @keyframes c-shine { to { background-position: -200% 0; } }
 </style>
 
 <script>
   import {INSTRUMENTS, KEYS, MAX_LAYERS, MAX_LENGTH, MAX_TICKS, code, stepOf, noteName, isSharp, newLayer, emptySong, cloneSong, tidy, noteCount,
     encodeSong, decodeSong, readNbs, writeNbs, stepSeconds, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
   import {demoSong, DEMOS} from '../../lib/noteblock-demos';
-  import {communityList, communityFile, communityTitle} from '../../lib/noteblock-community';
+  import {communityList, communityFile, communityTitle, communityParts} from '../../lib/noteblock-community';
   import {createEngine, fetchOnlineSounds, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
@@ -268,7 +306,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
   /** After any change to the notes or settings: redraw, rebuild the guide, update the link. */
   function changed(edit = true) {
-    if (edit) { demoId = null; communityId = null; }
+    if (edit) { demoId = null; if (communityId) { communityId = null; markCommunity(); } }
     $<HTMLButtonElement>('undo').disabled = !undo.length; $<HTMLButtonElement>('redo').disabled = !redo.length;
     draw(); guideSoon(); saveHash();
   }
@@ -340,35 +378,67 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
 
   // ---- community songs (flytegg/nbs-songs, through jsDelivr; nothing of theirs is in this repository) ----
-  const cList = $('communityList'), cState = $('communityState'), cQ = $<HTMLInputElement>('communityQ');
-  let names: string[] | null = null;
+  const cList = $('communityList'), cState = $('communityState'), cQ = $<HTMLInputElement>('communityQ'), cSort = $<HTMLSelectElement>('communitySort');
+  let names: string[] | null = null, busy: string | null = null;
+  const fold = (t: string) => t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const letterOf = (t: string) => { const c = fold(t).charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
   function renderCommunity() {
     if (!names) return;
-    const q = cQ.value.trim().toLowerCase(), hits = q ? names.filter(n => n.toLowerCase().includes(q)) : names, MAX = 120;
-    cList.replaceChildren(...hits.slice(0, MAX).map(n => {
+    const q = fold(cQ.value.trim()), by = cSort.value === 'artist' ? 'artist' : 'title';
+    const rows = names.map(file => ({file, ...communityParts(file)}))
+      .filter(r => !q || fold(r.title + ' ' + r.artist).includes(q))
+      .sort((a, b) => (by === 'artist' ? (a.artist || '~').localeCompare(b.artist || '~', 'en', {sensitivity: 'base'}) : 0)
+        || a.title.localeCompare(b.title, 'en', {sensitivity: 'base'}));
+    const out: HTMLElement[] = []; let last = '';
+    for (const r of rows) {
+      const key = by === 'artist' ? (r.artist ? letterOf(r.artist) : 'No artist') : letterOf(r.title);
+      if (key !== last) { const h = document.createElement('li'); h.className = 'c-letter'; h.setAttribute('aria-hidden', 'true'); h.textContent = key; out.push(h); last = key; }
       const li = document.createElement('li'), b = document.createElement('button');
-      b.type = 'button'; b.className = 'btn ghost'; b.textContent = communityTitle(n); b.dataset.file = n; b.title = communityTitle(n);
-      li.append(b); return li;
-    }));
-    cState.textContent = hits.length
-      ? `${hits.length} song${hits.length === 1 ? '' : 's'}${hits.length > MAX ? `; showing the first ${MAX}, search to narrow it down` : ''}.`
-      : 'No songs match.';
+      b.type = 'button'; b.className = 'c-song'; b.dataset.file = r.file;
+      if (r.file === communityId) b.setAttribute('aria-current', 'true');
+      if (r.file === busy) b.setAttribute('aria-busy', 'true');
+      b.setAttribute('aria-label', `${r.title}${r.artist ? ` by ${r.artist}` : ''}`);
+      const t = document.createElement('span'); t.className = 'c-title'; t.textContent = r.title;
+      const a = document.createElement('span'); a.className = 'c-artist'; a.textContent = r.artist;
+      const p = document.createElement('span'); p.className = 'c-play'; p.setAttribute('aria-hidden', 'true'); p.textContent = r.file === busy ? '◌' : '▶';
+      b.append(t, ...(r.artist ? [a] : []), p); li.append(b); out.push(li);
+    }
+    cList.replaceChildren(...out);
+    $('communityCount').textContent = String(names.length);
+    cState.textContent = q ? (rows.length ? `${rows.length} of ${names.length} songs match.` : 'No songs match. Try an artist or part of a title.')
+      : `All ${names.length} songs. Pick one to open it; Play or Space to hear it.`;
   }
+  const markCommunity = () => { if (names) for (const b of cList.querySelectorAll<HTMLButtonElement>('.c-song')) {
+    if (b.dataset.file === communityId) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); } };
   async function openCommunity(file: string, fromLink = false) {
-    say(`Loading “${communityTitle(file)}” from GitHub…`);
-    try { openNbs(await communityFile(file), communityTitle(file), file, fromLink); return true; }
-    catch (err) { say(`“${communityTitle(file)}” couldn't be opened: ${(err as Error).message}`); return false; }
+    const title = communityTitle(file);
+    busy = file; renderCommunity();
+    say(`Loading “${title}” from GitHub…`);
+    try { openNbs(await communityFile(file), title, file, fromLink); return true; }
+    catch (err) { say(`“${title}” couldn't be opened: ${(err as Error).message}`); return false; }
+    finally { busy = null; renderCommunity(); }
   }
-  $('community').addEventListener('toggle', async () => {
-    if (!($('community') as HTMLDetailsElement).open || names) return;
+  async function loadCommunity() {
+    if (names) return;
+    cList.replaceChildren(...Array.from({length: 12}, () => { const li = document.createElement('li'); li.className = 'c-skel'; return li; }));
     cState.textContent = 'Loading the song list from GitHub…';
     try { names = await communityList(); renderCommunity(); }
-    catch (err) { cState.textContent = `The song list couldn't be loaded (${(err as Error).message}). Try again later.`; }
-  });
+    catch (err) { cList.replaceChildren(); cState.textContent = `The song list couldn't be loaded (${(err as Error).message}). Reload the page to try again.`; }
+  }
+  // the list (a small JSON file) loads when the section comes near the screen
+  new IntersectionObserver((es, ob) => { if (es.some(e => e.isIntersecting)) { ob.disconnect(); loadCommunity(); } }, {rootMargin: '400px'}).observe($('community'));
   cQ.addEventListener('input', renderCommunity);
+  cSort.addEventListener('change', renderCommunity);
+  $('communityRandom').addEventListener('click', async () => {
+    await loadCommunity(); if (!names?.length) return;
+    const pick = names[Math.floor(Math.random() * names.length)];
+    cQ.value = ''; renderCommunity();
+    await openCommunity(pick);
+    cList.querySelector<HTMLButtonElement>(`.c-song[aria-current="true"]`)?.scrollIntoView({block: 'nearest'});
+  });
   cList.addEventListener('click', e => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-file]');
-    if (b) openCommunity(b.dataset.file!);
+    if (b && !busy) openCommunity(b.dataset.file!);
   });
   $('exportBtn').addEventListener('click', () => {
     const b = writeNbs(song), a = document.createElement('a');
@@ -706,7 +776,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (h.get('nbs') && h.get('nbs') === communityId) return;   // the link this page just wrote
     if (h.get('s') || h.get('demo') || h.get('nbs')) { stop(); load(); }
   });
-  paintGameIcons($('slots'));
+  paintGameIcons($('slots')); paintGameIcons($('community'));
   loadGameIcons(INSTRUMENTS.map(i => i.item));
   load();
 </script>
