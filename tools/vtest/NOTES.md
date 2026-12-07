@@ -614,6 +614,13 @@ starts-bench.mjs, world-setup-bench.mjs # a worker's structure starts for a view
 - Far view: nodes were already cave-free (lod-voxel fills unlit air). Quads come face by face, so only directions that can
   face the eye are drawn (4-8% fewer triangles), and nodes clear of every exact chunk use the plain shader. 0 differing pixels.
   Zoomed out (desktop) the GPU frame is ~25-35 ms: far view 14-24 ms (noisy), exact chunks still on the GPU ~8 ms.
+- "The world goes weird" (2026-12-07; seed -5200902169464733161, 5670, -2223, dist 220, tilt 0.9, yaw 0.3): not the cave
+  faces (caveDiff 0 there) nor the far view (lodDiff 0) but the section walk (7a272a2): columns without a chunk past the
+  render radius counted as closed, so an orbit camera swung out past the disc of loaded chunks (its own column empty) seeded
+  nothing, drew no chunk, and the far view was hidden under them: sky with dark bits. Empty columns are now always open.
+  cave-check.mjs has the spot at 6 yaws and `__demo.cullDiff` (all sections vs walked) in every view: before, 5 of 6 yaws
+  drew 0 faces (~1.03M px differ); after, 0 px. Open: `out` shows ~100-140 px of caveDiff as 1-px lines on the seam
+  between the outermost exact chunks and the far view (cave faces seen through the crack); pre-existing, not a hole.
 - Left: structure starts are made in every worker (Node, 8 simulated workers vs 1: 83 s vs 63 s of CPU for the r10 view; a start
   is a graph of piece objects with template references: sharing needs a serialiser per piece type); the density / aquifer core
   in WebAssembly; JIT warm-up per worker; occlusion for the far view (HiZ from the last frame's depth) and a cheaper far-view

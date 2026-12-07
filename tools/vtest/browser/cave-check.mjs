@@ -65,7 +65,8 @@ try {
         if (cu?.mask) fs.writeFileSync(`${OUT}/cull-${tag}-diff.png`, Buffer.from(cu.mask.split(',')[1], 'base64'));
         if (l?.diff) bad++;
         if (r && r.diff && !r.caveNow) bad++;
-        if (cu && (cu.diff > cu.pixels * 0.002 || (cu.a > 0 && cu.b === 0))) bad++;
+        // (not judged in fly views: a fly camera against or in rock sees through it, differently with every section drawn)
+        if (cu && !VIEWS[n].includes('fly=') && (cu.diff > cu.pixels * 0.002 || (cu.a > 0 && cu.b === 0))) bad++;
         }
     }
 } finally {
