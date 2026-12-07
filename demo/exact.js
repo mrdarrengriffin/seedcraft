@@ -641,22 +641,12 @@ export class ExactWorld {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
         const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
         const ids = new Uint8Array(S * S);
-        // zoomed far out a pixel covers more than one biome: the coarse levels show the most common one of sub × sub samples
-        // spread over the pixel (a point sample there reads as noise)
-        const sub = bpp >= 512 ? 4 : bpp >= 128 ? 3 : 1, votes = new Uint16Array(256), seen = [];
+        // one point sample per pixel at every level: crisp, each pixel the biome at its corner
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
             if (i === 0 && (j & 7) === 0 && this.stale?.()) throw STALE;   // called off (worker.js): the map moved on, or the 3D view needs the workers
             const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
             const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-            if (sub === 1) { ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h); continue; }
-            let best = 0, bestN = 0;
-            for (let sj = 0; sj < sub; sj++) for (let si = 0; si < sub; si++) {
-                const id = this.biomeAt(x0 + i * bpp + Math.floor((si + 0.5) * bpp / sub), z0 + j * bpp + Math.floor((sj + 0.5) * bpp / sub), h);
-                if (!votes[id]) seen.push(id);
-                if (++votes[id] > bestN) { bestN = votes[id]; best = id; }
-            }
-            ids[j * S + i] = best;
-            for (const id of seen) votes[id] = 0; seen.length = 0;
+            ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h);
         }
         const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea, bpp);
         return {px, ids, heights: Hc, hg: HG};

@@ -30,7 +30,7 @@ const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9
 const enterDist = () => Math.min(lodOn() ? exitDist() - 300 : ENTER, useConductor() && opts.exact ? EXACT_DIST - 60 : Infinity);
 // zoomed right out: the whole world, border and all (a deliberate choice: no closer cap, even though the coarsest tiles blur biomes)
 const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);
-const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 60));                // the map's coarsest level (blocks per pixel): the whole world ~60 px tall, so far out a map pixel is a few screen pixels
+const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
@@ -57,6 +57,7 @@ let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
+let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
 let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
 const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
@@ -1146,13 +1147,9 @@ function pump() {
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
 const zoomOf = H => H / (2 * cam.dist * TAN3);
-// zoomed far out (past FAR_BPP blocks a screen pixel) a map pixel is drawn PIXEL_FAR screen pixels wide, crisp: chunky
-// pixel art of real biomes instead of one-pixel static (the owner's choice; never blur or blend it)
-const FAR_BPP = 256, PIXEL_FAR = 4;
-function mapBpp(W, H) {
-    const per = 1 / zoomOf(H), want = per > FAR_BPP ? Math.max(FAR_BPP * 2, per * PIXEL_FAR) : per;
-    return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(want))));
-}
+// one map pixel per screen pixel (or finer), point-sampled and drawn crisp at every zoom; zoomed right out the coarsest
+// level's pixels are drawn a few screen pixels wide
+function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
  *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
 function visibleMapTiles(W, H, bpp, grow = 1) {
@@ -1180,9 +1177,9 @@ function drawMap(W, H, dpr) {
     const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
     let fallback = 0, mapHave = 0, mapWant = 0;
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
-    // zoomed far out a pixel stands for kilometres: the coarse levels show each pixel's most common biome (exact.js biomeTile),
-    // (drawn at full strength: the far-out map is crisp pixel art, not faded)
-    ctx.globalAlpha = 1;
+    // zoomed far out a pixel stands for kilometres and the biomes turn to speckle: the map steps back a little so the grid,
+    // the border and the size of the world read first
+    ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
     for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
         const x = tx * span - cam.x, y = tz * span - cam.z;
         let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
@@ -2150,6 +2147,20 @@ function frame(now) {
         if (keys.has('-')) cam.dist = Math.min(maxDist(), cam.dist * (1 + 0.0015 * dt));
         if (flight) { const t = Math.min(1, (now - flight.t0) / flight.ms), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; cam.dist = flight.from * (flight.to / flight.from) ** e; if (t >= 1) flight = null; }
         cam.x = clampB(cam.x); cam.z = clampB(cam.z); if (cam.dist > maxDist()) cam.dist = maxDist();
+        // zooming out of 3D: the camera turns north-up and looks straight down on the way, so the map takes over without a jump
+        // (both reach zero as the distance reaches the hand-off; a big zoom step holds 3D a moment while they catch up)
+        if (mode === '3d' && (cam.dist > outFrom + 1e-6 || cam.dist > exitDist()) && (cam.yaw || cam.tiltBias)) {
+            const ex = exitDist(), start = Math.max(TILT_START, ex * 0.3);
+            if (cam.dist > start) {
+                cam.yaw = Math.atan2(Math.sin(cam.yaw), Math.cos(cam.yaw));   // the short way round to north
+                const keep = Math.max(0, Math.min(1, (ex - cam.dist) / Math.max(1, ex - Math.max(start, outFrom)))), step = 0.008 * dt;
+                const ease = v => { const t = v * keep; return Math.abs(t - v) > step ? v - Math.sign(v - t) * step : t; };
+                cam.yaw = ease(cam.yaw); cam.tiltBias = ease(cam.tiltBias);
+                if (Math.abs(cam.yaw) < 1e-3) cam.yaw = 0;
+                if (cam.tiltBias < 1e-3) cam.tiltBias = 0;
+            }
+        }
+        outFrom = cam.dist;
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
@@ -2171,7 +2182,7 @@ function frame(now) {
             } else if (cam.dist < enterDist() - 1) { flight = null; cam.dist = enterDist() - 1; }
         }
         else { enterAskedAt = 0; entryWant = null; }
-        if (mode === '3d' && cam.dist > exitDist()) mode = '2d';
+        if (mode === '3d' && cam.dist > exitDist() && !cam.yaw && !cam.tiltBias) mode = '2d';   // (once north-up and top-down)
     }
     fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));
     mapCanvas.style.opacity = String(1 - fade);
