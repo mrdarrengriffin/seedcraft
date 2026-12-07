@@ -37,3 +37,11 @@ test('community names split into artist and title', () => {
     assert.deepEqual(communityParts('Africa.nbs'), {artist: '', title: 'Africa'});
     assert.deepEqual(communityParts('A - B - C.nbs'), {artist: 'A', title: 'B - C'});
 });
+
+import {instrumentsIn} from '../src/lib/noteblock-community.ts';
+test('instrument count: layers with notes, one per instrument', () => {
+    const s = emptySong(); s.layers[0].notes.add(12);
+    s.layers.push({...s.layers[0], inst: 1, notes: new Set([32 + 5])}, {...s.layers[0], inst: 2, notes: new Set()});
+    assert.equal(instrumentsIn(writeNbs(s)), 2);
+    assert.equal(instrumentsIn(new Uint8Array([1, 2, 3])), 0);
+});

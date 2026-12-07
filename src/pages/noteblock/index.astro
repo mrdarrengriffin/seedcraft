@@ -68,7 +68,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     </header>
     <div class="c-tools">
       <label class="field grow" for="communityQ"><span class="label">Search</span><input id="communityQ" type="search" spellcheck="false" autocomplete="off" placeholder="Song or artist"></label>
-      <label class="field" for="communitySort"><span class="label">Sort</span><select id="communitySort"><option value="title">Title</option><option value="artist">Artist</option></select></label>
+      <label class="field" for="communitySort"><span class="label">Sort</span><select id="communitySort"><option value="title">Title</option><option value="artist">Artist</option><option value="instruments">Most instruments</option></select></label>
       <button class="btn" type="button" id="communityRandom">Surprise me</button>
     </div>
     <p class="note c-state" id="communityState" role="status" aria-live="polite"></p>
@@ -256,7 +256,13 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   #community .c-song:hover, .c-song:focus-visible { background: var(--surface-hover); border-color: var(--border-strong); border-left-color: var(--accent-hover); }
   #community .c-song:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
   #community .c-title { grid-column: 1; font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #community .c-artist { grid-column: 1; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #community .c-meta { grid-column: 1; display: flex; align-items: center; gap: var(--s2); min-width: 0; margin-top: 2px; }
+  #community .c-n { flex: none; font: 600 11px/16px var(--font); padding: 0 6px; border-radius: 999px; color: var(--text); background: var(--surface-hover);
+    border: 1px solid var(--border); }
+  #community .c-n:empty { display: none; }
+  #community .c-n[data-n="3"], #community .c-n[data-n="4"] { color: #d7f5c0; border-color: #4d7a3a; background: #24361d; }
+  #community .c-n[data-n="5"], #community .c-n[data-n="6"] { color: #10210b; border-color: var(--focus); background: var(--focus); }
+  #community .c-artist { min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #community .c-play { grid-column: 2; grid-row: 1 / span 2; width: 24px; height: 24px; display: grid; place-items: center; font-size: 11px; color: var(--text-muted);
     border: 1px solid var(--border); border-radius: 50%; }
   #community .c-song:hover .c-play { color: var(--text-strong); border-color: var(--accent-hover); background: var(--accent); }
@@ -274,7 +280,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   import {INSTRUMENTS, KEYS, MAX_LAYERS, MAX_LENGTH, MAX_TICKS, code, stepOf, noteName, isSharp, newLayer, emptySong, cloneSong, tidy, noteCount,
     encodeSong, decodeSong, readNbs, writeNbs, stepSeconds, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
   import {demoSong, DEMOS} from '../../lib/noteblock-demos';
-  import {communityList, communityFile, communityTitle, communityParts} from '../../lib/noteblock-community';
+  import {communityList, communityFile, communityTitle, communityParts, communityCounts, scanCommunity} from '../../lib/noteblock-community';
   import {createEngine, fetchOnlineSounds, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
@@ -384,14 +390,15 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   const letterOf = (t: string) => { const c = fold(t).charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
   function renderCommunity() {
     if (!names) return;
-    const q = fold(cQ.value.trim()), by = cSort.value === 'artist' ? 'artist' : 'title';
-    const rows = names.map(file => ({file, ...communityParts(file)}))
+    const q = fold(cQ.value.trim()), by = cSort.value as 'title' | 'artist' | 'instruments', counts = communityCounts();
+    const rows = names.map(file => ({file, ...communityParts(file), n: counts.get(file) ?? -1}))
       .filter(r => !q || fold(r.title + ' ' + r.artist).includes(q))
-      .sort((a, b) => (by === 'artist' ? (a.artist || '~').localeCompare(b.artist || '~', 'en', {sensitivity: 'base'}) : 0)
+      .sort((a, b) => (by === 'artist' ? (a.artist || '~').localeCompare(b.artist || '~', 'en', {sensitivity: 'base'}) : by === 'instruments' ? b.n - a.n : 0)
         || a.title.localeCompare(b.title, 'en', {sensitivity: 'base'}));
     const out: HTMLElement[] = []; let last = '';
     for (const r of rows) {
-      const key = by === 'artist' ? (r.artist ? letterOf(r.artist) : 'No artist') : letterOf(r.title);
+      const key = by === 'artist' ? (r.artist ? letterOf(r.artist) : 'No artist')
+        : by === 'instruments' ? (r.n < 0 ? 'Still counting…' : instText(r.n)) : letterOf(r.title);
       if (key !== last) { const h = document.createElement('li'); h.className = 'c-letter'; h.setAttribute('aria-hidden', 'true'); h.textContent = key; out.push(h); last = key; }
       const li = document.createElement('li'), b = document.createElement('button');
       b.type = 'button'; b.className = 'c-song'; b.dataset.file = r.file;
@@ -400,13 +407,27 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       b.setAttribute('aria-label', `${r.title}${r.artist ? ` by ${r.artist}` : ''}`);
       const t = document.createElement('span'); t.className = 'c-title'; t.textContent = r.title;
       const a = document.createElement('span'); a.className = 'c-artist'; a.textContent = r.artist;
+      const n = document.createElement('span'); n.className = 'c-n'; fillCount(n, r.n);
+      const meta = document.createElement('span'); meta.className = 'c-meta'; meta.append(n, ...(r.artist ? [a] : []));
       const p = document.createElement('span'); p.className = 'c-play'; p.setAttribute('aria-hidden', 'true'); p.textContent = r.file === busy ? '◌' : '▶';
-      b.append(t, ...(r.artist ? [a] : []), p); li.append(b); out.push(li);
+      b.append(t, meta, p); li.append(b); out.push(li);
     }
     cList.replaceChildren(...out);
     $('communityCount').textContent = String(names.length);
     cState.textContent = q ? (rows.length ? `${rows.length} of ${names.length} songs match.` : 'No songs match. Try an artist or part of a title.')
       : `All ${names.length} songs. Pick one to open it; Play or Space to hear it.`;
+  }
+  const instText = (n: number) => `${n} instrument${n === 1 ? '' : 's'}`;
+  function fillCount(el: HTMLElement, n: number) {
+    el.textContent = n < 0 ? '' : instText(n); el.dataset.n = n < 0 ? '' : String(Math.min(n, 6));
+    el.title = n < 0 ? '' : `${instText(n)} (layers with notes, one per instrument)`;
+  }
+  // instrument counts arrive in the background (scanCommunity): fill each card in place; re-sort only when sorting by them
+  let resortTimer = 0;
+  function countArrived(file: string, n: number) {
+    const b = cList.querySelector<HTMLElement>(`.c-song[data-file="${CSS.escape(file)}"] .c-n`);
+    if (b) fillCount(b, n);
+    if (cSort.value === 'instruments' && !resortTimer) resortTimer = window.setTimeout(() => { resortTimer = 0; const y = cList.parentElement!.scrollTop; renderCommunity(); cList.parentElement!.scrollTop = y; }, 1500);
   }
   const markCommunity = () => { if (names) for (const b of cList.querySelectorAll<HTMLButtonElement>('.c-song')) {
     if (b.dataset.file === communityId) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); } };
@@ -422,7 +443,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (names) return;
     cList.replaceChildren(...Array.from({length: 12}, () => { const li = document.createElement('li'); li.className = 'c-skel'; return li; }));
     cState.textContent = 'Loading the song list from GitHub…';
-    try { names = await communityList(); renderCommunity(); }
+    try { names = await communityList(); renderCommunity(); scanCommunity(names, countArrived).then(() => { if (cSort.value === 'instruments') renderCommunity(); }); }
     catch (err) { cList.replaceChildren(); cState.textContent = `The song list couldn't be loaded (${(err as Error).message}). Reload the page to try again.`; }
   }
   // the list (a small JSON file) loads when the section comes near the screen
