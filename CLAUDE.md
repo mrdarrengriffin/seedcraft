@@ -123,7 +123,10 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 
 1. **No Mojang assets in the repo or on the site.** Never commit, host, proxy or cache server-side jars, textures, models,
    sounds, fonts, decompiled code, extracted `data/` or `assets/`, or region files. Game files are read at run time in the
-   visitor's browser only (Mojang's CDN with CORS, or the visitor's own jar). `.gitignore` covers `tools/` data and any
+   visitor's browser only (Mojang's CDN with CORS, or the visitor's own jar). **One deliberate exception, the owner's
+   decision:** `/api/sound/note/<name>` passes the note block sounds through from Mojang unchanged (their sound server sends
+   no CORS headers); nothing is stored. Don't widen it. The note block page's community songs (flytegg/nbs-songs) are
+   likewise only fetched from GitHub at run time, never copied into the repo. `.gitignore` covers `tools/` data and any
    `assets/minecraft/` or `data/minecraft/` folder; keep it that way. Generated tables such as `demo/icon-index.js` and
    `demo/loot-items.js` hold numbers only.
 2. **Decompiled code is for reading, never copying.** Use it to understand behaviour, then write the port in your own words.
