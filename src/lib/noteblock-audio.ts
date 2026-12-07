@@ -5,7 +5,7 @@
 // by our Worker (/api/sound/note/<name>: Mojang's sound server sends no CORS headers, so the page can't read it directly),
 // and a synthesised approximation made here (while those load, offline, or where the browser can't decode Ogg). Nothing of
 // Mojang's is ever shipped with the site.
-import {INSTRUMENTS, pitchOf, type Song} from './noteblock.ts';
+import {INSTRUMENTS, pitchOf, stepSeconds, type Song} from './noteblock.ts';
 
 const F_HARP = 369.994;   // F♯4: what the harp sample plays at pitch 1
 
@@ -234,7 +234,7 @@ export function createEngine(): Engine {
                 if (getLoop()) nextStep = 0;
                 else { const endAt = nextTime; isPlaying = false; clearInterval(timer); setTimeout(() => { if (!isPlaying) { last = {step: -1, time: 0, dur: 1}; queue = []; ended(); } }, Math.max(0, (endAt - ctx.currentTime) * 1000)); return; }
             }
-            const dur = song.ticks / 10;
+            const dur = stepSeconds(song);
             for (const l of song.layers) {
                 if (l.mute || !l.vol) continue;
                 for (let k = 0; k < 25; k++) if (l.notes.has(nextStep * 32 + k)) note(l.inst, k, l.vol / 100 * 0.7, nextTime);

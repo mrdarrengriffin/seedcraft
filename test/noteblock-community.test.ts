@@ -1,0 +1,33 @@
+// The note block music maker's community songs (src/lib/noteblock-community.ts): names and links. Run: npm test
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {communityTitle, isCommunityName, parseListing} from '../src/lib/noteblock-community.ts';
+
+test('community titles read as "Artist – Title"', () => {
+    assert.equal(communityTitle('Alan Walker - Fade.nbs'), 'Alan Walker – Fade');
+    assert.equal(communityTitle('Alex Skrindo _ Stahl! - Moments.nbs'), 'Alex Skrindo & Stahl! – Moments');
+    assert.equal(communityTitle('/Africa.nbs'), 'Africa');
+});
+
+test('a #nbs= link may only name a .nbs file at the top of the collection', () => {
+    assert.ok(isCommunityName('Africa.nbs'));
+    assert.ok(!isCommunityName('../secret.nbs'));
+    assert.ok(!isCommunityName('dir/Africa.nbs'));
+    assert.ok(!isCommunityName('Africa.txt'));
+    assert.ok(!isCommunityName(''));
+});
+
+test('the jsDelivr listing gives sorted .nbs names only', () => {
+    const json = {files: [{name: '/b - Zed.nbs'}, {name: '/README.md'}, {name: '/A - Alpha.nbs'}, {name: '/sub/x.nbs'}, {}]};
+    assert.deepEqual(parseListing(json), ['A - Alpha.nbs', 'b - Zed.nbs']);
+    assert.deepEqual(parseListing(null), []);
+});
+
+import {readNbs, writeNbs, stepSeconds, emptySong} from '../src/lib/noteblock.ts';
+test('an opened .nbs keeps its own tempo for playback, and saves it back', () => {
+    const s = emptySong(); s.tps = 8; s.ticks = 1; s.layers[0].notes.add(0 * 32 + 12);
+    const {song, notes} = readNbs(writeNbs(s));
+    assert.equal(song.tps, 8); assert.equal(stepSeconds(song), 0.125); assert.ok(notes.some(n => n.includes('own speed')));
+    const plain = emptySong(); plain.ticks = 2; plain.layers[0].notes.add(12);
+    assert.equal(readNbs(writeNbs(plain)).song.tps, undefined);
+});

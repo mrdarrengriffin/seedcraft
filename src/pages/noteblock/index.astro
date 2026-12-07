@@ -58,6 +58,16 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     <p class="note msg" id="msg" role="status" aria-live="polite"></p>
   </section>
 
+  <details class="panel community" id="community">
+    <summary><h2>Community songs</h2> <span class="note">hundreds of songs made by players</span></summary>
+    <p class="note">From <a href="https://github.com/flytegg/nbs-songs" target="_blank" rel="noopener">flytegg/nbs-songs</a> on GitHub:
+      not made by Seedcraft, and loaded from GitHub (through jsDelivr) only when you pick one. More songs are on
+      <a href="https://noteblock.world" target="_blank" rel="noopener">Note Block World</a>; open any <code>.nbs</code> file with <b>Open .nbs</b>.</p>
+    <label class="field grow" for="communityQ"><span class="label">Search</span><input id="communityQ" type="search" spellcheck="false" autocomplete="off" placeholder="Song or artist"></label>
+    <p class="note" id="communityState" role="status" aria-live="polite"></p>
+    <ul class="community-list" id="communityList"></ul>
+  </details>
+
   <section class="panel" aria-labelledby="layersTitle">
     <div class="row head">
       <h2 id="layersTitle">Layers</h2>
@@ -213,12 +223,20 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .about p { max-width: 75ch; }
   .about sup { line-height: 0; }
   code { font-family: var(--mono); font-size: 0.95em; }
+  .community > summary { display: flex; align-items: baseline; gap: var(--s3); cursor: pointer; list-style: none; }
+  .community > summary::-webkit-details-marker { display: none; }
+  .community > summary::before { content: "▸"; color: var(--text-muted); }
+  .community[open] > summary::before { content: "▾"; }
+  .community > .field { margin: var(--s3) 0 var(--s2); max-width: 420px; }
+  .community-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s1); max-height: 360px; overflow: auto; }
+  .community-list .btn { width: 100%; justify-content: flex-start; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>
 
 <script>
   import {INSTRUMENTS, KEYS, MAX_LAYERS, MAX_LENGTH, MAX_TICKS, code, stepOf, noteName, isSharp, newLayer, emptySong, cloneSong, tidy, noteCount,
-    encodeSong, decodeSong, readNbs, writeNbs, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
+    encodeSong, decodeSong, readNbs, writeNbs, stepSeconds, buildGuide, blockCounts, repeaters, type Song} from '../../lib/noteblock';
   import {demoSong, DEMOS} from '../../lib/noteblock-demos';
+  import {communityList, communityFile, communityTitle} from '../../lib/noteblock-community';
   import {createEngine, fetchOnlineSounds, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
@@ -228,7 +246,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   const CW = 24, RH = 20, HEAD = 20;
 
   // ---- state ----
-  let song: Song = emptySong(), active = 0, demoId: string | null = null;
+  let song: Song = emptySong(), active = 0, demoId: string | null = null, communityId: string | null = null;
   let undo: Song[] = [], redo: Song[] = [];
   let cursor = {step: 0, key: 12}, hover: {step: number; key: number} | null = null;
   let engine: Engine | null = null, gameSounds: Map<string, ArrayBuffer> | null = null;
@@ -244,12 +262,13 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     clearTimeout(hashTimer);
     hashTimer = window.setTimeout(async () => {
       if (demoId) writeHash({demo: demoId});
+      else if (communityId) writeHash({nbs: communityId});
       else writeHash({n: song.name || undefined, s: await encodeSong(song)});
     }, 250);
   }
   /** After any change to the notes or settings: redraw, rebuild the guide, update the link. */
   function changed(edit = true) {
-    if (edit) demoId = null;
+    if (edit) { demoId = null; communityId = null; }
     $<HTMLButtonElement>('undo').disabled = !undo.length; $<HTMLButtonElement>('redo').disabled = !redo.length;
     draw(); guideSoon(); saveHash();
   }
@@ -263,8 +282,8 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   // ---- the controls ----
   const ticksIn = $<HTMLInputElement>('ticks'), lengthIn = $<HTMLInputElement>('length'), nameIn = $<HTMLInputElement>('name');
   function tempoNote() {
-    const sec = song.ticks / 10, total = song.length * sec;
-    $('tempoNote').textContent = `${sec.toFixed(1)} s a step, ${(10 / song.ticks).toFixed(2).replace(/\.?0+$/, '')} a second · repeaters: ${repeaters(song.ticks).join(' + ')} · ${total >= 60 ? `${Math.floor(total / 60)} min ${Math.round(total % 60)} s` : `${total.toFixed(1).replace(/\.0$/, '')} s`} in all`;
+    const sec = stepSeconds(song), total = song.length * sec;
+    $('tempoNote').textContent = `${song.tps ? 'plays at the file\'s own tempo, ' : ''}${sec.toFixed(2).replace(/\.?0+$/, '')} s a step, ${(1 / sec).toFixed(2).replace(/\.?0+$/, '')} a second · repeaters: ${repeaters(song.ticks).join(' + ')} · ${total >= 60 ? `${Math.floor(total / 60)} min ${Math.round(total % 60)} s` : `${total.toFixed(1).replace(/\.0$/, '')} s`} in all`;
   }
   function renderControls() {
     ticksIn.value = String(song.ticks); lengthIn.value = String(song.length); nameIn.value = song.name; tempoNote();
@@ -272,7 +291,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
   ticksIn.addEventListener('change', () => {
     const v = Math.max(1, Math.min(MAX_TICKS, Math.round(Number(ticksIn.value)) || song.ticks));
-    if (v !== song.ticks) { remember(); song.ticks = v; changed(); }
+    if (v !== song.ticks || song.tps) { remember(); song.ticks = v; delete song.tps; changed(); }
     renderControls();
   });
   lengthIn.addEventListener('change', () => {
@@ -284,12 +303,13 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     }
     renderControls();
   });
-  nameIn.addEventListener('input', () => { song.name = nameIn.value.slice(0, 60); demoId = null; saveHash(); });
+  nameIn.addEventListener('input', () => { song.name = nameIn.value.slice(0, 60); demoId = null; communityId = null; saveHash(); });
   $<HTMLSelectElement>('demo').addEventListener('change', e => {
     const sel = e.target as HTMLSelectElement, id = sel.value; sel.value = '';
     if (!id) return;
     stop(); remember();
     if (id === 'new') { song = emptySong(); demoId = null; } else { song = demoSong(id)!; demoId = id; }
+    communityId = null;
     active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
     renderAll(); changed(false);
     say(id === 'new' ? 'A blank song. Undo brings the last one back.' : `Loaded “${song.name}”. Press Play or Space to hear it.`);
@@ -297,7 +317,8 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   $('undo').addEventListener('click', () => restore(undo, redo));
   $('redo').addEventListener('click', () => restore(redo, undo));
   $('share').addEventListener('click', async () => {
-    const url = location.origin + location.pathname + `#${new URLSearchParams({...(song.name ? {n: song.name} : {}), s: await encodeSong(song)})}`;
+    const state: Record<string, string> = demoId ? {demo: demoId} : communityId ? {nbs: communityId} : {...(song.name ? {n: song.name} : {}), s: await encodeSong(song)};
+    const url = location.origin + location.pathname + `#${new URLSearchParams(state)}`;
     try { await navigator.clipboard.writeText(url); say(`Link copied (${url.length} characters). Anyone who opens it gets this song.`); }
     catch { say('Copy this link: ' + url); }
   });
@@ -305,13 +326,49 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   $<HTMLInputElement>('importFile').addEventListener('change', async e => {
     const f = (e.target as HTMLInputElement).files?.[0]; (e.target as HTMLInputElement).value = '';
     if (!f) return;
-    try {
-      const {song: s, notes} = readNbs(new Uint8Array(await f.arrayBuffer()));
-      if (!s.name) s.name = f.name.replace(/\.nbs$/i, '');
-      stop(); remember(); song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
-      renderAll(); changed();
-      say(`Opened “${s.name}”: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'} (one per instrument).${notes.length ? ' ' + notes.join(' ') : ''}`);
-    } catch (err) { say(`That file couldn't be read: ${(err as Error).message}`); }
+    try { openNbs(new Uint8Array(await f.arrayBuffer()), f.name.replace(/\.nbs$/i, ''), null); }
+    catch (err) { say(`That file couldn't be read: ${(err as Error).message}`); }
+  });
+  /** Open .nbs bytes as the song (`community`: its file name in the community collection, for the link). */
+  function openNbs(bytes: Uint8Array, fallbackName: string, community: string | null, fromLink = false) {
+    const {song: s, notes} = readNbs(bytes);
+    if (!s.name) s.name = fallbackName;
+    stop(); if (!fromLink) remember();
+    song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
+    renderAll(); changed(); demoId = null; communityId = community; saveHash();
+    say(`Opened “${s.name}”: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'} (one per instrument).${notes.length ? ' ' + notes.join(' ') : ''}`);
+  }
+
+  // ---- community songs (flytegg/nbs-songs, through jsDelivr; nothing of theirs is in this repository) ----
+  const cList = $('communityList'), cState = $('communityState'), cQ = $<HTMLInputElement>('communityQ');
+  let names: string[] | null = null;
+  function renderCommunity() {
+    if (!names) return;
+    const q = cQ.value.trim().toLowerCase(), hits = q ? names.filter(n => n.toLowerCase().includes(q)) : names, MAX = 120;
+    cList.replaceChildren(...hits.slice(0, MAX).map(n => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn ghost'; b.textContent = communityTitle(n); b.dataset.file = n; b.title = communityTitle(n);
+      li.append(b); return li;
+    }));
+    cState.textContent = hits.length
+      ? `${hits.length} song${hits.length === 1 ? '' : 's'}${hits.length > MAX ? `; showing the first ${MAX}, search to narrow it down` : ''}.`
+      : 'No songs match.';
+  }
+  async function openCommunity(file: string, fromLink = false) {
+    say(`Loading “${communityTitle(file)}” from GitHub…`);
+    try { openNbs(await communityFile(file), communityTitle(file), file, fromLink); return true; }
+    catch (err) { say(`“${communityTitle(file)}” couldn't be opened: ${(err as Error).message}`); return false; }
+  }
+  $('community').addEventListener('toggle', async () => {
+    if (!($('community') as HTMLDetailsElement).open || names) return;
+    cState.textContent = 'Loading the song list from GitHub…';
+    try { names = await communityList(); renderCommunity(); }
+    catch (err) { cState.textContent = `The song list couldn't be loaded (${(err as Error).message}). Try again later.`; }
+  });
+  cQ.addEventListener('input', renderCommunity);
+  cList.addEventListener('click', e => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-file]');
+    if (b) openCommunity(b.dataset.file!);
   });
   $('exportBtn').addEventListener('click', () => {
     const b = writeNbs(song), a = document.createElement('a');
@@ -467,7 +524,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   };
   function describe(c: {step: number; key: number}) {
     const L = song.layers[active], I = INSTRUMENTS[L.inst], here = song.layers.map((l, i) => l.notes.has(code(c.step, c.key)) ? i : -1).filter(i => i >= 0);
-    return `Step ${c.step + 1} (${(c.step * song.ticks / 10).toFixed(1)} s) · ${noteName(L.inst, c.key)} · ${c.key} click${c.key === 1 ? '' : 's'} · ${I.name.toLowerCase()} on ${I.block.toLowerCase()}`
+    return `Step ${c.step + 1} (${(c.step * stepSeconds(song)).toFixed(1)} s) · ${noteName(L.inst, c.key)} · ${c.key} click${c.key === 1 ? '' : 's'} · ${I.name.toLowerCase()} on ${I.block.toLowerCase()}`
       + (here.length ? ` · notes here on layer${here.length > 1 ? 's' : ''} ${here.map(i => i + 1).join(', ')}` : '');
   }
   let stroke: {add: boolean; done: Set<number>} | null = null, touchStart: {x: number; y: number; c: {step: number; key: number}} | null = null;
@@ -631,6 +688,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   async function load() {
     const h = readHash();
     try {
+      if (h.get('nbs')) {
+        song = demoSong(DEMOS[0].id)!; renderAll();
+        if (await openCommunity(h.get('nbs')!, true)) { gameSounds = await savedSounds(); fetchOnlineSounds(); showSounds(); return; }
+        demoId = DEMOS[0].id; renderAll(); changed(false); gameSounds = await savedSounds(); fetchOnlineSounds(); showSounds(); return;
+      }
       if (h.get('s')) { song = await decodeSong(h.get('s')!); song.name = (h.get('n') ?? '').slice(0, 60); }
       else if (h.get('demo') && demoSong(h.get('demo')!)) { demoId = h.get('demo'); song = demoSong(demoId!)!; }
       else { demoId = DEMOS[0].id; song = demoSong(demoId)!; }
@@ -639,7 +701,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     fetchOnlineSounds();   // fetch now; decoded when the first note plays (an AudioContext needs a click first)
     gameSounds = await savedSounds(); showSounds();
   }
-  addEventListener('hashchange', () => { if (readHash().get('s') || readHash().get('demo')) { stop(); load(); } });
+  addEventListener('hashchange', () => {
+    const h = readHash();
+    if (h.get('nbs') && h.get('nbs') === communityId) return;   // the link this page just wrote
+    if (h.get('s') || h.get('demo') || h.get('nbs')) { stop(); load(); }
+  });
   paintGameIcons($('slots'));
   loadGameIcons(INSTRUMENTS.map(i => i.item));
   load();

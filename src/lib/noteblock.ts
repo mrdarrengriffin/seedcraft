@@ -57,7 +57,11 @@ export const isSharp = (clicks: number) => [1, 3, 6, 8, 10].includes((clicks + 6
 // ---- the song ----
 
 export interface Layer { inst: number; vol: number; mute: boolean; notes: Set<number> }
-export interface Song { name: string; ticks: number; length: number; layers: Layer[] }
+/** `tps`: an opened .nbs file's own tempo (ticks a second) when it isn't a whole number of redstone ticks a step: playback
+ * keeps it (so the song isn't sped up or slowed down); building it in the game needs `ticks`. Changing the step drops it. */
+export interface Song { name: string; ticks: number; length: number; layers: Layer[]; tps?: number }
+/** Seconds a step lasts when played here. */
+export const stepSeconds = (s: Song) => s.tps ? 1 / s.tps : s.ticks / 10;
 /** A note is step × 32 + clicks in its layer's set. */
 export const code = (step: number, clicks: number) => step * 32 + clicks;
 export const stepOf = (c: number) => c >> 5;
@@ -194,7 +198,8 @@ export function readNbs(bytes: Uint8Array): ImportResult {
 
     // tempo → whole redstone ticks a step
     const tps = tempo > 0 ? tempo : 10, exact = 10 / tps, ticks = clamp(Math.round(exact), 1, MAX_TICKS);
-    if (Math.abs(exact - ticks) > 0.01) notes.push(`Its tempo, ${tps.toFixed(2)} ticks a second, isn't a whole number of redstone ticks a step: it plays here at ${ticks} (${(10 / ticks).toFixed(2)} a second).`);
+    const odd = Math.abs(exact - ticks) > 0.01;
+    if (odd) notes.push(`Its tempo, ${tps.toFixed(2).replace(/\.?0+$/, '')} steps a second, isn't a whole number of redstone ticks a step: it plays here at its own speed, but built in the game it would run at ${ticks} tick${ticks === 1 ? '' : 's'} a step (${(10 / ticks).toFixed(2).replace(/\.?0+$/, '')} a second).`);
     const byInst = new Map<number, Layer>();
     let moved = 0, dropped = 0, customCount = 0;
     for (const n of raw) {
@@ -218,7 +223,7 @@ export function readNbs(bytes: Uint8Array): ImportResult {
     const layers = [...byInst.entries()].sort((a, b) => a[0] - b[0]).map(e => e[1]).slice(0, MAX_LAYERS);
     let end = length + 1;
     for (const n of raw) end = Math.max(end, n.tick + 1);
-    const song: Song = {name: name.trim(), ticks, length: Math.max(8, Math.min(MAX_LENGTH, Math.ceil(end / 4) * 4)), layers};
+    const song: Song = {name: name.trim(), ticks, length: Math.max(8, Math.min(MAX_LENGTH, Math.ceil(end / 4) * 4)), layers, ...(odd ? {tps} : {})};
     return {song: tidy(song), notes};
 }
 
@@ -240,7 +245,7 @@ export function writeNbs(s: Song): Uint8Array {
     const last = lastStep(s);
     i16(0); u8(5); u8(16); i16(Math.max(last, s.length)); i16(rows.length);
     str(s.name || 'Untitled'); str(''); str(''); str('Made with seedcraft.app/noteblock/');
-    i16(Math.round(1000 / s.ticks)); u8(0); u8(10); u8(4); for (let i = 0; i < 5; i++) i32(0); str('');
+    i16(Math.round(s.tps ? s.tps * 100 : 1000 / s.ticks)); u8(0); u8(10); u8(4); for (let i = 0; i < 5; i++) i32(0); str('');
     u8(0); u8(0); i16(0);
     // notes, tick by tick
     let prevTick = -1;
