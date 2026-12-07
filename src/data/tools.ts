@@ -100,7 +100,7 @@ export const TOOLS: Tool[] = [
         keywords: ['circle', 'sphere', 'dome', 'oval', 'pixel circle', 'generator', 'ellipse', 'torus', 'shapes', 'plotz']},
     {slug: 'noteblock', name: 'Note block music', category: 'more', icon: 'writable_book', item: 'block/note_block', live: true,
         blurb: 'Write a tune for note blocks, hear it, and get the clicks and blocks to build it.',
-        keywords: ['note block', 'noteblock', 'note blocks', 'music', 'song', 'songs', 'sequencer', 'piano roll', 'nbs', 'note block studio',
+        keywords: ['note block', 'noteblock', 'note blocks', 'music', 'song', 'songs', 'sequencer', 'piano roll', 'nbs', 'note block studio', 'midi', 'mid',
             'instrument', 'instruments', 'redstone music', 'tune', 'melody', 'composer']},
     {slug: 'versions', name: 'Versions and notes', category: 'more', icon: 'writable_book', item: 'item/written_book', live: true,
         blurb: 'Every Java Edition release and snapshot, with its patch notes.',

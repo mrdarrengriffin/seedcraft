@@ -1,7 +1,7 @@
 ---
 // /noteblock/ — the note block music maker: a step sequencer over the note block's 25 pitches, one instrument per layer,
 // played in the browser, with the right-clicks and the block beneath for every note, a build guide (repeater delays), a
-// shareable link (#s=…) and Note Block Studio (.nbs) files.
+// shareable link (#s=…), Note Block Studio (.nbs) files, and MIDI files to open (src/lib/midi.ts converts them).
 // The model: src/lib/noteblock.ts (tested by test/noteblock.test.ts); the sound: src/lib/noteblock-audio.ts; the examples:
 // src/lib/noteblock-demos.ts. Block textures are read at run time in the visitor's browser (demo/game-icons.js), never
 // shipped; the game's sounds come through /api/sound (worker/index.ts), from Mojang, or from the visitor's own game folder.
@@ -31,7 +31,8 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Note block music</h1>
     <p class="lede">Write a tune on the grid, hear it, then build it: every note shows how many times to right-click its note
-      block, and the block beneath picks the instrument. Share it as a link or as a Note Block Studio file.</p>
+      block, and the block beneath picks the instrument. Share it as a link or as a Note Block Studio file, or open a MIDI file to
+      turn it into note block music.</p>
   </div>
 
   <section class="panel transport" aria-label="Song">
@@ -51,8 +52,8 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <button class="btn" type="button" id="share">Copy link</button>
       <button class="btn" type="button" id="undo" aria-keyshortcuts="Control+Z" disabled>Undo</button>
       <button class="btn" type="button" id="redo" aria-keyshortcuts="Control+Y" disabled>Redo</button>
-      <button class="btn" type="button" id="importBtn">Open .nbs</button>
-      <input type="file" id="importFile" accept=".nbs" hidden>
+      <button class="btn" type="button" id="importBtn" title="Open a Note Block Studio (.nbs) or MIDI (.mid) file, or drop one on the page">Open .nbs or MIDI</button>
+      <input type="file" id="importFile" accept=".nbs,.mid,.midi,.kar,.rmi,audio/midi,audio/x-midi" hidden>
       <button class="btn" type="button" id="exportBtn">Save .nbs</button>
     </div>
     <p class="note msg" id="msg" role="status" aria-live="polite"></p>
@@ -63,7 +64,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <img class="c-icon" data-icon="writable_book" data-item="block/note_block" width="32" height="32" alt="">
       <div>
         <h2 id="communityTitle">Community songs <span class="c-count" id="communityCount"></span></h2>
-        <p class="note">Songs made by players, from&#32;<a href="https://github.com/flytegg/nbs-songs" target="_blank" rel="noopener">flytegg/nbs-songs</a>&#32;on GitHub. Not made by Seedcraft: each one loads from GitHub when you pick it. Find more on&#32;<a href="https://noteblock.world" target="_blank" rel="noopener">Note Block World</a>&#32;and open them with <b>Open .nbs</b>.</p>
+        <p class="note">Songs made by players, from&#32;<a href="https://github.com/flytegg/nbs-songs" target="_blank" rel="noopener">flytegg/nbs-songs</a>&#32;on GitHub. Not made by Seedcraft: each one loads from GitHub when you pick it. Find more on&#32;<a href="https://noteblock.world" target="_blank" rel="noopener">Note Block World</a>&#32;and open them with <b>Open .nbs or MIDI</b>, or drop a file on the page.</p>
       </div>
     </header>
     <div class="c-tools">
@@ -155,8 +156,12 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       The copper blocks (and their weathered stages) give a trumpet.</p>
     <p>Each step of the song lasts a whole number of redstone ticks (0.1 s each), because repeaters delay in redstone ticks: chain
       repeaters set to 1 to 4 ticks between the note blocks of one step and the next. Notes in the same step are wired to the same
-      line. <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
+      line. <b>Files:</b> open or drop a Note Block Studio file (.nbs) or a MIDI file (.mid, .midi). A MIDI file is turned into note
+      blocks: each part gets the instrument nearest its sound and range, whole parts move by octaves to fit the note blocks' two
+      octaves (and the odd stray note too), drums go to the bass drum, snare and clicks, and the notes are lined up on even steps.
+      <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
   </section>
+  <div class="drop-hint" id="dropHint" hidden aria-hidden="true"><span>Drop a .nbs or MIDI file to open it</span></div>
 </Site>
 
 <style>
@@ -176,6 +181,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .tri { width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 9px; border-color: transparent transparent transparent currentColor; }
   .play.on .tri { width: 9px; height: 10px; border: 0; background: currentColor; }
   .msg:empty { display: none; }
+  .drop-hint { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--s4);
+    background: rgba(0, 0, 0, 0.55); pointer-events: none; }
+  .drop-hint[hidden] { display: none; }
+  .drop-hint span { padding: var(--s4); border: 2px dashed var(--accent-hover); border-radius: var(--radius); background: var(--surface-solid);
+    color: var(--text-strong); text-align: center; }
   .head h2 { line-height: var(--h); }
   .layer-now { color: var(--text-muted); }
 
@@ -282,6 +292,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   import {demoSong, DEMOS} from '../../lib/noteblock-demos';
   import {communityList, communityFile, communityTitle, communityParts, communityCounts, scanCommunity} from '../../lib/noteblock-community';
   import {createEngine, fetchOnlineSounds, soundsFromFolder, saveSounds, savedSounds, forgetSounds, type Engine} from '../../lib/noteblock-audio';
+  import {midiToSong, isMidi} from '../../lib/midi';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
 
@@ -369,9 +380,37 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   $('importBtn').addEventListener('click', () => $('importFile').click());
   $<HTMLInputElement>('importFile').addEventListener('change', async e => {
     const f = (e.target as HTMLInputElement).files?.[0]; (e.target as HTMLInputElement).value = '';
-    if (!f) return;
-    try { openNbs(new Uint8Array(await f.arrayBuffer()), f.name.replace(/\.nbs$/i, ''), null); }
-    catch (err) { say(`That file couldn't be read: ${(err as Error).message}`); }
+    if (f) openFile(f);
+  });
+  /** A picked or dropped file: a MIDI file (by its name or its first bytes) or a .nbs file. */
+  async function openFile(f: File) {
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      if (/\.(midi?|kar|rmi)$/i.test(f.name) || isMidi(bytes)) openMidi(bytes, f.name.replace(/\.(midi?|kar|rmi)$/i, ''));
+      else openNbs(bytes, f.name.replace(/\.nbs$/i, ''), null);
+    } catch (err) { say(`That file couldn't be opened. ${(err as Error).message}`); }
+  }
+  /** Turn a MIDI file into a song, open it and play it. */
+  function openMidi(bytes: Uint8Array, fallbackName: string) {
+    const {song: s, notes} = midiToSong(bytes, {name: fallbackName});
+    stop(); remember();
+    song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
+    renderAll(); changed();
+    say(`Opened “${s.name}” from MIDI: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'}.${notes.length ? ' ' + notes.join(' ') : ''}`);
+    play(0);
+  }
+  // drag and drop anywhere on the page
+  const dropHint = $('dropHint');
+  let dragDepth = 0;
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; dropHint.hidden = false; });
+  addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; });
+  addEventListener('dragleave', e => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; dropHint.hidden = true; } });
+  addEventListener('drop', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); dragDepth = 0; dropHint.hidden = true;
+    const f = e.dataTransfer!.files[0];
+    if (f) openFile(f);
   });
   /** Open .nbs bytes as the song (`community`: its file name in the community collection, for the link). */
   function openNbs(bytes: Uint8Array, fallbackName: string, community: string | null, fromLink = false) {
