@@ -30,7 +30,7 @@ const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9
 const enterDist = () => Math.min(lodOn() ? exitDist() - 300 : ENTER, useConductor() && opts.exact ? EXACT_DIST - 60 : Infinity);
 // zoomed right out: the whole world, border and all (a deliberate choice: no closer cap, even though the coarsest tiles blur biomes)
 const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);
-const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
+const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 60));                // the map's coarsest level (blocks per pixel): the whole world ~60 px tall, so far out a map pixel is a few screen pixels
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
@@ -1145,7 +1145,13 @@ function pump() {
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
 const zoomOf = H => H / (2 * cam.dist * TAN3);
-function mapBpp(W, H) { return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(1 / zoomOf(H))))); }
+// zoomed far out (past FAR_BPP blocks a screen pixel) a map pixel is drawn PIXEL_FAR screen pixels wide, crisp: chunky
+// pixel art of real biomes instead of one-pixel static (the owner's choice; never blur or blend it)
+const FAR_BPP = 256, PIXEL_FAR = 4;
+function mapBpp(W, H) {
+    const per = 1 / zoomOf(H), want = per > FAR_BPP ? Math.max(FAR_BPP * 2, per * PIXEL_FAR) : per;
+    return Math.min(MAX_BPP, Math.max(2, 2 ** Math.ceil(Math.log2(want))));
+}
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
  *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
 function visibleMapTiles(W, H, bpp, grow = 1) {
@@ -1174,8 +1180,8 @@ function drawMap(W, H, dpr) {
     let fallback = 0, mapHave = 0, mapWant = 0;
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
     // zoomed far out a pixel stands for kilometres: the coarse levels show each pixel's most common biome (exact.js biomeTile),
-    // a little stepped back so the grid, the border and the size of the world read first
-    ctx.globalAlpha = Math.max(0.6, Math.min(1, 1 - Math.log2(bpp / 1024) * 0.05));
+    // (drawn at full strength: the far-out map is crisp pixel art, not faded)
+    ctx.globalAlpha = 1;
     for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
         const x = tx * span - cam.x, y = tz * span - cam.z;
         let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
@@ -1614,7 +1620,8 @@ let caveForce = null;   // (caveDiff: the frame drawn both ways)
 let noCull = false;   // (cullDiff: every chunk section drawn, as #nocull)
 function caveView(c) {
     if (caveForce !== null) return caveForce;
-    if (params.has('allcaves') || underground) return true;
+    // flying (noclip through rock): always, or caves pop in and out as the camera crosses the ground
+    if (params.has('allcaves') || underground || c.fly) return true;
     const h = exact ? exactInfo(c.pos[0], c.pos[2])?.h : world.sample(c.pos[0], c.pos[2]);
     return h === undefined || h === null || c.pos[1] < h + 10;
 }
@@ -1656,7 +1663,8 @@ function draw3D(c) {
     if (visible.length) {
         // no culling with #nocull, or when the camera sits in solid ground (fly camera in rock: it sees out through it)
         // the nether's slice view looks in through the cut: the roof (generated in full) mustn't hide the sections under it
-        if (params.has('nocull') || noCull || sliced || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
+        // (no section culling while flying: from inside rock the walk can't see past it, so chunks blinked out as you clipped through)
+        if (params.has('nocull') || noCull || sliced || c.fly || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
     }
     visible.sort((a, b) => (a[1] + 8) ** 2 + (a[2] + 8) ** 2 - (b[1] + 8) ** 2 - (b[2] + 8) ** 2);   // near first: hidden fragments fail the depth test early
     gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
