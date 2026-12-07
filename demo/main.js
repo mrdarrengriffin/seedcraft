@@ -401,17 +401,16 @@ const FACE_W = 1024;
 const FACE_VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
 uniform highp usampler2D uFaces;
-uniform mat4 uVP; uniform vec3 uOrigin, uCamFrac; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
+uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
-out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi; flat out uvec2 vId;
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
   uint a = face.x, b = face.y, l2 = face.z;
   int q = quadOf(b), biome = uPal[int((b >> 16u) & 15u)];
-  vId = uvec2(a & 0xFFFFu | uint(fi & 0xFF) << 16, uint(q));   // (uDebug: which face)
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);
@@ -436,9 +435,6 @@ void main() {
   vec3 pos = uOrigin + vec3(float(a & 15u), float(((a >> 8u) & 255u) | ((b >> 15u) & 1u) << 8u), float((a >> 4u) & 15u)) + cp;
   int offType = (fl >> 1) & 3;
   if (offType > 0) pos += vec3((float((b >> 20u) & 15u) / 15.0 - 0.5) * 0.5, (float((b >> 24u) & 15u) / 15.0 - 1.0) * 0.2, (float((b >> 28u) & 15u) / 15.0 - 0.5) * 0.5);
-  // pos is relative to the camera's whole block (uOrigin: whole numbers), so a corner two chunks share comes out bit for bit the
-  // same from both (small whole numbers and model fractions add exactly); the camera's fraction is in uVP. Relative to the eye:
-  vec3 rel = pos - uCamFrac;
   vec4 ti = texelFetch(uTexInfo, ivec2(int(info.x + 0.5), 0), 0);
   float layer = ti.x;
   if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
@@ -449,18 +445,17 @@ void main() {
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
   uint sky = (l2 >> uint(c * 5)) & 31u, blk = ((l2 >> uint(20 + c * 3)) & 7u) | (((a >> uint(24 + c * 2)) & 3u) << 3u);
   vSL = (fl & 1) != 0 ? vec2(-1.0) : min(vec2(max(float(sky) * 0.5, uSkyMin), float(blk) * 0.5), vec2(15.0));   // uSkyMin: the nether's slice view
-  float dl = length(rel) / 26.0;
+  float dl = length(pos) / 26.0;
   vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
   vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
-  vFog = smoothstep(uFog.x, uFog.y, length(rel.xz - uTarget));
-  vY = rel.y;
+  vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
+  vY = pos.y;
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uSolid; uniform float uDay, uLamp, uCutY, uHide;
-in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; flat in uvec2 vId; out vec4 o;
-uniform int uDebug, uChunkId;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
   return mix(b, 1.0 - g * g * g * g, 0.5);
@@ -471,9 +466,8 @@ void main() {
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
-  if (uSolid == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;   // (uSolid: __demo.seams, no cut-outs)
-  if (uDebug == 1) { o = vec4(float(vId.y & 255u) / 255.0, float(vId.y >> 8u) / 255.0, float(uChunkId & 255) / 255.0, 1.0); return; }   // __demo.faceAt
-  if (uDebug == 2) { o = vec4(float(vId.x & 255u) / 255.0, float((vId.x >> 8u) & 255u) / 255.0, float(uChunkId >> 8) / 255.0, 1.0); return; }
+  if (uBack == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;
+  if (uBack == 2) { o = vec4(1.0, 0.0, 1.0, 1.0); return; }   // (__demo.holes: a back face, cut-outs drawn whole)
   if (uPass == 2) { o = vec4(mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }   // a back face seen through the cut: the solid's cap
   vec3 light;
   if (vSL.x < 0.0) light = vec3(1.0);   // emissive
@@ -811,8 +805,6 @@ function groundAt(c, px, py, w, h) {
     const t = (ground - c.pos[1]) / dir[1];
     return [c.pos[0] + dir[0] * t, c.pos[2] + dir[2] * t];
 }
-/** m (column-major 4x4) times a translation by (x, y, z). */
-function translated(m, x, y, z) { const o = Float32Array.from(m); for (let r = 0; r < 4; r++) o[12 + r] = m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]; return o; }
 function frustumPlanes(m) { const pl = []; for (const [s, k] of [[1, 0], [-1, 0], [1, 1], [-1, 1], [1, 2], [-1, 2]]) pl.push([m[3] + s * m[k], m[7] + s * m[4 + k], m[11] + s * m[8 + k], m[15] + s * m[12 + k]]); return pl; }
 const boxVisible = (pl, x0, y0, z0, x1, y1, z1) => pl.every(p => p[0] * (p[0] > 0 ? x1 : x0) + p[1] * (p[1] > 0 ? y1 : y0) + p[2] * (p[2] > 0 ? z1 : z0) + p[3] >= 0);
 function enterFly() {
@@ -1578,7 +1570,7 @@ function chunkRuns(ch, ox, oz, cy, caves = true) {
     let n = 0, a0 = -1, a1 = -1, faces = 0;
     for (let gg = 0; gg < ng; gg++) {
         const g = gg < GROUPS ? gg : gg - GROUPS;
-        if ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0)) continue;   // all facing away
+        if (!holeTest && ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0))) continue;   // all facing away (holes: their back sides)
         if (gg >= EDGE_GROUP && gg < GROUPS) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
         const base = gg * SECTIONS;
         for (let sy = 0; sy < SECTIONS; sy++) {
@@ -1586,7 +1578,7 @@ function chunkRuns(ch, ox, oz, cy, caves = true) {
             const s0 = off[base + sy], s1 = off[base + sy + 1];
             if (s1 <= s0) continue;
             const y0 = MINY + sy * 16 - cy;
-            if ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0)) continue;
+            if (!holeTest && ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0))) continue;
             if (s0 === a1) { a1 = s1; continue; }
             if (a1 > a0) { runCounts[n] = (a1 - a0) * 6; runOffsets[n] = a0 * 24; faces += a1 - a0; n++; }
             a0 = s0; a1 = s1;
@@ -1621,8 +1613,7 @@ function chunkHide(ch, now, lodDraw) {
 }
 let caveForce = null;   // (caveDiff: the frame drawn both ways)
 let noCull = false;   // (cullDiff: every chunk section drawn, as #nocull)
-let passOff = {}, faceDebug = 0, debugChunks = [];   // (passDiff: a pass left out)
-let seamTest = false, seamLod = false, seamSolid = false, looseFaces = false;   // (seams: only the exact chunks, over a magenta clear colour; loose: origins relative to the eye, as before)
+let holeTest = false;   // (holes: the chunk faces' back sides drawn magenta where nothing nearer hides them)
 function caveView(c) {
     if (caveForce !== null) return caveForce;
     if (params.has('allcaves') || underground) return true;
@@ -1633,17 +1624,17 @@ function draw3D(c) {
     programsReady();
     if (timerExt) gpuPoll();
     gpuBegin('clear');
-    const day = opts.sun, skyCol = seamTest ? [1, 0, 1] : DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    if (!seamTest && !passOff.sky && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    if (!DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
     const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
-    const lodDraw = (!seamTest || seamLod) && !passOff.lod && lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
     let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
     for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
@@ -1658,7 +1649,7 @@ function draw3D(c) {
     const pl = frustumPlanes(c.VP);
     const visible = [], caves = caveView(c);
     stats.caves = caves;
-    if (opts.exact && !passOff.chunks) for (const ch of chunks.values()) {
+    if (opts.exact) for (const ch of chunks.values()) {
         const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
         if (boxVisible(pl, ox, MINY - c.pos[1], oz, ox + 16, ch.maxY + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
     }
@@ -1671,12 +1662,9 @@ function draw3D(c) {
     }
     visible.sort((a, b) => (a[1] + 8) ** 2 + (a[2] + 8) ** 2 - (b[1] + 8) ** 2 - (b[2] + 8) ** 2);   // near first: hidden fragments fail the depth test early
     gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
-    // chunk faces relative to the camera's whole block (see FACE_VS): uOrigin whole numbers, the fraction moved into the matrix
-    const cb = looseFaces ? c.pos : c.pos.map(Math.floor), cf = c.pos.map((v, i) => v - cb[i]), faceVP = translated(c.VP, -cf[0], -cf[1], -cf[2]);   // (looseFaces: as before, for seams)
-    const faceOrigin = ch => gl.uniform3f(U.uOrigin, ch.cx * 16 - cb[0], MINY - cb[1], ch.cz * 16 - cb[2]);
-    gl.uniformMatrix4fv(U.uVP, false, faceVP); gl.uniform3f(U.uCamFrac, ...cf); gl.uniform1i(U.uSolid, (seamTest || faceDebug) && seamSolid ? 1 : 0); gl.uniform1i(U.uDebug, faceDebug); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
-    gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0);
+    gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
     gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
@@ -1684,18 +1672,28 @@ function draw3D(c) {
         if (!runs) continue;
         const age = (now - ch.born) / 700;
         gl.uniform4f(U.uTint, 0.2, 1, 0.35, opts.tint ? Math.max(0.18, 0.75 * (1 - age)) : 0);
-        gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
-        faceOrigin(ch); gl.uniform1iv(U.uPal, ch.pal); if (faceDebug) { debugChunks.push(ch); gl.uniform1i(U.uChunkId, debugChunks.length); }
+        gl.uniform1f(U.uHide, holeTest ? 0 : chunkHide(ch, now, lodDraw));
+        gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
         gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
         if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
         else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
         calls++; faces += runCounts.faces; solids += ch.solids;
     }
+    if (holeTest) {   // the same faces' back sides, behind every front side: one shows only through a hole into the solid
+        gl.cullFace(gl.FRONT); gl.depthFunc(gl.LESS); gl.uniform1i(U.uBack, 2);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.opaque || !ch.vis) continue;
+            const runs = chunkRuns(ch, ox, oz, c.pos[1], caves); if (!runs) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+            for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
+        }
+        gl.cullFace(gl.BACK); gl.depthFunc(gl.LEQUAL); gl.uniform1i(U.uBack, 0);
+    }
     if (sliced && visible.length) {   // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark
         gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
             if (!ch.opaque || ch.maxY <= netherCut) continue;
-            faceOrigin(ch); gl.uniform1iv(U.uPal, ch.pal);
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
             gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex); gl.drawElements(gl.TRIANGLES, ch.opaque.count * 6, gl.UNSIGNED_INT, 0); calls++;
         }
         gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
@@ -1707,7 +1705,7 @@ function draw3D(c) {
         for (const pass of [0, 1]) { const r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null, pass)); calls += r.calls; tris += r.tris; }
         stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
     }
-    else if (!seamTest && opts.surface && tiles.size && !underground) {
+    else if (opts.surface && tiles.size && !underground) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
         gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
@@ -1722,14 +1720,14 @@ function draw3D(c) {
         }
     }
     gpuEnd(); gpuBegin('translucent');
-    if (visible.length && !faceDebug) {   // translucent: water, stained glass, ice — blended, no depth writes
+    if (visible.length && !holeTest) {   // translucent: water, stained glass, ice — blended, no depth writes
         gl.useProgram(faceProg.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
         gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
         gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
         visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
         for (const [ch, ox, oz] of visible) {
             if (!ch.water || !ch.vis) continue;
-            faceOrigin(ch); gl.uniform1iv(U.uPal, ch.pal); gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal); gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
             gl.bindTexture(gl.TEXTURE_2D, ch.water.tex); gl.drawElements(gl.TRIANGLES, ch.water.count * 6, gl.UNSIGNED_INT, 0);
             calls++; faces += ch.water.count;
         }
@@ -1738,7 +1736,7 @@ function draw3D(c) {
     gl.bindVertexArray(null);
     gpuEnd();
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
-    if (!seamTest && !passOff.clouds && opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
+    if (!holeTest && opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
     if (found) drawBoxes3D(c, found);
@@ -2243,7 +2241,7 @@ function drawTwice(setA, setB) {
             cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
         }
         return {diff, pixels: W * H, A, B, mask};
-    } finally { performance.now = realNow; caveForce = null; noCull = false; passOff = {}; looseFaces = false; lod.faceCull = true; lod.plainWide = true; }
+    } finally { performance.now = realNow; caveForce = null; noCull = false; lod.faceCull = true; lod.plainWide = true; }
 }
 function caveDiff() {
     const r = drawTwice(() => { caveForce = true; }, () => { caveForce = false; });
@@ -2251,103 +2249,26 @@ function caveDiff() {
 }
 /** Every chunk section drawn, then only those the section walk reaches: hidden sections only, so (next to) nothing may change. */
 const cullDiff = () => drawTwice(() => { noCull = true; }, () => { noCull = false; });
-/** Test hook: this frame with only the exact chunks over magenta (no far view, sky, clouds): magenta pixels between drawn
- *  pixels on both sides (left and right, or above and below) are cracks between faces. Returns the count and a mask. */
-function seams(loose = false) {
+/** Test hook: this frame (far view included, no water or clouds, cut-outs drawn whole) with the chunk faces' back sides drawn
+ *  magenta: a magenta pixel looks into a chunk's solid through a hole (a missing face, a crack). Returns the count and a mask. */
+function holes() {
     const c = lastCam; if (!c || fade <= 0) return null;
     const t = performance.now(), realNow = performance.now, W = glCanvas.width, H = glCanvas.height, a = new Uint8Array(W * H * 4);
-    try { performance.now = () => t; seamTest = true; looseFaces = loose; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); }
-    finally { performance.now = realNow; seamTest = false; looseFaces = false; }
-    const bg = i => a[i] === 255 && a[i + 1] === 0 && a[i + 2] === 255;
-    const mark = new Uint8Array(W * H); let cracks = 0, open = 0;
-    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
-        const i = (y * W + x) * 4; if (!bg(i)) continue; open++;
-        if (!((!bg(i - 4) && !bg(i + 4)) || (!bg(i - W * 4) && !bg(i + W * 4)))) continue;
-        // a crack is a thin line: few background pixels around it (holes in leaves against the open sky are clumps)
-        let near = 0; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && bg((yy * W + xx) * 4)) near++; }
-        if (near <= 6) { cracks++; mark[y * W + x] = 1; }
-    }
+    try { performance.now = () => t; holeTest = true; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); }
+    finally { performance.now = realNow; holeTest = false; }
+    const hole = i => a[i] === 255 && a[i + 1] === 0 && a[i + 2] === 255;
+    let n = 0; for (let i = 0; i < a.length; i += 4) if (hole(i)) n++;
     let mask = null;
-    if (cracks) {
+    if (n) {   // the holes (magenta) over the frame dimmed, as a PNG data URL
         const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx2 = cv.getContext('2d'), im = cx2.createImageData(W, H);
-        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = ((H - 1 - y) * W + x) * 4, o = (y * W + x) * 4, m = mark[(H - 1 - y) * W + x];
-            im.data[o] = m ? 255 : a[i] >> 2; im.data[o + 1] = m ? 255 : a[i + 1] >> 2; im.data[o + 2] = m ? 0 : a[i + 2] >> 2; im.data[o + 3] = 255; }
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = ((H - 1 - y) * W + x) * 4, o = (y * W + x) * 4, h = hole(i);
+            im.data[o] = h ? 255 : a[i] >> 2; im.data[o + 1] = h ? 0 : a[i + 1] >> 2; im.data[o + 2] = h ? 255 : a[i + 2] >> 2; im.data[o + 3] = 255; }
         cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
     }
-    return {cracks, open, pixels: W * H, mask};
+    return {holes: n, pixels: W * H, mask};
 }
-/** Test hook: chunks only, then chunks and far view, both over magenta: pixels where a chunk face was drawn and the far view
- *  changed it are far view showing over (or through) the exact chunks. */
-function lodOver() {
-    const c = lastCam; if (!c || fade <= 0) return null;
-    const t = performance.now(), realNow = performance.now, W = glCanvas.width, H = glCanvas.height, a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
-    try { performance.now = () => t; seamTest = true; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a);
-        seamLod = true; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b); }
-    finally { performance.now = realNow; seamTest = false; seamLod = false; }
-    let over = 0; const mark = new Uint8Array(W * H);
-    for (let i = 0, k = 0; i < a.length; i += 4, k++) if (!(a[i] === 255 && a[i + 1] === 0 && a[i + 2] === 255) && (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2])) { over++; mark[k] = 1; }
-    let mask = null;
-    if (over) {
-        const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx2 = cv.getContext('2d'), im = cx2.createImageData(W, H);
-        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = ((H - 1 - y) * W + x) * 4, o = (y * W + x) * 4, m = mark[(H - 1 - y) * W + x];
-            im.data[o] = m ? 0 : a[i] >> 2; im.data[o + 1] = m ? 255 : a[i + 1] >> 2; im.data[o + 2] = m ? 255 : a[i + 2] >> 2; im.data[o + 3] = 255; }
-        cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
-    }
-    return {over, pixels: W * H, mask};
-}
-/** Test hook: which chunk face is drawn at each pixel of the box (x0, y0, w, h; canvas pixels, y from the top): [cx, cz, x, y, z, quad] */
-function faceAt(x0, y0, w, h) {
-    const c = lastCam; if (!c || fade <= 0) return null;
-    const W = glCanvas.width, H = glCanvas.height, t = performance.now(), realNow = performance.now, out = [], A = new Uint8Array(w * h * 4), B = new Uint8Array(w * h * 4);
-    try {
-        performance.now = () => t; passOff = {lod: true, sky: true, clouds: true};
-        faceDebug = 1; debugChunks = []; draw3D(c); gl.readPixels(x0, H - y0 - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, A); const chs = debugChunks;
-        faceDebug = 2; debugChunks = []; draw3D(c); gl.readPixels(x0, H - y0 - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, B);
-        for (let y = h - 1; y >= 0; y--) { const row = []; for (let x = 0; x < w; x++) { const i = (y * w + x) * 4, ch = chs[(A[i + 2] | B[i + 2] << 8) - 1];
-            row.push(ch ? [ch.cx, ch.cz, B[i] & 15, B[i + 1] + MINY, B[i] >> 4, A[i] | A[i + 1] << 8] : null); } out.push(row); }
-    } finally { performance.now = realNow; faceDebug = 0; passOff = {}; }
-    return out;
-}
-/** Test hook: pixels inside one face (same face left and right, or above and below) where another face, or nothing, shows:
- *  cracks and z-fighting. Cut-outs drawn solid. Returns the count and samples [x, y, centre face, neighbour face]. */
-function faceLines(solid = false) {
-    const c = lastCam; if (!c || fade <= 0) return null;
-    const W = glCanvas.width, H = glCanvas.height, t = performance.now(), realNow = performance.now, A = new Uint8Array(W * H * 4), B = new Uint8Array(W * H * 4);
-    let chs;
-    try {
-        performance.now = () => t; passOff = {lod: true, sky: true, clouds: true}; seamSolid = solid;
-        faceDebug = 1; debugChunks = []; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, A); chs = debugChunks;
-        faceDebug = 2; debugChunks = []; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, B);
-    } finally { performance.now = realNow; faceDebug = 0; passOff = {}; seamSolid = false; }
-    const id = new Float64Array(W * H);
-    for (let k = 0, i = 0; k < W * H; k++, i += 4) id[k] = A[i + 2] | B[i + 2] ? (A[i + 2] | B[i + 2] << 8) * 2 ** 32 + (A[i] | A[i + 1] << 8) * 65536 + (B[i] | B[i + 1] << 8) : 0;
-    const dec = v => { if (!v) return null; const ch = chs[Math.floor(v / 2 ** 32) - 1], q = Math.floor(v / 65536) % 65536, p = v % 65536; return ch ? [ch.cx, ch.cz, p & 15, (p >> 8) + MINY, (p >> 4) & 15, q] : null; };
-    let n = 0; const samples = [], cat = {none: 0, chunk: 0, block: 0, other: 0}, ex = {none: [], chunk: [], block: [], other: []};
-    const chunkOf = v => Math.floor(v / 2 ** 32), posOf = v => v % 65536;
-    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
-        const k = y * W + x, v = id[k];
-        let f = 0;
-        if (id[k - 1] && id[k - 1] === id[k + 1] && v !== id[k - 1]) f = id[k - 1];
-        else if (id[k - W] && id[k - W] === id[k + W] && v !== id[k - W]) f = id[k - W];
-        if (!f) continue;
-        n++; const kind = !v ? 'none' : chunkOf(v) !== chunkOf(f) ? 'chunk' : posOf(v) === posOf(f) ? 'block' : 'other';
-        cat[kind]++; if (ex[kind].length < 12) ex[kind].push([x, H - 1 - y, dec(v), dec(f)]);
-    }
-    return {n, cat, ex};
-}
-/** Test hook: this frame (passOff: {lod, sky, clouds, chunks}) as a PNG data URL. */
-function grabFrame(off = {}) {
-    const c = lastCam; if (!c || fade <= 0) return null;
-    const W = glCanvas.width, H = glCanvas.height, t = performance.now(), realNow = performance.now, a = new Uint8Array(W * H * 4);
-    try { performance.now = () => t; passOff = off; draw3D(c); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); } finally { performance.now = realNow; passOff = {}; }
-    const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx2 = cv.getContext('2d'), im = cx2.createImageData(W, H);
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = ((H - 1 - y) * W + x) * 4, o = (y * W + x) * 4; im.data[o] = a[i]; im.data[o + 1] = a[i + 1]; im.data[o + 2] = a[i + 2]; im.data[o + 3] = 255; }
-    cx2.putImageData(im, 0, 0); return cv.toDataURL('image/png');
-}
-const looseDiff = () => drawTwice(() => { looseFaces = false; }, () => { looseFaces = true; });
-const passDiff = pass => drawTwice(() => { passOff = {}; }, () => { passOff = {[pass]: true}; });
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
-globalThis.__demo = {caveDiff, lodDiff, cullDiff, seams, lodOver, passDiff, looseDiff, faceAt, faceLines, frame: grabFrame, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
