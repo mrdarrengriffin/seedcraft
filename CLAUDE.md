@@ -160,6 +160,17 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   per commit.
 - **`main` auto-deploys to seedcraft.app** (Workers Builds: `npm run build`, then `npx wrangler deploy`). Push to `main` only
   verified work. Work on a branch or worktree; merge when it's checked.
+- **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
+  in the same branch, before it merges.** Check each one and retake any that no longer match:
+  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
+  - `public/hero.webp`: the landing page background;
+  - `public/explorer-map.webp`: the landing page's map preview;
+  - `public/og.jpg`: the social card;
+  - any picture a tool page or the README links to.
+  Typical triggers are interface, layout or styling changes, new or renamed tools (the tool grid), the logo, and rendering
+  changes. Keep each shot's framing, link and seed (see the README links). Make them on a production build, and update alt
+  text that no longer describes the picture. If a shot can't be retaken (no heavy slot, say), add it to the backlog issue
+  (#2); don't leave it silently stale.
 - **Verify in a real browser on a production build** (`npm run build`, then `python serve.py 8766 --prod` or
   `npm run dev:worker`), not only in `astro dev`. Check at 360 px wide as well as desktop.
 - **Multi-agent safety:**

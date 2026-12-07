@@ -128,3 +128,9 @@ to `main` is a release.
 - The disclaimer stays exactly: "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT."
 - "Minecraft" never appears in a tool's name.
 - No ads, no affiliate links, never ask for Microsoft or Mojang credentials, no searchable directory of players.
+
+## Screenshots
+
+If your change alters how something looks (the interface, the tool grid, the logo, rendering), retake any pictures that show
+it in the same pull request: the README's `docs/*.webp`, `public/hero.webp`, `public/explorer-map.webp` and `public/og.jpg`.
+Use a production build, keep the same framing and seed, and update the alt text if it no longer fits.
