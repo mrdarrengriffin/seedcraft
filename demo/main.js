@@ -1506,13 +1506,15 @@ let vg = null;
 function sectionVisibility(c, pl) {
     const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
     if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 7)};   // each section: queued once, plus at most once more per face it is entered by
-    const {conn, ch, entry, dirs, state, queue} = vg, rr = opts.radius * opts.radius, ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
+    const {conn, ch, entry, dirs, state, queue} = vg;
     state.fill(0);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
         const k = (gx0 + i) + ',' + (gz0 + j), h = chunks.get(k), cell = j * G + i;
         ch[cell] = h ?? null;
         if (h) h.vis = 0;
-        conn[cell] = h ? h.conn ?? OPEN_CONN : (gx0 + i - ccx) ** 2 + (gz0 + j - ccz) ** 2 <= rr ? OPEN_CONN : null;
+        // a column with no chunk is open, inside the render radius or not: an orbit camera far out (tilted, zoomed out, or swung
+        // past the disc of loaded chunks) sees them across columns that have none, so the walk must cross those too
+        conn[cell] = h ? h.conn ?? OPEN_CONN : OPEN_CONN;
     }
     let qt = 0;
     const inView = (cell, sy) => {
@@ -1521,7 +1523,7 @@ function sectionVisibility(c, pl) {
     };
     const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
     const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
-    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS && conn[ez * G + ex]) {
+    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS) {
         if (!conn[ez * G + ex][ey]) return false;   // the camera's section is solid (or sealed): it is inside rock
         const n = (ez * G + ex) * SECTIONS + ey; state[n] = 1; entry[n] = 64; dirs[n] = 0; queue[qt++] = n;   // entry 64: the start, any way out
     } else {   // camera outside the walkable box (high above the world, or beyond the loaded area): enter from every side it can see
@@ -1608,6 +1610,7 @@ function chunkHide(ch, now, lodDraw) {
     return Math.max(0, 1 - (now - (ch.covSince ?? 0)) / DISSOLVE_MS);
 }
 let caveForce = null;   // (caveDiff: the frame drawn both ways)
+let noCull = false;   // (cullDiff: every chunk section drawn, as #nocull)
 function caveView(c) {
     if (caveForce !== null) return caveForce;
     if (params.has('allcaves') || underground) return true;
@@ -1652,7 +1655,7 @@ function draw3D(c) {
     if (visible.length) {
         // no culling with #nocull, or when the camera sits in solid ground (fly camera in rock: it sees out through it)
         // the nether's slice view looks in through the cut: the roof (generated in full) mustn't hide the sections under it
-        if (params.has('nocull') || sliced || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
+        if (params.has('nocull') || noCull || sliced || !sectionVisibility(c, pl)) for (const [ch] of visible) ch.vis = 0xffffff;
     }
     visible.sort((a, b) => (a[1] + 8) ** 2 + (a[2] + 8) ** 2 - (b[1] + 8) ** 2 - (b[2] + 8) ** 2);   // near first: hidden fragments fail the depth test early
     gl.useProgram(faceProg.p); gl.enable(gl.CULL_FACE); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.uniform1i(U.uFaces, 6);
@@ -2207,7 +2210,8 @@ function renderStats() {
 
 // debugging/profiling hook (read-only use from the console)
 /** Test hooks: this frame drawn two ways (same camera and clock), the pixels that differ. caveDiff: with every chunk face, then
- *  without the cave faces. lodDiff: the far view whole, then only its faces that can face the eye. */
+ *  without the cave faces. lodDiff: the far view whole, then only its faces that can face the eye. cullDiff: every chunk
+ *  section, then only those the section walk reaches. */
 function drawTwice(setA, setB) {
     const c = lastCam; if (!c || fade <= 0) return null;
     const t = performance.now(), realNow = performance.now, W = glCanvas.width, H = glCanvas.height, a = new Uint8Array(W * H * 4), b = new Uint8Array(W * H * 4);
@@ -2224,14 +2228,16 @@ function drawTwice(setA, setB) {
             cx2.putImageData(im, 0, 0); mask = cv.toDataURL('image/png');
         }
         return {diff, pixels: W * H, A, B, mask};
-    } finally { performance.now = realNow; caveForce = null; lod.faceCull = true; lod.plainWide = true; }
+    } finally { performance.now = realNow; caveForce = null; noCull = false; lod.faceCull = true; lod.plainWide = true; }
 }
 function caveDiff() {
     const r = drawTwice(() => { caveForce = true; }, () => { caveForce = false; });
     return r && {diff: r.diff, pixels: r.pixels, facesAll: r.A.faces, facesSurf: r.B.faces, caveNow: caveView(lastCam), mask: r.mask};
 }
+/** Every chunk section drawn, then only those the section walk reaches: hidden sections only, so (next to) nothing may change. */
+const cullDiff = () => drawTwice(() => { noCull = true; }, () => { noCull = false; });
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
-globalThis.__demo = {caveDiff, lodDiff, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {caveDiff, lodDiff, cullDiff, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
