@@ -3,6 +3,7 @@
 // verbatim into dist/demo/ (its module workers use new URL(…, import.meta.url), which bundling would break).
 import {defineConfig} from 'astro/config';
 import passthrough from './integrations/passthrough.mjs';
+import buildId from './integrations/build-id.mjs';
 
 // Cross-origin isolation, as public/_headers gives the live site, so crossOriginIsolated is true in dev and preview too
 const isolation = {'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp'};
@@ -26,5 +27,5 @@ export default defineConfig({
         // only the site's own code: Vite's default would crawl every .html in the repository (tools/, demo/) for imports
         optimizeDeps: {entries: ['src/**/*.{astro,ts}']},
     },
-    integrations: [passthrough({dirs: ['demo']})],
+    integrations: [passthrough({dirs: ['demo']}), buildId()],   // build-id last: it hashes what the others wrote
 });

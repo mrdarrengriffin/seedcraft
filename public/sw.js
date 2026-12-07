@@ -1,21 +1,21 @@
-// sw.js — the app shell (the page, its styles and its ~80 modules) from Cache Storage on repeat visits, so the page starts
-// without waiting on the network: stale-while-revalidate, one whole generation of files at a time.
+// sw.js — the app shell (the page, its styles and its ~80 modules) from Cache Storage, one deploy at a time, and a new deploy
+// at the very next page load.
 //
-// Every same-origin GET (no Range requests, no attached data under /_blob/) is answered from the current generation, a
-// cache filled as the page asks for files (a file it lacks comes from the network and joins it). After each page load, the
-// files of the current generation are revalidated in the background (conditional requests: mostly 304s) into a new
-// generation, which becomes current at the next page load, never during one: a page and its workers run one consistent set of
-// modules, and a deploy shows up on the visit after the one that saw it. The game data (Mojang, IndexedDB) never passes here.
-// Registered by demo/app.js on seedcraft.app (and locally with #sw; #nosw removes it), with scope / : it serves every page of the
-// site the same way (the landing page, /explorer/, each tool at /<slug>/, Astro's /_astro/ files and the engine at /demo/). Server-side
-// answers (Cloudflare Workers under /api/) are never cached here. Cached responses keep their headers, COOP/COEP included, so
-// pages stay cross-origin isolated.
-const PREFIX = 'seedcraft-shell-', DONE = '/__generation-complete', SWEEP_GAP = 30e3, META = 'seedcraft-sw-meta', LAST = '/__current';
-let current = null, lastSweep = 0, sweeping = null;
-// The browser stops an idle service worker and starts it again for the next request, which forgets `current`. A page whose
-// workers were still loading modules then got the newest generation for the rest, a mix of two deploys (the page expecting one
-// generator, its workers running another). So the generation chosen at the last page load is kept in a small cache of its own
-// and read back on a restart; a new generation is still only picked by a page load.
+// Each deploy has an id (dist/build.json, a hash of the whole build: integrations/build-id.mjs). At every page load the
+// worker asks for it from the network, uncached (a few bytes; given up after a moment, offline or on a slow network). A new
+// id starts a new generation, an empty cache named after it: the page and every file it then asks for come from the network
+// (revalidated, so unchanged files are 304s from the browser's own cache) and are kept for the next visit. The same id
+// serves everything from the generation's cache, without waiting on the network.
+//
+// A page and its module workers always run one deploy: each page (and each worker it starts) keeps the generation it loaded
+// with, even after another tab has moved on to a newer one. The last two generations are kept for tabs still open on the older.
+// Registered by demo/app.js and src/layouts/Site.astro on seedcraft.app (locally only with #sw; #nosw removes it), scope /.
+// Server-side answers (/api/), attached data (/_blob/), Range requests and the game data (Mojang, IndexedDB) never pass here.
+// Cached responses keep their headers, COOP/COEP included, so pages stay cross-origin isolated.
+const PREFIX = 'seedcraft-shell-', META = 'seedcraft-sw-meta', LAST = '/__current', BUILD = '/build.json', ID_WAIT = 2500;
+let current = null;                  // the newest generation a page loaded with
+const byClient = new Map();          // client id (page or worker) → its generation
+
 async function remembered() {
     const r = await (await caches.open(META)).match(LAST).catch(() => null);
     return r ? r.text() : null;
@@ -23,33 +23,48 @@ async function remembered() {
 async function remember(name) { await (await caches.open(META)).put(LAST, new Response(name)).catch(() => {}); }
 
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', e => e.waitUntil((async () => {
+    // generations of the old scheme (numbered, refreshed in the background) go: they could be a deploy or more behind
+    for (const n of await caches.keys()) if (n.startsWith(PREFIX) && /^\d+$/.test(n.slice(PREFIX.length))) await caches.delete(n);
+    await self.clients.claim();
+})()));
 
-const genOf = name => Number(name.slice(PREFIX.length));
-async function generations() { return (await caches.keys()).filter(n => n.startsWith(PREFIX) && Number.isFinite(genOf(n))).sort((a, b) => genOf(a) - genOf(b)); }
-/** At a page load: the newest complete generation (a finished sweep), else the newest one, else a new one. */
-async function pickCurrent() {
-    const names = await generations();
-    let pick = null;
-    for (const n of names) if (await (await caches.open(n)).match(DONE)) pick = n;
-    const previous = current ?? await remembered();
-    current = pick ?? names[names.length - 1] ?? PREFIX + 1;
-    remember(current);
-    // keep the generation before this one too: another tab opened on it may still be loading its modules or workers
-    const keep = previous && genOf(previous) < genOf(current) ? genOf(previous) : genOf(current);
-    for (const n of names) if (genOf(n) < keep) caches.delete(n);
-    return current;
+/** The deploy's id from the network, or null (offline, slow, or no build.json: a local build without it). */
+async function deployId() {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ID_WAIT);
+    try {
+        const r = await fetch(BUILD, {cache: 'no-store', signal: ac.signal});
+        if (!r.ok) return null;
+        const id = String((await r.json()).id ?? '');
+        return /^[0-9a-z]{6,64}$/i.test(id) ? id : null;
+    } catch { return null; } finally { clearTimeout(t); }
+}
+/** At a page load: the deploy's generation (new if the id changed); offline, the last one. Older generations but one go. */
+async function pickForPage() {
+    const id = await deployId(), last = current ?? await remembered();
+    const name = id ? PREFIX + id : last ?? PREFIX + 'local';
+    if (name !== last) {
+        current = name; remember(name);
+        const keep = new Set([name, last]);
+        for (const n of await caches.keys()) if (n.startsWith(PREFIX) && !keep.has(n)) caches.delete(n);
+    } else current = name;
+    return name;
 }
 const cacheable = r => r.ok && r.status === 200 && r.type === 'basic';
 
-async function respond(req, navigation) {
-    if (!navigation && !current) current = await remembered();   // restarted mid-page: stay on the page's generation
-    const name = navigation || !current ? await pickCurrent() : current, cache = await caches.open(name);
-    const hit = await cache.match(req);
+async function respond(e, req, navigation) {
+    let name;
+    if (navigation) name = await pickForPage();
+    else name = byClient.get(e.clientId) ?? current ?? (current = await remembered()) ?? await pickForPage();
+    // the page's (or, for a worker script, its new worker's) generation from now on
+    const own = navigation || req.destination === 'worker' || req.destination === 'sharedworker' ? e.resultingClientId : '';
+    if (own) byClient.set(own, name);
+    const cache = await caches.open(name), hit = await cache.match(req);
     if (hit) return hit;
-    // a file this generation lacks: never fill it from a newer generation, only from the network (the page's own deploy, or
-    // the newest; the page checks its workers' generator and reloads once if they ever disagree)
-    const r = await fetch(req);
+    // a file this generation lacks comes from the network, revalidated (the browser's HTTP cache may hold an older deploy's
+    // copy for a few minutes), never from another generation
+    // (a page itself: as it is, since a navigation request can't be re-made with options; pages are sent max-age=0 anyway)
+    const r = navigation ? await fetch(req) : await fetch(req, {cache: 'no-cache'});
     if (cacheable(r)) cache.put(req, r.clone()).catch(() => {});
     return r;
 }
@@ -57,29 +72,21 @@ async function respond(req, navigation) {
 // that follows fetches one consistent set from the network
 self.addEventListener('message', e => {
     if (e.data?.type !== 'reset-shell') return;
-    e.waitUntil((async () => { for (const n of await caches.keys()) if (n.startsWith(PREFIX)) await caches.delete(n); current = null; e.source?.postMessage?.({type: 'shell-reset'}); })());
+    e.waitUntil((async () => {
+        for (const n of await caches.keys()) if (n.startsWith(PREFIX)) await caches.delete(n);
+        current = null; byClient.clear(); await (await caches.open(META)).delete(LAST).catch(() => {});
+        e.source?.postMessage?.({type: 'shell-reset'});
+    })());
 });
-/** Revalidate every file of the current generation into the next one; it becomes current at the next page load. */
-async function sweep() {
-    const from = current, cache = await caches.open(from), reqs = (await cache.keys()).filter(r => new URL(r.url).pathname !== DONE);
-    if (!reqs.length) return;
-    const to = PREFIX + (genOf(from) + 1), next = await caches.open(to);
-    let ok = true;
-    await Promise.all(reqs.map(async q => {
-        try { const r = await fetch(q.url, {cache: 'no-cache'}); if (cacheable(r)) await next.put(q.url, r); else ok = false; } catch { ok = false; }
-    }));
-    if (ok) await next.put(DONE, new Response('1')); else await caches.delete(to);   // offline or mid-deploy: try again next time
-}
 
 self.addEventListener('fetch', e => {
     const req = e.request, url = new URL(req.url);
     if (req.method !== 'GET' || url.origin !== location.origin || req.headers.has('range') || url.pathname.startsWith('/_blob/') || url.pathname.startsWith('/api/')
-        || url.pathname === '/sw.js') return;
+        || url.pathname === '/sw.js' || url.pathname === BUILD) return;
     const navigation = req.mode === 'navigate';
-    e.respondWith(respond(req, navigation).catch(() => fetch(req)));
-    if (navigation && Date.now() - lastSweep > SWEEP_GAP && !sweeping) {
-        lastSweep = Date.now();
-        // after the page has had its files (the sweep's requests would compete with the page's own)
-        e.waitUntil(sweeping = new Promise(r => setTimeout(r, 15e3)).then(sweep).catch(() => {}).finally(() => { sweeping = null; }));
-    }
+    e.respondWith(respond(e, req, navigation).catch(() => fetch(req)));
+    // forget closed pages and workers now and then
+    if (navigation && byClient.size > 50) e.waitUntil(self.clients.matchAll({includeUncontrolled: true, type: 'all'}).then(cs => {
+        const live = new Set(cs.map(c => c.id)); for (const k of byClient.keys()) if (!live.has(k)) byClient.delete(k);
+    }));
 });

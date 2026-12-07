@@ -24,7 +24,7 @@ Node ≥ 22.23 (`.node-version`: 24; the tests import `.ts` directly, so Node ne
 | `npm run build` | `astro build` → `dist/` (the whole static site; `demo/` copied verbatim). Fails if a tool is `live` without its page. |
 | `npm run preview` | `astro preview` of `dist/`. |
 | `python serve.py [port] --dist` | Serves `dist/`, follows `_redirects`, answers 404s with `404.html`, no caching. |
-| `python serve.py [port] --prod` | As `--dist`, with seedcraft.app's caching (`/demo/*` 5 min, `/_astro/*` immutable). Use for load-timing and service-worker checks. |
+| `python serve.py [port] --prod` | As `--dist`, with seedcraft.app's caching (`/demo/*` always revalidated, `/_astro/*` immutable, `/build.json` never cached). Use for load-timing and service-worker checks. |
 | `npm run dev:worker` | `wrangler dev --port 8785`: after `npm run build`, serves `dist/` with Cloudflare's own asset server, `_headers`, `_redirects` and the `/api/*` Worker together. |
 | `npm test` | Unit tests (`node --test "test/*.test.ts"`): Worker helpers, MOTD text, blocklist, speedrun filters. Needs no game data. |
 | `npm run check` | `tools/modulepreload.mjs --check`: fails if the Explorer's `<link rel="modulepreload">` list is stale. `node tools/modulepreload.mjs` rewrites it. |
@@ -86,7 +86,7 @@ flowchart LR
 | Meshing and rendering | `world.js` `meshChunk`, `main.js` WebGL section | One quad = 12 bytes in an RGB32UI texture, expanded in the vertex shader. |
 | Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Voxy-style voxels of real block states, from final density at noise-cell corners. |
 | Map and finder | `main.js`, `finder.js`, `finder-job.js`, `vanilla/structures/locate.js`, `vanilla/biome-locate.js` | Structure icons, `/locate`, biome finder. |
-| Service worker | `public/sw.js`, registered by `demo/app.js` | App shell, stale-while-revalidate by **generation** (see Hard rules). Skips `/api/`, Range requests and `/_blob/`. Locally only with `#sw`; `#nosw` unregisters it. |
+| Service worker | `public/sw.js`, registered by `demo/app.js` and `Site.astro` | App shell, one **generation** per deploy (see Hard rules): each page load asks for `/build.json` (a hash of the build, `integrations/build-id.mjs`) uncached; a new id means that load gets the new deploy from the network. Skips `/api/`, Range requests and `/_blob/`. Locally only with `#sw`; `#nosw` unregisters it. |
 
 **Cache keys.** Chunks, map tiles and LOD voxels live in IndexedDB `exact-chunks` (`chunk-cache.js`). Keys come from
 `exact.js` `generatorId` / `mapKeyOf`: `GENERATOR_VERSION` + the **code fingerprint** (`code-fp.js`: a hash of `exact.js` and
@@ -144,8 +144,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 6. **Cross-origin isolation stays on.** COOP `same-origin` and COEP `require-corp` on every page (`public/_headers`,
    `astro.config.mjs`, `integrations/passthrough.mjs`, `serve.py`). SharedArrayBuffer, the shared block-state registry and job
    cancelling depend on it. Anything cross-origin must send CORS or CORP.
-7. **Service-worker generations.** `public/sw.js` serves one whole generation of files per page load and only switches at the
-   next navigation, so a page and its workers never run two deploys. Never fill a generation's miss from another generation,
+7. **Service-worker generations.** `public/sw.js` serves one generation (one deploy, named by `/build.json`'s id) per page and
+   its workers, picked at the page's load, so a page and its workers never run two deploys; a new deploy shows at the next load. Never fill a generation's miss from another generation,
    never cache `/api/`, and keep the `reset-shell` message path (`main.js` uses it if a worker reports different generator
    code).
 8. **After changing imports** in the Explorer's static graph (`demo/app.js`, `demo/main.js` and what they import), run

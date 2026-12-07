@@ -7,8 +7,13 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
+# the engine: always revalidated (304s), never reused unasked: a deploy's page must never run the last deploy's modules
 /demo/*
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
+
+# the deploy's id, asked for at every page load by the service worker (public/sw.js): never from a cache
+/build.json
+  Cache-Control: no-store

@@ -4,8 +4,8 @@ Without flags it serves the repository as it is: the engine's development page i
 The site itself (the landing page, /explorer/, the tool pages) is built by Astro: `npm run build` writes dist/, and
 --dist serves that (or use `npm run dev` / `npm run preview`, which send the same headers).
 
---prod serves dist/ and caches like seedcraft.app (Cloudflare static assets with _headers): demo/* may be reused for 5
-minutes, _astro/* (hashed) for a year, everything else is revalidated (304 Not Modified when unchanged), so repeat-visit
+--prod serves dist/ and caches like seedcraft.app (Cloudflare static assets with _headers): _astro/* (hashed) may be reused
+for a year, build.json is never cached, everything else (demo/* too) is revalidated (304 Not Modified when unchanged), so repeat-visit
 timings (tools/vtest/browser/load-timing.mjs) match the site's. Otherwise nothing is cached (no-store).
 
 The explorer uses module workers, which need http:// rather than file://. The COOP/COEP headers make every page
@@ -48,7 +48,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         if not PROD: self.send_header("Cache-Control", "no-store")
-        elif self.path.startswith("/demo/"): self.send_header("Cache-Control", "public, max-age=300, must-revalidate")
+        elif self.path.startswith("/build.json"): self.send_header("Cache-Control", "no-store")   # the deploy id (public/sw.js)
+        elif self.path.startswith("/demo/"): self.send_header("Cache-Control", "public, max-age=0, must-revalidate")
         elif self.path.startswith("/_astro/"): self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         else: self.send_header("Cache-Control", "public, max-age=0, must-revalidate")
         super().end_headers()
