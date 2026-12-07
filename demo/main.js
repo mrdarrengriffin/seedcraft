@@ -6,6 +6,7 @@ import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBun
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
+import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
 import {sharedRegistry} from './vanilla/surface.js';
 import {createLodView} from './lod-view.js';
@@ -21,7 +22,7 @@ mark('main');
 // The 2D map and every distance <-> zoom conversion use the 3D view's vertical field of view (the FOV slider), so the map
 // and the 3D view frame the same ground at any FOV and the hand-off between them never jumps in scale.
 const BORDER = 29999984;                                       // the world border, ±X and ±Z
-const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, FADE_MS = 200;
+const ARM = 1400, ENTER = 450, EXIT = 900, ENTRY_WAIT = 1000, ENTRY_FAR_WAIT = 400, FADE_MS = 200;
 const MIN_DIST = 12, MAX_3D = 1250;
 // the orbit camera's 3D view hands over to the 2D map beyond exitDist (further out with the far view: the LOD fills the view)
 const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9)) : Math.min(EXIT, MAX_3D);
@@ -636,14 +637,33 @@ const setsOf = json => Object.entries(DIM.sets ?? EXACT_SETS).map(([n, color]) =
     const p = json(`data/minecraft/worldgen/structure_set/${n}.json`)?.placement;
     return p?.type === 'minecraft:random_spread' ? {id: 'minecraft:' + n, color, spacing: p.spacing} : null;
 }).filter(Boolean);
+// The compiled assets' IndexedDB key: the game data in use (its key and size), the compiler's code and its options; null when
+// there's nothing worth keeping (the procedural stand-ins, data not saved in this browser)
+const ASSET_CACHE_VERSION = 1;   // bump when main.js changes what it hands compileAssets (decodePng, the options)
+async function compiledKey(src, {maxLayers, wg}) {
+    if (!src.files || !dataKey) return null;
+    try {
+        let bytes = 0; for (const b of src.files.values()) bytes += b.length;
+        const code = await sourceFingerprint(new URL('./assets.js', import.meta.url).href);
+        return [ASSET_CACHE_VERSION, dataKey, src.files.size, bytes, code, maxLayers, showcase ? 1 : 0, wg ? 1 : 0, VBIOMES.length].join('|');
+    } catch { return null; }
+}
 async function install(src, label) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
     // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
     const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
     if (unsupported) console.info('exact generator: unsupported', unsupported, '- approximate world for', label);
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
-    const compiled = await compileAssets(src, {maxLayers: gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), extraKeys: showcase ? SHOWCASE : [],
-        worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
+    mark('compile0');
+    // a repeat visit with the same game data and compiler reads the compiled assets back instead (asset-cache.js)
+    const maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), saveKey = await compiledKey(src, {maxLayers, wg});
+    let compiled = saveKey && !params.has('nocompiledcache') ? await loadCompiled(saveKey) : null;
+    if (compiled) mark('compiledSaved');
+    else {
+        compiled = await compileAssets(src, {maxLayers, extraKeys: showcase ? SHOWCASE : [],
+            worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
+        if (saveKey) saveCompiled(saveKey, compiled);   // (cloned now, before anything hands its buffers on)
+    }
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
     const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)} : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
@@ -651,9 +671,11 @@ async function install(src, label) {
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
     checkSavedMap(); bootMap = null;
+    mark('compiled');
     await uploadAssets(compiled.gpu);
     warmUp();
     await loadClouds(src.files);
+    mark('assets');
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
@@ -2174,11 +2196,12 @@ function frame(now) {
         if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
             if (!assets) enterAskedAt = now;   // (the safety timeout below counts from when the block assets are in)
-            // exact: every chunk near the target in, and the far view's nodes around it (or 3 s more), so the 3D view never opens
-            // on coarse voxels near the camera nor as an island in an empty sky
+            // exact: every chunk near the target in, so the 3D view never opens on coarse voxels near the camera; the far view's
+            // nodes around it get a moment more (0.4 s), then dissolve in where the visitor already is (waiting for them took
+            // ~2.3 s on every entry)
             const exactIn = nearExact.want > 0 && nearExact.have >= nearExact.want;
             if (!exactIn) exactInAt = 0; else exactInAt ||= now;
-            const ready = useConductor() && opts.exact ? (exactIn && (nearTilesReady || !opts.surface || now - exactInAt > 3000)) || now - enterAskedAt > 45000
+            const ready = useConductor() && opts.exact ? (exactIn && (nearTilesReady || !opts.surface || now - exactInAt > ENTRY_FAR_WAIT)) || now - enterAskedAt > 45000
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
             if (assets && ready) {
                 globalThis.__enterWhy = {conductor: useConductor(), exact, reg: !!pool?.reg, exactIn, nearTilesReady, waited: Math.round(now - enterAskedAt), near: {...nearExact}};   // (load-timing / diagnostics)
