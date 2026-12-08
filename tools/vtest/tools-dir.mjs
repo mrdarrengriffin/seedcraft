@@ -18,12 +18,14 @@ export function serverJar() {
   return path.join(TOOLS, jars.includes('server-26.3.jar') ? 'server-26.3.jar' : jars.sort().at(-1));
 }
 export function jdkJava() {
-  for (const d of [TOOLS, path.resolve(here, '..')]) { const j = fs.existsSync(d) && fs.readdirSync(d).find(n => n.startsWith('jdk-25')); if (j) return path.join(d, j, 'bin/java.exe'); }
+  // TOOLS, this checkout's tools/, or TOOLS' parent (TOOLS_DIR=tools/mc-26.4 uses tools/'s JDK)
+  for (const d of [TOOLS, path.resolve(here, '..'), path.dirname(TOOLS)]) { const j = fs.existsSync(d) && fs.readdirSync(d).find(n => n.startsWith('jdk-25')); if (j) return path.join(d, j, 'bin/java.exe'); }
   throw new Error('no jdk-25* in ' + TOOLS);
 }
 /** Data pack format (major) of the server jar's version, for the stripping data packs refgen writes. */
 export function packFormat() {
   if (process.env.PACK_FORMAT) return +process.env.PACK_FORMAT;
-  const m = /26\.(\d+)/.exec(path.basename(serverJar()));
-  return { 3: 121, 4: 128 }[m?.[1]] ?? 121;
+  // the jar's version.json data_major: 26.3 = 121, 26.4-pre-2 = 128, 26.4 (release) = 129
+  const v = /^server-(26\.\d+)(-.+)?\.jar$/.exec(path.basename(serverJar()));
+  return v?.[1] === '26.4' ? (v[2] ? 128 : 129) : 121;
 }

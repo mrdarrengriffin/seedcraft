@@ -1,10 +1,13 @@
 // node feature-order-test.mjs — FeatureSorter port vs the game's order (ref/feature-order.txt from `FeatProbe order`)
 import fs from 'node:fs';
 import { fileLoader } from './loader.mjs';
-import { BIOMES } from '../../demo/vanilla/biome-parameters.js';
+import { createGenerator } from '../../demo/vanilla/terrain.js';
+import { createBiomeSource } from '../../demo/vanilla/biomes.js';
 import { sortFeatures } from '../../demo/vanilla/features/placement.js';
 import { refUrl } from './tools-dir.mjs';
 const loader = fileLoader();
+// the possible biomes in parameter-list order for this data's version (26.4 adds ice_caves), as features/index.js sees them
+const BIOMES = createBiomeSource(createGenerator(20261130n, loader)).names;
 const lists = BIOMES.map(b => loader.json(`minecraft/worldgen/biome/${b.slice(10)}.json`).features.map(s => s.map(f => f.includes(':') ? f : 'minecraft:' + f)));
 const ours = sortFeatures(lists);
 const lines = fs.readFileSync(refUrl('feature-order.txt'), 'utf8').split('\n').map(l => l.trim());
