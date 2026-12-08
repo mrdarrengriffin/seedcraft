@@ -49,6 +49,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
+    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option>')}
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
@@ -314,6 +315,18 @@ addEventListener('app-say', e => say(e.detail));
 const seedIn = $('seed');
 $('seedForm').addEventListener('submit', e => { e.preventDefault(); seedIn.blur(); });
 seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.value); if (text) say(`Text seed "${seedIn.value.trim()}" → ${seed}`); });
+// ---- world type (#type): Default, Large Biomes or Amplified; a new world, so the page starts again with it (main.js reloads
+// when #type changes). Overworld only: the Nether and the End are the same in every world type.
+{
+    const sel = $('worldType'), now = new URLSearchParams(location.hash.slice(1)).get('type') ?? 'normal';
+    sel.value = [...sel.options].some(o => o.value === now) ? now : 'normal';
+    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains. The Nether and the End are the same in each.';
+    sel.addEventListener('change', () => {
+        const p = new URLSearchParams(location.hash.slice(1));
+        if (sel.value === 'normal') p.delete('type'); else p.set('type', sel.value);
+        location.hash = p.toString();
+    });
+}
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {
     const sel = $('dimension');

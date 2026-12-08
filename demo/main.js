@@ -5,7 +5,7 @@ import {fallbackSource} from './fallback.js';
 import {versionedSource} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey, startsKeyOf} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey, startsKeyOf, WORLD_TYPES} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -47,6 +47,12 @@ if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
 const params = new URLSearchParams(location.hash.slice(1));
+// #type=large_biomes | amplified: the world type (world preset); its overworld's noise settings come from the data (exact.js packLoader)
+const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
+/** The world generator's data with this page's world type (normal when the data has no noise settings for it). */
+const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified'};
+if (WORLD_TYPE !== 'normal') trackOnce('Explorer world type', {type: WORLD_TYPE});
+const typed = (pack, files) => WORLD_TYPE !== 'normal' && files?.has(`data/minecraft/worldgen/noise_settings/${WORLD_TYPE}.json`) ? {...pack, worldType: WORLD_TYPE} : pack;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
@@ -86,7 +92,7 @@ function updateExact() {
     exact = !!genPack && !!pool && !pool.inline;
     document.body.classList.toggle('exact', exact);
     const el = $('genStatus');
-    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
+    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${genPack?.worldType ? ' ' + TYPE_NAME[genPack.worldType] : ''} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)'
         : standInFor ? `Stand-in world: exact generation covers 26.3 and 26.4 so far, not ${standInFor}`
         : 'Approximate generator (load the game data for the real world)';
@@ -323,7 +329,7 @@ let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved dat
 const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
 /** Resolves true when this visit's map is probably saved (saved game data whose map fingerprint is remembered). */
 const bootMapP = (async () => {
-    if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || !PERSIST) return false;
+    if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || WORLD_TYPE !== 'normal' || !PERSIST) return false;
     const [code, versions] = await Promise.all([generatorFingerprint(), versionsP]);
     const key = pickCached(versions), mapFp = key && Number(store.get(mapFpKey(key)));
     if (!code || !key || !Number.isFinite(mapFp)) return false;
@@ -632,7 +638,7 @@ async function installWorldgen(files, version, stage) {
     if (assets || (genPack && !upgrade()) || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
     if (unsupportedWorldgen(files, json)) return;
-    const pack = {...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json)};
+    const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json)}, files);
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
@@ -673,7 +679,7 @@ async function install(src, label) {
         if (saveKey) saveCompiled(saveKey, compiled);   // (cloned now, before anything hands its buffers on)
     }
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    const pack = wg ? {...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)} : null;
+    const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)}, src.files) : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     genPack = pack; mapOnly = false;
@@ -2035,7 +2041,7 @@ function switchDim(to) {
 }
 /** Controls that depend on the dimension: clouds (overworld only). */
 function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
-const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION)); } catch { /* sandbox */ } };
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE)); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
 $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed', {how: 'random'}); };   // a random 64-bit seed, as the game picks one
@@ -2066,7 +2072,7 @@ $('loadMojang').onclick = () => loadJar(null);
 if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
 // a link to another version opened over this page (only the #hash changes, so the browser doesn't reload): start again with it
-addEventListener('hashchange', () => { if (new URLSearchParams(location.hash.slice(1)).get('version') !== params.get('version')) location.reload(); });
+addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type'].some(k => h.get(k) !== params.get(k))) location.reload(); });
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
@@ -2325,7 +2331,7 @@ function renderStats() {
     const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(hasFinal).length, naive = stats.solids * 12;
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
-        ['Generator', exact ? `Minecraft ${genVersion()} (exact)` + exactSummary() : 'approximate'],
+        ['Generator', exact ? `Minecraft ${genVersion()}${genPack?.worldType ? ' ' + TYPE_NAME[genPack.worldType] : ''} (exact)` + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
         ...(useConductor() ? [['Exact pipeline', `${conductor.stats.proto} proto chunks · ${conductor.stats.deco} decorations · ${conductor.stats.final} finished · ${conductor.live} records kept · ${conductor.lost.size} lost · ${conductor.stats.failed} failed`]] : []),
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],

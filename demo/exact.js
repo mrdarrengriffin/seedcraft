@@ -136,8 +136,12 @@ export function lodFingerprint() {
 export const dimKey = (dim, cut) => dim;
 export function generatorId(pack, seed, features, structures, dim = 'overworld') {
     pack.fp ??= fingerprint(pack.bytes, 1, fingerprint(new TextEncoder().encode(pack.names.join('\n'))));   // every byte; once per pack
-    return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|${dim === 'overworld' ? '' : dim + '|'}`;
+    return `${GENERATOR_VERSION}|${pack.code ?? 'nocode'}|${pack.fp}|${seed}|${features ? (structures ? 'fs' : 'f') : 'p'}|${dim === 'overworld' ? '' : dim + '|'}` + typeKey(pack);
 }
+/** The world types (world presets) the Explorer offers: 'normal', and those whose overworld uses other noise settings
+ *  ('large_biomes', 'amplified'), as the game's world_preset files say. The Nether and the End are the same in each. */
+export const WORLD_TYPES = ['normal', 'large_biomes', 'amplified'];
+const typeKey = pack => pack.worldType && pack.worldType !== 'normal' ? `wt=${pack.worldType}|` : '';
 
 /** The IndexedDB key prefix of a seed's 2D map tiles: generator version and code, a fingerprint of the world generator's data
  *  only (data/minecraft/worldgen and tags: the same before and after the rest of the game data has arrived), seed. */
@@ -147,7 +151,7 @@ export function mapKeyOf(pack, seed, dim = 'overworld') {
         pack.names.forEach((n, i) => { if (/^data\/minecraft\/(worldgen|tags)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
         pack.mapFp = h;
     }
-    return mapKeyFrom(pack.code, pack.mapFp, seed, dim);
+    return mapKeyFrom(pack.code, pack.mapFp, seed, dim) + typeKey(pack);
 }
 /** mapKeyOf from its parts: the generator's code fingerprint and the world generator data's (pack.mapFp). The page draws a
  *  revisited map from IndexedDB with it before the game data has been read (main.js, bootMap). */
@@ -179,7 +183,12 @@ export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0)
 /** A synchronous loader over packWorldgen's buffer: json("minecraft/worldgen/noise/x.json") (paths under data/). */
 export function packLoader(pack) {
     const at = new Map(pack.names.map((n, i) => [n, i])), dec = new TextDecoder(), cache = new Map();
-    const raw = path => { const i = at.get('data/' + path); if (i === undefined) throw new Error(`not found: data/${path}`); return pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]); };
+    // a world type's overworld reads its own noise settings where the generator asks for the overworld's (the world presets
+    // large_biomes and amplified change only the overworld generator's `settings`), so every generator made from this pack
+    // (chunks, map, far view, finders) builds that world
+    const swap = pack.worldType && pack.worldType !== 'normal' && at.has(`data/minecraft/worldgen/noise_settings/${pack.worldType}.json`)
+        ? `minecraft/worldgen/noise_settings/${pack.worldType}.json` : null;
+    const raw = path => { if (swap && path === 'minecraft/worldgen/noise_settings/overworld.json') path = swap; const i = at.get('data/' + path); if (i === undefined) throw new Error(`not found: data/${path}`); return pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]); };
     return {
         json(path) { let v = cache.get(path); if (v === undefined) { v = JSON.parse(dec.decode(raw(path).slice())); cache.set(path, v); } return v; },   // slice: TextDecoder refuses shared memory
         bytes: raw, has: path => at.has('data/' + path),
