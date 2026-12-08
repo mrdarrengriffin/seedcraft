@@ -519,7 +519,10 @@ function tick(now) {
                 if (lp.far.want && lp.far.have < lp.far.want) segs.push(`Distant land ${pct(lp.far.have, lp.far.want)}`);
             }
             // while the 3D view can't show much yet, say so plainly in the middle of the screen; once its ground is in, the small pill
-            if (lp.entering) {
+            // (until the block models and textures are in, no chunk can be finished: say which step the game data is at, with its
+            // bytes where there are some, rather than a percentage of chunks that stays at 0% for the whole download)
+            if (lp.entering && !a.ready) { const st = $('dataStatus').textContent.trim(); segs.unshift(st ? `Loading 3D · ${st}` : 'Loading 3D… getting the game data'); turn = 0; }
+            else if (lp.entering) {
                 const [have, want] = lp.near ? [lp.near.have, lp.near.want] : [lp.far.have, lp.far.want];
                 segs.unshift(`Loading 3D… ${pct(have, want || 1)}`);
                 turn = Math.min(0.99, have / Math.max(1, want));

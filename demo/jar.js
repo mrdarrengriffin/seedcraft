@@ -6,6 +6,7 @@
 import {ENTITY_TEXTURE_RE} from './entities.js';
 import {inflateRawSync} from './inflate.js';
 import ICON_INDEX from './icon-index.js';
+import JAR_INDEX from './jar-index.js';
 
 const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
 const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
@@ -46,6 +47,13 @@ export const WANTED = [
     /^assets\/minecraft\/textures\/font\/(ascii|accented|nonlatin_european)\.png$/,
 ];
 
+/** A fingerprint of WANTED (jar-index.js was made for one: its table-of-contents ranges list exactly these files). */
+export function wantedFingerprint() {
+    let h = 0x811c9dc5;
+    for (const ch of WANTED.map(r => r.source).join('|')) h =Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+    return h;
+}
+
 // ---- IndexedDB -------------------------------------------------------------------------------
 let dbp = null;
 function db() {   // opened once per page
@@ -85,7 +93,30 @@ async function inflateEntry(data, size) {
 }
 
 /** Find the central directory (the zip's table of contents, at the end of the file) and list it. */
-async function listZip(readRange, size) {
+async function listZip(readRange, size, sha1 = null) {
+    // a jar jar-index.js knows (its URL names these exact bytes): only the runs of directory records that list WANTED files,
+    // ~1 MB in parallel ranges instead of the whole ~3.7 MB directory after a read of its end; anything unexpected: as before
+    const hint = sha1 && JAR_INDEX.wanted === wantedFingerprint() ? JAR_INDEX.jars[sha1] : null;
+    if (hint && hint.size === size) {
+        try {
+            const dec = new TextDecoder(), parts = await Promise.all(hint.runs.map(([o, n]) => readRange(o, o + n)));
+            const out = [];
+            parts.forEach((cd, k) => {
+                if (cd.length !== hint.runs[k][1]) throw new Error('short read');
+                const cv = new DataView(cd.buffer, cd.byteOffset);
+                let p = 0;
+                while (p < cd.length) {
+                    if (p + 46 > cd.length || cv.getUint32(p, true) !== 0x02014b50) throw new Error('not a directory record');
+                    const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
+                    out.push({name: dec.decode(cd.subarray(p + 46, p + 46 + nl)), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
+                        size: cv.getUint32(p + 24, true), off: cv.getUint32(p + 42, true)});
+                    p += 46 + nl + xl + cl;
+                }
+                if (p !== cd.length) throw new Error('record past the run');
+            });
+            return {entries: out, cdBytes: hint.runs.reduce((s, r) => s + r[1], 0), indexed: true};
+        } catch (e) { console.warn('jar index: reading the whole table of contents', e?.message ?? e); }
+    }
     const tailLen = Math.min(size, 65557), tail = await readRange(size - tailLen, size), dv = new DataView(tail.buffer, tail.byteOffset);
     let e = -1;
     for (let i = tail.length - 22; i >= 0; i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
@@ -174,9 +205,10 @@ const rangeReader = url => async (a, b) => {
 /** Mojang's URL of a client jar, by its SHA-1 (content-addressed: the URL names exactly these bytes). */
 const mark = n => { try { performance.mark('sc:' + n); } catch { /* no User Timing */ } };   // load timings (load-timing.mjs)
 const jarUrl = sha1 => `https://piston-data.mojang.com/v1/objects/${sha1}/client.jar`;
-/** The client jar the latest release most likely is: Minecraft 26.3, the version the exact generator ports (keep in step
- *  with main.js EXACT_SHA1). Only a guess, checked against Mojang's own version file before anything read with it is used. */
-export const LIKELY_RELEASE = {sha1: 'e877b6a07acd633fb3bb475002175cec036e7b87', size: 41483720};
+/** The client jar the latest release most likely is: the one icon-index.js was made from (`npm run icons` reads the latest
+ *  release; a stale guess cost a first visit ~4.4 MB of another jar, read alongside the real one). Only a guess, checked
+ *  against Mojang's own version file before anything read with it is used. */
+export const LIKELY_RELEASE = {sha1: ICON_INDEX.sha1, size: ICON_INDEX.size};
 /** A first visit, before anything is known: Mojang's manifest is asked for, and meanwhile the jar the latest release most
  *  likely is gets read: its table of contents and world generator data. Only bytes: loadGameFiles uses them if, and only if,
  *  Mojang's version file names that very jar (same URL, hash and size); else they're dropped. Saves the manifest's and
@@ -187,7 +219,7 @@ export function prefetchRelease({sha1, size} = LIKELY_RELEASE) {
     if (pre) return;
     const url = jarUrl(sha1);
     pre = {sha1, size, url, manifest: fetch(MANIFEST, {cache: 'no-store'}).then(r => r.json())};
-    pre.toc = listZip(rangeReader(url), size);
+    pre.toc = listZip(rangeReader(url), size, sha1);
     pre.early = pre.toc.then(({entries}) => readEntries(rangeReader(url), entries.filter(e => EARLY.test(e.name) && WANTED.some(re => re.test(e.name)))));
     for (const k of ['manifest', 'toc', 'early']) pre[k].catch(() => {});
 }
@@ -202,7 +234,7 @@ export function prefetchFirstVisit() {
     } catch { /* storage blocked: the page asks Mojang itself */ }
 }
 export async function loadGameFiles({file = null, onProgress = () => {}, wantVersion = 'release', onEarly = null} = {}) {
-    let readRange, size, key, version, tocP = null, spec = null;
+    let readRange, size, key, version, tocP = null, spec = null, jarSha1 = null;
     if (file) {
         size = file.size; version = file.name.replace(/\.jar$/i, ''); key = `file:${file.name}:${file.size}:v${CACHE_VERSION}`;
         readRange = async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer());
@@ -217,12 +249,12 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
         const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads.client;
         mark('versionjson');
         size = client.size; key = `mojang:${client.sha1}:v${CACHE_VERSION}`;
-        readRange = rangeReader(client.url);
+        readRange = rangeReader(client.url); jarSha1 = client.sha1;
         if (p && client.url === p.url && client.sha1 === p.sha1 && client.size === p.size && await p.toc.then(() => true, () => false)) { spec = p; tocP = p.toc; }
     }
     const t0 = performance.now();
     // the table of contents is read while the cache is looked at (a few round trips sooner; this is only called without a full cache)
-    tocP ??= listZip(readRange, size); tocP.catch(() => {});
+    tocP ??= listZip(readRange, size, jarSha1); tocP.catch(() => {});
     let cached = await cacheGet(key);
     if (!cached) {   // saved by an older version of this page (another CACHE_VERSION): top it up rather than start over
         const olds = Array.from({length: CACHE_VERSION - 1}, (_, i) => key.replace(/:v\d+$/, ':v' + (CACHE_VERSION - 1 - i)));
