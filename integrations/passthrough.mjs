@@ -9,6 +9,28 @@ import fs from 'node:fs'; import path from 'node:path'; import {fileURLToPath} f
 const MIME = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json',
     '.wasm': 'application/wasm', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.txt': 'text/plain'};
 
+// The engine's module workers, bundled for the build only: each started worker otherwise fetches and evaluates its ~70
+// modules one import level at a time (~400 ms before the first map tile). In dist/demo/ each of these files is replaced by
+// a bundle of it and everything it imports, with the code its entries share (and their import()s) in chunks beside them
+// (wb-*.js: in demo/ itself, so new URL('./…', import.meta.url) inside them still resolves as in the modules they came from).
+// The page and every other module stay as they are (demo/ is the source; the generator's code fingerprint reads those).
+// SEEDCRAFT_NO_WORKER_BUNDLE=1 (or esbuild missing) ships the workers unbundled, as in development.
+export const WORKER_ENTRIES = ['worker.js', 'map-tile-worker.js', 'finder-worker.js', 'spawn-worker.js', 'loot-worker.js', 'schematic-worker.js', 'seedfinder/worker.js'];
+async function bundleWorkers(root, out, logger) {
+    if (process.env.SEEDCRAFT_NO_WORKER_BUNDLE) return logger.info('workers left unbundled (SEEDCRAFT_NO_WORKER_BUNDLE)');
+    let esbuild;
+    try { esbuild = await import('esbuild'); } catch { return logger.warn('esbuild unavailable: workers left unbundled'); }
+    const src = path.join(root, 'demo'), dst = path.join(out, 'demo');
+    const r = await esbuild.build({
+        entryPoints: WORKER_ENTRIES.map(e => path.join(src, e)), outbase: src, outdir: dst, entryNames: '[dir]/[name]', chunkNames: 'wb-[hash]',
+        bundle: true, splitting: true, format: 'esm', target: 'es2022', platform: 'browser', allowOverwrite: true, write: true,
+        legalComments: 'none', logLevel: 'warning', metafile: true,
+        banner: {js: '// Seedcraft engine worker, bundled at build time from demo/ (integrations/passthrough.mjs); the source is the unbundled demo/.'},
+    });
+    const outs = Object.entries(r.metafile.outputs), kb = outs.reduce((s, [, o]) => s + o.bytes, 0) / 1024;
+    logger.info(`bundled ${WORKER_ENTRIES.length} workers: ${outs.length} files, ${kb.toFixed(0)} KB`);
+}
+
 export default function passthrough({dirs = ['demo']} = {}) {
     let root = process.cwd();
     return {
@@ -37,12 +59,13 @@ export default function passthrough({dirs = ['demo']} = {}) {
                     });
                 });
             },
-            'astro:build:done': ({dir, logger}) => {
+            'astro:build:done': async ({dir, logger}) => {
                 const out = fileURLToPath(dir);
                 for (const d of dirs) {
                     fs.cpSync(path.join(root, d), path.join(out, d), {recursive: true, dereference: true});
                     logger.info(`copied ${d}/ verbatim`);
                 }
+                if (dirs.includes('demo')) await bundleWorkers(root, out, logger);
             },
         },
     };
