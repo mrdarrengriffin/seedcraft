@@ -206,7 +206,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | Area | State |
 |---|---|
 | Seed finder / speedrun spawn | Exact to the spawn **chunk** only (the game's spawn chunk; the exact block needs full decoration, done afterwards on the speedrun page). |
-| Jungles | Tree decorators (`trunk_vine`, `cocoa`) draw a different number of random numbers than the game: full pipeline 99.0–99.5% (NOTES.md "Open: jungles"). |
+| Decoration order | Where neighbouring chunks' decorations meet (jungle canopies, dripstone clusters, sculk patches, Nether fungi), the game's result depends on which chunk was decorated first, which its threads decide; the port's tree, dripstone and sculk code match the game's own exactly (NOTES.md "Determinism", "Jungles: decoration order"). Full pipeline in such areas: 99.0–99.9%. |
 | Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
 | Player / skin | The default-skin formula (`src/lib/game-skins.ts`, `floorMod(uuid.hashCode(), 18)`) isn't verified against the game. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
