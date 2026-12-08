@@ -73,6 +73,7 @@ test('a region file is read lazily: its header, then only the chunks asked for; 
     assert.equal(p.comp, 2);
     const n = await chunkNBT(p.comp, p.body), secs = chunkSections(n);
     assert.equal(chunkStatus(n), 'full');
+    assert.equal(chunkStatus({status: 'minecraft:full'}), 'full');   // 26.x writes it in lower case
     assert.equal(secs.length, 1); assert.equal(secs[0].y0, 64);
     assert.deepEqual(secs[0].keys, ['minecraft:stone', 'minecraft:glass']);
     assert.equal(secs[0].idx[0], 1); assert.equal(secs[0].idx[1], 0); assert.equal(secs[0].idx[4095], 0);

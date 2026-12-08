@@ -354,7 +354,7 @@ function sectionBiomes(b) {
     return {keys, idx: unpackPadded(b.data, bits, full ? 4096 : 64), full};
 }
 /** The state of a chunk as the game saved it: "full" (finished, as players see it) or how far its generation got. */
-export const chunkStatus = nbt => String(nbt.Status ?? nbt.Level?.Status ?? '').replace(/^minecraft:/, '');
+export const chunkStatus = nbt => String(nbt.status ?? nbt.Status ?? nbt.Level?.Status ?? '').replace(/^minecraft:/, '');   // (lower case in 26.x)
 /** The chunks around (x, z) from region files: read(name) gives a region's reader. Returns a block volume. */
 async function worldVolume({regions, center, name, level, warnings}) {
     // the region files we have and the chunks in them
@@ -384,7 +384,7 @@ async function worldVolume({regions, center, name, level, warnings}) {
         const nbt = await readChunkNBT(c.r.read, c);
         if (!nbt) continue;
         if (nbt.unsupported) { lz4++; continue; }
-        const status = String(nbt.Status ?? nbt.Level?.Status ?? 'full').replace('minecraft:', '');
+        const status = chunkStatus(nbt) || 'full';
         if (status !== 'full' && status !== 'spawn' && status !== 'postprocessed' && status !== 'fullchunk') continue;   // half-generated edge chunks
         const secs = chunkSections(nbt);
         if (secs.legacy && !secs.length) { legacy++; continue; }
