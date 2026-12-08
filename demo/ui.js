@@ -7,6 +7,7 @@ import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 import {houseLoader, setHouseFiles} from './house-loader.js';
+import {track} from './track.js';
 
 const app = () => globalThis.__app;
 const $ = id => document.getElementById(id);
@@ -59,7 +60,8 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>`, true)}
+    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
+    <a class="btn wide" id="findSeeds" href="/seed-finder/" data-tip="The seed finder, set up for this version and dimension">Find seeds like this…</a>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
   ${section('data', 'Game data', `
@@ -402,6 +404,17 @@ function applyLayers() {
 for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime]) el.addEventListener('change', applyLayers);
 applyLayers();
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
+// ---- Find seeds like this…: the seed finder (/seed-finder/) set up for this version, dimension and world type -------------
+const findSeeds = $('findSeeds');
+function seedFinderHref() {
+    const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(), dim = app()?.dimension ?? 'overworld';
+    if (h.get('version')) q.set('v', h.get('version'));
+    if (dim !== 'overworld') q.set('dim', dim);
+    if (h.get('type') && h.get('type') !== 'normal') q.set('t', h.get('type'));
+    return '/seed-finder/' + (q.size ? '#' + q : '');
+}
+for (const ev of ['pointerenter', 'focus', 'pointerdown']) findSeeds.addEventListener(ev, () => { findSeeds.href = seedFinderHref(); });
+findSeeds.addEventListener('click', () => { findSeeds.href = seedFinderHref(); track('Explorer find seeds', {dimension: app()?.dimension ?? 'overworld'}); });
 
 // ---- the site: the wordmark ([data-tools-menu]) opens the tools menu, which the page carries (src/components/ToolsMenu.astro) --
 

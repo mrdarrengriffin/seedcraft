@@ -50,6 +50,8 @@ const jsonLd = {
       <section class="panel stack" aria-labelledby="h-search">
         <h2 id="h-search">Search</h2>
         <label class="field" for="version"><span class="label">Game version</span><select id="version"><option value="release">Latest release</option><option value="snapshot">Latest snapshot</option></select></label>
+        <label class="field" for="worldType"><span class="label">World type</span><select id="worldType"><option value="normal">Default</option><option value="large_biomes">Large Biomes</option></select></label>
+        <p class="note" id="typeNote" hidden></p>
         <p class="note" id="dataStatus" aria-live="polite">Game data: not loaded yet.</p>
         <label class="field" for="from"><span class="label">Start at seed</span><input id="from" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="0"></label>
         <label class="field" for="threads"><span class="label">Threads</span><select id="threads"></select></label>
@@ -135,9 +137,21 @@ const jsonLd = {
   };
   const nf = new Intl.NumberFormat('en-GB');
 
-  // ---- state (all of it in the link: #q=<query>&v=<version>&from=<seed>&w=<threads>)
+  // ---- state (all of it in the link: #q=<query>&v=<version>&t=<world type>&from=<seed>&w=<threads>; the Explorer's "Find seeds
+  // like this…" adds &dim=nether|end for a first query in that dimension)
   const params = new URLSearchParams(location.hash.slice(1));
-  let query: any = (params.get('q') && Q.decodeQuery(params.get('q'))) || Q.preset('village-spawn');
+  const DIM_START: Record<string, any> = {
+    nether: {t: 'all', c: [{t: 's', s: 'fortress', n: 1, r: 300, at: 'o'}, {t: 's', s: 'bastion', n: 1, r: 300, at: 'o'}]},
+    end: {t: 'all', c: [{t: 's', s: 'end_city', n: 1, r: 1500, at: 'o'}]},
+  };
+  let query: any = (params.get('q') && Q.decodeQuery(params.get('q'))) || (DIM_START[params.get('dim') ?? ''] ? Q.normalise(structuredClone(DIM_START[params.get('dim')!])) : Q.preset('village-spawn'));
+  // world types the search is checked for: Default and Large Biomes (tools/seedfinder logic-test and stage-test with its noise
+  // settings). Amplified changes where ruined portals can go, which the cheap stage doesn't know; Single Biome has no climate.
+  const TYPE_NAMES: Record<string, string> = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
+  const askedType = params.get('t') ?? 'normal';
+  let worldType = askedType === 'large_biomes' ? 'large_biomes' : 'normal';
+  if (askedType !== worldType && TYPE_NAMES[askedType]) { $('typeNote').hidden = false; $('typeNote').textContent = `The seed finder doesn't search ${TYPE_NAMES[askedType]} worlds yet, so this search is for Default worlds.`; }
+  ($('worldType') as HTMLSelectElement).value = worldType;
   let version = /^(release|snapshot|[\w.-]{2,40})$/.test(params.get('v') ?? '') ? params.get('v')! : 'release';
   const cores = Math.max(1, navigator.hardwareConcurrency || 4);
   let threads = Math.min(cores, Math.max(1, Number(params.get('w')) || Math.min(4, Math.max(1, cores - 1))));
@@ -146,6 +160,7 @@ const jsonLd = {
     const p = new URLSearchParams();
     p.set('q', Q.encodeQuery(query));
     if (version !== 'release') p.set('v', version);
+    if (worldType !== 'normal') p.set('t', worldType);
     const from = ($('from') as HTMLInputElement).value.trim();
     if (from) p.set('from', from);
     if (params.get('w') || threads !== Math.min(4, Math.max(1, cores - 1))) p.set('w', String(threads));
@@ -276,7 +291,9 @@ const jsonLd = {
 
   // ---- game data: read from Mojang (or this browser's cache) by demo/jar.js; the workers get the world generator's part
   const J: any = await load('/demo/jar.js'), X: any = await load('/demo/exact.js');
-  let pack: any = null, packFor = '', loading: Promise<any> | null = null, info: any = null;
+  let pack: any = null, packFor = '', loading: Promise<any> | null = null, info: any = null, basePack: any = null;
+  /** The game data as the chosen world type sees it (exact.js packLoader reads worldType: its noise settings for the overworld's). */
+  const typedPack = () => worldType !== 'normal' && basePack.names.includes(`data/minecraft/worldgen/noise_settings/${worldType}.json`) ? {...basePack, worldType} : basePack;
   async function listVersions() {
     try {
       const m = await (await fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-store'})).json();
@@ -292,6 +309,11 @@ const jsonLd = {
     sel.value = version;
   }
   $('version').onchange = (e: any) => { version = e.target.value; stopSearch(); pack = null; packFor = ''; info = null; workers.forEach(w => w.terminate()); workers = []; writeLink(); ensureData(); };
+  $('worldType').onchange = (e: any) => {
+    worldType = e.target.value; $('typeNote').hidden = true; stopSearch();
+    if (basePack) pack = typedPack();
+    info = null; workers.forEach(w => w.terminate()); workers = []; writeLink();
+  };
   function ensureData(): Promise<any> {
     if (pack && packFor === version) return Promise.resolve(pack);
     if (loading) return loading;
@@ -307,7 +329,7 @@ const jsonLd = {
         const gv = X.worldgenVersionOf(json);
         done = true;
         if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }
-        pack = X.packWorldgen(files); packFor = want;
+        basePack = X.packWorldgen(files); pack = typedPack(); packFor = want;
         status(`Game data: ${v} (world generation ${gv}), read in your browser from Mojang.`);
         resolve(pack);
       };
@@ -458,7 +480,8 @@ const jsonLd = {
   // ---- results
   const seen = new Set<string>(), MAX_RESULTS = 200;
   function clearResults() { seen.clear(); $('results').replaceChildren(); $('count').textContent = '0'; $('noResults').hidden = false; }
-  const explorer = (seed: string, x: number, z: number, dim = 'overworld') => `/explorer/#seed=${seed}&x=${x}&z=${z}${dim !== 'overworld' ? '&dim=' + dim : ''}${version !== 'release' ? '&version=' + encodeURIComponent(version) : ''}`;
+  // the Explorer on the same world: seed, version and world type (the search's, kept with each result)
+  const explorer = (seed: string, x: number, z: number, dim = 'overworld', type = worldType) => `/explorer/#seed=${seed}&x=${x}&z=${z}${dim !== 'overworld' ? '&dim=' + dim : ''}${version !== 'release' ? '&version=' + encodeURIComponent(version) : ''}${type !== 'normal' ? '&type=' + type : ''}`;
   function addResult(me: any, r: any) {
     if (seen.has(r.seed) || seen.size >= MAX_RESULTS) return;
     seen.add(r.seed); me.results++;
