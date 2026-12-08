@@ -2,6 +2,7 @@
 // (wrangler.jsonc: run_worker_first ["/api/*"], so pages never invoke this Worker).
 //
 //   GET /api/player/<name or UUID>          UUID, name, skin (URL, classic/slim), cape            (Mojang, PlayerDB fallback)
+//   GET /api/names/<UUID>                   the player's past names, newest first                 (Crafty.gg)
 //   GET /api/server/<host[:port]>[?edition=bedrock]   Java server list ping over TCP (or Bedrock via mcstatus.io)
 //   GET /api/blocked                         Mojang's blocklist of server-address hashes
 //   GET /api/sound/note/<name>               one of the game's note block sounds (.ogg), passed through from Mojang
@@ -16,10 +17,11 @@
 import {mojangUuid, mojangProfile, playerDb, crafthead, HttpError, NAME, UUID, undash, type Player} from './mojang.ts';
 import {parseTarget, portAllowed, isBlockedName, isBlockedIP, resolveSrv, resolveAddresses, parseIPv4} from './net.ts';
 import {javaPing} from './ping.ts';
+import {craftyNames, type PastName} from './names.ts';
 import {componentToPlain} from '../src/lib/mctext.ts';
 
 interface RateLimit { limit(o: {key: string}): Promise<{success: boolean}> }
-export interface Env { ASSETS: {fetch(r: Request | string): Promise<Response>}; LIMIT_API?: RateLimit; LIMIT_PING?: RateLimit }
+export interface Env { ASSETS: {fetch(r: Request | string): Promise<Response>}; LIMIT_API?: RateLimit; LIMIT_PING?: RateLimit; CRAFTY_TOKEN?: string }
 interface Ctx { waitUntil(p: Promise<unknown>): void }
 
 const UA = 'Seedcraft (+https://seedcraft.app)';
@@ -94,6 +96,24 @@ async function player(q: string, ip: string, origin: string, env: Env, ctx: Ctx)
         return done(p);
     } catch (e) {
         return fail(e instanceof HttpError && e.status === 429 ? 503 : 502, 'upstream', 'Mojang didn\'t answer. Try again in a minute.');
+    }
+}
+
+// ---- /api/names/<uuid> ----
+// Asked for by the player page after the lookup, so a slow or failed history never holds the rest up. Kept a day.
+async function names(q: string, ip: string, origin: string, env: Env, ctx: Ctx): Promise<Response> {
+    q = decodeURIComponent(q).trim();
+    if (!UUID.test(q)) return fail(400, 'bad_uuid', 'That isn’t a player UUID.', 3600);
+    const uuid = undash(q), key = `names/${uuid}`;
+    const hit = await cached<{names: PastName[] | null}>(origin, key);
+    if (hit) return json({...hit, source: 'crafty'}, 200, 60 * MIN);
+    if (!await allowed(env.LIMIT_API, `n:${ip}`, 30)) return tooMany();
+    try {
+        const list = await craftyNames(uuid, env.CRAFTY_TOKEN || undefined);
+        store(ctx, origin, key, {names: list}, 24 * 60 * MIN);
+        return json({names: list, source: 'crafty'}, 200, 60 * MIN);
+    } catch {
+        return fail(502, 'upstream', 'The name history service didn’t answer. Try again later.');
     }
 }
 
@@ -269,6 +289,7 @@ export default {
         let m: RegExpMatchArray | null;
         try {
             if ((m = path.match(/^\/api\/player\/([^/]+)\/?$/))) return await player(m[1], ip, url.origin, env, ctx);
+            if ((m = path.match(/^\/api\/names\/([^/]+)\/?$/))) return await names(m[1], ip, url.origin, env, ctx);
             if ((m = path.match(/^\/api\/server\/([^/]+)\/?$/))) return await server(m[1], url.searchParams.get('edition') === 'bedrock' ? 'bedrock' : 'java', ip, url.origin, env, ctx);
             if (path === '/api/blocked' || path === '/api/blocked/') return await blocked(ip, url.origin, env, ctx);
             if ((m = path.match(/^\/api\/sound\/(note\/[a-z0-9_]{1,32})$/))) return await noteSound(m[1], new Request(url.origin + path), url.origin, ctx);

@@ -1,6 +1,6 @@
 ---
 // /player/ and /player/<name or UUID> (a 200 rewrite in public/_redirects serves this page; it reads location.pathname).
-// The lookup is /api/player/<q> (worker/index.ts: Mojang, PlayerDB fallback). Skin and cape images load in the browser from
+// The lookup is /api/player/<q> (worker/index.ts: Mojang, PlayerDB fallback); then its past names, /api/names/<uuid> (Crafty.gg). Skin and cape images load in the browser from
 // textures.minecraft.net (CORS *), never through Seedcraft. Recent searches stay in this browser (localStorage).
 import Site from '@/layouts/Site.astro';
 
@@ -84,13 +84,22 @@ const jsonLd = {
       <div class="cmd"><code id="giveName"></code><button class="btn small" type="button" data-copy="giveName">Copy</button></div>
       <div class="cmd"><code id="giveId"></code><button class="btn small" type="button" data-copy="giveId">Copy</button></div>
 
-      <p class="note">From <span id="source">Mojang</span>. Mojang no longer publishes name history, so earlier names can't be shown.</p>
+      <h3>Past names</h3>
+      <div id="names" aria-live="polite"><p class="note">Looking up their past names…</p></div>
+      <p class="note" id="namesCredit" hidden>Name history from <a id="craftyLink" href="https://crafty.gg/" target="_blank" rel="noopener">Crafty.gg</a>, which records names from when it started following an account, so earlier changes may be missing. Names a player has hidden there aren't shown.</p>
+
+      <p class="note">Player details from <span id="source">Mojang</span>.</p>
     </section>
   </div>
 </Site>
 
 <style>
   .lookup { max-width: 640px; }
+  /* the past names list is built by the script below, so its rules are global (Astro scopes the rest to this markup) */
+  #names :global(.names) { list-style: none; margin: 0 0 var(--s2); padding: 0; }
+  #names :global(.names li) { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); padding: var(--s1) 0; border-bottom: 1px solid var(--border); }
+  #names :global(.names li:last-child) { border-bottom: 0; }
+  #names :global(.names .when) { color: var(--text-muted); font-size: var(--fs-meta); white-space: nowrap; }
   .lookup input { font-size: 16px; }
   .recent { gap: var(--s1) var(--s2); }
   .recent a { font-size: var(--fs-meta); }
@@ -140,11 +149,44 @@ const jsonLd = {
   }
 
   import {SkinViewer, type Pose} from '../../lib/skin3d';
-  import {track} from '../../lib/track';
+  import {track, bucket} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
   const RECENT = 'seedcraft.player.recent';
+
+  // ---- past names (/api/names: Crafty.gg), newest first; asked for after the lookup so it never holds it up ----
+  interface PastName { name: string; since: string | null }
+  const DATE = new Intl.DateTimeFormat('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+  async function showNames(p: Player, n: number) {
+    const box = $('names'), credit = $('namesCredit');
+    const note = (text: string) => { const e = document.createElement('p'); e.className = 'note'; e.textContent = text; box.replaceChildren(e); };
+    note('Looking up their past names…'); credit.hidden = true;
+    let list: PastName[] | null;
+    try {
+      const r = await fetch(`/api/names/${p.rawId}`);
+      if (!r.ok) throw new Error(String(r.status));
+      list = (await r.json()).names ?? null;
+    } catch {
+      if (n === seq) { note('Their past names couldn’t be loaded right now. Try again later.'); track('Player names', {result: 'error'}); }
+      return;
+    }
+    if (n !== seq) return;
+    $<HTMLAnchorElement>('craftyLink').href = `https://crafty.gg/@${encodeURIComponent(p.name)}`;
+    credit.hidden = false;
+    if (!list?.length) { note('No name history is on record for this player.'); track('Player names', {result: 'unknown'}); return; }
+    const ol = document.createElement('ol'); ol.className = 'names';
+    list.forEach((x, i) => {
+      const li = document.createElement('li'), name = document.createElement('span'), when = document.createElement('span');
+      name.textContent = x.name + (i === 0 && x.name.toLowerCase() === p.name.toLowerCase() ? ' (now)' : '');
+      when.className = 'when';
+      when.textContent = x.since ? `since ${DATE.format(new Date(x.since))}` : i === list!.length - 1 ? 'first name' : 'date unknown';
+      li.append(name, when); ol.append(li);
+    });
+    box.replaceChildren(ol);
+    if (list.length === 1) { const e = document.createElement('p'); e.className = 'note'; e.textContent = 'No earlier names on record.'; box.append(e); }
+    track('Player names', {result: list.length > 1 ? 'changes' : 'none', names: bucket(list.length, [1, 2, 5])});
+  }
 
   interface Player { id: string; rawId: string; name: string; skin: {url: string; model: 'classic' | 'slim'} | null; cape: {url: string} | null; source: string }
 
@@ -238,6 +280,7 @@ const jsonLd = {
     $('raw').textContent = p.rawId;
     $('giveName').textContent = `/give @s minecraft:player_head[minecraft:profile={name:"${p.name}"}]`;
     $('giveId').textContent = `/give @s minecraft:player_head[minecraft:profile={id:${intArray(p.rawId)}}]`;
+    showNames(p, n);
     $('source').textContent = p.source === 'playerdb' ? 'PlayerDB (Mojang was busy)' : p.source === 'crafthead' ? 'Crafthead (Mojang was busy)' : 'Mojang';
     $('defaultSkin').hidden = !!p.skin;
     $('skinFig').hidden = !p.skin;

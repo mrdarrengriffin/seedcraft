@@ -113,6 +113,7 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
 | Endpoint | Does | Code |
 |---|---|---|
 | `GET /api/player/<name or UUID>` | UUID, name, skin URL and model, cape (Mojang, PlayerDB fallback) | `worker/mojang.ts` |
+| `GET /api/names/<UUID>` | The player's past names, newest first (Crafty.gg's public API; names a player hid are left out; kept a day). Uses the `CRAFTY_TOKEN` secret when set (`.dev.vars` locally). | `worker/names.ts` |
 | `GET /api/server/<host[:port]>[?edition=bedrock]` | Java server list ping over TCP (Bedrock via mcstatus.io) | `worker/ping.ts`, `worker/net.ts` |
 | `GET /api/blocked` | Mojang's blocklist of server-address hashes | `worker/index.ts`, `src/lib/blocked.ts` |
 | `GET /api/sound/note/<name>` | One of the game's note block sounds (.ogg), passed through from Mojang's sound server (it sends no CORS headers) via the latest release's asset index. Only `note/…` names. Nothing stored in the repo. | `worker/index.ts`, `src/lib/noteblock-audio.ts` |
