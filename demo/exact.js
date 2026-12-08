@@ -584,6 +584,23 @@ export class ExactWorld {
         }
         return out;
     }
+    /** heights() on an n x n grid, through a cache of columns: a column's height doesn't depend on the grid it is part of
+     *  (map-heights-test.mjs: any grid, step or single column gives the same value), so neighbouring map tiles share their
+     *  edges and a level's grid points are reused by the finer levels' (each 4th point). Columns not cached are worked out
+     *  one by one, or as one grid when none is cached. */
+    gridHeights(x0, z0, n, step) {
+        const C = this.hcols ??= new Map(), out = new Float32Array(n * n), miss = [];
+        const key = (x, z) => (x + 33554432) * 67108864 + (z + 33554432);
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+            const h = C.get(key(x0 + i * step, z0 + j * step));
+            if (h === undefined) miss.push(j * n + i); else out[j * n + i] = h;
+        }
+        if (miss.length === n * n) out.set(this.heights(x0, z0, n, n, step));
+        else for (const p of miss) out[p] = this.heights(x0 + (p % n) * step, z0 + Math.floor(p / n) * step, 1, 1, step)[0];
+        for (const p of miss) C.set(key(x0 + (p % n) * step, z0 + Math.floor(p / n) * step), out[p]);
+        if (C.size > 200000) { let k = C.size - 150000; for (const x of C.keys()) { if (k-- <= 0) break; C.delete(x); } }
+        return out;
+    }
     /** Surface biome (point path, as /locate) at block x, z for a surface height h. */
     biomeAt(x, z, h) { return this.gid[this.bs.getNoiseBiomeId(x >> 2, Math.floor(Math.max(h, this.sea)) >> 2, z >> 2)]; }
 
@@ -659,7 +676,7 @@ export class ExactWorld {
      *  darkened in three depth steps. Heights come from a coarse grid (every 8 px), for the hover readout and the depth steps. */
     biomeTile(tx, tz, bpp, S) {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
-        const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
+        const Hc = this.gridHeights(x0, z0, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
         const ids = new Uint8Array(S * S);
         if (this.bs.biomeIdsMany && !this.slowMap) {   // the same samples as below, the climate noises in one batch per noise
             if (this.stale?.()) throw STALE;
