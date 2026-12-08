@@ -8,12 +8,13 @@
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
 const tools = TOOLS;
-const [seed, cx0, cz0, cx1, cz1] = process.argv.slice(2, 7).map(Number);
+// the seed stays a string: a 64-bit seed loses digits as a Number
+const seed = process.argv[2], [cx0, cz0, cx1, cz1] = process.argv.slice(3, 7).map(Number);
 const strip = (process.argv[7] ?? 'carvers,features,structures').split(',');
 const dir = path.join(tools, process.argv[7] ? `server-${seed}-no-${strip.join('-')}` : `server-${seed}-stripped`);
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
-fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25598', 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', `generate-structures=${!strip.includes('structures')}`, 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
 const pack = path.join(dir, 'world/datapacks/strip');
 const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');

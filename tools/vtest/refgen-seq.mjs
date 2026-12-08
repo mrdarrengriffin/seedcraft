@@ -16,7 +16,7 @@ const rects = rectArgs.map(r => r.split(',').map(Number));
 const dir = path.join(tools, `server-${seed}-${name}`);
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
-fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25598', 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', `generate-structures=${!strip.includes('structures')}`, 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
 if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');

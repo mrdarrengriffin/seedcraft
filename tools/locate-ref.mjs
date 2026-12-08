@@ -34,7 +34,7 @@ const queries = qFile ? fs.readFileSync(qFile, 'utf8').split('\n').map(l => l.tr
 const dir = path.join(TOOLS, `server-locate-${seed}`);
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
-fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25598', 'enable-rcon=false', 'view-distance=2', 'simulation-distance=2',
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=2', 'simulation-distance=2',
   'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
 const jdk = fs.readdirSync(TOOLS).find(n => n.startsWith('jdk-25'));
 const p = spawn(path.join(TOOLS, jdk, 'bin/java.exe'), ['-Xmx2G', '-jar', path.join(TOOLS, 'server-26.3.jar'), '--nogui'], { cwd: dir });

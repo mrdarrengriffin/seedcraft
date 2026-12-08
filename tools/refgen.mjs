@@ -1,12 +1,15 @@
-// node refgen.mjs <seed> <chunkX0> <chunkZ0> <chunkX1> <chunkZ1> — generate a reference world with the official server
+// [SERVER_JAR=<jar>] [SERVER_PORT=<port>] node refgen.mjs <seed> <chunkX0> <chunkZ0> <chunkX1> <chunkZ1> — generate a reference world with the
+// official server, from inside the tools folder (default jar server-26.3.jar)
 import {spawn} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
-const [seed, cx0, cz0, cx1, cz1] = process.argv.slice(2).map(Number), dir = path.resolve(`server-${seed}`);
+// the seed stays a string: a 64-bit seed loses digits as a Number
+const seed = process.argv[2], [cx0, cz0, cx1, cz1] = process.argv.slice(3, 7).map(Number), dir = path.resolve(`server-${seed}`);
 fs.mkdirSync(dir, {recursive: true});
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
-fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25599', 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25599}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
-const jdk = fs.readdirSync('.').find(n => n.startsWith('jdk-25'));
-const p = spawn(path.resolve(jdk, 'bin/java.exe'), ['-Xmx3G', '-jar', path.resolve('server-26.3.jar'), '--nogui'], {cwd: dir});
+// the JDK here or one folder up (run from tools/mc-26.4 with SERVER_JAR=server-26.4.jar)
+const jdk = ['.', '..'].flatMap(d => fs.readdirSync(d).filter(n => n.startsWith('jdk-25')).map(n => path.join(d, n)))[0];
+const p = spawn(path.resolve(jdk, 'bin/java.exe'), ['-Xmx3G', '-jar', path.resolve(process.env.SERVER_JAR ?? 'server-26.3.jar'), '--nogui'], {cwd: dir});
 let buf = '', stage = 0; const t0 = Date.now();
 const send = c => { p.stdin.write(c + '\n'); };
 p.stdout.on('data', d => { buf += d; const s = d.toString(); if (/ERROR|Exception/.test(s)) process.stdout.write(s);
