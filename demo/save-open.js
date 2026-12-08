@@ -123,7 +123,7 @@ function goTo(p) {
     track('Explorer open save', {result: 'go to'});
 }
 
-// ---- "Show my world's blocks" (save-blocks.js; issue #3, step 2): opt-in, the save's own finished chunks over the generated ones.
+// ---- "Show my world's blocks" (save-blocks.js; issue #3, step 2): on by default, the save's own finished chunks over the generated ones.
 // Only the region files' handles are kept; they're read when the view gets to them, here in the browser, for this tab only.
 let blocks = null;   // the opened save's SaveBlocks (null: none, or its files didn't come through a reload)
 async function prepareBlocks(s, regions) {
@@ -131,7 +131,8 @@ async function prepareBlocks(s, regions) {
     const {SaveBlocks} = await import('./save-blocks.js');
     const b = new SaveBlocks(regions, s.root);
     b.seed = s.seed; s.regions = b.regionCount;   // (the count crosses a reload; the files can't)
-    if (b.regionCount) { blocks = b; b.onChange = noteSoon; }
+    // on by default: someone who opens their world wants to see it (untick to compare with the seed's own world)
+    if (b.regionCount) { blocks = b; b.onChange = noteSoon; $('saveBlocks').checked = true; app()?.setSaveBlocks?.(b); }
 }
 let noteTimer = 0;
 function noteSoon() { noteTimer ||= setTimeout(() => { noteTimer = 0; note(); }, 300); }
