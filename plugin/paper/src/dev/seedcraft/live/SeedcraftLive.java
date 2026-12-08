@@ -22,6 +22,10 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.server.ServerCommandEvent;
+import org.bukkit.Location;
+import org.bukkit.command.BlockCommandSender;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -230,6 +234,49 @@ public final class SeedcraftLive extends JavaPlugin {
     private int ticks;
 
     private void mark(Block b) { if (changed.size() < 8192) changed.add(b); }
+    private static final java.util.regex.Pattern AREA_CMD = java.util.regex.Pattern.compile("(?:^|\\s|/)(?:minecraft:)?(fill|setblock|clone)\\s+(.*)$");
+    private static final java.util.regex.Pattern IN_DIM = java.util.regex.Pattern.compile("\\bin\\s+(?:minecraft:)?(overworld|the_nether|the_end)\\b");
+    /** The chunks a /fill, /setblock or /clone covers (its destination for /clone), marked a tick after it runs. */
+    private void commandChanged(String cmd, Location at) {
+        if (cmd == null || at == null || at.getWorld() == null) return;
+        var m = AREA_CMD.matcher(cmd.trim());
+        if (!m.find()) return;
+        String[] a = m.group(2).trim().split("\\s+");
+        World w = at.getWorld();
+        var d = IN_DIM.matcher(cmd);
+        if (d.find()) { World.Environment env = switch (d.group(1)) { case "the_nether" -> World.Environment.NETHER; case "the_end" -> World.Environment.THE_END; default -> World.Environment.NORMAL; };
+            for (World x : Bukkit.getWorlds()) if (x.getEnvironment() == env) { w = x; break; } }
+        double[] o = {at.getX(), at.getY(), at.getZ()};
+        int[] box;
+        try {
+            switch (m.group(1)) {
+                case "setblock" -> { int[] p = coords(a, 0, o); box = new int[]{p[0], p[1], p[2], p[0], p[1], p[2]}; }
+                case "fill" -> { int[] p = coords(a, 0, o), q = coords(a, 3, o); box = new int[]{p[0], p[1], p[2], q[0], q[1], q[2]}; }
+                default -> {   // clone: the destination corner plus the source box's size
+                    int[] p = coords(a, 0, o), q = coords(a, 3, o), t = coords(a, 6, o);
+                    box = new int[]{t[0], t[1], t[2], t[0] + Math.abs(q[0] - p[0]), t[1] + Math.abs(q[1] - p[1]), t[2] + Math.abs(q[2] - p[2])};
+                }
+            }
+        } catch (RuntimeException bad) { return; }   // local (^) or unreadable coordinates: left to the next reload
+        final World world = w; final int[] b = box;
+        int x0 = Math.min(b[0], b[3]) >> 4, x1 = Math.max(b[0], b[3]) >> 4, z0 = Math.min(b[2], b[5]) >> 4, z1 = Math.max(b[2], b[5]) >> 4;
+        if ((long) (x1 - x0 + 1) * (z1 - z0 + 1) > 1024) return;   // (far bigger than /fill allows)
+        int y = Math.max(world.getMinHeight(), Math.min(world.getMaxHeight() - 1, Math.min(b[1], b[4])));
+        Bukkit.getScheduler().runTask(this, () -> {   // after the command: one block per chunk is enough, the page re-fetches the chunk
+            for (int cx = x0; cx <= x1; cx++) for (int cz = z0; cz <= z1; cz++) mark(world.getBlockAt(cx << 4, y, cz << 4));
+        });
+    }
+    /** Three coordinates from args[i…], absolute or relative (~) to the sender; local (^) ones aren't handled. */
+    private static int[] coords(String[] a, int i, double[] o) {
+        int[] out = new int[3];
+        for (int k = 0; k < 3; k++) {
+            String t = a[i + k];
+            if (t.startsWith("^")) throw new IllegalArgumentException();
+            double v = t.startsWith("~") ? o[k] + (t.length() > 1 ? Double.parseDouble(t.substring(1)) : 0) : Double.parseDouble(t);
+            out[k] = (int) Math.floor(v);
+        }
+        return out;
+    }
     private void tick() {
         ticks++;
         // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),
@@ -271,6 +318,16 @@ public final class SeedcraftLive extends JavaPlugin {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBurnEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerBucketEmptyEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerBucketFillEvent e) { mark(e.getBlock()); }
+        // commands fire no block events: /fill, /setblock and /clone (typed, from the console or a command block, also after
+        // "execute … run") are read for their area, and the chunks it covers are re-sent a tick later, once the command has run
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerCommandPreprocessEvent e) {
+            commandChanged(e.getMessage(), e.getPlayer().getLocation());
+        }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(ServerCommandEvent e) {
+            Location at = e.getSender() instanceof BlockCommandSender b ? b.getBlock().getLocation()
+                : e.getSender() instanceof Player p ? p.getLocation() : Bukkit.getWorlds().get(0).getSpawnLocation();
+            commandChanged(e.getCommand(), at);
+        }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPistonExtendEvent e) {
             mark(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection()));
             for (Block b : e.getBlocks()) { mark(b); mark(b.getRelative(e.getDirection())); }
