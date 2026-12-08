@@ -61,7 +61,7 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
     const hi = yMax == null ? noiseMinY + noiseHeight : Math.min(noiseMinY + noiseHeight, noiseMinY + Math.ceil((yMax - noiseMinY) / cy) * cy);
     if (lo > noiseMinY || hi < noiseMinY + noiseHeight) return fillPart(cx, cz, fields, keepContext, lo, hi);
     const vol = makeVolume(16, noiseHeight, 16, cx * 16, noiseMinY, cz * 16), yOff = noiseMinY - minY;
-    const ctx = new SamplerContext({ caches: true, fields, pool: keepContext ? new Map() : pool });
+    const ctx = new SamplerContext({ caches: true, fields, pool });
     const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : new DisabledAquifer(picker);
     const density = new Float32Array(vol.size);
     finalDensity.sampleVolume(ctx, density, vol);
@@ -84,7 +84,7 @@ export function createGenerator(seed, loader, { settings: settingsId = 'minecraf
 
   function fillPart(cx, cz, fields, keepContext, lo, hi) {
     const nh = Math.max(1, hi - lo), vol = makeVolume(16, nh, 16, cx * 16, lo, cz * 16), yOff = lo - minY;
-    const ctx = new SamplerContext({ caches: true, fields, pool: keepContext ? new Map() : pool });
+    const ctx = new SamplerContext({ caches: true, fields, pool });
     const aquifer = aquiferSamplers ? new NoiseBasedAquifer(ctx, aquiferSamplers, aquiferRandom, vol, picker) : new DisabledAquifer(picker);
     const density = new Float32Array(vol.size);
     finalDensity.sampleVolume(ctx, density, vol);

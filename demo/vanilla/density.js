@@ -923,6 +923,12 @@ function getUpscaler(mx, my, mz, cx, cy, cz) {
     const nx = UPSCALE_MODES[mx][0] + 1 + UPSCALE_MODES[mx][1], ny = UPSCALE_MODES[my][0] + 1 + UPSCALE_MODES[my][1], nz = UPSCALE_MODES[mz][0] + 1 + UPSCALE_MODES[mz][1];
     u = { mx, my, mz, nx, ny, nz, sY: 1, sZ: ny, sX: nz * ny, cx, cy, cz, cyInv: fr(1 / cy), czInv: fr(1 / cz),
       tx: coeffTable(cx, mx), ty: coeffTable(cy, my), tz: coeffTable(cz, mz) };
+    // linear on all three axes (every 26.4 overworld upscale): the cell fill below, unrolled (same operations, same order)
+    if (mx === 'interpolate_linear' && my === 'interpolate_linear' && mz === 'interpolate_linear') {
+      u.lin = true;
+      u.tx0 = Float64Array.from(u.tx, c => c[0]); u.tx1 = Float64Array.from(u.tx, c => c[1]);
+      u.tz0 = Float64Array.from(u.tz, c => c[0]); u.tz1 = Float64Array.from(u.tz, c => c[1]);
+    }
     upscalerCache.set(k, u);
   }
   return u;
@@ -941,7 +947,7 @@ function doUpscale(u, px, py, pz, out, vol, cb, cv) {
           for (let sy = 0; sy < u.ny; sy++) samples[sx * u.sX + sy + sz * u.sZ] = cb[idx(cv, X, Math.min(sy, cv.sizeY - 1), Z)];
         }
       }
-      upscaleFillCell(u, out, vol, ox, py.minOut, oz, samples, scX, scZ);
+      if (u.lin) upscaleFillCellLinear(u, out, vol, ox, py.minOut, oz, samples); else upscaleFillCell(u, out, vol, ox, py.minOut, oz, samples, scX, scZ);
       for (let cy = 1; cy < py.cells; cy++) {
         const oy = py.minOut + cy * u.cy, last = u.ny - 1, Y = Math.min(cy + last, cv.sizeY - 1);
         for (let sx = 0; sx < u.nx; sx++) {
@@ -952,9 +958,31 @@ function doUpscale(u, px, py, pz, out, vol, cb, cv) {
             samples[col + last] = cb[idx(cv, X, Y, Z)];
           }
         }
-        upscaleFillCell(u, out, vol, ox, oy, oz, samples, scX, scZ);
+        if (u.lin) upscaleFillCellLinear(u, out, vol, ox, oy, oz, samples); else upscaleFillCell(u, out, vol, ox, oy, oz, samples, scX, scZ);
       }
     }
+  }
+}
+// upscaleFillCell for linear x, y and z (2 x 2 x 2 samples at sx * 4 + sz * 2 + sy): the same float operations in the same order
+// (cmul → fr(fr(c0 * a) + fr(c1 * b)); y: fr(v0 + fr(step * y))), with the samples and coefficients in locals
+function upscaleFillCellLinear(u, out, vol, ox, oy, oz, s) {
+  const x0 = u.cx === 1 ? 0 : Math.max(0, -ox), y0 = u.cy === 1 ? 0 : Math.max(0, -oy), z0 = u.cz === 1 ? 0 : Math.max(0, -oz);
+  const x1 = u.cx === 1 ? 0 : Math.min(u.cx, vol.sizeX - ox) - 1, y1 = u.cy === 1 ? 0 : Math.min(u.cy, vol.sizeY - oy) - 1, z1 = u.cz === 1 ? 0 : Math.min(u.cz, vol.sizeZ - oz) - 1;
+  const strideX = vol.sizeY, strideZ = vol.sizeX * vol.sizeY, cyInv = u.cyInv, tx0 = u.tx0, tx1 = u.tx1, tz0 = u.tz0, tz1 = u.tz1;
+  const s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3], s4 = s[4], s5 = s[5], s6 = s[6], s7 = s[7];
+  let o = idx(vol, ox + x0, oy + y0, oz + z0);
+  for (let x = x0; x <= x1; x++) {
+    const a = tx0[x], b = tx1[x];
+    const e0 = fr(fr(a * s0) + fr(b * s4)), e1 = fr(fr(a * s1) + fr(b * s5)), e2 = fr(fr(a * s2) + fr(b * s6)), e3 = fr(fr(a * s3) + fr(b * s7));
+    let oo = o;
+    for (let z = z0; z <= z1; z++) {
+      const c = tz0[z], d = tz1[z];
+      const v0 = fr(fr(c * e0) + fr(d * e2)), v1 = fr(fr(c * e1) + fr(d * e3)), step = fr(fr(v1 - v0) * cyInv);
+      let p = oo;
+      for (let y = y0; y <= y1; y++) out[p++] = fr(v0 + fr(step * y));
+      oo += strideZ;
+    }
+    o += strideX;
   }
 }
 function upscaleFillCell(u, out, vol, ox, oy, oz, samples, scX, scZ) {
