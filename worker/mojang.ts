@@ -1,5 +1,6 @@
 // worker/mojang.ts — player lookups: name or UUID → profile (UUID, name, skin, model, cape), from Mojang, falling back to
-// PlayerDB when Mojang rate-limits Cloudflare's shared addresses (429/403). decodeTextures is unit-tested in test/.
+// PlayerDB, then Crafthead, when Mojang refuses or rate-limits Cloudflare's shared addresses (429/403: its session server
+// answers this Worker 403 every time). decodeTextures is unit-tested in test/.
 
 export interface Player {
     id: string;          // dashed UUID
@@ -7,7 +8,7 @@ export interface Player {
     name: string;
     skin: {url: string; model: 'classic' | 'slim'} | null;   // null: the player uses a default skin
     cape: {url: string} | null;
-    source: 'mojang' | 'playerdb';
+    source: 'mojang' | 'playerdb' | 'crafthead';
 }
 
 export class HttpError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
@@ -67,6 +68,15 @@ export async function playerDb(q: string): Promise<Player | null> {
     if (j?.code === 'player.found' && j.data?.player) { const p = j.data.player; return toPlayer(p.id, p.username, p.properties, 'playerdb'); }
     if (r.status === 400 || r.status === 404 || j?.code?.includes('not_found') || j?.code === 'minecraft.invalid_username') return null;
     throw new HttpError(502, `PlayerDB answered ${r.status}`);
+}
+
+/** Crafthead (crafthead.net): name or UUID → Mojang's own profile (id, name, properties), passed through from its cache. */
+export async function crafthead(q: string): Promise<Player | null> {
+    const r = await get(`https://crafthead.net/profile/${encodeURIComponent(q)}`);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new HttpError(502, `Crafthead answered ${r.status}`);
+    const j = await r.json() as {id?: string; name?: string; properties?: {name: string; value: string}[]};
+    return j.id && j.name ? toPlayer(j.id, j.name, j.properties, 'crafthead') : null;
 }
 
 function toPlayer(id: string, name: string, props: {name: string; value: string}[] | undefined, source: Player['source']): Player {

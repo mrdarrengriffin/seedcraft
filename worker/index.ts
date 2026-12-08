@@ -13,7 +13,7 @@
 // The one exception is /api/sound: Mojang's sound server (resources.download.minecraft.net) sends no CORS headers, so the
 // note block music maker can't read it from the page. This passes the note block sounds only (note/<name>, looked up in
 // the latest release's asset index) through from Mojang, unchanged; nothing is stored in the repository.
-import {mojangUuid, mojangProfile, playerDb, HttpError, NAME, UUID, undash, type Player} from './mojang.ts';
+import {mojangUuid, mojangProfile, playerDb, crafthead, HttpError, NAME, UUID, undash, type Player} from './mojang.ts';
 import {parseTarget, portAllowed, isBlockedName, isBlockedIP, resolveSrv, resolveAddresses, parseIPv4} from './net.ts';
 import {javaPing} from './ping.ts';
 import {componentToPlain} from '../src/lib/mctext.ts';
@@ -83,9 +83,10 @@ async function player(q: string, ip: string, origin: string, env: Env, ctx: Ctx)
                 uuid = u.id;
             }
             p = await mojangProfile(uuid);
-        } catch (e) {
-            if (!(e instanceof HttpError && e.status === 429)) throw e;
-            p = await playerDb(uuid ?? q);   // Mojang limits Cloudflare's shared addresses: ask PlayerDB instead
+        } catch {
+            // Mojang refuses or limits Cloudflare's shared addresses (or failed): PlayerDB instead, and Crafthead if that fails too
+            const fallback = uuid ?? q;
+            p = await playerDb(fallback).catch(() => crafthead(fallback));
             if (p && !uuid) store(ctx, origin, `uuid/${q.toLowerCase()}`, {id: p.rawId}, 24 * 60 * MIN);
             uuid = p?.rawId ?? uuid;
         }

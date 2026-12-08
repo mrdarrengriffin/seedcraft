@@ -232,7 +232,7 @@ const jsonLd = {
     $('raw').textContent = p.rawId;
     $('giveName').textContent = `/give @s minecraft:player_head[minecraft:profile={name:"${p.name}"}]`;
     $('giveId').textContent = `/give @s minecraft:player_head[minecraft:profile={id:${intArray(p.rawId)}}]`;
-    $('source').textContent = p.source === 'playerdb' ? 'PlayerDB (Mojang was busy)' : 'Mojang';
+    $('source').textContent = p.source === 'playerdb' ? 'PlayerDB (Mojang was busy)' : p.source === 'crafthead' ? 'Crafthead (Mojang was busy)' : 'Mojang';
     $('defaultSkin').hidden = !!p.skin;
     $('skinFig').hidden = !p.skin;
     $('capeFig').hidden = !p.cape;
