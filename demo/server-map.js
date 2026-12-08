@@ -5,7 +5,7 @@
 //
 // The link /seedcraft link gives is /server-map/#server=<plugin address>&key=<key>. The key leaves the address bar at once: it's
 // kept in memory only and sent only to that server.
-import {setMarkers} from './markers.js';
+import './markers.js';   // (its frame hook moves the players' markers too)
 
 const $ = id => document.getElementById(id);
 const app = () => globalThis.__app;
@@ -48,45 +48,115 @@ function statusText() {
         (b.info.seedShared ? ' The rest is generated from its seed.' : ' Its seed is private: only the land players have explored is shown.');
 }
 
-// ---- players: a marker each (2D and 3D, markers.js), moved smoothly between updates, and the list with "Go to" --------------
-const shown = new Map();   // name → {m: marker, from, to, t}
+// ---- players --------------------------------------------------------------------------------------------------------------
+// Each one: a marker over the map and the 3D view (their skin's face, their name, and where they are and face), and a row in
+// the panel's list. Positions arrive ~5 times a second while anyone moves; the markers are drawn ~150 ms behind the newest
+// one, between the two samples either side, so they glide and never jump back. One element per player, moved every frame by
+// main.js's marker hook (markers.js frame, wrapped below).
+const DELAY = 150;
+const layer = $('markers') ?? document.body;
+const people = new Map();   // name → {samples: [{t, x, y, z, yaw}], dim, el, row, info, skin}
+const FACING = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east'];
+const facing = yaw => FACING[((Math.round(yaw / 45) % 8) + 8) % 8];
+const where = (s, dim) => `${Math.round(s.x)}, ${Math.round(s.y)}, ${Math.round(s.z)} · facing ${facing(s.yaw)}${dim === 'overworld' ? '' : ' · ' + (DIMS[dim] ?? dim)}`;
+
+const pcss = document.createElement('style');
+pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    pointer-events: auto; cursor: pointer; padding: 0; border: 0; background: none; color: var(--text-strong); white-space: nowrap; will-change: transform; }
+  #markers .mk-live canvas { width: 24px; height: 24px; image-rendering: pixelated; border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); background: #555; }
+  #markers .mk-live .nm { font: 600 var(--fs-meta) / var(--lh-meta) var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); }
+  #markers .mk-live .at { font: var(--fs-meta) / 1.2 var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--text-muted); }
+  .live-players canvas { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }`;
+document.head.append(pcss);
+
 function players(list) {
     const now = performance.now(), names = new Set(list.map(p => p.name));
-    let rebuilt = false;
+    for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); }
     for (const p of list) {
-        const s = shown.get(p.name);
-        if (!s || s.m.dim !== p.dim) { rebuilt = true; continue; }
-        s.from = {x: s.m.x, y: s.m.y, z: s.m.z}; s.to = p; s.t = now;
+        let P = people.get(p.name);
+        if (!P) {
+            const face = document.createElement('canvas'); face.width = face.height = 8;
+            const el = document.createElement('button'); el.type = 'button'; el.className = 'mk-live'; el.hidden = true;
+            el.append(face, Object.assign(document.createElement('span'), {className: 'nm', textContent: p.name}), Object.assign(document.createElement('span'), {className: 'at'}));
+            el.addEventListener('click', () => goTo(p.name));
+            layer.append(el);
+            const row = document.createElement('li'), small = document.createElement('canvas'); small.width = small.height = 8;
+            row.innerHTML = `<span class="who">${esc(p.name)}<br><span class="note"></span></span><button class="btn" type="button">Go to</button>`;
+            row.prepend(small); row.querySelector('button').addEventListener('click', () => goTo(p.name));
+            $('playersList').append(row);
+            P = {samples: [], el, row, info: el.querySelector('.at'), rowInfo: row.querySelector('.note'), faces: [face, small]};
+            people.set(p.name, P);
+            drawFace(p, P.faces);
+        }
+        const s = P.samples, last = s[s.length - 1], smp = {t: now, x: p.x, y: p.y, z: p.z, yaw: p.yaw};
+        if (P.dim !== p.dim) s.length = 0;   // (another dimension: no gliding there)
+        else if (last && now - last.t > 300) s.push({...last, t: now - 200});   // (moving again after a pause: from where they stood)
+        s.push(smp); P.dim = p.dim;
+        while (s.length > 2 && s[1].t < now - DELAY - 1000) s.shift();
+        P.rowInfo.textContent = where(smp, p.dim);
     }
-    for (const n of shown.keys()) if (!names.has(n)) rebuilt = true;
-    if (rebuilt || list.length !== shown.size) {
-        shown.clear();
-        const ms = list.map(p => {
-            const m = {x: p.x, y: p.y + 2, z: p.z, dim: p.dim, kind: 'player', label: p.name, tip: `${p.name}\nin the ${DIMS[p.dim] ?? p.dim}`, onClick: () => goTo(p.name)};
-            shown.set(p.name, {m, from: p, to: p, t: now});
-            return m;
-        });
-        setMarkers('live', ms);
-    }
-    const ul = $('playersList');
-    $('playersHead').hidden = !list.length;
-    ul.innerHTML = list.map(p => `<li><span class="who">${esc(p.name)} <span class="note">${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)}${p.dim === 'overworld' ? '' : ' · ' + esc(DIMS[p.dim] ?? p.dim)}</span></span>` +
-        `<button class="btn" type="button" data-go="${esc(p.name)}">Go to</button></li>`).join('');
+    $('playersHead').hidden = !people.size;
 }
-$('playersList').addEventListener('click', e => { const n = e.target.closest('[data-go]')?.dataset.go; if (n) goTo(n); });
+/** Where a player is drawn now: DELAY behind the newest sample, between the samples either side. */
+function at(P, t) {
+    const s = P.samples; if (!s.length) return null;
+    if (t <= s[0].t) return s[0];
+    for (let i = s.length - 1; i > 0; i--) if (s[i - 1].t <= t) {
+        const a = s[i - 1], b = s[i]; if (t >= b.t) return b;
+        const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;
+        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k};
+    }
+    return s[s.length - 1];
+}
+let lastInfo = 0;
+const mk = globalThis.__markers, frame0 = mk.frame;
+mk.frame = v => {
+    frame0(v);
+    const now = performance.now(), W = innerWidth, H = innerHeight, info = now - lastInfo > 200;
+    if (info) lastInfo = now;
+    for (const P of people.values()) {
+        const q = P.dim === v.dimension ? at(P, now - DELAY) : null, p = q && v.project(q.x, q.y + 2.2, q.z);
+        const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60;
+        if (P.el.hidden === show) P.el.hidden = !show;
+        if (!show) continue;
+        P.el.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, -14px)`;   // (the face on the spot)
+        if (info) P.info.textContent = where(q, P.dim);
+    }
+};
 function goTo(name) {
-    const p = shown.get(name)?.to, a = app(); if (!p || !a) return;
-    if (a.dimension !== p.dim && DIMS[p.dim]) a.switchDimension(p.dim);
-    a.goto(Math.floor(p.x), Math.floor(p.z));
+    const P = people.get(name), s = P?.samples.at(-1), a = app(); if (!s || !a) return;
+    if (a.dimension !== P.dim && DIMS[P.dim]) a.switchDimension(P.dim);
+    a.goto(Math.floor(s.x), Math.floor(s.z));
 }
-(function glide() {   // positions arrive ~5 times a second: the markers move between them
-    const now = performance.now();
-    for (const s of shown.values()) {
-        const k = Math.min(1, (now - s.t) / 200);
-        s.m.x = s.from.x + (s.to.x - s.from.x) * k; s.m.z = s.from.z + (s.to.z - s.from.z) * k; s.m.y = (s.from.y + (s.to.y - s.from.y) * k) + 2;
+
+// the face: the skin's 8 x 8 face and its hat layer, from the server's profile (textures.minecraft.net sends CORS), or the
+// game's default skin for the player's UUID (read from Mojang's jar in this browser, as the player tool does)
+const SKINS = /^assets\/minecraft\/textures\/entity\/(player\/(wide|slim)\/[a-z]+|equipment\/wings\/elytra)\.png$/;   // (the player tool's set: one shared cache)
+const DEFAULTS = ['alex', 'ari', 'efe', 'kai', 'makena', 'noor', 'steve', 'sunny', 'zuri'];
+let defaults = null;
+function defaultSkin(uuid) {
+    const hex = (uuid ?? '').replace(/-/g, '');
+    let id = 'wide/steve';
+    if (hex.length === 32) {
+        const hilo = BigInt('0x' + hex.slice(0, 16)) ^ BigInt('0x' + hex.slice(16, 32));
+        const h = Number(BigInt.asIntN(32, hilo >> 32n)) ^ Number(BigInt.asIntN(32, hilo)), i = ((h % 18) + 18) % 18;
+        id = (i < 9 ? 'slim/' : 'wide/') + DEFAULTS[i % 9];
     }
-    requestAnimationFrame(glide);
-})();
+    defaults ??= import('./jar.js').then(j => j.readJarFiles({version: 'release', tag: 'skins', match: SKINS})).then(r => r.files);
+    return defaults.then(files => files.get(`assets/minecraft/textures/entity/player/${id}.png`));
+}
+async function drawFace(p, canvases) {
+    let bmp = null;
+    try {
+        if (p.skin && /^https?:\/\/textures\.minecraft\.net\//.test(p.skin)) bmp = await createImageBitmap(await (await fetch(p.skin.replace(/^http:/, 'https:'), {mode: 'cors', credentials: 'omit'})).blob());
+    } catch { /* the default below */ }
+    try { if (!bmp) { const b = await defaultSkin(p.uuid); if (b) bmp = await createImageBitmap(new Blob([b], {type: 'image/png'})); } } catch { /* grey */ }
+    if (!bmp) return;
+    for (const c of canvases) {
+        const x = c.getContext('2d'); x.imageSmoothingEnabled = false;
+        x.drawImage(bmp, 8, 8, 8, 8, 0, 0, 8, 8); x.drawImage(bmp, 40, 8, 8, 8, 0, 0, 8, 8);
+    }
+}
 
 // ---- connecting -------------------------------------------------------------------------------------------------------------
 async function connect() {

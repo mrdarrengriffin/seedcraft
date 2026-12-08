@@ -882,6 +882,7 @@ const pendingTerrain = new Set(), terrainSkip = new Set();
 let noGen = SERVER_MAP;
 let saveBlocks = null, saveGen = 0;   // the visitor's save whose blocks are shown (setSaveBlocks)
 const pendingSaved = new Set();
+const remeshWanted = new Set();   // chunks whose blocks changed (a live server): meshed again with the relights, old mesh shown till then
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {jobMs: {}, conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
@@ -1203,8 +1204,8 @@ function schedule(c, W, H) {
             const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
                 relightWanted.delete(key);
-                const sd = relightSeeds(cx, cz, chunkAt);
-                return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
+                const sd = relightSeeds(cx, cz, chunkAt), re = remeshWanted.delete(key);   // (re: its blocks changed, refreshSaved)
+                return (sd || re) && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
         if (conducting) {
@@ -1229,7 +1230,7 @@ function schedule(c, W, H) {
     if (svm && assets && mapOn && !holding && mapBpp(W, H) <= 64) {
         const R = Math.hypot(W, H) / 2 / zoomOf(H);
         for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
-            if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.full(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
+            if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.painted(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
@@ -2389,13 +2390,12 @@ globalThis.__app = {
     setSaveBlocks, get saveBlocks() { return saveBlocks; },
     /** A live server with a private seed (remote-blocks.js): true shows only its chunks, false generates the rest as usual. */
     setNoGenerator(on) { if (noGen === !!on) return; noGen = !!on; const sb = saveBlocks; setSaveBlocks(null); setSaveBlocks(sb); lod.clear(); },
-    /** One of the shown save's (or server's) chunks changed: its 3D chunk goes and is made again from the new bytes. */
+    /** One of the shown server's chunks changed (its new bytes are in the SaveBlocks): the workers forget their copy, and the
+     *  chunk is meshed again from the new bytes like a relight. Its old mesh stays on screen until the new one replaces it. */
     refreshSaved(cx, cz) {
         const key = cx + ',' + cz;
         pool?.broadcast({type: 'saved-drop', cx, cz});
-        if (edgeStore.delete(key)) conductor.finalised.delete(key);
-        if (chunks.has(key)) dropChunk(key);
-        pendingChunks.delete(key); pendingSaved.delete('a' + key); pendingSaved.delete('m' + key);
+        if (chunks.has(key) && !chunks.get(key).terrain) { remeshWanted.add(key); relightWanted.add(key); }
     },
     /** The biomes a Single Biome world can have: the overworld biomes of the version in use. */
     singleBiomes: () => overworldTable(genVersion()).BIOMES.map(n => [n.slice(10), biomeLabel(n)]),   // #dim (demo/dimension.js), in place

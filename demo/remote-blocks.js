@@ -63,17 +63,25 @@ export class RemoteBlocks extends SaveBlocks {
         if ((r1 - r0 + 1) * (s1 - s0 + 1) <= MAX_REGIONS) for (let rz = s0; rz <= s1; rz++) for (let rx = r0; rx <= r1; rx++) this.region(D, dim, rx, rz);
         return super.mapWants(dim, x0, z0, x1, z1, max);
     }
-    /** A chunk changed on the server: its new bytes, then it's decoded again (map) and remade (3D, onRefresh). */
+    /** A chunk changed on the server: its new bytes, then it's decoded again for the map (painted over in place) and meshed
+     *  again in 3D (onRefresh; the old mesh stays until then). One fetch per chunk at a time, at most every 100 ms: changes
+     *  that come in meanwhile wait for the next. */
     refresh(dim, cx, cz) {
         const D = this.dims.get(dim); if (!D) return;
         const k = cx + ',' + cz;
         if (!D.result.get(k) && !D.bytes.has(k)) return;   // (not shown: it's read when the view gets there)
+        const busy = D.refreshing ??= new Map();
+        if (busy.has(k)) { busy.set(k, true); return; }   // (true: changed again meanwhile)
+        busy.set(k, false);
+        const t0 = performance.now();
         this.fetchChunk(dim, cx, cz).then(p => {
-            D.bytes.set(k, p); D.result.delete(k); D.painted?.delete(k);
-            const reg = D.regions.get((cx >> 5) + ',' + (cz >> 5));
-            if (reg?.head) { const o = ((cx & 31) + (cz & 31) * 32) * 4; reg.head[o + 2] = 2; reg.head[o + 3] = 1; }
+            D.bytes.set(k, p); D.painted?.delete(k);
+            if (!D.result.get(k)) D.result.delete(k);
             this.onRefresh?.(dim, cx, cz); this.changed();
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => setTimeout(() => {
+            const again = busy.get(k); busy.delete(k);
+            if (again) this.refresh(dim, cx, cz);
+        }, Math.max(0, 100 - (performance.now() - t0))));
     }
 
     // ---- the live stream ----------------------------------------------------------------------------------------------------
@@ -115,11 +123,13 @@ export class RemoteBlocks extends SaveBlocks {
         let j; try { j = JSON.parse(data); } catch { return; }
         if (type === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players); }
         else if (type === 'blocks') {
-            const seen = new Set();
+            const seen = new Set(), add = (dim, cx, cz) => { const k = dim + ',' + cx + ',' + cz; if (!seen.has(k)) { seen.add(k); this.refresh(dim, cx, cz); } };
             for (const b of j.changes ?? []) {
-                const cx = Math.floor(b.x / 16), cz = Math.floor(b.z / 16), k = b.dim + ',' + cx + ',' + cz;
-                if (seen.has(k)) continue;
-                seen.add(k); this.refresh(b.dim, cx, cz);
+                const cx = Math.floor(b.x / 16), cz = Math.floor(b.z / 16), lx = b.x & 15, lz = b.z & 15;
+                add(b.dim, cx, cz);
+                // (on a chunk's edge: the neighbour's faces and light there change too)
+                if (lx === 0) add(b.dim, cx - 1, cz); else if (lx === 15) add(b.dim, cx + 1, cz);
+                if (lz === 0) add(b.dim, cx, cz - 1); else if (lz === 15) add(b.dim, cx, cz + 1);
             }
         }
     }
