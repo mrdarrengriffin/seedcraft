@@ -695,6 +695,15 @@ browser/map-timing.mjs <label>          # served build: first full screen, full 
   screens, each waited until at full detail: 1270-1420 frames before, 730-820 after; the pan back made 996 tiles again before,
   0-37 after (LRU, 0 fill-in frames). Repeat visit (saved tiles): full screen ~110-230 ms, full detail ~160-230 ms.
 - Map-only workers start only after the first full screen and the block assets (earlier, they delayed the assets by >1 s).
+- Round 2 (2026-12-08), each step checked with map-exact.mjs (26.3 and DATA=mc-26.4/vanilla), golden-test and suite quick:
+  climate ties settled as the game stores them (map-tie-test.mjs: all 94 ties in the reference world's area = the server's
+  stored biome; map-exact reports tie pixels apart); levels of 4^k blocks a sample, the coarsest at most ~3 CSS px;
+  climate-batch-test.mjs (batched = point path, bit for bit); stackMany4 (4 points per SIMD lane, 4.7-7 ns an octave);
+  spline as generated code; nearest biome from a 59,535-cell table (tree for 0.1-3% of samples); height columns cached
+  between tiles and levels (map-heights-test.mjs). Node, one thread: biomes 5.0-5.8 ms a tile, tile with heights 7-9 ms;
+  4 threads 1.5 M samples/s. Worker bundles (integrations/passthrough.mjs) and the shared cell tables: first full screen
+  ~0.68x origin/main's in the same browser runs. Chrome workers on this PC run 3-5x slower than Node for the same code
+  (a plain Math.fround loop: 2x), so judge absolute speed in a focused desktop Chrome.
 
 ### The 3D pipeline: one proto-chunk store (2026-12-02) — `demo/conductor.js`
 ```
