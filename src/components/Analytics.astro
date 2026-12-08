@@ -2,13 +2,15 @@
 // Privacy-friendly page-view counts (Plausible, self-hosted at plausible.mrdarrengriffin.com): no cookies, no personal
 // data. In every page's <head> (src/layouts/Site.astro and the Explorer's shell). Its script is served with
 // Cross-Origin-Resource-Policy: cross-origin and its event endpoint with CORS, so the pages stay cross-origin isolated;
-// the service worker leaves other origins alone. It doesn't count visits from localhost.
+// the service worker leaves other origins alone. It loads only on seedcraft.app, so branch previews and local builds aren't counted
+// (the queue function below stays, so track() calls are harmless there).
 // Some tools keep what was typed in the address (/player/<name>, /server/<host>): transformRequest cuts that part off
 // before anything is sent, so the dashboard shows /player/… and never a name or a server. Custom events: src/lib/track.ts
 // and demo/track.js.
 ---
-<script async is:inline src="https://plausible.mrdarrengriffin.com/js/pa-FLmXg6EquNb_EkeXmp3Rw.js"></script>
 <script is:inline>
+  // only the live site counts (seedcraft.app and www): branch previews (*.workers.dev) and local builds load nothing
+  if (/^(www\.)?seedcraft\.app$/.test(location.hostname)) { const s = document.createElement('script'); s.async = true; s.src = 'https://plausible.mrdarrengriffin.com/js/pa-FLmXg6EquNb_EkeXmp3Rw.js'; document.head.append(s); }
   window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
   plausible.init({transformRequest: function (p) { if (p && p.u) p.u = p.u.replace(/(\/(?:player|server)\/)[^/?#]+/, '$1…'); return p; }})
 </script>

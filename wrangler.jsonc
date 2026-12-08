@@ -19,5 +19,7 @@
     {"name": "LIMIT_API", "namespace_id": "8101", "simple": {"limit": 30, "period": 60}},
     {"name": "LIMIT_PING", "namespace_id": "8102", "simple": {"limit": 12, "period": 60}}
   ],
-  "observability": {"enabled": true}
+  "observability": {"enabled": true},
+  // every branch other than main gets its own preview URL (Workers Builds: builds for preview branches); main is seedcraft.app
+  "preview_urls": true
 }
