@@ -5,7 +5,7 @@ import {fallbackSource} from './fallback.js';
 import {versionedSource} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey, startsKeyOf, WORLD_TYPES} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -167,13 +167,14 @@ function exactUnavailable(reason, worker) {
 const CANCEL_MASK = 4095, CANCELLABLE = new Set(['chunk', 'gen', 'terrain', 'lod', 'biome']);   // biome: map tiles (a coarse one runs for a second or more)
 class Pool {
     /** defer: the workers start with start(): their ~70 module requests each would compete with the page's own start-up */
-    constructor(n, defer = false) {
+    // mapOnly: the extra workers for 2D map tiles alone (mapPool): the world generator's data only, never the block assets
+    constructor(n, defer = false, {mapOnly = false, reg = null} = {}) {
         this.cbs = new Map(); this.types = new Map(); this.next = 1; this.inline = false; this.answered = false;
         this.running = new Map();   // id -> {type, cx, cz, worker} of the cancellable chunk jobs in flight
         this.ctl = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4 * (CANCEL_MASK + 2))) : null;
         // one block-state registry for every worker (vanilla/surface.js STATES.share): chunk records mean the same in any of them
-        this.reg = this.ctl ? sharedRegistry() : null;
-        this.cancelled = 0;
+        this.reg = this.ctl ? reg ?? sharedRegistry() : null;
+        this.cancelled = 0; this.mapOnly = mapOnly; this.idleSince = performance.now();
         this.respawns = 0; this.n = n; this.workers = [];
         if (!defer) this.start();
     }
@@ -181,14 +182,18 @@ class Pool {
         if (this.workers.length || this.inline) return;
         try { this.workers = Array.from({length: this.n}, (_, idx) => this.spawn(idx)); }
         catch (e) { console.warn('workers unavailable', e); this.goInline(); }
-        if (assets) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
+        if (!this.mapOnly) askTree(genPack?.version ?? '26.3', this.workers[0]);   // the biome tree, built once (sharedTrees)
     }
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.lent = 0; w.jobs = new Set();
         w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg} : {type: 'epoch', epoch});
-        w.onmessage = ({data}) => { this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
+        for (const data of sharedTrees.values()) w.postMessage({type: 'tree', data});
+        w.onmessage = ({data}) => {
+            if (data.tree) { shareTree(data.tree); return; }   // not a job's answer: the biome tree a worker built for the others
+            this.answered = true; w.busy--; w.jobs.delete(data.id); data.worker = idx; data.type = this.types.get(data.id); this.types.delete(data.id); this.running.delete(data.id);
             if (LENT_TYPES.has(data.type)) w.lent--;
             if (data.wms !== undefined) { const t = stats.jobMs[data.type] ??= [0, 0, 0]; t[0]++; t[1] += data.wms; t[2] = Math.max(t[2], data.wms); }   // per job type: count, total, longest (ms)
             if (data.finds) globalThis.__finder?.addFinds?.(data.finds, DIMENSION);   // wells, fossils, geodes, dungeons met while decorating
@@ -203,7 +208,8 @@ class Pool {
             if (this.workers[idx] !== w || this.inline || ++this.respawns > 8) return;
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
-            if (assets) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            else if (genPack) nw.postMessage({type: 'worldgen', gen: genPack});
             for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); this.running.delete(id); cb?.({id, failed: true, worker: idx}); }
             pump();
         };
@@ -217,6 +223,8 @@ class Pool {
         try { clearAll(); updateExact(); } catch { /* start-up */ }
     }
     broadcast(msg) {
+        if (this === pool && mapPool) mapPool.broadcast(msg);   // the map-only workers: the same messages, but the world generator's data only
+        if (this.mapOnly && msg.type === 'setup') msg = {type: 'worldgen', gen: msg.gen};
         if (this.inline) { if (msg.type === 'setup') setAssets(msg.payload); return; }
         if (msg.type !== 'setup') { this.workers.forEach(w => w.postMessage(msg)); return; }
         // the game data (block states, models, templates…) is copied once per worker, ~20-30 ms each: one worker per task, so
@@ -267,7 +275,7 @@ class Pool {
         w.busy++; const id = this.next++; this.cbs.set(id, cb); this.types.set(id, msg.type); w.jobs.add(id); if (LENT_TYPES.has(msg.type)) w.lent++;
         if (CANCELLABLE.has(msg.type)) this.running.set(id, {type: msg.type, cx: msg.cx, cz: msg.cz, worker: w});
         w.postMessage({...msg, id, ep: epoch, seed, exact, features: exact && FEATURES, structures: STRUCTURES, persist: PERSIST, dim: DIMENSION, cut: netherCut}, transfer);
-        return {w, id};
+        return {w, id, pool: this};
     }
     /** A job not wanted any more ({w, id} from run(), or a cancellable job's id): if it hasn't started, its worker answers it at
      *  once (failed, cancelled) without doing it; a started chunk job stops at its next stage boundary. */
@@ -287,6 +295,40 @@ class Pool {
     terminate() { this.workers.forEach(w => w.terminate?.()); this.cbs.clear(); }
 }
 let inlineWorld = null;
+// The overworld biome tree (vanilla/biomes.js sharedFlatTree), per game version: one worker builds it, the page hands it to every
+// worker (a SharedArrayBuffer: no copies), which skip building their own (~60 ms each) when it arrives before their world.
+const sharedTrees = new Map();
+function shareTree(d) {
+    if (sharedTrees.has(d.version)) return;
+    sharedTrees.set(d.version, d);
+    for (const p of [pool, mapPool]) p?.workers.forEach(w => w.postMessage?.({type: 'tree', data: d}));
+}
+/** Ask one worker to build a version's tree (at the workers' start, for the version the page expects; then the game data's). */
+function askTree(version, w = pool?.workers[0]) {
+    if (!version || sharedTrees.has(version) || askedTrees.has(version) || !w?.postMessage) return;
+    askedTrees.add(version); w.postMessage({type: 'tree', version});
+}
+const askedTrees = new Set();
+// Extra workers for the 2D map alone (cores − 1 in all, at most 16; none on phones or with 4 GB or less): while only the map
+// is on screen its tiles also go to them; once the 3D view takes over they get none and are closed after 5 s idle, which
+// frees their memory (~35 MB each: the generator's noises and caches).
+const hc = navigator.hardwareConcurrency || 4;
+const MAP_EXTRA = Math.max(0, Number(params.get('mapworkers') ?? (phoneLike ? 0 : Math.min(hc - 1, (navigator.deviceMemory ?? 8) >= 8 ? 16 : 8))) - (Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1))));
+let mapPool = null;
+function manageMapPool(mapView) {
+    if (mapView && MAP_EXTRA > 0 && exact && genPack && pool?.workers.length && !pool.inline) {
+        if (!mapPool) { mapPool = new Pool(MAP_EXTRA, false, {mapOnly: true, reg: pool.reg}); mark('mapworkers'); }
+        mapPool.idleSince = performance.now();
+    } else if (mapPool && mapPool.inflight === 0 && performance.now() - mapPool.idleSince > 5000) { mapPool.terminate(); mapPool = null; }
+}
+/** Send a map tile job: to an idle map-only worker first, else the main pool, else a map-only worker with room. */
+function runMapJob(msg, cb) {
+    const mp = mapPool && mapView ? mapPool : null;
+    if (mp && mp.workers.some(w => w.busy === 0 && !w.setupWait)) return mp.run(msg, cb);
+    return pool.run(msg, cb) || (mp ? mp.run(msg, cb) : false);
+}
+let mapView = false;   // only the 2D map is on screen (schedule): the map-only workers take tiles
+const pan = {x: 0, z: 0, t: 0, vx: 0, vz: 0};   // the map camera's recent speed (blocks a ms), for the prefetch ahead of a pan
 
 // ---- #showcase: a debugging aid — a floating test bench of block entities, rotated (uvlock) blocks and fluids ----
 const showcase = params.has('showcase') ? (params.get('showcase').split(',').map(Number).length === 3 ? params.get('showcase').split(',').map(Number) : [136, 100, 96]) : null;
@@ -313,7 +355,6 @@ if (showcase) {
 }
 let showcaseIds = null;
 const showcaseMsg = () => showcaseIds ? {showcase: showcaseIds} : {};
-const hc = navigator.hardwareConcurrency || 4;
 const EXACT_SHA1 = 'e877b6a07acd633fb3bb475002175cec036e7b87';   // Minecraft 26.3 client jar (the version demo/vanilla ports)
 // exact world pipeline: features (decorate.js) and structure pieces are on unless #nofeatures / #nostructures
 const FEATURES = !params.has('nofeatures'), STRUCTURES = !params.has('nostructures');
@@ -334,16 +375,44 @@ let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved dat
 const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
 // Map tiles kept in memory, least recently drawn first out: ~21 KB each (64x64 RGBA bitmap + biome ids + height grid), within a
 // budget from the device's memory (navigator.deviceMemory, GB, at most 8): 24 MB a GB, 48-192 MB, i.e. ~2,300-9,400 tiles.
-// An evicted tile is looked up in IndexedDB again (not made again) if it comes back into view.
+// An evicted tile goes to a compressed tier in memory (~0.6 KB each, 4 MB a GB: 8-32 MB) and, past that, is looked up in
+// IndexedDB again: either way it is drawn again from its bytes (map-tile-worker.js), never made again.
 const MAP_TILE_CAP = Math.round(Math.min(192, Math.max(48, (navigator.deviceMemory ?? 4) * 24)) * 1024 / 21);
+const MAP_PACKED_CAP = Math.min(32, Math.max(8, (navigator.deviceMemory ?? 4) * 4)) << 20;
+const mapPacked = new Map();   // prefix + tile key → deflated tile bytes (map-pixels.js encodeMapTile), least recently used first
+let mapPackedBytes = 0;
 function trimMapTiles() {
     if (mapTiles.size <= MAP_TILE_CAP) return;
-    const prefix = savedMapPrefix();
+    const prefix = savedMapPrefix(), pack = [];
     for (const [k, b] of mapTiles) {
         if (mapTiles.size <= MAP_TILE_CAP) break;
+        const info = mapInfo.get(k);
         b.close(); mapTiles.delete(k); mapInfo.delete(k);
-        if (prefix) savedTried.delete(prefix + k);
+        if (!prefix) continue;
+        savedTried.delete(prefix + k);
+        if (info?.ids && !mapPacked.has(prefix + k)) pack.push([prefix + k, info.ids, info.heights]);
     }
+    if (pack.length) tileWorkerCall({type: 'pack', list: pack}).then(out => { for (const [key, bytes] of out ?? []) keepPacked(key, bytes); });
+}
+function keepPacked(key, bytes) {
+    const old = mapPacked.get(key); if (old) { mapPackedBytes -= old.length; mapPacked.delete(key); }
+    mapPacked.set(key, bytes); mapPackedBytes += bytes.length;
+    for (const [k, b] of mapPacked) { if (mapPackedBytes <= MAP_PACKED_CAP) break; mapPacked.delete(k); mapPackedBytes -= b.length; }
+}
+// the saved-tile worker (map-tile-worker.js): inflates, decodes and makes the bitmaps of saved tiles a batch at a time
+let tileWorker, tileCallId = 0;
+const tileCalls = new Map();
+function tileWorkerCall(msg, transfer = []) {
+    if (tileWorker === undefined) {
+        try {
+            tileWorker = new Worker(new URL('./map-tile-worker.js', import.meta.url), {type: 'module'});
+            tileWorker.postMessage({type: 'palette', palette: MAP_PALETTE});
+            tileWorker.onmessage = ({data}) => { const cb = tileCalls.get(data.id); tileCalls.delete(data.id); cb?.(data.out); };
+            tileWorker.onerror = e => { console.warn('saved-tile worker', e.message); tileWorker = null; tileCalls.forEach(cb => cb(null)); tileCalls.clear(); };
+        } catch { tileWorker = null; }
+    }
+    if (!tileWorker) return Promise.resolve(null);
+    return new Promise(r => { const id = ++tileCallId; tileCalls.set(id, r); tileWorker.postMessage({...msg, id}, transfer); });
 }
 /** Resolves true when this visit's map is probably saved (saved game data whose map fingerprint is remembered). */
 const bootMapP = (async () => {
@@ -363,23 +432,38 @@ function savedMapPrefix() {
     if (assets || !bootMap) return null;
     return mapKeyFrom(bootMap.code, bootMap.mapFp, seed, DIMENSION);
 }
-/** Look the view's missing map tiles up in IndexedDB (one transaction): found ones go straight onto the map, the rest to the workers. */
+/** Look the view's missing map tiles up (the compressed tier in memory, then IndexedDB in one transaction): found ones are drawn
+ *  from their bytes off this thread, in batches (map-tile-worker.js), and go straight onto the map; the rest go to the workers. */
 function readSavedTiles(prefix, keys) {
-    const me = mapEpoch;
+    const me = mapEpoch, water = genPack?.worldType === 'single_biome' && DIMENSION === 'overworld';
     keys.forEach(k => { pendingMap.add(k); savedTried.add(prefix + k); });
+    const live = () => me === mapEpoch && savedMapPrefix() === prefix;
+    const put = (k, bitmap, t) => {
+        if (!live()) { bitmap.close(); return; }
+        mapTiles.get(k)?.close(); mapTiles.delete(k); mapTiles.set(k, bitmap); mapInfo.set(k, {ids: t.ids, heights: t.heights, hg: t.hg});
+        if (!stats.savedTiles++) mark('saved1');
+    };
+    const done = list => { if (me === mapEpoch) list.forEach(k => pendingMap.delete(k)); };
     (async () => {
-        const got = await cacheGetRaw(keys.map(k => prefix + k));
-        await Promise.all(keys.map(async k => {
-            try {
-                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION, Number(k.split(',')[0]), genPack?.worldType === 'single_biome' && DIMENSION === 'overworld');
-                if (!t) savedMissed();
-                if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
-                const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
-                if (me !== mapEpoch || savedMapPrefix() !== prefix) return bitmap.close();
-                mapTiles.get(k)?.close(); mapTiles.delete(k); mapTiles.set(k, bitmap); mapInfo.set(k, {ids: t.ids, heights: t.heights, hg: t.hg}); trimMapTiles();
-                if (!stats.savedTiles++) mark('saved1');
-            } catch { /* unreadable: the workers make it */ }
-            finally { if (me === mapEpoch) pendingMap.delete(k); }
+        const got = new Map(), rest = [];
+        for (const k of keys) { const b = mapPacked.get(prefix + k); if (b) { got.set(k, b); stats.packedTiles = (stats.packedTiles ?? 0) + 1; } else rest.push(k); }
+        if (rest.length) { const r = await cacheGetRaw(rest.map(k => prefix + k)); for (const k of rest) { const v = r.get(prefix + k); if (v) got.set(k, v); } }
+        const missing = keys.filter(k => !got.has(k));
+        if (missing.length) { savedMissed(); done(missing); }
+        const found = [...got.keys()];
+        // batches of 32: the first tiles show while the rest decode; the worker gets copies (the tier keeps its bytes)
+        await Promise.all(Array.from({length: Math.ceil(found.length / 32)}, async (_, b) => {
+            const part = found.slice(b * 32, b * 32 + 32);
+            const out = await tileWorkerCall({type: 'decode', S: MAP_TILE, dim: DIMENSION, water, list: part.map(k => [k, got.get(k).slice()])});
+            if (out) for (const {key, bitmap, ids, heights, hg} of out) { if (bitmap) put(key, bitmap, {ids, heights, hg}); else savedMissed(); }
+            else await Promise.all(part.map(async k => {   // no worker: on this thread, as before
+                try {
+                    const t = decodeMapTile(await inflateEntry(got.get(k)), MAP_TILE, DIMENSION, Number(k.split(',')[0]), water);
+                    if (!t) { savedMissed(); return; }
+                    if (live()) put(k, await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE)), t);
+                } catch { /* unreadable: the workers make it */ }
+            }));
+            trimMapTiles(); done(part);
         }));
     })();
 }
@@ -660,7 +744,7 @@ async function installWorldgen(files, version, stage) {
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
-    pool.broadcast({type: 'worldgen', gen: genPack});
+    pool.broadcast({type: 'worldgen', gen: genPack}); askTree(genPack.version);
     updateExact(); checkSavedMap();
 }
 /** How much of the structure templates game files hold: 0 none, 1 those structure starts need (jar.js stage 'starts'), 2 all. */
@@ -711,7 +795,7 @@ async function install(src, label) {
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
-    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack});
+    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack}); askTree(genPack?.version);
     updateExact();
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
@@ -898,6 +982,7 @@ function schedule(c, W, H) {
     // its chunks, not map detail and structure icons nobody will look at)
     const holding = mode === '2d' && enterAskedAt > 0 && (lodOn() || (!assets && useConductor() && opts.exact));
     const jobs = [], mapOn = fade < 1 && !fly && (!holding || mapBlank);
+    mapView = mapOn && !holding && mode === '2d'; manageMapPool(mapView);
     if (mapOn || (mapLayers.minimap && !holding)) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
@@ -921,6 +1006,16 @@ function schedule(c, W, H) {
         } };
         // holding (the map is only the backdrop of "Loading 3D"): the coarse levels only, a few tiles
         if (mapOn) (holding ? levels.slice(0, -1) : levels).forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        // after the view: the view's level ahead of a pan (where the view will be in ~0.6 s at the pan's speed), so tiles a pan
+        // brings in are mostly made before they show
+        if (mapOn && !holding) {
+            const now = performance.now(), dt = now - pan.t;
+            if (dt > 0 && dt < 400) { const k = Math.min(1, dt / 120); pan.vx += ((cam.x - pan.x) / dt - pan.vx) * k; pan.vz += ((cam.z - pan.z) / dt - pan.vz) * k; }
+            else pan.vx = pan.vz = 0;
+            pan.x = cam.x; pan.z = cam.z; pan.t = now;
+            const ax = pan.vx * 600, az = pan.vz * 600;
+            if (Math.hypot(ax, az) > MAP_TILE * fine * 0.5) want(fine, visibleMapTiles(W, H, fine, 1, cam.x + ax, cam.z + az), -0.6e7);
+        }
         // the minimap: the area around the camera, at the level its pixels need
         if (mapLayers.minimap) { const f = miniFrame(W, H); want(f.bpp, miniTiles(f), -1.6e7); }
         // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
@@ -928,7 +1023,7 @@ function schedule(c, W, H) {
         if (mapOn && !holding) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
         if (mapOn && !holding) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
         // tiles sent to the workers that have left the view (a pan, a zoom) are called off: nothing offscreen holds up what's on it
-        for (const [key, r] of mapSent) if (!wanted.has(key)) { pool.cancel(r); mapSent.delete(key); }
+        for (const [key, r] of mapSent) if (!wanted.has(key)) { r.pool.cancel(r); mapSent.delete(key); }
         for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
     }
     if (fade < 1 && !fly && !holding && exact && !globalThis.__finder) {   // structure starts for the map icons, a block of grid cells per job (finder.js does this when loaded)
@@ -1067,7 +1162,7 @@ function schedule(c, W, H) {
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
-    if (holding && !mapBlank && targets.length) for (const [key, r] of mapSent) { pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
+    if (holding && !mapBlank && targets.length) for (const [key, r] of mapSent) { r.pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
     cancelStale();
     if (opts.nearest) jobs.sort((a, b) => a.pri - b.pri);
     else for (let i = jobs.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [jobs[i], jobs[j]] = [jobs[j], jobs[i]]; }
@@ -1223,7 +1318,7 @@ function pump() {
     // job ahead of a conductor job would hold its records, and the far view still comes up around the exact chunks
     const busyConductor = useConductor() && conductor.targets.length > 0, others = busyConductor ? Math.max(2, lodReserve) : Infinity;
     for (let k = 0; k < jobQueue.length;) {
-        if (pool.inflight >= pool.size * 2) break;
+        if (pool.inflight >= pool.size * 2 && !(jobQueue[k].set === pendingMap && mapView && mapPool?.canRun())) break;   // map tiles: the map-only workers too
         const job = jobQueue[k];
         if (!conducted && job.pri > -5e5) { conducted = true; conduct(); continue; }
         let idle = -1;
@@ -1240,7 +1335,7 @@ function pump() {
         if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
-        const sent = pool.run(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
+        const sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
         if (!sent) {
             if (msg.type === 'find') { k++; continue; }   // its workers are full; the two kept free can take what follows
@@ -1264,11 +1359,11 @@ function mapBpp(W, H) {
 }
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
  *  around it: at yaw 0 that is a third of the tiles, and they are what a first map waits for). */
-function visibleMapTiles(W, H, bpp, grow = 1) {
+function visibleMapTiles(W, H, bpp, grow = 1, cx = cam.x, cz = cam.z) {   // cx, cz: another centre (the pan prefetch)
     const zc = zoomOf(H) / grow, c = Math.abs(Math.cos(cam.yaw)), s = Math.abs(Math.sin(cam.yaw));
     const RX = (W * c + H * s) / 2 / zc, RZ = (W * s + H * c) / 2 / zc, span = MAP_TILE * bpp, out = [];
-    for (let tz = Math.floor((cam.z - RZ) / span); tz <= Math.floor((cam.z + RZ) / span); tz++)
-        for (let tx = Math.floor((cam.x - RX) / span); tx <= Math.floor((cam.x + RX) / span); tx++) out.push([tx, tz]);
+    for (let tz = Math.floor((cz - RZ) / span); tz <= Math.floor((cz + RZ) / span); tz++)
+        for (let tx = Math.floor((cx - RX) / span); tx <= Math.floor((cx + RX) / span); tx++) out.push([tx, tz]);
     return out;
 }
 const mapStarts = new Map();

@@ -160,6 +160,29 @@ function flatTree(T, ex = 0) {
   flats.get(T)[ex] = flat;
   return flat;
 }
+/** The overworld biome tree of a game version, flattened, in one buffer (a SharedArrayBuffer where the page is cross-origin
+ *  isolated): built once by one worker and handed to the others (adoptFlatTree), which then skip building it (~60 ms each). */
+export function sharedFlatTree(version = '26.3') {
+  const T = overworldTable(version), ex = atLeast(version, '26.4') ? 1 : 0, F = flatTree(T, ex);
+  if (F.shared) return F.shared;
+  const N = F.VAL.length, M = F.CH.length, bytes = 8 * 15 * N + 4 * (2 * N + 1 + M);
+  const buf = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
+  const v = treeViews(buf, N, M);
+  v.BMIN.set(F.BMIN); v.BMAX.set(F.BMAX); v.D6.set(F.D6); v.VAL.set(F.VAL); v.CS.set(F.CS); v.CH.set(F.CH);
+  return F.shared = { version, N, M, buf };
+}
+function treeViews(buf, N, M) {
+  let o = 0; const f64 = n => { const a = new Float64Array(buf, o, n); o += 8 * n; return a; }, i32 = n => { const a = new Int32Array(buf, o, n); o += 4 * n; return a; };
+  return { BMIN: f64(N * 7), BMAX: f64(N * 7), D6: f64(N), VAL: i32(N), CS: i32(N + 1), CH: i32(M) };
+}
+/** Use a tree another worker built (sharedFlatTree's result), unless this one has it already. */
+export function adoptFlatTree(d) {
+  const T = overworldTable(d.version), ex = atLeast(d.version, '26.4') ? 1 : 0;
+  if (flats.get(T)?.[ex]) return;
+  const v = treeViews(d.buf, d.N, d.M);
+  if (!flats.has(T)) flats.set(T, []);
+  flats.get(T)[ex] = { ...v, EX: ex, shared: d };
+}
 function flatDist(F, i, t) {
   const mn = F.BMIN, mx = F.BMAX, o = i * 7, ex = F.EX;
   let s = 0;

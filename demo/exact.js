@@ -27,6 +27,7 @@ import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
 import {generatorFingerprint} from './code-fp.js';
 import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, encodeChunk, decodeChunk} from './chunk-cache.js';
+import {mapShade, mapPixelsWith, decodeMapTileWith, encodeMapTile} from './map-pixels.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
 export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-08';
@@ -55,8 +56,7 @@ const COLORS = {
     the_end: [128, 128, 255], end_highlands: [181, 181, 255], end_midlands: [150, 150, 230], small_end_islands: [100, 100, 200], end_barrens: [110, 110, 170],
 };
 export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
-/** 2D map: flat colours; water darker in three depth steps below the sea level (none in the Nether or End). */
-export const mapShade = (h, sea = SEA) => h >= sea - 1 ? 1 : h >= sea - 15 ? 0.94 : h >= sea - 27 ? 0.86 : 0.78;
+export {mapShade};
 const END_VOID = [16, 12, 22];
 
 // ---- main thread ---------------------------------------------------------------------------------------
@@ -157,30 +157,15 @@ export function mapKeyOf(pack, seed, dim = 'overworld') {
  *  revisited map from IndexedDB with it before the game data has been read (main.js, bootMap). */
 export const mapKeyFrom = (code, mapFp, seed, dim = 'overworld') => `m|${GENERATOR_VERSION}|${code ?? 'nocode'}|${mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
 /** A saved map tile (ExactWorld.mapTile: biome ids, then the coarse height grid as f32) back to what mapTile returns; null if
- *  it isn't one. The page reads saved tiles itself too (main.js), with the same code. */
-export function decodeMapTile(b, S, dim = 'overworld', bpp = 0, water = false) {
-    const HG = S / 8 + 1;
-    if (!b || b.length !== S * S + HG * HG * 4) return null;
-    const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
-    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000, bpp, water), ids, heights, hg: HG, cached: true};
-}
-/** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours, hill shading; water in depth steps).
- *  Every zoom level stays crisp: each pixel shows its own biome (zoomed far out, the one the tile job chose for it by
- *  vote), never a blend of its neighbours (that blurred the far-out map; the owner prefers it sharp). */
-// water: a single-biome world, where the one biome's colour would hide the seas and lakes: ground below sea level is drawn in
-// the ocean colours (deep past 20 blocks; frozen ones for icy biomes), as the oceans of a normal world are
+ *  it isn't one. The page reads saved tiles itself too (main.js, map-tile-worker.js), with the same code (map-pixels.js). */
+export function decodeMapTile(b, S, dim = 'overworld', bpp = 0, water = false) { return decodeMapTileWith(MAP_PALETTE, b, S, dim, water); }
+// water (single-biome worlds): ground below sea level in the ocean colours (map-pixels.js)
 const WATER_COL = ['ocean', 'deep_ocean', 'frozen_ocean', 'deep_frozen_ocean'].map(n => BIOME_COLORS[VB.indexOf('minecraft:' + n)]);
-const ICY = new Set(VB.map((n, i) => /snowy|frozen|ice|grove|jagged_peaks/.test(n) ? i : -1).filter(i => i >= 0));
+/** The 2D map's palette (map-pixels.js), also handed to the saved-tile worker. */
+export const MAP_PALETTE = {colors: BIOME_COLORS, icy: Uint8Array.from(VB, n => /snowy|frozen|ice|grove|jagged_peaks/.test(n) ? 1 : 0), waterCol: WATER_COL, endVoid: END_VOID};
+/** A 2D map tile's pixels from its biome ids and coarse height grid (map-pixels.js mapPixelsWith). */
 export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0, water = false) {   // bpp: kept for callers; every level draws alike
-    const px = new Uint8ClampedArray(S * S * 4);
-    for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-        const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
-        const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : water && h < sea ? WATER_COL[(sea - h > 20 ? 1 : 0) + (ICY.has(ids[j * S + i]) ? 2 : 0)] : BIOME_COLORS[ids[j * S + i]];
-        const s = mapShade(h, sea), o = (j * S + i) * 4;
-        px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
-    }
-    return px;
+    return mapPixelsWith(MAP_PALETTE, ids, Hc, HG, S, dim, sea, water);
 }
 
 // ---- worker ----------------------------------------------------------------------------------------------
@@ -705,7 +690,7 @@ export class ExactWorld {
         // (that lookup here, a miss, was ~70% of a tile's time in the browser: IndexedDB reads from eight workers queue up)
         if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp, this.mapWater); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
-        if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
+        if (key) cachePut(key, encodeMapTile(r.ids, r.heights));
         return r;
     }
 }

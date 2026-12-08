@@ -6,6 +6,7 @@
 import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
 import {packLoader, generatorId, mapKeyOf, dimKey, addSharedStarts} from './exact.js';
 import {STATES} from './vanilla/surface.js';
+import {sharedFlatTree, adoptFlatTree} from './vanilla/biomes.js';
 
 let world = null, genPack = null, before = null;   // before: the world the game data's arrival replaced (what it made ahead carries over)
 // Cancelling a started job (main.js Pool.cancel / setEpoch): with a shared Int32Array (cross-origin isolated page) slot 0 is the
@@ -33,6 +34,8 @@ self.onmessage = e => {
     if (m.type === 'epoch') { pageEpoch = m.epoch; return; }
     // jigsaw starts another worker made (main.js): taken at once, ahead of the jobs that need them (they were sent after this)
     if (m.type === 'sstarts') { addSharedStarts(m.key, m.list); return; }
+    // the biome tree: built here once for the page (main.js asks one worker) and handed back, or one built elsewhere to use
+    if (m.type === 'tree') { try { if (m.data) adoptFlatTree(m.data); else self.postMessage({tree: sharedFlatTree(m.version)}); } catch (e) { console.warn('biome tree', e); } return; }
     queue = queue.then(() => handle(e));
 };
 const handle = async ({data: m}) => {
