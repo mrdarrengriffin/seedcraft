@@ -9,7 +9,8 @@
 // Blocks are real Minecraft block states (ids from assets.js), so every block draws with the
 // game's own model and textures — or the procedural stand-ins when no jar is loaded.
 import {piecesIn, stampPieces, setStructureAssets} from './structures.js';
-import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W, recBuffers} from './exact.js';
+import {ExactWorld, NB_OFFSETS as NB_OFFSETS_W, recBuffers, VBIOMES} from './exact.js';
+import {chunkNBT, chunkSections, chunkStatus} from './schematic.js';
 import {STATES} from './vanilla/surface.js';
 import {seed32} from './seed.js';
 import {lodJob, lodPrefetch} from './lod-voxel.js';
@@ -711,6 +712,84 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
 }
 
+// ---- the visitor's own save (save-blocks.js, "Show my world's blocks") -----------------------------------------------------
+// A finished chunk of the save becomes a final chunk like a generated one (renderer ids, surface biomes, edge strips), so it is
+// meshed and lit the same way. It's kept apart from the generated ones (world.savedChunks, never the IndexedDB chunk cache):
+// world.chunk() looks there first, so meshes and relights use it, and turning the save off (worker.js 'saved-clear') brings the
+// generated chunk back.
+const SAVED_MAX = 1500;
+function savedChunks(world) {
+    if (!world.savedChunks) {
+        world.savedChunks = new Map();
+        const own = world.chunk;
+        world.chunk = function (cx, cz) { return this.savedChunks.get(cx + ',' + cz) ?? own.call(this, cx, cz); };
+    }
+    return world.savedChunks;
+}
+function keepSaved(world, f) {
+    const S = savedChunks(world), k = f.cx + ',' + f.cz;
+    S.delete(k); S.set(k, f);
+    while (S.size > SAVED_MAX) S.delete(S.keys().next().value);
+}
+const vbIndex = new Map(VBIOMES.map((n, i) => [n, i]));
+/** A saved chunk's bytes ({comp, body}) → {f: a final chunk entry, rgba: its map colours}, or null if the game hadn't finished
+ *  it (or it can't be read): then the generated chunk stands. */
+async function savedChunk(world, cx, cz, p) {
+    let nbt;
+    try { nbt = await chunkNBT(p.comp, p.body); } catch (e) { console.warn('save: chunk', cx, cz, e?.message ?? e); return null; }
+    if (!nbt || nbt.unsupported || chunkStatus(nbt) !== 'full') return null;
+    const secs = chunkSections(nbt), N = HEIGHT * 256, ids = new Uint16Array(N), names = new Map(), byY = new Map();
+    const rid = k => { let v = names.get(k); if (v === undefined) names.set(k, v = world.resolveName(k)); return v; };
+    for (const s of secs) {
+        byY.set(s.y0, s);
+        const base = (s.y0 - MINY) * 256;
+        if (base < 0 || base >= N) continue;
+        const pal = s.keys.map(rid);
+        if (!s.idx) { if (pal[0]) ids.fill(pal[0], base, base + 4096); }
+        else for (let i = 0; i < 4096; i++) ids[base + i] = pal[s.idx[i]] ?? 0;
+    }
+    let top = N - 1; while (top > 0 && !ids[top]) top--;
+    const L = (top >> 8) + 1, colBiome = new Uint8Array(256), hgt = new Int16Array(256), rgba = new Uint8ClampedArray(1024);
+    for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
+        let y = L - 1; while (y > 0 && !ids[(y * 16 + z) * 16 + x]) y--;
+        const wy = y + MINY, b = byY.get(wy & ~15)?.bio, i = z * 16 + x;
+        hgt[i] = y;
+        let bi = b ? vbIndex.get(b.keys[b.idx ? b.idx[b.full ? ((wy & 15) * 16 + z) * 16 + x : ((wy & 15) >> 2) * 16 + (z >> 2) * 4 + (x >> 2)] : 0]) : undefined;
+        if (bi === undefined) bi = world.gid?.[world.bs.biomeIdAt(cx * 16 + x, Math.max(world.gen.minY, wy), cz * 16 + z)] ?? 0;   // (one the page doesn't list: the seed's)
+        colBiome[i] = bi;
+    }
+    // the map: each column's top block in its colour (tinted for its biome), lighter or darker where it steps up or down
+    for (let i = 0; i < 256; i++) {
+        const x = i & 15, y = hgt[i], c = colorOf(ids[y * 256 + i], colBiome[i]), n = i >= 16 ? hgt[i - 16] : x ? hgt[i - 1] : y;
+        const sh = y > n ? 1.12 : y < n ? 0.84 : 1;
+        rgba[i * 4] = c[0] * sh; rgba[i * 4 + 1] = c[1] * sh; rgba[i * 4 + 2] = c[2] * sh; rgba[i * 4 + 3] = 255;
+    }
+    const f = world.makeEntry(cx, cz, ids.slice(0, L * 256), L, colBiome);
+    f.saved = true;
+    return {f, rgba};
+}
+/** 'saved' job: decode one of the save's chunks. adopt: keep it as this worker's final chunk and report its edge strips (3D);
+ *  else only its map colours. */
+async function savedJob(world, m) {
+    const t0 = performance.now();
+    if (!world.exact || !world.A || !A?.stateTopColor) return {msg: {id: m.id, failed: true, error: 'save: no block assets yet'}, transfer: []};
+    const r = await savedChunk(world, m.cx, m.cz, m.chunk);
+    if (!r) return {msg: {id: m.id, full: false}, transfer: []};
+    let edges = null;
+    if (m.adopt) { keepSaved(world, r.f); edges = [{cx: m.cx, cz: m.cz, L: r.f.L, sides: r.f.sides.map(a => a.slice()), saved: true}]; }
+    return {msg: {id: m.id, full: true, edges, rgba: r.rgba, genMs: performance.now() - t0},
+        transfer: [r.rgba.buffer, ...(edges ? edges[0].sides.map(a => a.buffer) : [])]};
+}
+/** Before a mesh or relight of a saved chunk (m.saved: its bytes): whether the chunk is the save's (adopted again if needed). */
+async function ensureSaved(world, m) {
+    const k = m.cx + ',' + m.cz;
+    if (world.savedChunks?.has(k)) return true;
+    if (!m.saved || !world.A) return false;
+    const r = await savedChunk(world, m.cx, m.cz, m.saved);
+    if (r) keepSaved(world, r.f);
+    return !!r;
+}
+
 // ---- far LOD: a sampled heightfield tile ------------------------------------------------------------
 function colorOf(state, biome) {
     const c = [A.stateTopColor[state * 3], A.stateTopColor[state * 3 + 1], A.stateTopColor[state * 3 + 2]], t = A.stateTopTint[state];
@@ -838,12 +917,17 @@ async function runJob0(world, m) {
     // exact: finished chunks this job needs may be in the IndexedDB chunk cache (async; generation itself is sync). The feature
     // stage's set-up (world.ready: decorator, structures) is only awaited when something has to be generated.
     let need = true;
+    if (m.type === 'saved') return savedJob(world, m);
+    // a chunk of the visitor's save (save-blocks.js): adopted again here if this worker no longer has it
+    const ownSaved = m.type === 'chunk' && world.exact && !!m.savedKey && await ensureSaved(world, m);
+    // (neither kept here nor sent: never the generated chunk in its place; the page sends it again with its bytes)
+    if (m.savedKey && !ownSaved) return {msg: {id: m.id, failed: true, cancelled: true}, transfer: []};
     if (world.prefetch && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) {
         const keys = [[m.cx, m.cz]];
         if (m.type === 'chunk') NB_OFFSETS_W.forEach(([dx, dz], k) => { if (!m.nb?.[k]) keys.push([m.cx + dx, m.cz + dz]); });
-        await world.prefetch(keys.slice(0, 1), m.type === 'chunk');   // a mesh / relight job's own chunk exists (its edges reached the main thread)
+        if (!ownSaved) await world.prefetch(keys.slice(0, 1), m.type === 'chunk');   // a mesh / relight job's own chunk exists (its edges reached the main thread)
         if (keys.length > 1) await world.prefetch(keys.slice(1));
-        need = !world.have(keys);
+        need = !world.have(ownSaved ? keys.slice(1) : keys);
     }
     if (m.type === 'lodvox') return world.exact ? lodPrefetch(world, m) : {msg: {id: m.id, failed: true, error: 'lod: exact world only'}, transfer: []};   // its voxels ahead of the game data
     if (m.type === 'lod') {   // far terrain: one voxel LOD node (lod-voxel.js), exact world only

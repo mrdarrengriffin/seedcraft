@@ -69,6 +69,7 @@ const handle = async ({data: m}) => {
         genPack = m.gen; warmUp(); return;
     }
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
+    if (m.type === 'saved-clear') { world?.savedChunks?.clear(); flushCaches(); return; }   // a save's blocks on or off (world.js): its chunks and the meshes' volumes go
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
         || (m.exact && (world.dim ?? 'overworld') !== (m.dim ?? 'overworld')))   // #dim: nether / end (exact generator only)
     {

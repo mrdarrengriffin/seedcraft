@@ -1,7 +1,7 @@
 // save-open.js — "Open your world" in the Explorer's Game data section (ui.js #saveBox): the visitor picks a save (a folder with
 // <input webkitdirectory>, or a .zip of one); save.js reads its level.dat, world_gen_settings.dat,
 // player files and usercache.json, and the Explorer switches to that world (seed, version, world type), marks each player on the
-// map (markers.js) and lists them with "Go to". The first step of GitHub issue #3 (the save's own blocks aren't drawn yet).
+// map (markers.js) and lists them with "Go to". Step 1 of GitHub issue #3; step 2, "Show my world's blocks" (save-blocks.js), is below.
 //
 // Everything stays in the browser: the files are read here and never sent anywhere. A version or world type change reloads
 // the page (main.js starts again with the new #version / #type); what was read crosses that one reload in sessionStorage and
@@ -36,7 +36,8 @@ async function read(files, from) {
     busy(true); status('Reading your world…');
     try {
         const S = await import('./save.js');
-        const s = await S.readSave(await files());
+        const list = await files(), s = await S.readSave(list);
+        await prepareBlocks(s, list.regions ?? []);
         await open(s, from);
     } catch (e) {
         const known = e?.name === 'SaveError' || e?.constructor?.name === 'SaveError' || e?.constructor?.name === 'SchematicError';
@@ -96,6 +97,7 @@ function show(s, open = true) {
     if (!s.players.length) text += ' No players have joined it yet.';
     for (const w of s.warnings) text += ' ' + w;
     status(text);
+    $('saveBlocksBox').hidden = !(blocks || s.regions); $('saveBlocks').disabled = !blocks; note();
     const sec = $('sec-data'); if (sec && open) sec.open = true;   // the list is in the Game data section
     const list = $('saveList'); list.replaceChildren();
     const row = (who, where, onGo, title) => {
@@ -120,6 +122,37 @@ function goTo(p) {
     a.goto(Math.floor(p.x), Math.floor(p.z));
     track('Explorer open save', {result: 'go to'});
 }
+
+// ---- "Show my world's blocks" (save-blocks.js; issue #3, step 2): opt-in, the save's own finished chunks over the generated ones.
+// Only the region files' handles are kept; they're read when the view gets to them, here in the browser, for this tab only.
+let blocks = null;   // the opened save's SaveBlocks (null: none, or its files didn't come through a reload)
+async function prepareBlocks(s, regions) {
+    app()?.setSaveBlocks?.(null); $('saveBlocks').checked = false; blocks = null;
+    const {SaveBlocks} = await import('./save-blocks.js');
+    const b = new SaveBlocks(regions, s.root);
+    b.seed = s.seed; s.regions = b.regionCount;   // (the count crosses a reload; the files can't)
+    if (b.regionCount) { blocks = b; b.onChange = noteSoon; }
+}
+let noteTimer = 0;
+function noteSoon() { noteTimer ||= setTimeout(() => { noteTimer = 0; note(); }, 300); }
+function note() {
+    const el = $('saveBlocksNote'), a = app(); if (!el) return;
+    const n = v => v.toLocaleString('en-GB');
+    if (!blocks) el.textContent = save?.regions ? 'To show your world\'s blocks, open it again: the page reloaded to switch version or world type, and the files went with it.' : '';
+    else if (!$('saveBlocks').checked) el.textContent = 'Off: the map and 3D view show the seed\'s own world.';
+    else if (a && a.seed !== blocks.seed) el.textContent = 'Your world\'s blocks are shown over its own seed only.';
+    else if (a && !blocks.has(a.dimension)) el.textContent = `Your save has no chunks in ${a.dimension === 'end' ? 'the End' : 'the ' + DIMS[a.dimension]}: it's generated from the seed.`;
+    else {
+        const k = blocks.shown(a?.dimension ?? 'overworld');
+        el.textContent = k ? `${n(k)} of your world's chunks shown; the rest is generated from the seed.` : 'Your world\'s chunks appear as the 3D view, or the map zoomed in, reaches them.';
+    }
+}
+$('saveBlocks')?.addEventListener('change', () => {
+    const on = $('saveBlocks').checked && !!blocks;
+    app()?.setSaveBlocks?.(on ? blocks : null);
+    track('Explorer open save', {result: 'blocks', blocks: on ? 'on' : 'off'});
+    note();
+});
 
 $('saveOpen')?.addEventListener('click', pickFolder);
 $('saveZipBtn')?.addEventListener('click', () => $('saveZip').click());

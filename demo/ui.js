@@ -80,6 +80,8 @@ document.body.insertAdjacentHTML('afterbegin', `
       <p class="note">Shows your save's seed, version, world type, spawn and players on the map. It's read here, in your browser: nothing is uploaded or kept, even if your browser asks to "upload" the folder.</p>
       <p class="note">On Windows your worlds are in <code>%APPDATA%\\.minecraft\\saves</code>: paste that into the folder window's address bar.</p>
       <p class="note strong" id="saveStatus" aria-live="polite" hidden></p>
+      <div id="saveBlocksBox" hidden><div class="checks">${check('saveBlocks', 'Show my world\'s blocks', 'Your save\'s own chunks, as you left them, in place of the generated ones: read from its region files here, as the map and 3D view reach them')}</div>
+        <p class="note" id="saveBlocksNote" aria-live="polite"></p></div>
       <ul class="save-list" id="saveList" aria-label="Your world's spawn and players"></ul>
     </div>
     <div id="attachBox" class="attach" hidden>

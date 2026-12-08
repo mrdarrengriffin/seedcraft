@@ -876,6 +876,8 @@ const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // e
 // (relightSeeds) only ever looks at final chunks
 const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' + cz); return c?.terrain ? undefined : c; }, hasFinal = k => { const c = chunks.get(k); return !!c && !c.terrain; };
 const pendingTerrain = new Set(), terrainSkip = new Set();
+let saveBlocks = null, saveGen = 0;   // the visitor's save whose blocks are shown (setSaveBlocks)
+const pendingSaved = new Set();
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {jobMs: {}, conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
@@ -916,7 +918,7 @@ function clearAll(keepMap = false) {
     }
     // the conductor's records stay when only the block assets arrived over the same world generator data (keepMap)
     edgeStore.clear(); if (!keepMap) { conductor.reset(); conductorGen++; } idbPrefix = null; idbKnown = null;
-    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); uploads.length = 0;
+    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); pendingSaved.clear(); uploads.length = 0;
 }
 function upload(job) {
     if (job.kind === 'lod') { if (job.epoch === epoch) lod.upload(job.L, job.nx, job.nz, job.d); return; }
@@ -1120,9 +1122,16 @@ function schedule(c, W, H) {
         const R = opts.radius, cpl = frustumPlanes(c.VP), ccx = Math.floor(cam.x / 16), ccz = Math.floor(cam.z / 16);
         // exact, features: the page's proto-chunk store (conductor.js) makes the final chunks; chunks saved by an earlier visit
         // (IndexedDB) are read back by 'gen' jobs.
+        const sv = savedOn();
         const wantFinal = (cx, cz, pri) => {
             const key = cx + ',' + cz;
             if (edgeStore.has(key)) return true;
+            // the visitor's save (save-blocks.js): its finished chunks instead of generated ones, decoded by a worker
+            if (sv) {
+                const st = sv.state(DIMENSION, cx, cz);
+                if (st === sv.WAIT) return false;
+                if (st === sv.SAVED) { if (assets) wantSaved(jobs, sv, cx, cz, pri - 6e5, true); return false; }
+            }
             if (!conducting) { wantGen(jobs, cx, cz, pri); return false; }
             if (!assets) { if (!idbHas(key) && conductor.owns(key) && !targetSeen.has(key)) { targetSeen.add(key); targets.push({cx, cz, pri, key}); } return false; }   // (saved chunks: once the assets are in)
             const saved = idbHas(key);   // null: the saved keys aren't read yet (then made here: never waiting on IndexedDB)
@@ -1205,6 +1214,14 @@ function schedule(c, W, H) {
         // far edge strips are dropped, and the conductor forgets it finished those chunks (one it still counted as finished,
         // with nothing left to draw it from, was never made again: a view panned back over it stopped loading)
         if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) { edgeStore.delete(key); conductor.finalised.delete(key); }
+    }
+    // the save's chunks on the 2D map: the ones in view decoded (their top blocks), nearest the middle first, zoomed in enough
+    // to see them (64 blocks a sample or finer)
+    const svm = savedOn();
+    if (svm && assets && mapOn && !holding && mapBpp(W, H) <= 64) {
+        const R = Math.hypot(W, H) / 2 / zoomOf(H);
+        for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
+            if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.full(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
@@ -1330,7 +1347,46 @@ function wantGen(jobs, cx, cz, pri) {
 // regions share more of them on one worker — 2.25 instead of 4 proto chunks generated per final chunk)
 const REGION_SHIFT = FEATURES ? 3 : 2;
 function ownerOf(cx, cz) { return ((Math.imul(cx >> REGION_SHIFT, 73856093) ^ Math.imul(cz >> REGION_SHIFT, 19349663)) >>> 0) % pool.size; }
-function storeEdges(dd) { if (dd.edges) for (const e of dd.edges) { e.worker = dd.worker; edgeStore.set(e.cx + ',' + e.cz, e); } }
+function storeEdges(dd) {
+    if (!dd.edges) return;
+    const sv = savedOn();
+    for (const e of dd.edges) {
+        const key = e.cx + ',' + e.cz;
+        // a generated chunk where the save has one (or may: its region's header isn't read yet) isn't kept; the conductor
+        // forgets it made it, so it's made again if the save's turns out unfinished
+        if (sv && !e.saved && sv.state(DIMENSION, e.cx, e.cz) !== sv.NONE) { conductor.finalised.delete(key); continue; }
+        e.worker = dd.worker; edgeStore.set(key, e);
+    }
+}
+// ---- the visitor's own save (save-blocks.js via save-open.js, "Show my world's blocks") -------------------------------------
+/** The save whose blocks are shown over this world (its seed, the exact generator, a dimension it has), or null. */
+const savedOn = () => saveBlocks && exact && saveBlocks.seed === seed && saveBlocks.has(DIMENSION) ? saveBlocks : null;
+/** A 'saved' job: a worker decodes one of the save's chunks; adopt (3D): it becomes that worker's final chunk, its edges come
+ *  back like a generated one's. Else (the map) only its top blocks' colours. */
+function wantSaved(jobs, sv, cx, cz, pri, adopt) {
+    const key = (adopt ? 'a' : 'm') + cx + ',' + cz;
+    if (pendingSaved.has(key) || (jobs.savedSeen ??= new Set()).has(key)) return;
+    const chunk = sv.payload(DIMENSION, cx, cz); if (!chunk) return;
+    jobs.savedSeen.add(key);
+    const dim = DIMENSION, g = saveGen;
+    jobs.push({pri, key, set: pendingSaved, msg: {type: 'saved', cx, cz, chunk, adopt},
+        done: (dd, e) => {
+            pendingSaved.delete(key);
+            if (g !== saveGen || sv !== saveBlocks) return;
+            sv.result(dim, cx, cz, dd.full, dd.rgba);
+            if (adopt && dd.full && e === epoch && dim === DIMENSION) storeEdges(dd);
+        }});
+}
+/** The save's blocks on (a SaveBlocks) or off (null): the 3D chunks are made again (the map's tiles stay; the save's chunks
+ *  are drawn over them). */
+function setSaveBlocks(sb) {
+    if (sb === saveBlocks) return;
+    saveBlocks = sb; saveGen++;
+    [...chunks.keys()].forEach(dropChunk); pendingChunks.clear(); pendingRelight.clear(); relightWanted.clear(); pendingSaved.clear();
+    for (let i = uploads.length; i--;) if (uploads[i].kind === 'chunk') uploads.splice(i, 1);
+    epoch++; pool?.setEpoch(epoch);
+    if (exact) { for (const k of edgeStore.keys()) conductor.finalised.delete(k); edgeStore.clear(); pool?.broadcast({type: 'saved-clear'}); }
+}
 function neighbourEdges(cx, cz) {
     return NB_OFFSETS.map(([dx, dz], k) => { const e = edgeStore.get((cx + dx) + ',' + (cz + dz)); return e ? {L: e.L, s: e.sides[NB_SIDE[k]]} : null; });
 }
@@ -1378,7 +1434,12 @@ function pump() {
         if (job.prefer && !pool.inline && idle < 0) { const w = pool.workers[job.prefer()]; if (w && (w.busy >= 2 || w.setupWait) && (job.strict || k < jobQueue.length - 1)) { k++; continue; } }
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
-        if (exact && msg.type === 'chunk') msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+        if (exact && msg.type === 'chunk') {
+            msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+            // one of the save's chunks: the worker meshes the save's (its bytes go along, in case that worker no longer has it)
+            const sv = savedOn();
+            if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
+        }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
         const sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
@@ -1471,6 +1532,9 @@ function drawMap(W, H, dpr) {
         for (const [tb, tx, tz, b] of finer) { const ts = MAP_TILE * tb; ctx.drawImage(b, tx * ts - cam.x, tz * ts - cam.z, ts + pad, ts + pad); }
         for (const m of missing.values()) if (m.covered) fallback++;
     }
+    // the visitor's save: its decoded chunks' top blocks over the generated map (save-blocks.js)
+    const sv = savedOn();
+    if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R); }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
     ctx.globalAlpha = 1;
@@ -2313,6 +2377,8 @@ globalThis.__app = {
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
+    /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
+    setSaveBlocks, get saveBlocks() { return saveBlocks; },
     /** The biomes a Single Biome world can have: the overworld biomes of the version in use. */
     singleBiomes: () => overworldTable(genVersion()).BIOMES.map(n => [n.slice(10), biomeLabel(n)]),   // #dim (demo/dimension.js), in place
     /** x, z of another dimension ('overworld' | 'nether'), converted to this one (overworld = nether × 8). */
