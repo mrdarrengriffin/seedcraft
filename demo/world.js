@@ -739,7 +739,8 @@ async function savedChunk(world, cx, cz, p) {
     try { nbt = await chunkNBT(p.comp, p.body); } catch (e) { console.warn('save: chunk', cx, cz, e?.message ?? e); return null; }
     if (!nbt || nbt.unsupported || chunkStatus(nbt) !== 'full') return null;
     const secs = chunkSections(nbt), N = HEIGHT * 256, ids = new Uint16Array(N), names = new Map(), byY = new Map();
-    const rid = k => { let v = names.get(k); if (v === undefined) names.set(k, v = world.resolveName(k)); return v; };
+    const water = new Set();   // (the water states' ids: the map darkens deeper water)
+    const rid = k => { let v = names.get(k); if (v === undefined) { names.set(k, v = world.resolveName(k)); if (k.startsWith('minecraft:water')) water.add(v); } return v; };
     for (const s of secs) {
         byY.set(s.y0, s);
         const base = (s.y0 - MINY) * 256;
@@ -751,7 +752,9 @@ async function savedChunk(world, cx, cz, p) {
     let top = N - 1; while (top > 0 && !ids[top]) top--;
     const L = (top >> 8) + 1, colBiome = new Uint8Array(256), hgt = new Int16Array(256), rgba = new Uint8ClampedArray(1024);
     for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
-        let y = L - 1; while (y > 0 && !ids[(y * 16 + z) * 16 + x]) y--;
+        // the top block the map shows: the first from above with a colour (plants and other blocks with no top face drew black)
+        const tc = A.stateTopColor, bare = s => !s || !(tc[s * 3] | tc[s * 3 + 1] | tc[s * 3 + 2]);
+        let y = L - 1; while (y > 0 && bare(ids[(y * 16 + z) * 16 + x])) y--;
         const wy = y + MINY, b = byY.get(wy & ~15)?.bio, i = z * 16 + x;
         hgt[i] = y;
         let bi = b ? vbIndex.get(b.keys[b.idx ? b.idx[b.full ? ((wy & 15) * 16 + z) * 16 + x : ((wy & 15) >> 2) * 16 + (z >> 2) * 4 + (x >> 2)] : 0]) : undefined;
@@ -761,7 +764,8 @@ async function savedChunk(world, cx, cz, p) {
     // the map: each column's top block in its colour (tinted for its biome), lighter or darker where it steps up or down
     for (let i = 0; i < 256; i++) {
         const x = i & 15, y = hgt[i], c = colorOf(ids[y * 256 + i], colBiome[i]), n = i >= 16 ? hgt[i - 16] : x ? hgt[i - 1] : y;
-        const sh = y > n ? 1.12 : y < n ? 0.84 : 1;
+        let sh = y > n ? 1.12 : y < n ? 0.84 : 1;
+        if (water.has(ids[y * 256 + i])) { let d = 0; while (d < 12 && y - d > 0 && water.has(ids[(y - d) * 256 + i])) d++; sh = Math.max(0.55, 1.05 - d * 0.045); }
         rgba[i * 4] = c[0] * sh; rgba[i * 4 + 1] = c[1] * sh; rgba[i * 4 + 2] = c[2] * sh; rgba[i * 4 + 3] = 255;
     }
     const f = world.makeEntry(cx, cz, ids.slice(0, L * 256), L, colBiome);

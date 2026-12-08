@@ -11,7 +11,7 @@ allowed-origins:
 share-seed: false
 # online players' positions at /seedcraft/players
 players: false
-rate-limit-per-minute: 1200
+rate-limit-per-minute: 6000
 cache-seconds: 10
 # made by /seedcraft link; /seedcraft revoke replaces it
 key: ''

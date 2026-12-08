@@ -397,10 +397,14 @@ const layerSlime = $('layerSlime');
 layerSlime.checked = store.get('seedx-slime') === '1';   // off by default
 const layerMini = $('layerMini');
 layerMini.checked = store.get('seedx-minimap') !== '0';
+// the Server map: a server's own world has no seed to find structures, slime chunks or a minimap of (its choices for the
+// Explorer are left as they are)
+if (document.body.dataset.app === 'server-map') { for (const el of [layerStructs, layerLabels, layerOutlines, layerMini, layerSlime]) el.checked = false; }
 function applyLayers() {
     document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
     L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked;
+    if (document.body.dataset.app === 'server-map') return;
     store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
     store.set('seedx-minimap', layerMini.checked ? '1' : '0');
     store.set('seedx-slime', layerSlime.checked ? '1' : '0');

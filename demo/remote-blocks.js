@@ -11,7 +11,7 @@
 // seed, main.js generates nothing (setNoGenerator): the map is blank and 3D empty wherever the server has no chunks.
 import {SaveBlocks, NONE} from './save-blocks.js';
 
-const MAX_READS = 16, MAX_BYTES = 3000, REGION_TTL = 60000, MAX_REGIONS = 36;
+const MAX_READS = 16, MAX_BYTES = 3000, REGION_TTL = 60000, MAX_REGIONS = 144;
 
 export class RemoteBlocks extends SaveBlocks {
     constructor(server, key, info) {
@@ -27,7 +27,7 @@ export class RemoteBlocks extends SaveBlocks {
     region(D, dim, rx, rz) {
         const k = rx + ',' + rz;
         let r = D.regions.get(k);
-        if (r && (r.head || r.failed) && performance.now() - r.at > REGION_TTL) { D.regions.delete(k); r = null; }   // (new chunks: asked again)
+        if (r && (r.head || r.failed) && performance.now() - r.at > (r.failed ? 3000 : REGION_TTL)) { D.regions.delete(k); r = null; }   // (new chunks, or it failed: asked again)
         if (!r) D.regions.set(k, r = {file: {dim, rx, rz}, at: performance.now()});
         return r;
     }
@@ -45,11 +45,11 @@ export class RemoteBlocks extends SaveBlocks {
             .then(async r => { if (!r.ok) throw new Error('HTTP ' + r.status); return {comp: 2, body: new Uint8Array(await r.arrayBuffer())}; });
     }
     load(D, reg, cx, cz, k) {
-        if (D.bytes.has(k) || (D.loading ??= new Set()).has(k) || this.reads >= MAX_READS) return;
+        if (D.bytes.has(k) || (D.loading ??= new Set()).has(k) || this.reads >= MAX_READS || performance.now() < (this.backoff ?? 0)) return;
         D.loading.add(k); this.reads++;
         this.fetchChunk(reg.file.dim, cx, cz)
             .then(p => { D.bytes.set(k, p); if (D.bytes.size > MAX_BYTES) D.bytes.delete(D.bytes.keys().next().value); })
-            .catch(() => D.result.set(k, false))   // (404: never finished)
+            .catch(e => { if (e?.message === 'HTTP 404') D.result.set(k, false); else this.backoff = performance.now() + 2000; })   // (404: never finished; else asked again)
             .finally(() => { D.loading.delete(k); this.reads--; this.changed(); });
     }
     state(dim, cx, cz) {
@@ -121,7 +121,7 @@ export class RemoteBlocks extends SaveBlocks {
         }
         if (!data) return;
         let j; try { j = JSON.parse(data); } catch { return; }
-        if (type === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players); }
+        if (type === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players, j.t); }
         else if (type === 'blocks') {
             const seen = new Set(), add = (dim, cx, cz) => { const k = dim + ',' + cx + ',' + cz; if (!seen.has(k)) { seen.add(k); this.refresh(dim, cx, cz); } };
             for (const b of j.changes ?? []) {
@@ -139,8 +139,12 @@ export class RemoteBlocks extends SaveBlocks {
  *  page if the server can't be reached or refuses the key. */
 export async function openRemote(app, server, key) {
     let r;
-    try { r = await fetch(server.replace(/\/+$/, '') + '/seedcraft/info', {headers: {Authorization: 'Bearer ' + key}, cache: 'no-store', credentials: 'omit'}); }
-    catch (e) { throw new Error('Couldn\'t reach the server. Is it running, with the Seedcraft plugin, and is the address right?'); }
+    for (let tries = 0; ; tries++) {   // (busy: 429, asked again a few times)
+        try { r = await fetch(server.replace(/\/+$/, '') + '/seedcraft/info', {headers: {Authorization: 'Bearer ' + key}, cache: 'no-store', credentials: 'omit'}); }
+        catch (e) { throw new Error('Couldn\'t reach the server. Is it running, with the Seedcraft plugin, and is the address right?'); }
+        if (r.status !== 429 || tries >= 5) break;
+        await new Promise(res => setTimeout(res, 2000));
+    }
     if (r.status === 401) throw new Error('The server refused this key: ask an operator for a new link (/seedcraft link).');
     if (!r.ok) throw new Error(`The server answered with an error (HTTP ${r.status}).`);
     const info = await r.json();

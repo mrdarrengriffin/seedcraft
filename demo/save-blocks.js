@@ -146,12 +146,12 @@ export class SaveBlocks {
     }
     /** Draw the decoded chunks over the map: ctx is in blocks, relative to (ox, oz) (main.js drawMap). Point-sampled (the
      *  caller turns smoothing off), like the map's own tiles. */
-    drawMap(ctx, dim, ox, oz, x0, z0, x1, z1) {
+    drawMap(ctx, dim, ox, oz, x0, z0, x1, z1, pad = 0) {   // (pad: blocks of overlap, so no hairline shows between regions)
         const D = this.dims.get(dim); if (!D) return;
         for (const [rk, c] of D.canvases) {
             const [rx, rz] = rk.split(',').map(Number);
             if (rx * REGION_PX > x1 || (rx + 1) * REGION_PX < x0 || rz * REGION_PX > z1 || (rz + 1) * REGION_PX < z0) continue;
-            ctx.drawImage(c, rx * REGION_PX - ox, rz * REGION_PX - oz, REGION_PX, REGION_PX);
+            ctx.drawImage(c, rx * REGION_PX - ox, rz * REGION_PX - oz, REGION_PX + pad, REGION_PX + pad);
         }
     }
 }

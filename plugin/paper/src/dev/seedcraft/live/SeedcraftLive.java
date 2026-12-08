@@ -83,7 +83,7 @@ public final class SeedcraftLive extends JavaPlugin {
         saveDefaultConfig();
         key = getConfig().getString("key", "");
         origins = new HashSet<>(getConfig().getStringList("allowed-origins"));
-        rateLimit = getConfig().getInt("rate-limit-per-minute", 1200);
+        rateLimit = getConfig().getInt("rate-limit-per-minute", 6000);
         cacheMs = getConfig().getLong("cache-seconds", 10) * 1000;
         String bind = getConfig().getString("bind", "127.0.0.1");
         int port = getConfig().getInt("port", 8796);
@@ -93,7 +93,7 @@ public final class SeedcraftLive extends JavaPlugin {
             http.setExecutor(Executors.newFixedThreadPool(4));
             http.start();
             getServer().getPluginManager().registerEvents(new Changes(), this);
-            Bukkit.getScheduler().runTaskTimer(this, this::tick, 4, 4);
+            Bukkit.getScheduler().runTaskTimer(this, this::tick, 1, 1);
             getLogger().info("Seedcraft live map on http://" + bind + ":" + port + "/seedcraft/" + (key.isEmpty() ? " (nothing is served until /seedcraft link)" : ""));
         } catch (IOException e) {
             getLogger().severe("Seedcraft: couldn't open port " + port + ": " + e.getMessage());
@@ -232,11 +232,13 @@ public final class SeedcraftLive extends JavaPlugin {
     private void mark(Block b) { if (changed.size() < 8192) changed.add(b); }
     private void tick() {
         ticks++;
-        if (getConfig().getBoolean("players", false)) {
+        // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),
+        // which the page interpolates on (arrival times are uneven)
+        if (ticks % 2 == 0 && !clients.isEmpty() && getConfig().getBoolean("players", false)) {
             String p = playersJson();
-            if (!p.equals(lastPlayers)) { lastPlayers = p; broadcast("players", p); }
+            if (!p.equals(lastPlayers)) { lastPlayers = p; broadcast("players", "{\"t\":" + System.currentTimeMillis() + "," + p.substring(1)); }
         }
-        if (!changed.isEmpty()) {
+        if (ticks % 4 == 0 && !changed.isEmpty()) {
             StringBuilder s = new StringBuilder("{\"changes\":[");
             boolean first = true;
             for (Block b : changed) {
@@ -250,7 +252,7 @@ public final class SeedcraftLive extends JavaPlugin {
             changed.clear();
             broadcast("blocks", s.append("]}").toString());
         }
-        if (ticks % 75 == 0) for (Client c : clients) c.write(": ping\n\n");   // (finds closed connections)
+        if (ticks % 300 == 0) for (Client c : clients) c.write(": ping\n\n");   // (finds closed connections)
     }
     private void broadcast(String type, String json) {
         if (clients.isEmpty()) return;
@@ -332,7 +334,7 @@ public final class SeedcraftLive extends JavaPlugin {
             for (Player p : Bukkit.getOnlinePlayers()) {
                 var l = p.getLocation();
                 s.append(first ? "" : ",").append("{\"name\":").append(str(p.getName())).append(",\"dim\":").append(str(dimOf(p.getWorld())))
-                    .append(",\"x\":").append(r1(l.getX())).append(",\"y\":").append(r1(l.getY())).append(",\"z\":").append(r1(l.getZ()))
+                    .append(",\"x\":").append(r2(l.getX())).append(",\"y\":").append(r2(l.getY())).append(",\"z\":").append(r2(l.getZ()))
                     .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
                 var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
                 if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
@@ -451,6 +453,7 @@ public final class SeedcraftLive extends JavaPlugin {
 
     // ---- small helpers ----------------------------------------------------------------------------------------------------
     private static String r1(double v) { return Double.toString(Math.round(v * 10) / 10.0); }
+    private static String r2(double v) { return Double.toString(Math.round(v * 100) / 100.0); }
     private static String str(String s) {
         StringBuilder b = new StringBuilder("\"");
         for (char c : s.toCharArray()) {

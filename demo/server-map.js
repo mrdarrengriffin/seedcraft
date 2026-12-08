@@ -17,7 +17,7 @@ const DIMS = {overworld: 'Overworld', nether: 'Nether', end: 'the End'};
 const css = document.createElement('style');
 css.textContent = `#seedForm, #random, #random2, #findSeeds, #sec-structs, #sec-biomes, #saveBox, #biomeRow, .sel:has(#worldType),
   [data-tip^="Distant terrain"], .check:has(#layerStructs), .check:has(#layerLabels), .check:has(#layerOutlines), .check:has(#layerSpawn),
-  .check:has(#layerSlime), .mk-spawn { display: none !important; }
+  .check:has(#layerSlime), .check:has(#layerMini), #minimapBox, .mk-spawn { display: none !important; }
   .live-players { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
   .live-players li { display: flex; align-items: center; gap: 8px; }
   .live-players .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }`;
@@ -46,7 +46,8 @@ function statusText() {
     if (b.error === 'HTTP 401') return 'The server no longer accepts this key: ask an operator for a new link (/seedcraft link).';
     const n = b.shown(a?.dimension ?? 'overworld');
     return `Connected (${b.info.version}${b.live ? ', live' : ''}): ${n.toLocaleString('en-GB')} chunk${n === 1 ? '' : 's'} shown.` +
-        (b.info.seedShared ? ' The rest is generated from its seed.' : ' Its seed is private: only the land players have explored is shown.');
+        (b.info.seedShared ? ' The rest is generated from its seed.' : ' Its seed is private: only the land players have explored is shown.') +
+        (following ? ` Following ${following}: drag, zoom or press a key to stop.` : '');
 }
 
 // ---- players --------------------------------------------------------------------------------------------------------------
@@ -54,7 +55,7 @@ function statusText() {
 // the panel's list. Positions arrive ~5 times a second while anyone moves; the markers are drawn ~150 ms behind the newest
 // one, between the two samples either side, so they glide and never jump back. One element per player, moved every frame by
 // main.js's marker hook (markers.js frame, wrapped below).
-const DELAY = 150;
+const DELAY = 120;
 const layer = $('markers') ?? document.body;
 const people = new Map();   // name → {samples: [{t, x, y, z, yaw}], dim, el, row, info, skin}
 globalThis.__serverMap = {people};   // (for tests and the console)
@@ -73,8 +74,8 @@ pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; dis
   .live-players .btn { flex: 1; } .live-players .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }`;
 document.head.append(pcss);
 
-function players(list) {
-    const now = performance.now(), names = new Set(list.map(p => p.name));
+function players(list, t) {
+    const st = serverTime(t), names = new Set(list.map(p => p.name));
     for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); if (following === n) follow(null); }
     for (const p of list) {
         let P = people.get(p.name);
@@ -95,37 +96,67 @@ function players(list) {
             people.set(p.name, P);
             loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); });
         }
-        const s = P.samples, last = s[s.length - 1], smp = {t: now, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0};
-        if (P.dim !== p.dim) s.length = 0;   // (another dimension: no gliding there)
-        else if (last && now - last.t > 300) s.push({...last, t: now - 200});   // (moving again after a pause: from where they stood)
-        s.push(smp); P.dim = p.dim;
-        while (s.length > 2 && s[1].t < now - DELAY - 1000) s.shift();
+        const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0};
+        if (P.dim !== p.dim) { s.length = 0; P.shown = null; }   // (another dimension: no gliding there)
+        else if (last && st - last.t > 300) s.push({...last, t: st - 100});   // (moving again after a pause: from where they stood)
+        if (!last || st > last.t) s.push(smp);
+        P.dim = p.dim;
+        while (s.length > 2 && s[1].t < st - 2000) s.shift();
         P.rowInfo.textContent = where(smp, p.dim);
     }
     $('playersHead').hidden = !people.size;
 }
-/** Where a player is drawn now: DELAY behind the newest sample, between the samples either side. */
+// The timeline: samples carry the server's time (ms); the page draws DELAY behind it on its own clock, by the smallest
+// arrival-minus-server-time seen lately (the quickest delivery), which drifts back up slowly if delivery slows for good.
+let clock = null;
+function serverTime(t) {
+    const now = performance.now();
+    if (t === undefined) return now;   // (an old plugin, or the first message of a stream: no time)
+    const off = now - t;
+    clock = clock === null || off < clock ? off : clock + 0.02;
+    return t + clock;   // (in the page's clock)
+}
+/** Where a player is drawn at time t (the page's clock): between the samples either side; past the newest, carried on at
+ *  its speed for up to 200 ms (then held), never back. */
 function at(P, t) {
     const s = P.samples; if (!s.length) return null;
     if (t <= s[0].t) return s[0];
-    for (let i = s.length - 1; i > 0; i--) if (s[i - 1].t <= t) {
-        const a = s[i - 1], b = s[i]; if (t >= b.t) return b;
-        const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;
-        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k,
-            moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.05};
+    const n = s.length - 1;
+    if (t >= s[n].t) {
+        if (!n) return s[n];
+        const a = s[n - 1], b = s[n], k = Math.min(200, t - b.t) / Math.max(1, b.t - a.t);
+        if (b.t - a.t > 400) return b;
+        return {...b, x: b.x + (b.x - a.x) * k, y: b.y + (b.y - a.y) * k, z: b.z + (b.z - a.z) * k, moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.02};
     }
-    return s[s.length - 1];
+    for (let i = n; i > 0; i--) if (s[i - 1].t <= t) {
+        const a = s[i - 1], b = s[i];
+        const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;   // (yaw: the short way round)
+        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k,
+            moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.02};
+    }
+    return s[n];
 }
-let lastInfo = 0;
+/** On top: an exponential smoothing of what at() gives (~40 ms), so uneven samples never show as uneven steps; a jump of
+ *  more than 8 blocks (a teleport) is taken at once. */
+function smooth(P, q, dt) {
+    const d = P.shown;
+    if (!d || Math.hypot(q.x - d.x, q.y - d.y, q.z - d.z) > 8) return (P.shown = {...q});
+    const k = 1 - Math.exp(-dt / 40), dy = ((q.yaw - d.yaw + 540) % 360) - 180;
+    d.x += (q.x - d.x) * k; d.y += (q.y - d.y) * k; d.z += (q.z - d.z) * k; d.yaw += dy * k; d.pitch += (q.pitch - d.pitch) * k; d.moving = q.moving;
+    return d;
+}
+let lastInfo = 0, lastFrame = performance.now();
 const mk = globalThis.__markers, frame0 = mk.frame;
 mk.frame = v => {
     frame0(v);
     const a = app(), now = performance.now(), W = innerWidth, H = innerHeight, info = now - lastInfo > 200, in3d = a?.mode !== '2d';
+    const dt = Math.min(100, now - lastFrame); lastFrame = now;
     if (info) lastInfo = now;
     for (const [name, P] of people) {
-        const q = P.dim === v.dimension ? at(P, now - DELAY) : null;
+        const r = P.dim === v.dimension ? at(P, now - DELAY) : null, q = r && smooth(P, r, dt);
+        if (P.trace) P.trace.push([now, q?.x, q?.z]);   // (globalThis.__serverMap: measuring the motion)
         P.now = q;
-        if (q && following === name && a) a.goto(q.x, q.z);   // (Follow: the view's centre on them, every frame)
+        if (q && following === name && a) a.frameOn(q.x, q.y, q.z);   // (Follow: framed every frame where the model is drawn)
         // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js)
         const p = q && v.project(q.x, q.y + (in3d ? 2.05 : 0), q.z);
         const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60;
@@ -136,20 +167,29 @@ mk.frame = v => {
         if (info) P.info.textContent = where(q, P.dim);
     }
 };
+/** Frame a player where their model is drawn (their dimension first): in 3D the orbit looks at them from ~30 blocks (the
+ *  fly camera sits behind them), on the map they're centred, zoomed in if the map was far out. */
 function goTo(name) {
-    const P = people.get(name), s = P?.samples.at(-1), a = app(); if (!s || !a) return;
+    const P = people.get(name), a = app(); if (!P?.samples.length || !a) return;
     if (a.dimension !== P.dim && DIMS[P.dim]) a.switchDimension(P.dim);
-    a.goto(s.x, s.z);
+    const q = P.shown ?? at(P, performance.now() - DELAY), cam = globalThis.__demo?.cam;
+    const dist = a.mode === '3d' ? 18 : cam && cam.dist > 1500 ? 600 : null;
+    a.frameOn(q.x, q.y, q.z, {dist});
 }
-// Follow: one player at a time; a drag, wheel, key or another action on the view stops it
+// Follow: one player at a time, until the visitor drags, zooms, presses a key or picks Go to
 let following = null;
 function follow(name) {
+    if (following && !name) app()?.releaseFrame();
     following = name;
     if (name) goTo(name);
-    for (const [n, P] of people) P.row.querySelector('[data-act=follow]').setAttribute('aria-pressed', String(n === name));
+    for (const [n, P] of people) {
+        const b = P.row.querySelector('[data-act=follow]'), on = n === name;
+        b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'Following ✓' : 'Follow';
+    }
+    status(remote ? statusText() : '');
 }
 for (const ev of ['pointerdown', 'wheel']) $('view')?.addEventListener(ev, () => following && follow(null), {passive: true});
-addEventListener('keydown', e => { if (following && !e.target.closest?.('input, select, textarea')) follow(null); });
+addEventListener('keydown', e => { if (following && !e.repeat && !e.target.closest?.('input, select, textarea, button')) follow(null); });
 
 // ---- the players in the 3D world: main.js draws them with its own renderer, after the opaque chunks (player-models.js) ------
 let drawPlayers = null;
@@ -185,9 +225,32 @@ const texture = async url => /^https?:\/\/textures\.minecraft\.net\//.test(url ?
     ? createImageBitmap(await (await fetch(url.replace(/^http:/, 'https:'), {mode: 'cors', credentials: 'omit'})).blob()) : null;
 /** A player's skin: {bmp, slim, cape}, from their profile's textures, else the default skin for their UUID. */
 async function loadSkin(p) {
-    try { const bmp = await texture(p.skin); if (bmp) return {bmp, slim: !!p.slim, cape: await texture(p.cape).catch(() => null)}; } catch { /* the default */ }
-    try { const d = await defaultSkin(p.uuid); if (d.bytes) return {bmp: await createImageBitmap(new Blob([d.bytes], {type: 'image/png'})), slim: d.slim, cape: null}; } catch { /* none */ }
+    try { const bmp = await texture(p.skin); if (bmp) return {bmp: skin64(bmp), slim: !!p.slim, cape: await texture(p.cape).catch(() => null)}; } catch { /* the default */ }
+    try { const d = await defaultSkin(p.uuid); if (d.bytes) return {bmp: skin64(await createImageBitmap(new Blob([d.bytes], {type: 'image/png'}))), slim: d.slim, cape: null}; } catch { /* none */ }
     return null;
+}
+/** The skin as the game reads it, 64 x 64 (as skin3d.ts normaliseSkin): an old 64 x 32 skin gets its left arm and leg from
+ *  the right ones, mirrored, and a hat layer with no transparent pixel at all counts as no hat. */
+function skin64(img) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d', {willReadFrequently: true});
+    const legacy = img.height * 2 === img.width;
+    x.drawImage(img, 0, 0, 64, legacy ? 32 : 64);
+    if (!legacy) return c;
+    const flip = (sx, sy, w, h, dx, dy) => {
+        const d = x.getImageData(sx, sy, w, h), o = x.createImageData(w, h);
+        for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) for (let k = 0; k < 4; k++) o.data[(yy * w + xx) * 4 + k] = d.data[(yy * w + (w - 1 - xx)) * 4 + k];
+        x.putImageData(o, dx, dy);
+    };
+    for (const [sx, dx] of [[0, 16], [40, 32]]) {   // the leg (0, 16) to (16, 48); the arm (40, 16) to (32, 48)
+        flip(sx + 4, 16, 4, 4, dx + 4, 48); flip(sx + 8, 16, 4, 4, dx + 8, 48);
+        flip(sx, 20, 4, 12, dx + 8, 52); flip(sx + 4, 20, 4, 12, dx + 4, 52); flip(sx + 8, 20, 4, 12, dx, 52); flip(sx + 12, 20, 4, 12, dx + 12, 52);
+    }
+    const hat = x.getImageData(32, 0, 32, 16).data;
+    let opaque = true;
+    for (let i = 3; i < hat.length; i += 4) if (hat[i] < 128) { opaque = false; break; }
+    if (opaque) x.clearRect(32, 0, 32, 16);
+    return c;
 }
 function drawFace(bmp, c) {
     const x = c.getContext('2d'); x.imageSmoothingEnabled = false;

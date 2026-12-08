@@ -69,7 +69,7 @@ let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
 let world = new World(seed);
-const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || (SERVER_MAP ? 400 : 3200), yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
+const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || (SERVER_MAP ? 1500 : 3200), yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
@@ -1036,6 +1036,7 @@ function schedule(c, W, H) {
         const prefix = savedMapPrefix(), saved = new Map();   // bpp → tile keys to look up in IndexedDB
         const wanted = new Set();
         const want = (bpp, tiles, pri) => { for (const [tx, tz] of tiles) {
+            if (noGen) return;   // (no generated tiles, nor ones an earlier visit saved: only the server's chunks, drawMap)
             const key = bpp + ',' + tx + ',' + tz;
             wanted.add(key);
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
@@ -1227,7 +1228,7 @@ function schedule(c, W, H) {
     // the save's chunks on the 2D map: the ones in view decoded (their top blocks), nearest the middle first, zoomed in enough
     // to see them (64 blocks a sample or finer)
     const svm = savedOn();
-    if (svm && assets && mapOn && !holding && mapBpp(W, H) <= 64) {
+    if (svm && assets && mapOn && !holding && (noGen || mapBpp(W, H) <= 64)) {   // (no generator: the server's chunks are the whole map, at any zoom)
         const R = Math.hypot(W, H) / 2 / zoomOf(H);
         for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
             if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.painted(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
@@ -1504,8 +1505,8 @@ function drawMap(W, H, dpr) {
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
     // zoomed far out a pixel stands for kilometres and the biomes turn to speckle: the map steps back a little so the grid,
     // the border and the size of the world read first
-    ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
-    for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
+    ctx.globalAlpha = noGen ? 1 : Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
+    for (const [tx, tz] of noGen ? [] : visibleMapTiles(W, H, bpp)) {   // (no generator: no tiles; the server's chunks below)
         const x = tx * span - cam.x, y = tz * span - cam.z;
         const key = bpp + ',' + tx + ',' + tz;
         let bmp = mapTiles.get(key);
@@ -1543,7 +1544,8 @@ function drawMap(W, H, dpr) {
     }
     // the visitor's save: its decoded chunks' top blocks over the generated map (save-blocks.js)
     const sv = savedOn();
-    if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R); }
+    if (noGen) { const R = Math.hypot(W, H) / 2 / zc; ctx.fillStyle = '#4a4e55'; ctx.fillRect(-R, -R, 2 * R, 2 * R); }   // (unexplored: plain grey)
+    if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R, pad); }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
     ctx.globalAlpha = 1;
@@ -2117,6 +2119,7 @@ function drawBoxes3D(c, list) {
 // ---- input ----------------------------------------------------------------------------------------
 const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
+let heldY = null;   // the orbit's target height while the Server map frames a player (frameOn), else the ground's (eased to it)
 // a wheel zoom in 3D still to go: {left (log of the factor), px, py}, eased out over ~0.3 s by the frame loop (instant in 2D
 // and with reduced motion)
 let wheelZoom = null;
@@ -2132,7 +2135,7 @@ const touches = new Map();   // pointerId -> {x, y}
 let gesture = null;
 const TWIST = -1;            // yaw per radian of finger twist: the world turns with the fingers
 const twoPts = () => { const [a, b] = [...touches.values()]; return {a: {...a}, b: {...b}, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x)}; };
-function startDrag(x, y, rotate) { const [W, H] = sizeOf(); drag = {x, y, rotate, anchor: groundAt(lastCam ?? camera(W, H), x, y, W, H)}; }
+function startDrag(x, y, rotate) { const [W, H] = sizeOf(); heldY = null; drag = {x, y, rotate, anchor: groundAt(lastCam ?? camera(W, H), x, y, W, H)}; }
 function startGesture() {
     const [W, H] = sizeOf(), g = twoPts();
     gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
@@ -2421,7 +2424,22 @@ globalThis.__app = {
     /** How much of the structure templates the workers' generator has (finder.js: starts need 1, pieces 2). */
     get templateLevel() { return exact ? genPack?.templates ?? 0 : 0; },
     setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
-    goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
+    goto(x, z) { x = clampB(x); z = clampB(z); heldY = null; if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
+    /** Frame a point at height y (the Server map's Go to and Follow; every frame while following): the orbit camera looks at
+     *  it (its target held at that height, not the ground's) from dist if given; the fly camera sits `back` blocks behind it,
+     *  a little above, facing the way it faces. Held until the visitor drags or another goto. */
+    frameOn(x, y, z, {dist = null, back = 7} = {}) {
+        x = clampB(x); z = clampB(z);
+        if (fly) {
+            const cp = Math.cos(fly.pitch);
+            fly.x = x - Math.sin(fly.yaw) * cp * back; fly.z = z + Math.cos(fly.yaw) * cp * back; fly.y = y + 1.6 - Math.sin(fly.pitch) * back;
+            return;
+        }
+        cam.x = x; cam.z = z; heldY = y + 1; ground = heldY; flight = null;
+        if (dist) cam.dist = dist;
+    },
+    /** Back to the ground under the view as the orbit's target (frameOn's hold ends). */
+    releaseFrame() { heldY = null; },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },
     structureList, locate, screenshot, mapLayers,
     /** The ground point (x, z) under a view pixel. */
@@ -2440,7 +2458,7 @@ globalThis.__app = {
         return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && enterAskedAt > 0,
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
-    get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
+    get mapProgress() { if (noGen) return {have: 0, covered: 0, want: 0}; return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
     biomeAt(x, z) { if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
 };
 function buildWorkerSelect() {
@@ -2526,7 +2544,7 @@ function frame(now) {
         }
         outFrom = cam.dist;
         const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
-        ground += (gh - ground) * Math.min(1, dt / 250);
+        if (heldY !== null) ground = heldY; else ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
