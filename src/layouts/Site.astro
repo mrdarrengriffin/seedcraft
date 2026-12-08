@@ -6,6 +6,7 @@ import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
+import Analytics from '../components/Analytics.astro';
 import {toolBySlug, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
 import OG_CARDS from '../data/og-cards.json';
@@ -69,6 +70,7 @@ const t = tool ? toolBySlug(tool) : undefined;
 <link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
 {jsonLd && <script type="application/ld+json" is:inline set:html={JSON.stringify(jsonLd)} />}
 <slot name="head" />
+<Analytics />
 </head>
 <body data-tool={tool}>
 <header class="site-bar surface">

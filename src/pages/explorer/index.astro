@@ -4,6 +4,7 @@
 // The modulepreload list between the markers is written by `node tools/modulepreload.mjs`.
 // The only Astro part is the tools menu, which the wordmark in the Explorer's top bar opens ([data-tools-menu], demo/ui.js).
 import ToolsMenu from '../../components/ToolsMenu.astro';
+import Analytics from '../../components/Analytics.astro';
 // the Explorer's social card (tools/og-cards.mjs), or the site's own if it hasn't been made
 import OG_CARDS from '../../data/og-cards.json';
 const cardAlt = (OG_CARDS as Record<string, string>).explorer;
@@ -122,6 +123,7 @@ generatorFingerprint(); prefetchFirstVisit();
 <link rel="modulepreload" href="/demo/vanilla/version.js">
 <link rel="modulepreload" href="/demo/world.js">
 <!-- /modulepreload -->
+<Analytics />
 </head>
 <body data-mode="2d">
 <noscript>Seedcraft Explorer needs JavaScript and WebGL 2. It's an unofficial, open-source explorer for Minecraft: Java Edition seeds; source code: https://github.com/mrdarrengriffin/seedcraft</noscript>

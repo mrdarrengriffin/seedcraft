@@ -1,0 +1,11 @@
+---
+// Privacy-friendly page-view counts (Plausible, self-hosted at plausible.mrdarrengriffin.com): no cookies, no personal
+// data. In every page's <head> (src/layouts/Site.astro and the Explorer's shell). Its script is served with
+// Cross-Origin-Resource-Policy: cross-origin and its event endpoint with CORS, so the pages stay cross-origin isolated;
+// the service worker leaves other origins alone. It doesn't count visits from localhost.
+---
+<script async is:inline src="https://plausible.mrdarrengriffin.com/js/pa-FLmXg6EquNb_EkeXmp3Rw.js"></script>
+<script is:inline>
+  window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+  plausible.init()
+</script>
