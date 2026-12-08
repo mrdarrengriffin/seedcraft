@@ -247,6 +247,55 @@ function uniqueNearest(F, r, t, d) {
   if (ov[r] < 0) ov[r] = coreOverlap(F, r, G) ? 1 : 0;
   return ov[r] === 0;
 }
+// The nearest leaf without searching the tree. Leaves are grouped by depth interval and offset (leafGroups); within a group
+// the depth and offset terms are the same for every leaf, so the group's nearest leaves are those whose boxes hold t in the
+// five other parameters. A large group's boxes cut those five into cells (at each box's first and one-past-last value): t's
+// cell lies inside exactly the boxes that hold t, and a table gives the one box (or none, or several) over each cell. Small
+// groups (the few cave points) are measured leaf by leaf. Returns the only nearest leaf, -2 for a tie (two or more nearest:
+// cellD is their distance), or -1 when a large group has no single box over t's cell (then the tree is searched).
+const DIMS5 = [0, 1, 2, 3, 5];
+let cellD = Infinity;
+function cellNearest(F, t) {
+  const C = F.cells ??= buildCells(F);
+  if (!C.ok) return -1;
+  let best = -1, bd = Infinity, n = 0;
+  const see = (leaf, d) => { if (d < bd) { bd = d; best = leaf; n = 1; } else if (d === bd) n++; };
+  for (const g of C.groups) {
+    let idx = 0;
+    for (let j = 0; j < 5; j++) {
+      const B = g.bounds[j], v = t[DIMS5[j]];
+      let lo = 0, hi = B.length;   // the number of bounds ≤ v
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] <= v) lo = mid + 1; else hi = mid; }
+      idx = idx * (B.length + 1) + lo;
+    }
+    const leaf = g.table[idx];
+    if (leaf < 0) return -1;
+    see(leaf, flatDistB(F, leaf, t, Infinity));
+  }
+  for (const M of C.small) for (let m = 0; m < M.length; m++) see(M[m], flatDistB(F, M[m], t, Infinity));
+  cellD = bd;
+  return n === 1 ? best : -2;
+}
+function buildCells(F) {
+  const G = F.groups ??= leafGroups(F), groups = [], small = [], ex = F.EX; let ok = true;
+  G.members.forEach(M => {
+    if (M.length <= 64) { small.push(M); return; }
+    const bounds = DIMS5.map(k => { const s = new Set(); for (const i of M) { s.add(F.BMIN[i * 7 + k]); s.add(F.BMAX[i * 7 + k] - ex + 1); } return Float64Array.from([...s].sort((a, b) => a - b)); });
+    const size = bounds.reduce((a, B) => a * (B.length + 1), 1);
+    if (size > 1 << 22) { ok = false; return; }
+    const table = new Int32Array(size).fill(-1), cell = (B, v) => { let lo = 0, hi = B.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] <= v) lo = mid + 1; else hi = mid; } return lo; };
+    for (const i of M) {
+      const r = DIMS5.map((k, j) => [cell(bounds[j], F.BMIN[i * 7 + k]), cell(bounds[j], F.BMAX[i * 7 + k] - ex + 1)]);
+      const fill = (j, idx) => {
+        if (j === 5) { table[idx] = table[idx] === -1 ? i : -2; return; }
+        for (let c = r[j][0]; c < r[j][1]; c++) fill(j + 1, idx * (bounds[j].length + 1) + c);
+      };
+      fill(0, 0);
+    }
+    groups.push({ bounds, table });
+  });
+  return { groups, small, ok };
+}
 // leaves grouped by their (depth interval, offset): G.of[leaf] → group, G.list[group] → one leaf of it (its depth and
 // offset), G.members[group] → its leaves
 function leafGroups(F) {
@@ -423,9 +472,12 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
    *  up, it never decides the answer) or -1. Sets mapLeafOut to the nearest leaf (a hint for the next sample). */
   let mapLeafOut = -1;
   function mapBiome(qx, qy, qz, hint) {
+    const c = cellNearest(F, target);   // without the tree, nearly always
+    if (c >= 0) { mapLeafOut = c; return F.VAL[c]; }
+    if (c === -2) return tieBiome(qx, qy, qz);
+    slowCount++;   // the tree, for a cell without one box of each large group
     let leaf = flatSearch(F, 0, target, hint);   // a nearest leaf (the hint itself if it is one)
     if (!uniqueNearest(F, leaf, target, sD)) {   // maybe a tie: every nearest leaf counted
-      slowCount++;
       leaf = searchTie(F, target, sD);
       if (sTies > 1) { mapLeafOut = leaf; return tieBiome(qx, qy, qz); }
     }

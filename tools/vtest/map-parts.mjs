@@ -27,8 +27,8 @@ for (const bpp of [4, 16, 64, 256, 4096]) {
         let t0 = performance.now(); const { stacks } = prepareMany(fns, X, Y, Z, N); t.prep += performance.now() - t0; stacks.forEach(s => s.forget());
 
         t0 = performance.now(); w.bs.biomeIdsMany(QX, QY, QZ, N, out, S); t.hint += performance.now() - t0;
-        t0 = performance.now(); for (let p = 0; p < N; p++) out[p] = w.bs.getNoiseBiomeId(QX[p], QY[p], QZ[p]); t.point += performance.now() - t0;
+        if (!process.env.NOPOINT) { t0 = performance.now(); for (let p = 0; p < N; p++) out[p] = w.bs.getNoiseBiomeId(QX[p], QY[p], QZ[p]); t.point += performance.now() - t0; }
     }
     const f = v => (v / R).toFixed(2);
-    console.log(`slow ${w.bs.slowStats()} ties ${w.bs.tieStats()} · bpp ${String(bpp).padStart(4)}: noise batches ${f(t.prep)} ms · batched biomes (map path) ${f(t.hint)} · per point (getNoiseBiomeId) ${f(t.point)}`);
+    console.log(`tree searches ${w.bs.slowStats()} · ties ${w.bs.tieStats()} · bpp ${String(bpp).padStart(4)}: noise batches ${f(t.prep)} ms · batched biomes (map path) ${f(t.hint)} · per point (getNoiseBiomeId) ${f(t.point)}`);
 }
