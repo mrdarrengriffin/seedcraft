@@ -39,7 +39,11 @@ export const ITEMS = {
     amethyst_shard: 'item/amethyst_shard', spawner: 'block/spawner', water_bucket: 'item/water_bucket',   // decoration finds: geodes, dungeons, wells
 };
 
-let urls = [];
+// blob URLs of the game's images in use; the same file's bytes keep one URL (the map's early icons stay valid when the rest
+// of the game data arrives), and URLs no longer used are revoked only once their replacements are out (revoking them first
+// left the map and panels loading revoked URLs in between: "ERR_FILE_NOT_FOUND")
+let urls = new Set();
+const urlOf = new WeakMap(), bytesOf = new Map();
 const root = document.documentElement;
 
 async function decode(bytes) {
@@ -48,7 +52,13 @@ async function decode(bytes) {
     x.drawImage(bmp, 0, 0);
     return {w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data, bmp};
 }
-const blobUrl = (bytes, type = 'image/png') => { const u = URL.createObjectURL(new Blob([bytes], {type})); urls.push(u); return u; };
+const blobUrl = (bytes, type = 'image/png') => {
+    let u = urlOf.get(bytes);
+    if (!u) { u = URL.createObjectURL(new Blob([bytes], {type})); urlOf.set(bytes, u); bytesOf.set(u, bytes); }
+    urls.add(u); return u;
+};
+/** Revoke the URLs of `old` the page no longer uses, a moment after the new ones are handed out. */
+const retire = old => setTimeout(() => { for (const u of old) if (!urls.has(u)) { URL.revokeObjectURL(u); const b = bytesOf.get(u); if (b) urlOf.delete(b); bytesOf.delete(u); } }, 5000);
 const json = (files, n) => { const b = files.get(n); try { return b ? JSON.parse(new TextDecoder().decode(b)) : null; } catch { return null; } };
 
 /** The container panel as a 12x12 nine-slice source (corners and edges 4 px), cut from the large chest screen (generic_54)
@@ -62,7 +72,7 @@ async function panelSprite(files) {
     cp(0, 0, 0, 0); cp(172, 0, 8, 0); cp(0, 218, 0, 8); cp(172, 218, 8, 8);   // corners
     cp(40, 0, 4, 0); cp(40, 218, 4, 8); cp(0, 40, 0, 4); cp(172, 40, 8, 4);   // edges
     x.drawImage(bmp, 8, 4, 1, 1, 4, 4, 4, 4);                                  // centre
-    const blob = await c.convertToBlob({type: 'image/png'}), u = URL.createObjectURL(blob); urls.push(u);
+    const blob = await c.convertToBlob({type: 'image/png'}), u = URL.createObjectURL(blob); urls.add(u);
     return u;
 }
 
@@ -76,8 +86,9 @@ export function gameIcons(files) {
 }
 /** Dress the GUI from game files (or undress it: files = null). Returns {icons: {name: url}} for the icons it found. */
 export async function applyGameGui(files) {
-    for (const u of urls) URL.revokeObjectURL(u);
-    urls = [];
+    const old = urls;
+    urls = new Set();
+    retire(old);
     const style = root.style;
     for (const k of Object.keys(SPRITES)) style.removeProperty('--spr-' + k);
     style.removeProperty('--spr-panel');
