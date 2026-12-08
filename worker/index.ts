@@ -202,11 +202,24 @@ async function blocked(ip: string, origin: string, env: Env, ctx: Ctx): Promise<
     const hit = await cached<{hashes: string[]}>(origin, 'blocked');
     if (hit) return json(hit, 200, 5 * MIN);
     if (!await allowed(env.LIMIT_API, `b:${ip}`, 30)) return tooMany();
-    const r = await fetch('https://sessionserver.mojang.com/blockedservers', {headers: {'user-agent': UA}, signal: AbortSignal.timeout(6000)}).catch(() => null);
-    if (!r?.ok) return fail(502, 'upstream', 'Mojang\'s blocklist didn\'t load. Try again in a minute.');
-    const hashes = (await r.text()).split(/\s+/).map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{40}$/.test(s));
+    // Mojang's session server has refused this Worker's requests at times (the same request from elsewhere works): the last
+    // good list is kept for a week and served, marked stale, while it does; the error says what Mojang answered
+    let status = 0, why = '', text = '';
+    try {
+        const r = await fetch('https://sessionserver.mojang.com/blockedservers', {headers: {'user-agent': UA, accept: 'text/plain'}, signal: AbortSignal.timeout(6000)});
+        status = r.status;
+        if (r.ok) text = await r.text();
+    } catch (e) { why = (e as Error).name || 'fetch failed'; }
+    const hashes = text.split(/\s+/).map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{40}$/.test(s));
+    if (!hashes.length) {
+        const upstream = why || `HTTP ${status}${status === 200 ? ', no hashes' : ''}`;
+        const last = await cached<{hashes: string[]}>(origin, 'blocked-last');
+        if (last) return json({...last, stale: true, upstream}, 200, MIN);
+        return json({error: 'upstream', message: 'Mojang\'s blocklist didn\'t load. Try again in a minute.', upstream}, 502);
+    }
     const out = {count: hashes.length, hashes, fetchedAt: new Date().toISOString()};
     store(ctx, origin, 'blocked', out, 5 * MIN);
+    store(ctx, origin, 'blocked-last', out, 7 * 24 * 60 * MIN);
     return json(out, 200, 5 * MIN);
 }
 
