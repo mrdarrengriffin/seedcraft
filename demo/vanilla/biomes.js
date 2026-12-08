@@ -169,7 +169,10 @@ export function sharedFlatTree(version = '26.3') {
   const buf = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
   const v = treeViews(buf, N, M);
   v.BMIN.set(F.BMIN); v.BMAX.set(F.BMAX); v.D6.set(F.D6); v.VAL.set(F.VAL); v.CS.set(F.CS); v.CH.set(F.CH);
-  return F.shared = { version, N, M, buf };
+  // the map's cell tables too (cellNearest; ~30 ms to build), their tables in shared memory as well
+  const C = F.cells ??= buildCells(F), share = a => { const b = new Int32Array(typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated ? new SharedArrayBuffer(a.byteLength) : new ArrayBuffer(a.byteLength)); b.set(a); return b; };
+  const cells = { ok: C.ok, small: C.small, smallLeaves: C.smallLeaves, groups: C.groups.map(g => ({ bounds: g.bounds, table: share(g.table) })) };
+  return F.shared = { version, N, M, buf, cells };
 }
 function treeViews(buf, N, M) {
   let o = 0; const f64 = n => { const a = new Float64Array(buf, o, n); o += 8 * n; return a; }, i32 = n => { const a = new Int32Array(buf, o, n); o += 4 * n; return a; };
@@ -181,7 +184,7 @@ export function adoptFlatTree(d) {
   if (flats.get(T)?.[ex]) return;
   const v = treeViews(d.buf, d.N, d.M);
   if (!flats.has(T)) flats.set(T, []);
-  flats.get(T)[ex] = { ...v, EX: ex, shared: d };
+  flats.get(T)[ex] = { ...v, EX: ex, shared: d, cells: d.cells };
 }
 function flatDist(F, i, t) {
   const mn = F.BMIN, mx = F.BMAX, o = i * 7, ex = F.EX;
