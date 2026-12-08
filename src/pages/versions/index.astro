@@ -218,7 +218,7 @@ const jsonLd = {
     explore.href = `/explorer/#version=${encodeURIComponent(id)}`;
     $('exploreNote').textContent = EXACT.includes(id)
       ? `${id} is one the Explorer generates exactly, block for block.`
-      : `The Explorer's world generator is exact only for ${EXACT.join(' and ')}. It reads ${id}'s own data files, but its worlds may differ from the game's.`;
+      : `The Explorer generates ${EXACT.join(' and ')} exactly. It opens ${id} with its own blocks and textures, on a stand-in world that isn't the one the game makes for this seed.`;
     const notesEl = $('notes');
     try { await data; } catch (e) { $('vLede').textContent = `Couldn't reach Mojang: ${(e as Error).message}.`; notesEl.innerHTML = ''; return; }
     const v = versions.find(x => x.id === id);

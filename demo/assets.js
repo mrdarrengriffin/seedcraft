@@ -502,7 +502,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     for (let b = 0; b < 16; b++) {
         const set = (t, c) => tintTable.set([c[0], c[1], c[2], 255], (t * tintW + b) * 4);
         set(TINT.grass, sampleMap(grassMap, b, FB_GRASS[b] ?? FB_GRASS[3])); set(TINT.foliage, sampleMap(foliageMap, b, FB_FOL[b] ?? FB_FOL[3]));
-        set(TINT.water, src.fallback ? [255, 255, 255] : [63, 118, 228]); set(TINT.spruce, [97, 153, 97]); set(TINT.birch, [128, 167, 85]); set(TINT.lily, [32, 128, 48]); set(TINT.fixed, [190, 160, 60]);
+        set(TINT.water, src.fallback || src.waterColoured ? [255, 255, 255] : [63, 118, 228]); set(TINT.spruce, [97, 153, 97]); set(TINT.birch, [128, 167, 85]); set(TINT.lily, [32, 128, 48]); set(TINT.fixed, [190, 160, 60]);
         set(TINT.dryFoliage, sampleMap(dryMap, b, [160, 110, 60]));
         DYE_RGB.forEach((c, d) => set(TINT.dye + d, [c >> 16, (c >> 8) & 255, c & 255]));
     }

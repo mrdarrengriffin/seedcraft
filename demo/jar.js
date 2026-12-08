@@ -14,6 +14,10 @@ const DB = 'voxel-demo-gamefiles', STORE = 'files', CACHE_VERSION = 6;
 export const WANTED = [
     /^assets\/minecraft\/textures\/block\/[^/]+\.png(\.mcmeta)?$/,
     /^assets\/minecraft\/textures\/colormap\/(grass|foliage|dry_foliage)\.png$/,
+    // older versions' block textures (legacy-assets.js): 1.6–1.12, 1.5, and before that one atlas and the colour maps
+    /^assets\/minecraft\/textures\/blocks\/[^/]+\.png(\.mcmeta)?$/, /^textures\/blocks\/[^/]+\.png$/, /^terrain\.png$/, /^misc\/(grass|foliage)color\.png$/,
+    // older versions' block textures (legacy-assets.js): 1.6–1.12, 1.5, and the single atlas and colour maps before that
+    /^assets\/minecraft\/textures\/blocks\/[^/]+\.png(\.mcmeta)?$/, /^textures\/blocks\/[^/]+\.png$/, /^terrain\.png$/, /^misc\/(grass|foliage)color\.png$/,
     /^assets\/minecraft\/textures\/environment\/clouds\.png$/,   // the sky's cloud layer (main.js)
     ENTITY_TEXTURE_RE,   // block entities drawn by Java code in the game (chests, banners, skulls…)
     /^assets\/minecraft\/blockstates\/[^/]+\.json$/,

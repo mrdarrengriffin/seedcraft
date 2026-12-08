@@ -2,6 +2,7 @@
 import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL} from './assets.js';
 import {fallbackSource} from './fallback.js';
+import {versionedSource} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, dimKey, startsKeyOf} from './exact.js';
@@ -85,8 +86,11 @@ function updateExact() {
     document.body.classList.toggle('exact', exact);
     const el = $('genStatus');
     if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
-        : genPack ? 'Approximate generator (workers unavailable here)' : 'Approximate generator (load the game data for the real world)';
+        : genPack ? 'Approximate generator (workers unavailable here)'
+        : standInFor ? `Stand-in world: exact generation covers 26.3 and 26.4 so far, not ${standInFor}`
+        : 'Approximate generator (load the game data for the real world)';
 }
+let standInFor = null;   // the game version whose data is loaded but isn't generated exactly (install)
 
 // ---- one generator per world, never a mix ------------------------------------------------------------
 // Every worker answer names the generator that made it (world.js runJob: the exact world's chunk-cache key prefix, or
@@ -644,7 +648,7 @@ async function compiledKey(src, {maxLayers, wg}) {
     if (!src.files || !dataKey) return null;
     try {
         let bytes = 0; for (const b of src.files.values()) bytes += b.length;
-        const code = await sourceFingerprint(new URL('./assets.js', import.meta.url).href);
+        const code = await sourceFingerprint(new URL('./assets.js', import.meta.url).href) + await sourceFingerprint(new URL('./legacy-assets.js', import.meta.url).href);
         return [ASSET_CACHE_VERSION, dataKey, src.files.size, bytes, code, maxLayers, showcase ? 1 : 0, wg ? 1 : 0, VBIOMES.length].join('|');
     } catch { return null; }
 }
@@ -684,7 +688,8 @@ async function install(src, label) {
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
         (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
-    if (unsupported) $('dataStatus').textContent = `Exact world generation is available for Minecraft 26.3 and 26.4; showing the stand-in world for ${label.replace(/^Minecraft /, '')}. ` + $('dataStatus').textContent;
+    if (src.files && !wg && !params.has('approx')) { standInFor = label.replace(/^Minecraft /, '').replace(/ \(.*$/, ''); updateExact(); $('dataStatus').textContent = `Exact world generation covers Minecraft 26.3 and 26.4 so far: this is a stand-in world, built from ${standInFor}'s own blocks. ` + $('dataStatus').textContent; }
+    else standInFor = null;
     document.body.classList.toggle('has-structures', structuresOn);
     // the UI (ui.js) takes its GUI sprites and font from the same files, and redraws its structure list
     dispatchEvent(new CustomEvent('app-gamedata', {detail: {files: src.files ?? null, label, exact, structures: structuresOn}}));
@@ -705,7 +710,7 @@ async function loadJar(file, want = $('gameVersion').value) {
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await mapFirst();
-        await install(jarSource(r.files, decodePng), label);
+        await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng, r.version), label);
     } catch (e) {
         console.error(e);
         $('dataStatus').textContent = (file ? 'Couldn\'t read that file: ' : 'This page can\'t reach Mojang (' + e.message + '), so it\'s showing stand-in textures. Pick or drop your own Minecraft .jar to use the real ones: ') + (file ? e.message : '.minecraft/versions/<version>/<version>.jar');
@@ -2052,6 +2057,8 @@ $('bench').onclick = () => {
 $('loadMojang').onclick = () => loadJar(null);
 if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
+// a link to another version opened over this page (only the #hash changes, so the browser doesn't reload): start again with it
+addEventListener('hashchange', () => { if (new URLSearchParams(location.hash.slice(1)).get('version') !== params.get('version')) location.reload(); });
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
@@ -2194,7 +2201,8 @@ function frame(now) {
         mapCanvas.style.opacity = '1';
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
         ctx.fillStyle = '#c9d1d9'; ctx.font = `${Math.round(15 * dpr)}px system-ui, sans-serif`; ctx.textAlign = 'center';
-        ctx.fillText('Loading Minecraft 26.3 data…', mapCanvas.width / 2, mapCanvas.height / 2 - 12 * dpr);
+        const want = params.get('version'), named = want && !/^(release|snapshot)$/.test(want);
+        ctx.fillText(`Loading Minecraft ${named ? want : 'game'} data…`, mapCanvas.width / 2, mapCanvas.height / 2 - 12 * dpr);
         ctx.fillStyle = '#8b949e'; ctx.font = `${Math.round(12 * dpr)}px system-ui, sans-serif`;
         ctx.fillText($('dataStatus').textContent.slice(0, 120), mapCanvas.width / 2, mapCanvas.height / 2 + 14 * dpr);
         ctx.textAlign = 'start';
@@ -2426,7 +2434,7 @@ async function standIn() {
             const b = await loadBundle(dataId, m => { $('dataStatus').textContent = m; });
             await installWorldgen(b.files);
             $('dataStatus').textContent = 'Compiling block models, textures and structures…';
-            await install(jarSource(b.files, decodePng), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
+            await install(versionedSource(jarSource(b.files, decodePng), b.files, decodePng, b.version), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
             return;
         } catch (e) { console.warn('attached game data', e); }
     }
@@ -2439,7 +2447,7 @@ async function standIn() {
     if (r) { dataKey = cached; await installWorldgen(r.files).catch(e => console.warn('saved world generator data', e)); }   // the 2D map starts now, from the saved world generator data
     // saved by an older version of this page (no entity textures): top it up from Mojang (only the missing files)
     if (r && !isComplete(r.files) && String(cached).startsWith('mojang:') && !params.has('procedural')) { try { await loadJar(null); if (assets?.stats.hiLayers) return; } catch { /* use what's cached */ } }
-    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await mapFirst(); await install(jarSource(r.files, decodePng), `Minecraft (from this browser's cache)`); }
+    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await mapFirst(); await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng), `Minecraft (from this browser's cache)`); }
     else if (!params.has('procedural')) await loadJar(null);
     await standIn();   // nothing could be loaded
 })();

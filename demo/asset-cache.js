@@ -19,17 +19,18 @@ const db = () => dbp ??= new Promise(res => {
 /** A fingerprint of a module's source and everything it imports (fetched, normally from the HTTP or service-worker cache). */
 export async function sourceFingerprint(entry) {
     const seen = new Map(), IMPORT = /\b(?:import|export)\s*(?:[\w*{}\s,$]+\s*from\s*)?\(?\s*['"](\.{1,2}\/[^'"]+\.js)['"]/g;
-    const visit = url => {
-        if (!seen.has(url)) seen.set(url, (async () => {
-            const r = await fetch(url), text = r.ok ? await r.text() : '#' + r.status;
-            if (!r.ok) return text;
+    // breadth first, a round of fetches at a time: a module never waits on its imports, so import cycles can't deadlock it
+    for (let round = [entry]; round.length;) {
+        round.forEach(url => seen.set(url, fetch(url).then(r => r.ok ? r.text() : '#' + r.status)));
+        const texts = await Promise.all(round.map(url => seen.get(url)));
+        const next = new Set();
+        texts.forEach((text, i) => {
+            if (text.startsWith('#')) return;
             const code = text.split('\n').filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
-            await Promise.all([...code.matchAll(IMPORT)].map(m => visit(new URL(m[1], url).href)));
-            return text;
-        })());
-        return seen.get(url);
-    };
-    await visit(entry);
+            for (const m of code.matchAll(IMPORT)) { const u = new URL(m[1], round[i]).href; if (!seen.has(u)) next.add(u); }
+        });
+        round = [...next];
+    }
     const enc = new TextEncoder();
     let h = 0x811c9dc5;
     for (const url of [...seen.keys()].sort()) { h = fingerprint(enc.encode(url.replace(/^.*\/demo\//, '')), 1, h); h = fingerprint(enc.encode(await seen.get(url)), 1, h); }
