@@ -1025,7 +1025,9 @@ function schedule(c, W, H) {
         if (conducting) { targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6); }
         const ccx2 = cam.x / 16, ccz2 = cam.z / 16, keep = (R + 3) * (R + 3);
         for (const [key, ch] of chunks) if ((ch.cx + 0.5 - ccx2) ** 2 + (ch.cz + 0.5 - ccz2) ** 2 > keep) dropChunk(key);
-        if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) edgeStore.delete(key);
+        // far edge strips are dropped, and the conductor forgets it finished those chunks (one it still counted as finished,
+        // with nothing left to draw it from, was never made again: a view panned back over it stopped loading)
+        if (edgeStore.size > 1.3 * Math.PI * (R + 3) ** 2) for (const [key, ed] of edgeStore) if ((ed.cx + 0.5 - ccx2) ** 2 + (ed.cz + 0.5 - ccz2) ** 2 > (R + 4) ** 2) { edgeStore.delete(key); conductor.finalised.delete(key); }
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
@@ -1060,6 +1062,9 @@ const useConductor = () => exact && FEATURES && !!pool && !pool.inline && !!pool
 // finished chunks an earlier visit saved (IndexedDB): read back by 'gen' jobs instead of being made again
 let idbPrefix = null, idbKnown = null;
 let idbPack = null, idbSeed = null, idbDim = null, idbId = null;
+/** A chunk the workers just finished (and saved): known as saved from now on, so a view that comes back to it reads it back
+ *  (the saved keys are read once per world; without this, chunks made since were made again). */
+function savedNow(cx, cz) { if (PERSIST && idbKnown && idbPrefix) idbKnown.add(idbPrefix + cx + ',' + cz); }
 function idbHas(key) {
     if (!PERSIST) return false;
     if (idbPack !== genPack || idbSeed !== seed || idbDim !== DIMENSION + netherCut) { idbPack = genPack; idbSeed = seed; idbDim = DIMENSION + netherCut; idbId = generatorId(genPack, seed, FEATURES, STRUCTURES, dimKey(DIMENSION, netherCut)); }
@@ -1128,7 +1133,7 @@ function conduct() {
             if (g !== conductorGen) return;
             conductor.done(j, d);
             if (d.counters) stats.exactCounters[d.worker] = d.counters;
-            if (j.type === 'final' && !d.failed && !d.lentError) { if (!stats.condFinals++) mark('condFinal1'); storeEdges(d); stats.genMs.push(d.genMs); if (stats.genMs.length > 60) stats.genMs.shift(); }
+            if (j.type === 'final' && !d.failed && !d.lentError) { if (!stats.condFinals++) mark('condFinal1'); savedNow(j.cx, j.cz); storeEdges(d); stats.genMs.push(d.genMs); if (stats.genMs.length > 60) stats.genMs.shift(); }
         }, transfer);
         if (!sent) { conductor.unlend(j); return; }   // (canRun said yes: not expected)
     }
@@ -1141,7 +1146,7 @@ function wantGen(jobs, cx, cz, pri) {
     (jobs.genSeen ??= new Set()).add(key);
     const owner = ownerOf(cx, cz);
     jobs.push({pri, key, set: pendingGen, prefer: () => owner, msg: {type: 'gen', cx, cz, prefer: owner},
-        done: (dd, e) => { pendingGen.delete(key); if (e !== epoch) return; storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
+        done: (dd, e) => { pendingGen.delete(key); if (e !== epoch) return; if (!dd.failed) savedNow(cx, cz); storeEdges(dd); if (dd.counters) stats.exactCounters[dd.worker] = dd.counters;
             stats.genMs.push(dd.genMs); if (stats.genMs.length > 60) stats.genMs.shift(); }});
 }
 // regions of 4x4 chunks (8x8 with features: a decorated chunk needs its 5x5 neighbourhood of proto chunks, so bigger
