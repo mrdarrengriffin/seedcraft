@@ -2,7 +2,8 @@
 // Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
-import {NAME, VERSION, REPO, COFFEE} from './brand.js';
+import {NAME as EXPLORER_NAME, VERSION, REPO, COFFEE} from './brand.js';
+const NAME = document.body.dataset.app === 'server-map' ? 'Seedcraft Server map' : EXPLORER_NAME;   // (the same shell: server-map.js)
 import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';

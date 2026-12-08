@@ -48,6 +48,7 @@ if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
 const params = new URLSearchParams(location.hash.slice(1));
+const SERVER_MAP = document.body.dataset.app === 'server-map';   // the Server map tool's page (server-map.js), not the Explorer
 // #type=large_biomes | amplified | single_biome (&biome=desert): the world type (world preset). Large Biomes and Amplified are
 // other noise settings, from the data; Single Biome is one biome everywhere (exact.js packLoader, vanilla/chunkgen.js)
 const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
@@ -68,7 +69,7 @@ let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
 let world = new World(seed);
-const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
+const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || (SERVER_MAP ? 400 : 3200), yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
@@ -634,7 +635,7 @@ const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS)
 const lod = createLodView(gl, program, 1, {px: phoneLike ? 16 : 12, faceUnit: 7});   // a node splits while its voxels would cover more than px pixels (phones: fewer nodes)
 let lodFp; lodFingerprint().then(f => { lodFp = f ?? 'nofp'; });
 /** Whether the far terrain is the voxel LOD (exact world, game data in, workers): else the heightfield tiles (approximate world). */
-const lodOn = () => exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
+const lodOn = () => !noGen && exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
 const farBlocks = () => opts.far * 16;
 const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
 const tex = {array: gl.createTexture(), hi: gl.createTexture(), quads: gl.createTexture(), info: gl.createTexture(), tint: gl.createTexture(), cov: gl.createTexture()};
@@ -876,6 +877,9 @@ const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // e
 // (relightSeeds) only ever looks at final chunks
 const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' + cz); return c?.terrain ? undefined : c; }, hasFinal = k => { const c = chunks.get(k); return !!c && !c.terrain; };
 const pendingTerrain = new Set(), terrainSkip = new Set();
+// the Server map (/server-map/, server-map.js, issue #8): a live server's chunks (remote-blocks.js). While its seed is private,
+// nothing is generated (no map tiles, no far view, every other chunk empty): on from the start, until the server shares its seed.
+let noGen = SERVER_MAP;
 let saveBlocks = null, saveGen = 0;   // the visitor's save whose blocks are shown (setSaveBlocks)
 const pendingSaved = new Set();
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
@@ -1035,7 +1039,7 @@ function schedule(c, W, H) {
             wanted.add(key);
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
             if (prefix && !savedTried.has(prefix + key)) { if (!saved.has(bpp)) saved.set(bpp, []); saved.get(bpp).push(key); continue; }
-            if (!assets && !genPack) continue;
+            if ((!assets && !genPack) || noGen) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
             const me = mapEpoch;
             jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp, tried: !!prefix},
@@ -1082,7 +1086,7 @@ function schedule(c, W, H) {
         }
     }
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
-    if (exact && !holding) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
+    if (exact && !holding && !noGen) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
     nearTilesReady = !lodOn(); desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
@@ -1091,7 +1095,7 @@ function schedule(c, W, H) {
             nearTilesReady = lod.nearReady;
             stats.lodPickMs = (stats.lodPickMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
         }
-    } else if (exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
+    } else if (!noGen && exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
         lod.schedule(jobs, {...lodPick(c, H), far: Math.max(c.radius, farBlocks()), prefetch: Math.max(2, pool.size >> 2)});   // a view opening in 3D: the far terrain's voxels while the game data loads
     } else if (!exact && (cam.dist < ARM || fly) && opts.surface && assets) {   // the approximate world's heightfield tiles
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
@@ -1153,7 +1157,7 @@ function schedule(c, W, H) {
             else if (!boxVisible(cpl, cx * 16 - c.pos[0], -64 - c.pos[1], cz * 16 - c.pos[2], cx * 16 + 16 - c.pos[0], 200 - c.pos[1], cz * 16 + 16 - c.pos[2])) d = d * 1.5 + 48;
             // progressive 3D: the chunk's terrain stage first (noise, surface, caves: ~1/8 of the work of a decorated chunk),
             // shown until the final chunk (features, structures) replaces it
-            if (exact && FEATURES && !conducting && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
+            if (!noGen && exact && FEATURES && !conducting && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
                 // spread over every worker by 2x2-chunk blocks (no shared state to reuse: the regions of the feature stage would
                 // leave workers idle), neighbours mostly on the same worker (its terrain chunks pad the mesh)
                 const owner = ((Math.imul(cx >> 1, 73856093) ^ Math.imul(cz >> 1, 19349663)) >>> 0) % pool.size;
@@ -1167,9 +1171,13 @@ function schedule(c, W, H) {
             // there (a sixth less work for a view: two fewer rings of proto chunks and one of decorations)
             const standIn = [];
             if (exact) {
+                // no generator: a chunk the server doesn't have is empty (not made; a neighbour's own edge stands in for it)
+                const none = (x, z) => noGen && (!sv || sv.state(DIMENSION, x, z) === sv.NONE);
+                if (none(cx, cz)) continue;
                 let ready = wantFinal(cx, cz, d);
                 for (const [dx, dz] of NB_OFFSETS) {
                     const nk = (cx + dx) + ',' + (cz + dz);
+                    if (none(cx + dx, cz + dz)) { standIn.push(nk); continue; }
                     if (conducting && (dx + cx - ccx) ** 2 + (dz + cz - ccz) ** 2 > R * R) { if (!edgeStore.has(nk)) standIn.push(nk); continue; }
                     if (!wantFinal(cx + dx, cz + dz, d + 8)) ready = false;
                 }
@@ -2379,6 +2387,16 @@ globalThis.__app = {
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
     setSaveBlocks, get saveBlocks() { return saveBlocks; },
+    /** A live server with a private seed (remote-blocks.js): true shows only its chunks, false generates the rest as usual. */
+    setNoGenerator(on) { if (noGen === !!on) return; noGen = !!on; const sb = saveBlocks; setSaveBlocks(null); setSaveBlocks(sb); lod.clear(); },
+    /** One of the shown save's (or server's) chunks changed: its 3D chunk goes and is made again from the new bytes. */
+    refreshSaved(cx, cz) {
+        const key = cx + ',' + cz;
+        pool?.broadcast({type: 'saved-drop', cx, cz});
+        if (edgeStore.delete(key)) conductor.finalised.delete(key);
+        if (chunks.has(key)) dropChunk(key);
+        pendingChunks.delete(key); pendingSaved.delete('a' + key); pendingSaved.delete('m' + key);
+    },
     /** The biomes a Single Biome world can have: the overworld biomes of the version in use. */
     singleBiomes: () => overworldTable(genVersion()).BIOMES.map(n => [n.slice(10), biomeLabel(n)]),   // #dim (demo/dimension.js), in place
     /** x, z of another dimension ('overworld' | 'nether'), converted to this one (overworld = nether × 8). */

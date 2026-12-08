@@ -1,0 +1,13 @@
+name: SeedcraftLive
+version: 0.1.0
+main: dev.seedcraft.live.SeedcraftLive
+api-version: '26.4'
+description: Shows this server's generated chunks in the Seedcraft Explorer (local proof of concept).
+commands:
+  seedcraft:
+    description: /seedcraft link makes a link to the Explorer; /seedcraft revoke makes a new key so old links stop working.
+    usage: /seedcraft link | revoke
+    permission: seedcraft.admin
+permissions:
+  seedcraft.admin:
+    default: op

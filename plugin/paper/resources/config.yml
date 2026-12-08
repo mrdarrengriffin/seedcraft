@@ -1,0 +1,17 @@
+# Seedcraft live map (proof of concept). Nothing is served until an operator runs /seedcraft link.
+bind: 127.0.0.1
+port: 8796
+# the port of the Explorer the link opens (python serve.py <port> --prod)
+explorer-port: 8797
+# the only web pages allowed to read from this server (CORS)
+allowed-origins:
+  - http://localhost:8797
+  - https://seedcraft.app
+# send the world's seed in /seedcraft/info (then the Explorer generates the land nobody has explored)
+share-seed: false
+# online players' positions at /seedcraft/players
+players: false
+rate-limit-per-minute: 1200
+cache-seconds: 10
+# made by /seedcraft link; /seedcraft revoke replaces it
+key: ''
