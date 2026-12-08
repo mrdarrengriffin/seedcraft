@@ -202,6 +202,12 @@ npm run check        # the Explorer's modulepreload list is up to date
 [CONTRIBUTING.md](CONTRIBUTING.md) covers adding a tool, engine changes, the Worker and releases. [CLAUDE.md](CLAUDE.md) is the
 architecture map and the project's rules, for people and coding agents.
 
+## 🤖 A note on AI
+
+Yes, I use AI to help me build this project. I know a lot about Minecraft: I spent a big part of my life obsessing
+over it, making web tools like these and having fun doing it. These days my free time is limited, so it only seems
+right to use AI to my advantage and build the tools I otherwise wouldn't have the time for.
+
 ## ☕ Support
 
 Seedcraft has no ads and never will. If it's saved you some time and you'd like to say thanks, you can
