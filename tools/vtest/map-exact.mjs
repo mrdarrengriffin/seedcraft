@@ -7,7 +7,7 @@ import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL }
 import { toolsPath } from './tools-dir.mjs';
 const oldDir = process.argv[2]; if (!oldDir) throw new Error('usage: map-exact.mjs <old demo dir> [seeds]');
 const NEW = await import('../../demo/exact.js'), OLD = await import(pathToFileURL(path.resolve(oldDir, 'exact.js')).href);
-const root = toolsPath('vanilla'), files = new Map();
+const root = toolsPath(process.env.DATA ?? 'vanilla'), files = new Map();   // DATA=mc-26.4/vanilla: 26.4
 (function walk(d) { for (const e of fs.readdirSync(path.join(root, d), { withFileTypes: true })) { const p = d + '/' + e.name; if (e.isDirectory()) walk(p); else files.set(p, new Uint8Array(fs.readFileSync(path.join(root, p)))); } })('data');
 const seeds = (process.argv[3] ?? '4726041011110605446,-4172144997902289642,20261130').split(',');
 const S = 64, LEVELS = [2, 4, 16, 64, 256, 1024, 4096];
