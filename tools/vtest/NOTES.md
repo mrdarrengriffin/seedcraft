@@ -85,7 +85,9 @@ TOOLS_DIR=/path/to/tools node tools/vtest/refgen-features.mjs 20261130 nostruct 
 
 `probe/Probe.java` (rng, noise, density functions, chunk fill, point biomes), `probe/StructProbe.java` (structure starts,
 heights, rings, beardifier; loads registries with tags the way `WorldLoader` does) and `probe/FeatProbe.java` (block flags,
-block classes, feature order) bootstrap the game with `VanillaRegistries.createWorldLookup()`.
+block classes, feature order) bootstrap the game with `VanillaRegistries.createWorldLookup()`. `probe/TreeProbe.java` (tree
+features on a synthetic world, for `tree-probe-test.mjs`) loads registries and tags like StructProbe: without bound block
+tags, `logs`, `leaves` and `replaceable_by_trees` are empty and trees fail on anything but air.
 
 ```sh
 tools/vtest/probe/build.sh                                        # javac against inner/server-inner.jar + the server's libraries
@@ -127,6 +129,7 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Surface, carvers | `surface-diff.mjs [seed] [world] [carvers\|surface] [rects\|@areas.txt]` ✓ | Region files, every block state |
 | Features | `feature-diff.mjs [seed] [world\|full] [rects\|@areas.txt] [--structures] [--explain] [--mode=isolated]` ✓ | Tick-frozen worlds |
 | Feature order / types | `feature-order-test.mjs`, `feature-types-test.mjs` ✓ | `FeatProbe order`; the data's feature types |
+| Tree features | `tree-probe-test.mjs [seeds] [densities] [features…]` (runs Java) | `TreeProbe`: the game's tree code on a synthetic world |
 | Decoration order | `deco-order.mjs`, `lent-test.mjs` | Infers server order; lent records vs shared mode |
 | Structures | `structure-test.mjs`, `beard-test.mjs`, `structure-blocks-test.mjs` | StructProbe starts / beardifier; `struct` worlds |
 | Nether / End | `dim-diff.mjs`, `dim-feature-diff.mjs`, `dim-structure-test.mjs`, `dim-structure-blocks-test.mjs` | `dims-*` worlds, StructProbe with `DIM=` |
@@ -168,7 +171,8 @@ features + structures): the server made the same area three times (`refgen-featu
 agrees on, the port matches 99.97167% (9,900 differ); `--explain` puts most of those down to decoration order the three
 runs happened to share (a single neighbour's decoration on its own writes that block). What's left, about 2,750 blocks,
 is the port's: icebergs (packed / blue ice, ~1,270, 19,90..26,97), dripstone caves (~880, 21,−22..24,−19), the deep
-dark's sculk (~370, −86,6..−83,9), jungle trees, vines and cocoa (~195), and a few ores and plants (~30).
+dark's sculk (~370, −86,6..−83,9), jungle trees, vines and cocoa (~195; decoration-order cascades, not the tree code: see
+"Jungles" under Features), and a few ores and plants (~30).
 
 World types (2026-12-08, seed 20261130, chunks −4..3; reference worlds `server-20261130-<type>-terrain` /
 `-full` from `LEVEL_TYPE=<type> refgen-features.mjs … features,structures | none`; the port reads the type's noise settings
@@ -402,6 +406,7 @@ node refgen-seq.mjs <seed> <name> <strip> <delayMs> <rects…>   # one forceload
 node feature-diff.mjs [seed] [world|full] [rects|@areas.txt] [--structures] [--explain] [--mode=isolated] [--prewarm=rect]
 node deco-order.mjs [seed] [world] [rect]   # infers which neighbour decoration ran later from overlapping ore writes
 node feature-bench.mjs [seed] [cx0] [cz0] [n]
+node tree-probe-test.mjs [seeds] [densities] [features…]   # tree features vs probe/TreeProbe.java (the game's classes, synthetic world): 3600/3600
 probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/solid render/full collision/BE/liquid, sturdy faces
   FULL/CENTER/RIGID, collision- and occlusion-face fullness), classes (block class chains), order (featuresPerStep)
 ```
@@ -680,10 +685,25 @@ starts-bench.mjs, world-setup-bench.mjs # a worker's structure starts for a view
   generator folds to 32 bits).
 - Sweep (`find-areas.mjs`, `sweep.mjs`, `refgen-features.mjs <seed> sweep[-terrain] …`): 26 areas, |x|,|z| up to 29M, seeds
   20261130, 1, −4172144997902289642 — results in evidence/sweep-*.md. Terrain/surface/carvers 99.9993–100% everywhere.
-- **Open: jungles** (full pipeline 99.0–99.5%, feature blocks 90–96%). Isolated with datapack overlays (loader.mjs
-  DATA_OVERLAY + refgen EXTRA_PACK): trees_jungle → gold blocks: positions 100%; jungle_tree without decorators: trees identical
-  per chunk; with only trunk_vine or only cocoa: the random sequence diverges after the first decorated tree; leave_vine alone
-  mostly matches. So the number of RandomSource draws of the log-iterating decorators (= 4 × logs, cocoa: logs within 2 of the
-  lowest) differs from the game for jungle trees — the `logs` list differs (below-trunk dirt handling looked equal; needs a Java
-  trace of TreeDecorator.Context.logs()).
+- **Jungles: decoration order, not the tree code** (2026-12-08; full pipeline 99.0–99.5%, feature blocks 90–96%). An earlier
+  overlay experiment (trees_jungle with only trunk_vine or only cocoa: "the random sequence diverges after the first decorated
+  tree") pointed at the decorators' draw count (trunk_vine: 4 × logs; cocoa: 1 + 4 per log within 2 of the lowest). The Java
+  trace rules that out: `tree-probe-test.mjs` (probe/TreeProbe.java) places jungle_tree, mega_jungle_tree, jungle_bush,
+  jungle_tree_no_vine, fancy_oak and birch_bees_0002 with the game's own classes on a synthetic world (flat, and with hashed
+  logs, leaves incl. persistent ones, vines, grass, stone in the way), the port on the same world: 3,600/3,600 trees identical
+  in placed-or-not, random numbers drawn (WorldgenRandom.getCount) and every block written. So Context.logs() (the trunk set
+  incl. the below-trunk dirt when it is placed, ObjectArrayList sorted stably by y), leaves(), the HashSet orders, the
+  foliage/trunk placers, cocoa/trunk_vine/leave_vine and updateLeaves all match; nothing shuffles or re-sorts the positions.
+  Heightmaps match too: on the 4,898 columns of −137,135..−132,140 where every block agrees with all three server runs, all
+  four saved heightmaps equal the port's. What's left is order: a jungle chunk tries 50–51 trees_jungle positions on one
+  random stream, and each try's draws depend on what is already there (OCEAN_FLOOR heightmap on a neighbour's canopy, the
+  would_survive filters, mega trees failing getMaxFreeTreeHeight on a neighbour's log or vine), so one neighbour decorated
+  earlier or later changes every later tree of that chunk (and the birch trees after them in mixed chunks). Traced in
+  −135,138: our trees_jungle sequence matches all three runs for five trees, including a full jungle tree at local 11,66,4
+  (275 draws, every block equal), then the runs part from each other as well as from us; −134,139: our trees_jungle
+  positions land on a mega jungle canopy a neighbour placed first (no tree), the server's on the ground (a tree), and the
+  chunk's birch trees then shift. `--explain` only counts single-block, single-neighbour writes, so these cascades stay in
+  "the port's" column (~2,200 of the jungle rectangle's fixed-block mismatches, ~195 of them tree/vine/cocoa blocks); they
+  are the same class as the rest of the order differences, not a port bug. Making them match would need the server's
+  decoration order, which isn't reproducible (see Decoration order above).
 
