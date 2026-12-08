@@ -198,6 +198,7 @@ async function bedrock(host: string, port: number): Promise<ServerStatus> {
 }
 
 // ---- /api/blocked ----
+const MIRROR = 'https://raw.githubusercontent.com/sudofox/mojang-blocklist/master/data/current.txt';
 async function blocked(ip: string, origin: string, env: Env, ctx: Ctx): Promise<Response> {
     const hit = await cached<{hashes: string[]}>(origin, 'blocked');
     if (hit) return json(hit, 200, 5 * MIN);
@@ -210,14 +211,22 @@ async function blocked(ip: string, origin: string, env: Env, ctx: Ctx): Promise<
         status = r.status;
         if (r.ok) text = await r.text();
     } catch (e) { why = (e as Error).name || 'fetch failed'; }
-    const hashes = text.split(/\s+/).map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{40}$/.test(s));
+    let hashes = text.split(/\s+/).map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{40}$/.test(s)), source = 'mojang';
+    if (!hashes.length) {
+        // Mojang refuses Cloudflare's addresses (HTTP 403): the same list from a public mirror that copies it from Mojang
+        // every hour (github.com/sudofox/mojang-blocklist; identical to Mojang's when checked)
+        try {
+            const r = await fetch(MIRROR, {headers: {'user-agent': UA}, signal: AbortSignal.timeout(6000)});
+            if (r.ok) { hashes = (await r.text()).split(/\s+/).map(s => s.toLowerCase()).filter(s => /^[0-9a-f]{40}$/.test(s)); source = 'mirror'; }
+        } catch { /* the stale copy below, else the error */ }
+    }
     if (!hashes.length) {
         const upstream = why || `HTTP ${status}${status === 200 ? ', no hashes' : ''}`;
         const last = await cached<{hashes: string[]}>(origin, 'blocked-last');
         if (last) return json({...last, stale: true, upstream}, 200, MIN);
         return json({error: 'upstream', message: 'Mojang\'s blocklist didn\'t load. Try again in a minute.', upstream}, 502);
     }
-    const out = {count: hashes.length, hashes, fetchedAt: new Date().toISOString()};
+    const out = {count: hashes.length, hashes, fetchedAt: new Date().toISOString(), source};
     store(ctx, origin, 'blocked', out, 5 * MIN);
     store(ctx, origin, 'blocked-last', out, 7 * 24 * 60 * MIN);
     return json(out, 200, 5 * MIN);

@@ -72,7 +72,7 @@ const jsonLd = {
   let list: Set<string> | null = null;
 
   const load = fetch('/api/blocked').then(r => r.ok ? r.json() : Promise.reject())
-    .then(j => { list = new Set(j.hashes); $('listInfo').textContent = `Mojang's list has ${j.count.toLocaleString('en-GB')} entries (fetched ${new Date(j.fetchedAt).toLocaleTimeString('en-GB')}).`; })
+    .then(j => { list = new Set(j.hashes); $('listInfo').textContent = `Mojang's list has ${j.count.toLocaleString('en-GB')} entries (fetched ${new Date(j.fetchedAt).toLocaleString('en-GB', {dateStyle: j.stale ? 'medium' : undefined, timeStyle: 'medium'})}${j.source === 'mirror' ? ' from a public mirror of it' : ''}${j.stale ? '; the latest copy didn\'t load' : ''}).`; })
     .catch(() => { $('listInfo').textContent = 'Mojang\'s blocklist didn\'t load. Try again in a minute.'; });
 
   async function go(raw: string) {
