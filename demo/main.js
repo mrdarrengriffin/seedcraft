@@ -13,6 +13,7 @@ import {sharedRegistry} from './vanilla/surface.js';
 import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
+import {track, trackOnce, secondsBucket} from './track.js';
 import {slimeChecker} from './slime.js';
 
 // stage marks for the load timings (tools/vtest/browser/load-timing.mjs prints every sc:* mark)
@@ -135,7 +136,10 @@ function mixedVersions(worker, got, want) {
     sw.postMessage({type: 'reset-shell'});
     setTimeout(reload, 2000);   // in case the service worker doesn't answer
 }
+// Plausible: each view this page load reaches (map, 3D, fly), once; checked twice a second rather than at every place mode changes
+setInterval(() => trackOnce('Explorer view', {view: fly ? 'fly' : mode === '3d' ? '3d' : 'map'}), 500);
 function exactUnavailable(reason, worker) {
+    trackOnce('Explorer problem', {what: 'exact generator unavailable'});
     console.error(`exact generator unavailable in worker ${worker}:`, reason);
     genPack = null; exactSets = [];
     if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
@@ -711,7 +715,10 @@ async function loadJar(file, want = $('gameVersion').value) {
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await mapFirst();
         await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng, r.version), label);
+        trackOnce('Explorer game data', {version: r.source === 'file' ? 'own jar' : r.version, world: genPack ? 'exact' : 'stand-in', from: r.source});
+        trackOnce('Explorer ready', {seconds: secondsBucket(performance.now() / 1000), from: r.source});
     } catch (e) {
+        trackOnce('Explorer problem', {what: file ? 'jar unreadable' : 'Mojang unreachable'});
         console.error(e);
         $('dataStatus').textContent = (file ? 'Couldn\'t read that file: ' : 'This page can\'t reach Mojang (' + e.message + '), so it\'s showing stand-in textures. Pick or drop your own Minecraft .jar to use the real ones: ') + (file ? e.message : '.minecraft/versions/<version>/<version>.jar');
         if (!file) document.body.classList.add('needs-jar');
@@ -2009,6 +2016,7 @@ function hover(px, py, W, H) {
  *  structure sets reset; the workers rebuild their generator for the new dimension with the next job. */
 function switchDim(to) {
     if (!DIMENSION_INFO[to] || to === DIMENSION) return;
+    trackOnce('Explorer dimension', {dimension: to});
     const from = DIMENSION, p = fly ?? cam, px = Math.round(p.x), pz = Math.round(p.z), [x, z] = convertXZ(px, pz, from, to);
     DIMENSION = to; DIM = DIMENSION_INFO[to];
     if (fly) { fly.x = x; fly.z = z; fly.y = to === 'nether' ? Math.min(fly.y, netherCut - 4) : fly.y; }
@@ -2029,8 +2037,8 @@ function switchDim(to) {
 function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
 const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION)); } catch { /* sandbox */ } };
 $('seed').value = seed;
-$('seed').onchange = () => setSeed($('seed').value);
-$('random').onclick = () => setSeed(parseSeed('').seed);   // a random 64-bit seed, as the game picks one
+$('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
+$('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed', {how: 'random'}); };   // a random 64-bit seed, as the game picks one
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
 $('clouds').checked = opts.clouds; syncDimUI();   // only the overworld has clouds
  $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
@@ -2090,6 +2098,7 @@ function exactStartsBlock(st, bx, bz) {
 }
 /** Find the nearest structure of one kind and move the camera there. Resolves to {x, z, d, id} or null. */
 async function locate(id) {
+    track('Explorer locate', {structure: String(id).replace(/^minecraft:/, '')});
     const at = fly ? [fly.x, fly.z] : [cam.x, cam.z];
     let f = null;
     if (exact) {

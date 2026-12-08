@@ -98,6 +98,9 @@ const t = tool ? toolBySlug(tool) : undefined;
 <script>
   import {drawWordmarks, paintIcons, gameIconsAfterPaint} from '../lib/engine';
   import {startNative} from '../lib/native';
+  import {trackToolUse} from '../lib/track';
+  const tool = document.body.dataset.tool;
+  if (tool) trackToolUse(tool);   // Plausible: which tools get used, and their main buttons (src/lib/track.ts)
   startNative();   // the game's GUI sprites and font, when this browser can have them (src/lib/native.ts)
   drawWordmarks();
   paintIcons();

@@ -12,7 +12,11 @@ import Site from '../layouts/Site.astro';
 </Site>
 <script>
   import {toolBySlug} from '../data/tools';
-  const t = toolBySlug(location.pathname.split('/')[1] ?? '');
+  import {track} from '../lib/track';
+  const first = location.pathname.split('/')[1] ?? '';
+  // Plausible: the missing address's first part only (/player/<name> and /server/<host> carry what someone typed)
+  track('404', {path: '/' + first + (location.pathname.split('/').length > 2 ? '/…' : '')});
+  const t = toolBySlug(first);
   if (t && !t.live) {
     document.getElementById('nf-title')!.textContent = `${t.name} is coming soon`;
     document.getElementById('nf-text')!.textContent = `${t.blurb} It isn't ready yet: in the meantime, have a look at the tools that are.`;

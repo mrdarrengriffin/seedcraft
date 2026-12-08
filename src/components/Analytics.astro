@@ -3,9 +3,12 @@
 // data. In every page's <head> (src/layouts/Site.astro and the Explorer's shell). Its script is served with
 // Cross-Origin-Resource-Policy: cross-origin and its event endpoint with CORS, so the pages stay cross-origin isolated;
 // the service worker leaves other origins alone. It doesn't count visits from localhost.
+// Some tools keep what was typed in the address (/player/<name>, /server/<host>): transformRequest cuts that part off
+// before anything is sent, so the dashboard shows /player/… and never a name or a server. Custom events: src/lib/track.ts
+// and demo/track.js.
 ---
 <script async is:inline src="https://plausible.mrdarrengriffin.com/js/pa-FLmXg6EquNb_EkeXmp3Rw.js"></script>
 <script is:inline>
   window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
-  plausible.init()
+  plausible.init({transformRequest: function (p) { if (p && p.u) p.u = p.u.replace(/(\/(?:player|server)\/)[^/?#]+/, '$1…'); return p; }})
 </script>
