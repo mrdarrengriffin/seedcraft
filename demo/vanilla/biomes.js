@@ -258,21 +258,25 @@ let cellD = Infinity;
 function cellNearest(F, t) {
   const C = F.cells ??= buildCells(F);
   if (!C.ok) return -1;
-  let best = -1, bd = Infinity, n = 0;
-  const see = (leaf, d) => { if (d < bd) { bd = d; best = leaf; n = 1; } else if (d === bd) n++; };
-  for (const g of C.groups) {
-    let idx = 0;
-    for (let j = 0; j < 5; j++) {
-      const B = g.bounds[j], v = t[DIMS5[j]];
-      let lo = 0, hi = B.length;   // the number of bounds ≤ v
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] <= v) lo = mid + 1; else hi = mid; }
-      idx = idx * (B.length + 1) + lo;
+  let best = -1, bd = Infinity, n = 0, last = null, idx = 0;
+  for (let gi = 0; gi < C.groups.length; gi++) {
+    const g = C.groups[gi];
+    if (g.bounds !== last) {   // groups with the same cells (the surface and depth-1 points) share the index
+      last = g.bounds; idx = 0;
+      for (let j = 0; j < 5; j++) {
+        const B = g.bounds[j], v = t[DIMS5[j]];
+        let lo = 0, hi = B.length;   // the number of bounds ≤ v
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] <= v) lo = mid + 1; else hi = mid; }
+        idx = idx * (B.length + 1) + lo;
+      }
     }
     const leaf = g.table[idx];
     if (leaf < 0) return -1;
-    see(leaf, flatDistB(F, leaf, t, Infinity));
+    const p = pdim(F, leaf, DEPTH, t[DEPTH]), d = p * p + F.D6[leaf];   // its box holds t in the other five: depth and offset only
+    if (d < bd) { bd = d; best = leaf; n = 1; } else if (d === bd) n++;
   }
-  for (const M of C.small) for (let m = 0; m < M.length; m++) see(M[m], flatDistB(F, M[m], t, Infinity));
+  const S = C.smallLeaves;
+  for (let m = 0; m < S.length; m++) { const d = flatDistB(F, S[m], t, bd + 1); if (d < bd) { bd = d; best = S[m]; n = 1; } else if (d === bd) n++; }
   cellD = bd;
   return n === 1 ? best : -2;
 }
@@ -292,9 +296,12 @@ function buildCells(F) {
       };
       fill(0, 0);
     }
-    groups.push({ bounds, table });
+    const same = groups.find(g => g.bounds.every((B, j) => B.length === bounds[j].length && B.every((v, i) => v === bounds[j][i])));
+    groups.push({ bounds: same ? same.bounds : bounds, table });
   });
-  return { groups, small, ok };
+  const order = new Map(); groups.forEach(g => { if (!order.has(g.bounds)) order.set(g.bounds, order.size); });
+  groups.sort((a, b) => order.get(a.bounds) - order.get(b.bounds));   // groups sharing cells next to each other
+  return { groups, small, smallLeaves: Int32Array.from(small.flatMap(M => [...M])), ok };
 }
 // leaves grouped by their (depth interval, offset): G.of[leaf] → group, G.list[group] → one leaf of it (its depth and
 // offset), G.members[group] → its leaves

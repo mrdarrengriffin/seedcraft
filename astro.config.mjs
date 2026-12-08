@@ -1,6 +1,6 @@
 // Astro: the site around the Explorer (landing page, tool pages, layout, sitemap), built to dist/ as plain static files.
-// The Explorer's engine (demo/) is NOT bundled: integrations/passthrough.mjs serves it as-is in `astro dev` and copies it
-// verbatim into dist/demo/ (its module workers use new URL(…, import.meta.url), which bundling would break).
+// The Explorer's engine (demo/) is NOT bundled (only its module workers, at build time): integrations/passthrough.mjs serves it as-is in `astro dev` and copies it
+// verbatim into dist/demo/ (the page starts its workers with new URL(…, import.meta.url), which bundling the whole engine would break).
 import {defineConfig} from 'astro/config';
 import passthrough from './integrations/passthrough.mjs';
 import buildId from './integrations/build-id.mjs';

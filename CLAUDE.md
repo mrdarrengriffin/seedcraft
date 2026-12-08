@@ -21,7 +21,7 @@ Node ≥ 22.23 (`.node-version`: 24; the tests import `.ts` directly, so Node ne
 | `npm install` | Dev dependencies only (Astro, Wrangler, Workers types). The engine in `demo/` has no dependencies. |
 | `npm run dev` | `astro dev` on http://localhost:4321/: the site with hot reload; `/demo/…` is served straight from the repo. Doesn't apply `public/_redirects`. |
 | `python serve.py [port]` | Serves the repository as it is (default port 8765), no build: the engine's development page is `/demo/`. Use it for engine-only work. |
-| `npm run build` | `astro build` → `dist/` (the whole static site; `demo/` copied verbatim). Fails if a tool is `live` without its page. |
+| `npm run build` | `astro build` → `dist/` (the whole static site; `demo/` copied verbatim, its module workers then bundled). Fails if a tool is `live` without its page. |
 | `npm run preview` | `astro preview` of `dist/`. |
 | `python serve.py [port] --dist` | Serves `dist/`, follows `_redirects`, answers 404s with `404.html`, no caching. |
 | `python serve.py [port] --prod` | As `--dist`, with seedcraft.app's caching (`/demo/*` always revalidated, `/_astro/*` immutable, `/build.json` never cached). Use for load-timing and service-worker checks. |
@@ -54,7 +54,7 @@ current directory.
 | Part | Where | Built how |
 |---|---|---|
 | Site: landing page, tool pages, layout, sitemap | `src/` (Astro, TypeScript) | Bundled by Astro/Vite into `dist/` |
-| Engine: Explorer and shared modules | `demo/` (plain ES modules, no dependencies) | **Not bundled.** `integrations/passthrough.mjs` serves `/demo/…` untouched in `astro dev` and copies `demo/` verbatim to `dist/demo/` (module workers use `new URL(…, import.meta.url)`, which bundling breaks) |
+| Engine: Explorer and shared modules | `demo/` (plain ES modules, no dependencies) | **Not bundled**, except its module workers in the build. `integrations/passthrough.mjs` serves `/demo/…` untouched in `astro dev` and copies `demo/` verbatim to `dist/demo/` (the page uses `new URL(…, import.meta.url)`, which bundling the whole engine would break); then each worker entry there (`worker.js`, `*-worker.js`, `seedfinder/worker.js`) is replaced by an esbuild bundle, with shared chunks `wb-*.js` beside it, so a worker starts with a few files instead of ~70 modules. Edit `demo/`, never the bundles |
 | Static files | `public/` (`_headers`, `_redirects`, `sw.js`, icons, `og.jpg`, `og/`) | Copied to `dist/` |
 | API | `worker/` (Cloudflare Worker) | `wrangler deploy` with `dist/` as assets |
 
