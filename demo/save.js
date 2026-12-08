@@ -56,13 +56,26 @@ export function worldTypeOf(gen) {
 /** The files of <input type=file webkitdirectory> (or several picked files). */
 export function filesFromList(list) {
     // a world folder can hold thousands of region files: only the paths are looked at, and only the wanted files are read
+    // region files are kept as handles only (out.regions): save-blocks.js reads their headers and chunks when the view needs them
     const out = [];
+    out.regions = [];
     for (const f of list) {
-        const name = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+        const name = (f.webkitRelativePath || f.name).replace(/\\/g, '/'), r = regionFileOf(name);
+        if (r) { out.regions.push({...r, name, size: f.size, slice: async (a, b) => new Uint8Array(await f.slice(a, b).arrayBuffer())}); continue; }
         if (name.split('/').slice(1, -1).some(d => SKIP_DIRS.has(d)) || !wanted(name)) continue;   // (not the picked folder's own name)
         out.push({name, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())});
     }
     return out;
+}
+// a region file (r.<x>.<z>.mca) or a chunk stored on its own (c.<x>.<z>.mcc): 26.1+ keeps each dimension's under
+// dimensions/minecraft/<dimension>/region, older worlds the Overworld's in region and the others' in DIM-1 / DIM1
+const REGION = /^(.*?)(?:(DIM-1|DIM1)\/|dimensions\/minecraft\/(overworld|the_nether|the_end)\/)?region\/(r|c)\.(-?\d+)\.(-?\d+)\.(mca|mcc)$/;
+const DIM_DIRS = {'DIM-1': 'nether', DIM1: 'end', overworld: 'overworld', the_nether: 'nether', the_end: 'end'};
+/** {root: the world folder's path with '/', dim, kind: 'r' | 'c', x, z} for a region or chunk file's path, else null. */
+export function regionFileOf(path) {
+    const m = REGION.exec(path);
+    if (!m || (m[4] === 'r') !== (m[7] === 'mca')) return null;
+    return {root: m[1], dim: DIM_DIRS[m[2] ?? m[3]] ?? 'overworld', kind: m[4], x: Number(m[5]), z: Number(m[6])};
 }
 /** A zipped world (read from its table of contents; only the entries needed are unpacked). blob: a File or Blob. */
 export async function filesFromZip(blob) {
@@ -70,7 +83,11 @@ export async function filesFromZip(blob) {
     const head = await slice(0, 4);
     if (!(head[0] === 0x50 && head[1] === 0x4b)) fail('This file isn\'t a .zip. Pick a world\'s folder, or a zip of one.');
     const zip = await openZip(slice, blob.size);
-    return zip.entries.filter(e => wanted(e.name)).map(e => ({name: e.name, size: e.size, bytes: () => zip.read(e)}));
+    const out = zip.entries.filter(e => wanted(e.name)).map(e => ({name: e.name, size: e.size, bytes: () => zip.read(e)}));
+    // a zipped region file is unpacked whole the first time the view needs a chunk in it (a compressed entry can't be read in part)
+    out.regions = [];
+    for (const e of zip.entries) { const r = regionFileOf(e.name); if (r) out.regions.push({...r, name: e.name, size: e.size, whole: () => zip.read(e)}); }
+    return out;
 }
 /** Whether a path is one of the files a save's facts are in. */
 function wanted(path) {
@@ -138,7 +155,7 @@ export async function readSave(files) {
     }
     const list = [...players.values()].sort((a, b) => Number(b.host) - Number(a.host) || (a.name ?? a.uuid).localeCompare(b.name ?? b.uuid));
     return {
-        name: typeof D.LevelName === 'string' ? D.LevelName : null,
+        name: typeof D.LevelName === 'string' ? D.LevelName : null, root,
         seed, version: D.Version?.Name ? String(D.Version.Name) : null, snapshot: num(D.Version?.Snapshot) === 1, dataVersion: num(D.DataVersion ?? D.Version?.Id) || null,
         worldType: type.worldType, biome: type.biome ?? null, typeFrom, spawn, players: list, dataPacks: dataPacks.length > 0, modded: num(D.WasModded) === 1, warnings,
     };

@@ -264,31 +264,97 @@ export function regionIndex(head, rx = 0, rz = 0) {
     }
     return out;
 }
-async function readChunkNBT(read, c) {
-    const b = await read(c.sector * 4096, (c.sector + c.count) * 4096);
-    if (b.length < 5) return null;
-    const len = (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0, comp = b[4], body = b.subarray(5, 4 + len);
+/** A chunk's stored bytes (the sectors read from its offset): {comp, body}, or null if it's empty. comp & 128: the chunk is in
+ *  its own c.<x>.<z>.mcc file next to the region (body is then that file, read by the caller). */
+export function chunkPayload(b) {
+    if (!b || b.length < 5) return null;
+    const len = (b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) >>> 0;
+    if (len < 1) return null;
+    return {comp: b[4], body: b.subarray(5, Math.min(b.length, 4 + len))};
+}
+/** A chunk's NBT from its payload: zlib (2, the default), gzip (1), uncompressed (3) or LZ4 (4). Other kinds: {unsupported}. */
+export async function chunkNBT(comp, body) {
     let raw;
     if (comp === 2) raw = await pipe(body, 'deflate');
     else if (comp === 1) raw = await pipe(body, 'gzip');
     else if (comp === 3) raw = body;
-    else return {unsupported: comp & 128 ? 'external' : comp === 4 ? 'lz4' : 'unknown'};
+    else if (comp === 4) raw = lz4Stream(body);
+    else return {unsupported: comp & 128 ? 'external' : 'unknown'};
     return parseNBT(raw);
 }
-/** One chunk's sections as [{y0, keys, idx: Uint32Array(4096) | null (one state)}], any format from 1.13 to 26.x. */
-function chunkSections(nbt) {
+async function readChunkNBT(read, c) {
+    const p = chunkPayload(await read(c.sector * 4096, (c.sector + c.count) * 4096));
+    if (!p) return null;
+    if (p.comp & 128) return {unsupported: 'external'};
+    return chunkNBT(p.comp, p.body);
+}
+// ---- LZ4: the game's region-file-compression=lz4 writes each chunk as a stream of blocks, each with a 21-byte header: the
+// magic "LZ4Block", a token (high nibble: 1 stored, 2 compressed), the compressed and the original length (little-endian
+// ints) and a checksum (not checked here); a block with an original length of 0 ends the stream. Written from the formats'
+// descriptions.
+const LZ4_MAGIC = [0x4c, 0x5a, 0x34, 0x42, 0x6c, 0x6f, 0x63, 0x6b];
+const le32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+export function lz4Stream(src) {
+    const blocks = [];
+    let p = 0, total = 0;
+    while (p + 21 <= src.length) {
+        for (let i = 0; i < 8; i++) if (src[p + i] !== LZ4_MAGIC[i]) throw new SchematicError('A chunk\'s LZ4 data is damaged.');
+        const method = src[p + 8] & 0xf0, clen = le32(src, p + 9), olen = le32(src, p + 13);
+        p += 21;
+        if (!olen) break;
+        blocks.push({method, s: p, e: p + clen, olen}); total += olen; p += clen;
+    }
+    const out = new Uint8Array(total);
+    let d = 0;
+    for (const b of blocks) {
+        if (b.method === 0x10) out.set(src.subarray(b.s, b.e), d);
+        else if (lz4Block(src, b.s, b.e, out, d) - d !== b.olen) throw new SchematicError('A chunk\'s LZ4 data is damaged.');
+        d += b.olen;
+    }
+    return out;
+}
+/** One LZ4 block (src[s..e)) into dst from d; returns the end of what was written. */
+export function lz4Block(src, s, e, dst, d) {
+    while (s < e) {
+        const tok = src[s++];
+        let lit = tok >> 4;
+        if (lit === 15) { let b; do { b = src[s++]; lit += b; } while (b === 255 && s < e); }
+        dst.set(src.subarray(s, s + lit), d); s += lit; d += lit;
+        if (s >= e) break;   // the last sequence has literals only
+        const off = src[s] | src[s + 1] << 8; s += 2;
+        let n = tok & 15;
+        if (n === 15) { let b; do { b = src[s++]; n += b; } while (b === 255 && s < e); }
+        n += 4;
+        if (!off || off > d) throw new SchematicError('A chunk\'s LZ4 data is damaged.');
+        for (let k = 0; k < n; k++, d++) dst[d] = dst[d - off];   // (copies may overlap themselves)
+    }
+    return d;
+}
+/** One chunk's sections as [{y0, keys, idx: Uint32Array(4096) | null (one state), bio}], any format from 1.13 to 26.x.
+ *  bio (1.18+): {keys, idx: Uint32Array | null, full}: the section's biomes, per 4x4x4 quart (64), or per block (4096, full). */
+export function chunkSections(nbt) {
     const dv = num(nbt.DataVersion), lvl = nbt.Level ?? nbt, out = [];
     for (const s of nbt.sections ?? lvl.Sections ?? []) {
         const bs = s.block_states, pal = bs ? bs.palette : s.Palette, data = bs ? bs.data : s.BlockStates;
         if (!pal?.length) { if (s.Blocks) out.legacy = true; continue; }
-        const keys = pal.map(paletteKey);
-        if (keys.length === 1 || !data) { out.push({y0: num(s.Y) * 16, keys, idx: null}); continue; }
+        const keys = pal.map(paletteKey), bio = sectionBiomes(s.biomes);
+        if (keys.length === 1 || !data) { out.push({y0: num(s.Y) * 16, keys, idx: null, bio}); continue; }
         const bits = Math.max(4, 32 - Math.clz32(keys.length - 1));
         const idx = !bs && dv < 2527 ? unpackSpanning(data, bits, 4096) : unpackPadded(data, bits, 4096);
-        out.push({y0: num(s.Y) * 16, keys, idx});
+        out.push({y0: num(s.Y) * 16, keys, idx, bio});
     }
     return out;
 }
+function sectionBiomes(b) {
+    if (!b?.palette?.length) return null;
+    const keys = b.palette.map(e => withNs(typeof e === 'string' ? e : String(e?.Name ?? e?.[''] ?? 'minecraft:plains')));
+    if (keys.length === 1 || !b.data) return {keys, idx: null, full: false};
+    // (no minimum width, unlike block states) 4x4x4 quarts up to 26.3; 26.4 keeps every block's
+    const bits = 32 - Math.clz32(keys.length - 1), full = b.data.length * Math.floor(64 / bits) >= 4096;
+    return {keys, idx: unpackPadded(b.data, bits, full ? 4096 : 64), full};
+}
+/** The state of a chunk as the game saved it: "full" (finished, as players see it) or how far its generation got. */
+export const chunkStatus = nbt => String(nbt.Status ?? nbt.Level?.Status ?? '').replace(/^minecraft:/, '');
 /** The chunks around (x, z) from region files: read(name) gives a region's reader. Returns a block volume. */
 async function worldVolume({regions, center, name, level, warnings}) {
     // the region files we have and the chunks in them
@@ -324,7 +390,7 @@ async function worldVolume({regions, center, name, level, warnings}) {
         if (secs.legacy && !secs.length) { legacy++; continue; }
         chunks.push({cx: c.cx, cz: c.cz, secs});
     }
-    if (lz4) warnings.push(`${lz4} chunk${lz4 === 1 ? ' is' : 's are'} stored in a way the viewer can't read (LZ4 or an external file) and ${lz4 === 1 ? 'is' : 'are'} left out.`);
+    if (lz4) warnings.push(`${lz4} chunk${lz4 === 1 ? ' is' : 's are'} stored in a way the viewer can't read (in a file of their own) and ${lz4 === 1 ? 'is' : 'are'} left out.`);
     if (legacy && !chunks.length) fail('This world was saved before 1.13, with numeric block IDs. The viewer reads worlds from 1.13 on: open it in a newer version of the game once to update it.');
     if (!chunks.length) fail('None of the chunks near the middle of this region are finished, so there is nothing to show.');
     // the height in use: the lowest and highest section with anything but air
