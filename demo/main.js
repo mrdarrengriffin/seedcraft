@@ -316,16 +316,20 @@ const hc = navigator.hardwareConcurrency || 4;
 const MAP_EXTRA = Math.max(0, Number(params.get('mapworkers') ?? (phoneLike ? 0 : Math.min(hc - 1, (navigator.deviceMemory ?? 8) >= 8 ? 16 : 8))) - (Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1))));
 let mapPool = null;
 function manageMapPool(mapView) {
-    if (mapView && MAP_EXTRA > 0 && exact && genPack && pool?.workers.length && !pool.inline) {
+    // (only once the first screen of map is drawn and the block assets are in: started earlier, their module loading and set-up
+    // held up the first tiles and, by seconds, the assets' compile on this thread)
+    if (mapView && MAP_EXTRA > 0 && exact && genPack && pool?.workers.length && !pool.inline && (mapPool || (stats.mapCovered && assets))) {
         if (!mapPool) { mapPool = new Pool(MAP_EXTRA, false, {mapOnly: true, reg: pool.reg}); mark('mapworkers'); }
         mapPool.idleSince = performance.now();
     } else if (mapPool && mapPool.inflight === 0 && performance.now() - mapPool.idleSince > 5000) { mapPool.terminate(); mapPool = null; }
 }
-/** Send a map tile job: to an idle map-only worker first, else the main pool, else a map-only worker with room. */
+/** Send a map tile job: to an idle worker (the main pool's first: they are warm), else one with room, main pool first. */
 function runMapJob(msg, cb) {
-    const mp = mapPool && mapView ? mapPool : null;
-    if (mp && mp.workers.some(w => w.busy === 0 && !w.setupWait)) return mp.run(msg, cb);
-    return pool.run(msg, cb) || (mp ? mp.run(msg, cb) : false);
+    const mp = mapPool && mapView ? mapPool : null, idle = p => p.workers.some(w => w.busy === 0 && !w.setupWait);
+    if (!mp) return pool.run(msg, cb);
+    if (idle(pool)) return pool.run(msg, cb);
+    if (idle(mp)) return mp.run(msg, cb);
+    return pool.run(msg, cb) || mp.run(msg, cb);
 }
 let mapView = false;   // only the 2D map is on screen (schedule): the map-only workers take tiles
 const pan = {x: 0, z: 0, t: 0, vx: 0, vz: 0};   // the map camera's recent speed (blocks a ms), for the prefetch ahead of a pan
@@ -377,8 +381,8 @@ const savedTried = new Set();         // map tile keys (with their prefix) alrea
 // budget from the device's memory (navigator.deviceMemory, GB, at most 8): 24 MB a GB, 48-192 MB, i.e. ~2,300-9,400 tiles.
 // An evicted tile goes to a compressed tier in memory (~0.6 KB each, 4 MB a GB: 8-32 MB) and, past that, is looked up in
 // IndexedDB again: either way it is drawn again from its bytes (map-tile-worker.js), never made again.
-const MAP_TILE_CAP = Math.round(Math.min(192, Math.max(48, (navigator.deviceMemory ?? 4) * 24)) * 1024 / 21);
-const MAP_PACKED_CAP = Math.min(32, Math.max(8, (navigator.deviceMemory ?? 4) * 4)) << 20;
+const MAP_TILE_CAP = Number(params.get('maptiles')) || Math.round(Math.min(192, Math.max(48, (navigator.deviceMemory ?? 4) * 24)) * 1024 / 21);   // #maptiles=N: another cap (tests)
+const MAP_PACKED_CAP = params.has('mappacked') ? Number(params.get('mappacked')) << 10 : Math.min(32, Math.max(8, (navigator.deviceMemory ?? 4) * 4)) << 20;   // #mappacked=KB (tests)
 const mapPacked = new Map();   // prefix + tile key → deflated tile bytes (map-pixels.js encodeMapTile), least recently used first
 let mapPackedBytes = 0;
 function trimMapTiles() {
@@ -449,7 +453,7 @@ function readSavedTiles(prefix, keys) {
         for (const k of keys) { const b = mapPacked.get(prefix + k); if (b) { got.set(k, b); stats.packedTiles = (stats.packedTiles ?? 0) + 1; } else rest.push(k); }
         if (rest.length) { const r = await cacheGetRaw(rest.map(k => prefix + k)); for (const k of rest) { const v = r.get(prefix + k); if (v) got.set(k, v); } }
         const missing = keys.filter(k => !got.has(k));
-        if (missing.length) { savedMissed(); done(missing); }
+        if (missing.length) { savedMissed(); done(missing); stats.savedMisses = (stats.savedMisses ?? 0) + missing.length; }
         const found = [...got.keys()];
         // batches of 32: the first tiles show while the rest decode; the worker gets copies (the tier keeps its bytes)
         await Promise.all(Array.from({length: Math.ceil(found.length / 32)}, async (_, b) => {
@@ -2520,7 +2524,7 @@ function holes() {
     return {holes: n, pixels: W * H, mask};
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
-globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */

@@ -586,6 +586,24 @@ run against headless Chrome with --remote-debugging-port=9333 and serve.py on :8
   Game data whose overworld density functions this port doesn't implement (exact.js unsupportedWorldgen; at the time
   26.4's `upscale`, ported since: see Game versions) gets the approximate generator with a status line.
 
+### 2D map speed (2026-12-08)
+```
+node map-exact.mjs <old demo dir>       # map tiles (ids, heights, pixels) + point biomes vs a frozen copy of demo/: must be identical
+node map-profile.mjs [seed] [bpp,...]   # a tile's time: height grid, climate functions, biome search, pixels; distinct quarts
+node map-ab.mjs / map-parts.mjs         # batched climate path vs the per-point one; noise batches vs search
+node map-startup.mjs · tree-share-test.mjs · map-threads.mjs · map-saved-bench.mjs · noise-many-bench.mjs
+browser/map-timing.mjs <label>          # served build: first full screen, full detail, 10-screen pan there and back, memory
+```
+- A tile is 64x64 point samples (one per pixel) + a 9x9 height grid. At 4 blocks a pixel (the default view at 1080p) ~16 ms:
+  climate ~60% (Perlin octaves in WebAssembly ~70% of that), heights ~25%, RTree search 10-20% (55% zoomed far out).
+- Batched climate (density.js prepareMany, noise.js getMany, perlin.wat stackMany: lattice-cell reuse, 4-lane SIMD corners):
+  1.1-1.3x per tile, bit-identical. A per-point memo keeps the point path as the fallback (misses: 0).
+- Browser (1920x1080, 16 threads, machine shared with other agents, 2-3 runs each): first full screen ~0.5-0.75 s after the
+  world generator's data, full detail ~2.0-2.6 s, both builds (worker start-up, ~400 ms to the first tile, dominates); pan of 10
+  screens, each waited until at full detail: 1270-1420 frames before, 730-820 after; the pan back made 996 tiles again before,
+  0-37 after (LRU, 0 fill-in frames). Repeat visit (saved tiles): full screen ~110-230 ms, full detail ~160-230 ms.
+- Map-only workers start only after the first full screen and the block assets (earlier, they delayed the assets by >1 s).
+
 ### The 3D pipeline: one proto-chunk store (2026-12-02) — `demo/conductor.js`
 ```
 node pipeline-bench.mjs [seed] [cx] [cz] [r] [workers]    # the pool simulated on one thread, per-stage times (PIPE=conductor: the store)
