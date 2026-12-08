@@ -1,0 +1,21 @@
+{
+  "explorer": "The Explorer's 3D view of a plains village by the sea, beside the Seedcraft icon and name, the title Explorer and the line: the whole world on one map and in 3D, down to single blocks, caves, the Nether and the End.",
+  "seed-finder": "The seed finder searching for a village at spawn, beside the Seedcraft icon and name, the title Seed finder and the line: search millions of seeds for the structures and biomes you want, together.",
+  "finder": "The village finder listing the nearest villages in a seed, beside the Seedcraft icon and name, the title Structure finders and the line: the nearest village, stronghold, monument or trial chamber to any spot in a seed.",
+  "slime-chunks": "A map of the slime chunks around the centre of a seed, beside the Seedcraft icon and name, the title Slime chunks and the line: every slime chunk around you, and seeds with big clusters of them.",
+  "spawn": "A seed's world spawn on a map of the land around it, beside the Seedcraft icon and name, the title Spawn and strongholds and the line: a seed's exact world spawn, all 128 strongholds, an eye of ender triangulator and the End gateways.",
+  "speedrun": "A practice seed with its route to the stronghold, beside the Seedcraft icon and name, the title Speedrun seeds and the line: practice seeds for 26.x speedruns, filtered for a fast start, with the route to the stronghold.",
+  "seed-cracker": "The seed cracker with the world seed it found from structures seen in game, beside the Seedcraft icon and name, the title Seed cracker and the line: enter structures you have seen in game and get the world seed back.",
+  "loot": "The chests near a spot in a seed and what is in them, beside the Seedcraft icon and name, the title Seed-aware loot and the line: the exact contents of the chests in a seed, enchanted golden apples and all.",
+  "player": "A player's UUID, skin and cape, beside the Seedcraft icon and name, the title Player lookup and the line: a player's UUID, skin and cape, and a /give command for their head.",
+  "skin": "A player's skin in 3D with the viewer's options, beside the Seedcraft icon and name, the title 3D skin viewer and the line: turn a skin around in 3D, from a player name or your own file.",
+  "server": "A server's status: its MOTD, version and player count, beside the Seedcraft icon and name, the title Server status and the line: is a Java server online? Its MOTD, version, player count and icon.",
+  "blocked": "A server address checked against the blocklist, beside the Seedcraft icon and name, the title Blocked check and the line: find out whether Mojang has blocked a server address.",
+  "motd": "A MOTD with colours and formatting, and its preview in the server list, beside the Seedcraft icon and name, the title MOTD preview and the line: write a server MOTD with colours and formatting, and see it as players will.",
+  "nether-portal": "Overworld and Nether portals with their coordinates and links, beside the Seedcraft icon and name, the title Nether portal and the line: where to build a portal in the Nether so it links to the right one in the Overworld.",
+  "enchant-order": "The cheapest order to put six enchantments on a sword, beside the Seedcraft icon and name, the title Enchant order and the line: the cheapest order to combine enchanted books on an anvil.",
+  "circles": "A block-by-block plan of a sphere, layer by layer, beside the Seedcraft icon and name, the title Circles and spheres and the line: block-by-block plans for circles, ovals, spheres and domes.",
+  "noteblock": "The grid of a note block tune in the editor, beside the Seedcraft icon and name, the title Note block music and the line: write a tune for note blocks, hear it, and get the clicks and blocks to build it.",
+  "versions": "The list of Java Edition releases and snapshots, beside the Seedcraft icon and name, the title Versions and notes and the line: every Java Edition release and snapshot, with its patch notes.",
+  "schematic": "A village temple from the game, in 3D, beside the Seedcraft icon and name, the title Schematic viewer and the line: open a schematic, Litematica or level.dat file in 3D."
+}

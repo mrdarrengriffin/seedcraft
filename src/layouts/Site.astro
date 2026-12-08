@@ -7,6 +7,8 @@ import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
 import {toolBySlug, REPO, NAME, SITE, DISCLAIMER} from '../data/tools';
+// each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
+import OG_CARDS from '../data/og-cards.json';
 
 interface Props {
   /** The full <title>. Tool pages: "<Tool> for Minecraft: Java Edition · Seedcraft" style ("Minecraft" never leads). */
@@ -25,8 +27,10 @@ interface Props {
   /** Wide pages (a map, a 3D view) can drop the 1080 px column: <main class="wrap"> becomes <main>. */
   fullWidth?: boolean;
 }
-const {title, description, tool, ogTitle = title, ogImage = `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
-  ogImageAlt = "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers"} = Astro.props;
+// a tool's page (the finder's structure pages too) gets the tool's card when there is one; a page's own ogImage wins
+const card = Astro.props.tool && !Astro.props.ogImage ? (OG_CARDS as Record<string, string>)[Astro.props.tool] : undefined;
+const {title, description, tool, ogTitle = title, ogImage = card ? `${SITE}/og/${tool}.jpg` : `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
+  ogImageAlt = card ?? "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers"} = Astro.props;
 const canonical = new URL(Astro.url.pathname, SITE).href;
 const t = tool ? toolBySlug(tool) : undefined;
 ---

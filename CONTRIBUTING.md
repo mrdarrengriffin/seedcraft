@@ -40,7 +40,10 @@ Every tool is one Astro page at `/<slug>/`, listed in one registry. Tools run in
    `npm run build` and `python serve.py 8766 --prod` or `npm run dev:worker`.
 7. **Tests.** Pure logic gets a `test/<name>.test.ts` (Node's runner, `npm test`) or a `tools/*-test.mjs` script if it needs
    game data.
-8. **Commit** the page, the registry change and any `_redirects` rule together.
+8. **Social card.** Add the tool's example state (a seed, a name, a click) to `SHOTS` in `tools/og-cards.mjs`, then
+   `npm run build`, `python serve.py 8770 --prod` and `node tools/og-cards.mjs <slug>`: it writes `public/og/<slug>.jpg` and
+   its alt text in `src/data/og-cards.json`, and the page's `og:image` uses it. Look at the card before you commit it.
+9. **Commit** the page, the registry change, the card and any `_redirects` rule together.
 
 ## Add an icon item
 
@@ -132,5 +135,5 @@ to `main` is a release.
 ## Screenshots
 
 If your change alters how something looks (the interface, the tool grid, the logo, rendering), retake any pictures that show
-it in the same pull request: the README's `docs/*.webp`, `public/hero.webp`, `public/explorer-map.webp` and `public/og.jpg`.
+it in the same pull request: the README's `docs/*.webp`, `public/hero.webp`, `public/explorer-map.webp`, `public/og.jpg` and the tools' cards in `public/og/` (`node tools/og-cards.mjs [slug …]`).
 Use a production build, keep the same framing and seed, and update the alt text if it no longer fits.

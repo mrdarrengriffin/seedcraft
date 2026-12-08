@@ -29,6 +29,7 @@ Node ≥ 22.23 (`.node-version`: 24; the tests import `.ts` directly, so Node ne
 | `npm test` | Unit tests (`node --test "test/*.test.ts"`): Worker helpers, MOTD text, blocklist, speedrun filters. Needs no game data. |
 | `npm run check` | `tools/modulepreload.mjs --check`: fails if the Explorer's `<link rel="modulepreload">` list is stale. `node tools/modulepreload.mjs` rewrites it. |
 | `npm run icons` / `npm run icons:check` | `tools/icon-index.mjs`: writes / checks `demo/icon-index.js` (byte offsets of game icons inside Mojang's jar; numbers only). Needs the network (reads Mojang's manifest and jar index). |
+| `node tools/og-cards.mjs [slug …]` | Makes each tool's social card, `public/og/<slug>.jpg` (and `src/data/og-cards.json`), from its page on a production build served by `python serve.py 8770 --prod`. Headless Chrome with WebGL (heavy). |
 | `node tools/brand-icons.mjs` | Rebuilds `public/favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `icon-512.png` and `brand-mark.svg` from `brand/seedcraft-icon.json`. |
 | `node tools/vtest/suite.mjs quick` | The exactness suite (~4 min), one line per test, `ok` or `FAIL` (`quick` skips the slow region-file sweeps). Exits non-zero if any test fails. Its `biome point path` test starts the Java probe (heavy). Needs the reference data below. |
 
@@ -54,7 +55,7 @@ current directory.
 |---|---|---|
 | Site: landing page, tool pages, layout, sitemap | `src/` (Astro, TypeScript) | Bundled by Astro/Vite into `dist/` |
 | Engine: Explorer and shared modules | `demo/` (plain ES modules, no dependencies) | **Not bundled.** `integrations/passthrough.mjs` serves `/demo/…` untouched in `astro dev` and copies `demo/` verbatim to `dist/demo/` (module workers use `new URL(…, import.meta.url)`, which bundling breaks) |
-| Static files | `public/` (`_headers`, `_redirects`, `sw.js`, icons, `og.jpg`) | Copied to `dist/` |
+| Static files | `public/` (`_headers`, `_redirects`, `sw.js`, icons, `og.jpg`, `og/`) | Copied to `dist/` |
 | API | `worker/` (Cloudflare Worker) | `wrangler deploy` with `dist/` as assets |
 
 Site code loads engine modules at run time with `import(/* @vite-ignore */ '/demo/…')` (`src/lib/engine.ts`), never through Vite.
@@ -165,7 +166,11 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
   - `public/hero.webp`: the landing page background;
   - `public/explorer-map.webp`: the landing page's map preview;
-  - `public/og.jpg`: the social card;
+  - `public/og.jpg`: the social card (the landing page and pages without their own);
+  - `public/og/<slug>.jpg`: each tool's social card, made from the tool's own page on a production build by
+    `node tools/og-cards.mjs [slug …]` (with `python serve.py 8770 --prod` running; heavy). It also writes their alt text to
+    `src/data/og-cards.json`, which `Site.astro` and the Explorer's head read. Rerun it for a tool whose page, name or blurb
+    changes;
   - any picture a tool page or the README links to.
   Typical triggers are interface, layout or styling changes, new or renamed tools (the tool grid), the logo, and rendering
   changes. Keep each shot's framing, link and seed (see the README links). Make them on a production build, and update alt
@@ -190,7 +195,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 2. Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`; its comments are the checklist.
 3. Build it, keeping state in the URL hash; check it at 360 px.
 4. Set `live: true`; run `npm run icons` if you added an `item`.
-5. `npm run build`, browser check, commit page + registry (+ `_redirects` rule) together.
+5. `npm run build`, browser check; make its social card (`SHOTS` in `tools/og-cards.mjs`, then `node tools/og-cards.mjs <slug>`).
+6. Commit page + registry + card (+ `_redirects` rule) together.
 
 Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -230,6 +236,6 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `test/` | `npm test` unit tests |
 | `tools/vtest/` | Exactness tests, benches, `browser/` headless-Chrome scripts, `probe/` Java probes, `NOTES.md` |
 | `tools/loot/`, `tools/seedfinder/` | Loot and seed-finder checks against the server or the full engine |
-| `tools/*.mjs` | `modulepreload`, `icon-index`, `brand-icons`, `refgen`, `locate-ref`, `anvil` (region reader), `extract`, `calc-test`, `cracker-test`, `schematic-test` |
+| `tools/*.mjs` | `modulepreload`, `icon-index`, `brand-icons`, `refgen`, `locate-ref`, `og-cards`, `anvil` (region reader), `extract`, `calc-test`, `cracker-test`, `schematic-test` |
 | `brand/seedcraft-icon.json` | Source of the project's icon |
 | `serve.py` | Local static server with COOP/COEP, `--dist`, `--prod` |
