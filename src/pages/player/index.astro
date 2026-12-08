@@ -71,11 +71,16 @@ const jsonLd = {
 
       <h3>Textures</h3>
       <div class="textures">
-        <figure id="skinFig"><img id="skinImg" crossorigin="anonymous" alt="The skin file" width="128" height="128"><figcaption><span id="skinModel"></span>
-          <button class="btn small" type="button" id="dlSkin">Download skin</button>
-          <a class="btn small" id="openSkin" href="/skin/">3D viewer</a></figcaption></figure>
-        <figure id="capeFig" hidden><img id="capeImg" crossorigin="anonymous" alt="The cape file" width="128" height="64"><figcaption>Cape
-          <button class="btn small" type="button" id="dlCape">Download cape</button></figcaption></figure>
+        <figure class="tex" id="skinFig">
+          <div class="tex-img"><img id="skinImg" crossorigin="anonymous" alt="The skin file" width="128" height="128"></div>
+          <figcaption><strong>Skin</strong> <span id="skinModel"></span></figcaption>
+          <div class="tex-actions"><button class="btn small" type="button" id="dlSkin">Download</button><a class="btn small" id="openSkin" href="/skin/">3D viewer</a></div>
+        </figure>
+        <figure class="tex" id="capeFig" hidden>
+          <div class="tex-img"><img id="capeImg" crossorigin="anonymous" alt="The cape file" width="128" height="64"></div>
+          <figcaption><strong>Cape</strong></figcaption>
+          <div class="tex-actions"><button class="btn small" type="button" id="dlCape">Download</button></div>
+        </figure>
       </div>
       <p class="note" id="defaultSkin" hidden>This player uses one of the game's default skins, so there's no skin file to show.</p>
 
@@ -132,10 +137,16 @@ const jsonLd = {
   .ids code, .cmd code { overflow-wrap: anywhere; min-width: 0; }
   @media (max-width: 479px) { .ids { grid-template-columns: minmax(0, 1fr); } .ids dt { margin-top: var(--s1); } }
   .btn.small { height: 24px; padding: 0 var(--s2); font-size: var(--fs-meta); }
-  .textures { display: flex; flex-wrap: wrap; gap: var(--s4); }
-  figure { margin: 0; display: flex; flex-direction: column; gap: var(--s2); }
-  figure img { align-self: flex-start; max-width: 100%; height: auto; image-rendering: pixelated; background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: var(--radius); }
-  figcaption { display: flex; align-items: center; gap: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); }
+  /* skin and cape: matching cards, each a square preview on a checkerboard, a caption, then its buttons */
+  .textures { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s3); max-width: 400px; }
+  .tex { margin: 0; display: flex; flex-direction: column; gap: var(--s2); padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .tex-img { aspect-ratio: 1; display: grid; place-items: center; padding: var(--s2); border-radius: var(--radius);
+    background: repeating-conic-gradient(#1b1f25 0 25%, #14171c 0 50%) 0 0 / 16px 16px; }
+  .tex-img img { width: 100%; max-width: 128px; height: auto; image-rendering: pixelated; }
+  .tex figcaption { display: flex; align-items: baseline; gap: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); }
+  .tex figcaption strong { color: var(--text); font-weight: 600; }
+  .tex-actions { display: flex; flex-direction: column; gap: var(--s1); margin-top: auto; }
+  .tex-actions .btn { width: 100%; justify-content: center; }
   .cmd { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s2); background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
   .cmd code { flex: 1; }
   .info h3 { margin-top: var(--s2); }
