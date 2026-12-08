@@ -58,11 +58,12 @@ const memMB = () => { try { return Number(execFileSync('powershell', ['-NoProfil
 const PAN = steps => `new Promise(async res => {
   const cam = __app.cam, st = __demo.stats, wait = () => new Promise(r => requestAnimationFrame(r));
   const W = innerWidth, span = W / (innerHeight / (2 * cam.dist * Math.tan(${'(__app.fov ?? 45)'} * Math.PI / 360)));
-  const leg = async dir => { const b0 = st.mapBuilt ?? 0, s0 = st.savedTiles ?? 0; let fill = 0, blank = 0, frames = 0, slowest = 0;
+  const leg = async dir => { const b0 = st.mapBuilt ?? 0, s0 = st.savedTiles ?? 0, t0 = performance.now(), m0 = st.mapMs ?? 0; let fill = 0, blank = 0, frames = 0, slowest = 0;
     for (let i = 0; i < ${steps}; i++) { cam.x += dir * span; let f = 0;
       for (;;) { await wait(); frames++; f++; const missing = st.mapWant - st.mapHave; if (missing > 0) fill++; if (st.mapWant - st.mapHave - (st.mapFallback ?? 0) > 0) blank++; if (missing <= 0 && f > 2) break; if (f > 3000) break; }
       slowest = Math.max(slowest, f); }
-    return {made: (st.mapBuilt ?? 0) - b0, fromSaved: (st.savedTiles ?? 0) - s0, fillFrames: fill, blankFrames: blank, frames, slowestStepFrames: slowest}; };
+    const ms = performance.now() - t0, made = (st.mapBuilt ?? 0) - b0;
+    return {made, fromSaved: (st.savedTiles ?? 0) - s0, fillFrames: fill, blankFrames: blank, frames, slowestStepFrames: slowest, ms: Math.round(ms), samplesPerS: Math.round(made * 4096 / ms * 1000), workerMsPerTile: +(((st.mapMs ?? 0) - m0) / Math.max(1, made)).toFixed(1)}; };
   const there = await leg(1), back = await leg(-1);
   res({there, back, packed: st.packedTiles ?? 0, misses: st.savedMisses ?? 0, tiles: __demo.mapTileCount ?? null});
 })`;
