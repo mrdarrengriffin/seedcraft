@@ -318,13 +318,13 @@ function buildCells(F) {
     const size = bounds.reduce((a, B) => a * (B.length + 1), 1);
     if (size > 1 << 22) { ok = false; return; }
     const table = new Int32Array(size).fill(-1), cell = (B, v) => { let lo = 0, hi = B.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] <= v) lo = mid + 1; else hi = mid; } return lo; };
+    const L = bounds.map(B => B.length + 1), lo = new Int32Array(5), hi = new Int32Array(5);
     for (const i of M) {
-      const r = DIMS5.map((k, j) => [cell(bounds[j], F.BMIN[i * 7 + k]), cell(bounds[j], F.BMAX[i * 7 + k] - ex + 1)]);
-      const fill = (j, idx) => {
-        if (j === 5) { table[idx] = table[idx] === -1 ? i : -2; return; }
-        for (let c = r[j][0]; c < r[j][1]; c++) fill(j + 1, idx * (bounds[j].length + 1) + c);
-      };
-      fill(0, 0);
+      for (let j = 0; j < 5; j++) { lo[j] = cell(bounds[j], F.BMIN[i * 7 + DIMS5[j]]); hi[j] = cell(bounds[j], F.BMAX[i * 7 + DIMS5[j]] - ex + 1); }
+      for (let a = lo[0]; a < hi[0]; a++) for (let b = lo[1]; b < hi[1]; b++) for (let c = lo[2]; c < hi[2]; c++) {
+        const base = ((a * L[1] + b) * L[2] + c) * L[3];
+        for (let d = lo[3]; d < hi[3]; d++) for (let e = lo[4], idx = (base + d) * L[4] + e; e < hi[4]; e++, idx++) table[idx] = table[idx] === -1 ? i : -2;
+      }
     }
     const same = groups.find(g => g.bounds.every((B, j) => B.length === bounds[j].length && B.every((v, i) => v === bounds[j][i])));
     groups.push({ bounds: same ? same.bounds : bounds, table });

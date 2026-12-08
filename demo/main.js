@@ -324,12 +324,20 @@ function manageMapPool(mapView) {
     } else if (mapPool && mapPool.inflight === 0 && performance.now() - mapPool.idleSince > 5000) { mapPool.terminate(); mapPool = null; }
 }
 /** Send a map tile job: to an idle worker (the main pool's first: they are warm), else one with room, main pool first. */
+// A tile goes to the worker of its 2x2 block of tiles when that worker is idle: neighbours then share their height-grid
+// columns (exact.js gridHeights caches them per worker). Never to a busy one: parallelism first.
+function routeMap(msg) {
+    if (pool.inline || !pool.workers.length || msg.tx === undefined) return msg;
+    const h = (Math.imul(msg.tx >> 1, 73856093) ^ Math.imul(msg.tz >> 1, 19349663) ^ Math.imul(msg.bpp, 83492791)) >>> 0, i = h % pool.workers.length, w = pool.workers[i];
+    return w.busy === 0 && !w.setupWait ? {...msg, prefer: i} : msg;
+}
 function runMapJob(msg, cb) {
     const mp = mapPool && mapView ? mapPool : null, idle = p => p.workers.some(w => w.busy === 0 && !w.setupWait);
-    if (!mp) return pool.run(msg, cb);
-    if (idle(pool)) return pool.run(msg, cb);
+    const routed = routeMap(msg);   // (its worker index is the main pool's)
+    if (!mp) return pool.run(routed, cb);
+    if (idle(pool)) return pool.run(routed, cb);
     if (idle(mp)) return mp.run(msg, cb);
-    return pool.run(msg, cb) || mp.run(msg, cb);
+    return pool.run(routed, cb) || mp.run(msg, cb);
 }
 let mapView = false;   // only the 2D map is on screen (schedule): the map-only workers take tiles
 const pan = {x: 0, z: 0, t: 0, vx: 0, vz: 0};   // the map camera's recent speed (blocks a ms), for the prefetch ahead of a pan
