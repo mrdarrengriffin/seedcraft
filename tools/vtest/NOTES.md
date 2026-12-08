@@ -161,6 +161,15 @@ spawns), `tools/loot/verify.mjs` (loot vs a server world), `tools/calc-test.mjs`
 | features 196 chunks (`nostruct`) | 99.73625% of blocks; feature blocks reproduced 97.573% |
 | features + structures (`full`, −4..3) | 99.63833% of blocks |
 
+Determinism (2026-12-08, seed 20261130, the 17 `areas.txt` rectangles plus a jungle at −137,135..−132,140, 300 chunks,
+features + structures): the server made the same area three times (`refgen-features.mjs … det1|det2|det3 none …`), and
+`parallel-diff.mjs 20261130 det1 --also=det2,det3 --structures` compared the port with them, 12 rectangles at a time
+(14 s). 0.134% of blocks differ between the server's own runs (decoration order): set aside. On the blocks every run
+agrees on, the port matches 99.97167% (9,900 differ); `--explain` puts most of those down to decoration order the three
+runs happened to share (a single neighbour's decoration on its own writes that block). What's left, about 2,750 blocks,
+is the port's: icebergs (packed / blue ice, ~1,270, 19,90..26,97), dripstone caves (~880, 21,−22..24,−19), the deep
+dark's sculk (~370, −86,6..−83,9), jungle trees, vines and cocoa (~195), and a few ores and plants (~30).
+
 World types (2026-12-08, seed 20261130, chunks −4..3; reference worlds `server-20261130-<type>-terrain` /
 `-full` from `LEVEL_TYPE=<type> refgen-features.mjs … features,structures | none`; the port reads the type's noise settings
 as the overworld's through `DATA_OVERLAY=<dir>` holding `data/minecraft/worldgen/noise_settings/overworld.json` = a copy of

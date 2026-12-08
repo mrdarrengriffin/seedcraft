@@ -3,6 +3,9 @@
 // Compares decorate.js final chunks (block states incl. properties) with the region files. Besides the overall block match it
 // reports the feature-relevant part: blocks where the reference differs from the no-features chunk ("feature blocks") and how
 // many of those we reproduce, plus mismatches grouped by feature category of the involved block.
+// --also=<world>,<world>: more server runs of the same area (refgen-features.mjs again, other names). A block where the runs
+// disagree has no single answer (decoration order is thread-timing dependent in the game): it is set aside and counted, and
+// "fixed blocks" scores us only on blocks every run agrees on. Every mismatch left there is the port's to fix.
 import fs from 'node:fs'; import zlib from 'node:zlib';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
 import { createPlacer } from '../../demo/vanilla/structures/place.js';
@@ -21,6 +24,7 @@ let rects = rectArgs.length ? rectArgs : ['-7,-7,6,6'];
 if (rects[0]?.startsWith('@')) rects = fs.readFileSync(new URL(rects[0].slice(1), import.meta.url), 'utf8').trim().split(/\s+/);
 rects = rects.map(r => r.split(',').map(Number));
 const dir = regionPath(`server-${seed}${world === 'full' ? '' : '-' + world}`);
+const alsoDirs = (opts.also ? String(opts.also).split(',') : []).map(w => regionPath(`server-${seed}-${w}`));
 const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader);
 // structure templates (fossils, desert wells use them as features); --structures also places structure pieces + beardifier
@@ -56,6 +60,7 @@ function isolatedWrites(cx, cz) {
   isoCache.set(k, w); return w;
 }
 let explained = 0;
+let varies = 0, variesOk = 0, fixed = 0, fixedOk = 0;
 let tot = 0, ok = 0, featTot = 0, featOk = 0, ours0 = 0, n = 0, missing = 0, ms = 0;
 const bad = new Map(), byCat = new Map(), perChunk = [];
 const limit = +(opts.limit ?? 1e9);
@@ -66,6 +71,8 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
   if (n >= limit) break outer;
   const c = readChunk(dir, cx, cz);
   if (!c || c.status !== 'minecraft:full') { missing++; continue; }
+  const others = alsoDirs.map(d => readChunk(d, cx, cz));
+  if (others.some(o => !o || o.status !== 'minecraft:full')) { missing++; continue; }
   const t = performance.now();
   const g = deco.decorateChunk(cx, cz);
   ms += performance.now() - t; n++;
@@ -74,6 +81,10 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
   for (let y = g.minY; y < g.minY + g.height; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
     const r = refName(c.blockAt(x, y, z)), o = g.blockAt(x, y, z), b0 = base.blockAt(x, y, z);
     tot++;
+    if (others.length) {
+      if (others.some(oc => refName(oc.blockAt(x, y, z)) !== r)) { varies++; if (r === o) { variesOk++; ok++; } continue; }
+      fixed++; if (r === o) fixedOk++;
+    }
     const isFeat = r !== b0;
     if (isFeat) featTot++;
     if (o !== b0) ours0++;
@@ -94,6 +105,10 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
   if (cb) perChunk.push([`${cx},${cz}`, cb]);
 }
 console.log(`seed ${seed}, world server-${seed}${world === 'full' ? '' : '-' + world}, mode ${opts.mode ?? 'shared'}, ${n} chunks${missing ? ` (${missing} missing)` : ''}`);
+if (alsoDirs.length) {
+  console.log(`varies between the ${alsoDirs.length + 1} server runs: ${varies} blocks (${(100 * varies / tot).toFixed(5)}%), set aside; we match the first run at ${variesOk}`);
+  console.log(`fixed blocks (every run agrees): ${fixedOk}/${fixed} exact = ${(100 * fixedOk / Math.max(1, fixed)).toFixed(5)}%  (${fixed - fixedOk} differ: the port's)`);
+}
 console.log(`blocks: ${ok}/${tot} exact = ${(100 * ok / tot).toFixed(5)}%  (${tot - ok} differ)`);
 console.log(`feature blocks (ref != no-features): ${featTot}, reproduced ${featOk} = ${(100 * featOk / Math.max(1, featTot)).toFixed(3)}%; we changed ${ours0}`);
 if (opts.explain) console.log(`order-dependent (ref block = no-features block or written by a single neighbour decoration): ${explained} of ${tot - ok} mismatches`);
