@@ -77,7 +77,8 @@ document.body.insertAdjacentHTML('afterbegin', `
       <div class="row"><button class="btn" id="saveOpen" type="button" data-tip="Your world's folder: .minecraft/saves/&lt;world&gt;, or a server's world folder">Open your world…</button>
         <button class="btn" id="saveZipBtn" type="button" data-tip="A zipped world">A .zip…</button></div>
       <input type="file" id="saveDir" webkitdirectory multiple hidden><input type="file" id="saveZip" accept=".zip,application/zip" hidden>
-      <p class="note">Shows your save's seed, version, world type, spawn and players on the map. It's read here, in your browser: nothing is uploaded or kept.</p>
+      <p class="note">Shows your save's seed, version, world type, spawn and players on the map. It's read here, in your browser: nothing is uploaded or kept, even if your browser asks to "upload" the folder.</p>
+      <p class="note">On Windows your worlds are in <code>%APPDATA%\\.minecraft\\saves</code>: paste that into the folder window's address bar.</p>
       <p class="note strong" id="saveStatus" aria-live="polite" hidden></p>
       <ul class="save-list" id="saveList" aria-label="Your world's spawn and players"></ul>
     </div>

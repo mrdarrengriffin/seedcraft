@@ -21,3 +21,4 @@
 .save-list li { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); }
 .save-list .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .save-list .where { color: var(--text-muted); font-size: var(--fs-meta); }
+.save code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }

@@ -1,5 +1,5 @@
 // save-open.js — "Open your world" in the Explorer's Game data section (ui.js #saveBox): the visitor picks a save (a folder with
-// showDirectoryPicker() or <input webkitdirectory>, or a .zip of one); save.js reads its level.dat, world_gen_settings.dat,
+// <input webkitdirectory>, or a .zip of one); save.js reads its level.dat, world_gen_settings.dat,
 // player files and usercache.json, and the Explorer switches to that world (seed, version, world type), marks each player on the
 // map (markers.js) and lists them with "Go to". The first step of GitHub issue #3 (the save's own blocks aren't drawn yet).
 //
@@ -27,17 +27,11 @@ let save = null;   // what was read: save.js readSave()
 function status(text) { const el = $('saveStatus'); el.hidden = !text; el.textContent = text; }
 function busy(on) { for (const id of ['saveOpen', 'saveZipBtn']) $(id).disabled = on; }
 
-async function pickFolder() {
-    if (typeof showDirectoryPicker === 'function') {
-        let dir;
-        try { dir = await showDirectoryPicker({id: 'seedcraft-save', mode: 'read'}); }
-        catch (e) { if (e?.name !== 'AbortError') $('saveDir').click(); return; }   // (blocked in a frame: the plain picker)
-        busy(true); status('Reading your world…');
-        const {filesFromDirectory} = await import('./save.js');
-        return read(() => filesFromDirectory(dir), 'folder');
-    }
-    $('saveDir').click();
-}
+// The folder picker is <input webkitdirectory>, everywhere. showDirectoryPicker() refuses "system" folders, and on Windows that
+// includes everything under %APPDATA%, where .minecraft/saves is (Chrome: "contains system files"); a fallback after its
+// refusal would come too late for the input's click (the visitor's gesture is used up). The input lists the folder's files
+// (Chrome asks once whether to "upload" them: nothing is sent anywhere) and save.js reads only the few it needs.
+function pickFolder() { $('saveDir').click(); }
 async function read(files, from) {
     busy(true); status('Reading your world…');
     try {

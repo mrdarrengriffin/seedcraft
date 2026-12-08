@@ -1,8 +1,8 @@
 // save.js — read a Minecraft: Java Edition save in the browser (and in Node, for the tests): the seed, version, world type,
 // world spawn and every player's position. Only a handful of small files are read; nothing is uploaded or kept.
 //
-//   import {readSave, filesFromDirectory, filesFromList, filesFromZip} from '/demo/save.js';
-//   const save = await readSave(await filesFromDirectory(handle));   // or filesFromList(input.files), filesFromZip(file)
+//   import {readSave, filesFromList, filesFromZip} from '/demo/save.js';
+//   const save = await readSave(filesFromList(input.files));   // <input webkitdirectory>; or await filesFromZip(file)
 //   save → {name, seed, version, dataVersion, worldType, biome, typeFrom, spawn: {x, y, z, dim}, players: [{uuid, name, x, y, z,
 //           dim, host}], dataPacks, modded, warnings}
 //
@@ -23,9 +23,8 @@ const fail = msg => { throw new SaveError(msg); };
 const num = v => typeof v === 'bigint' ? Number(v) : Number(v ?? 0);
 /** At most this many player files are read (a big server's folder can hold thousands). */
 export const MAX_PLAYERS = 200;
-// folders that hold chunks, logs or the server's own files: never needed, so a folder walk doesn't go into them
-const SKIP_DIRS = new Set(['region', 'entities', 'poi', 'DIM-1', 'DIM1', 'dimensions', 'advancements', 'stats', 'logs', 'libraries',
-    'versions', 'crash-reports', 'cache', 'generated', 'resourcepacks', 'screenshots', 'mods', 'config', 'plugins', 'backups']);
+// folders inside a world (or a server's folder) that hold chunks, stats or logs: never needed, so their files are passed over
+const SKIP_DIRS = new Set(['region', 'entities', 'poi', 'DIM-1', 'DIM1', 'dimensions', 'advancements', 'stats', 'logs', 'libraries', 'versions', 'crash-reports']);
 
 /** The dimension of a saved id: 'overworld' | 'nether' | 'end' | the id itself (a data pack's). Old saves use 0 / -1 / 1. */
 export function dimOf(v) {
@@ -54,23 +53,16 @@ export function worldTypeOf(gen) {
 }
 
 // ---- the files of a save: [{name: path with '/', size, bytes() → Promise<Uint8Array>}] -------------------------------------
-/** A folder the visitor picked with showDirectoryPicker(): only the folders a save's facts live in are walked. */
-export async function filesFromDirectory(dir, prefix = '', depth = 0, out = []) {
-    for await (const [name, h] of dir.entries()) {
-        const path = prefix + name;
-        if (h.kind === 'directory') {
-            if (depth < 5 && !SKIP_DIRS.has(name)) await filesFromDirectory(h, path + '/', depth + 1, out);
-        } else if (wanted(path)) {
-            const f = await h.getFile();
-            out.push({name: path, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())});
-        }
-    }
-    return out;
-}
 /** The files of <input type=file webkitdirectory> (or several picked files). */
 export function filesFromList(list) {
-    return [...list].map(f => ({name: (f.webkitRelativePath || f.name).replace(/\\/g, '/'), size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())}))
-        .filter(f => wanted(f.name));
+    // a world folder can hold thousands of region files: only the paths are looked at, and only the wanted files are read
+    const out = [];
+    for (const f of list) {
+        const name = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+        if (name.split('/').slice(1, -1).some(d => SKIP_DIRS.has(d)) || !wanted(name)) continue;   // (not the picked folder's own name)
+        out.push({name, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())});
+    }
+    return out;
 }
 /** A zipped world (read from its table of contents; only the entries needed are unpacked). blob: a File or Blob. */
 export async function filesFromZip(blob) {
@@ -91,7 +83,7 @@ function wanted(path) {
 const tryNBT = async f => { if (!f) return null; try { return await readNBT(await f.bytes()); } catch { return null; } };
 const posOf = p => p && p.length === 3 ? p.map(v => num(v)) : null;
 
-/** Read a save from its files (see filesFromDirectory / filesFromList / filesFromZip). Throws SaveError for the visitor. */
+/** Read a save from its files (see filesFromList / filesFromZip). Throws SaveError for the visitor. */
 export async function readSave(files) {
     // the world is the folder with the shallowest level.dat (a server's folder holds world/level.dat)
     const levelF = files.filter(f => /(^|\/)level\.dat$/.test(f.name)).sort((a, b) => a.name.split('/').length - b.name.split('/').length)[0];
