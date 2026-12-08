@@ -36,3 +36,7 @@ dist/
 
 # wrangler dev state
 .wrangler/
+
+# Wrangler's local secrets (CRAFTY_TOKEN for npm run dev:worker): never committed
+.dev.vars
+.dev.vars.*
