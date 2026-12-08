@@ -225,6 +225,76 @@ function searchIn(F, node, t) {
     }
   }
 }
+// Whether leaf r, at distance d from t, is the only nearest leaf, proven cheaply (false: not proven; count the ties). The
+// parameter points' depth is a single value for nearly all of them (and the offset 0), so for the map's surface samples:
+// t lies strictly inside r's box in the other five parameters (one step either way stays inside), no other point with r's
+// depth and offset has a box reaching into that interior (worked out once per leaf), and every point with another depth or
+// offset is farther than d on those two alone (a small group, such as the few cave points, is checked leaf by leaf instead).
+// Then every other leaf is farther than d.
+const DEPTH = 4;
+function pdim(F, i, d, v) { const above = v - F.BMAX[i * 7 + d] + F.EX, below = F.BMIN[i * 7 + d] - v; return above > 0 ? above : below > 0 ? below : 0; }
+function uniqueNearest(F, r, t, d) {
+  for (let k = 0; k < 6; k++) if (k !== DEPTH && (pdim(F, r, k, t[k] - 1) !== 0 || pdim(F, r, k, t[k] + 1) !== 0)) return false;
+  const G = F.groups ??= leafGroups(F), g = G.of[r];
+  for (let j = 0; j < G.list.length; j++) if (j !== g) {
+    const L = G.list[j], p = pdim(F, L, DEPTH, t[DEPTH]);
+    if (p * p + F.D6[L] > d) continue;
+    const M = G.members[j];
+    if (M.length > 64) return false;
+    for (let m = 0; m < M.length; m++) if (flatDistB(F, M[m], t, d + 1) <= d) return false;
+  }
+  const ov = F.overlap ??= new Int8Array(F.VAL.length).fill(-1);
+  if (ov[r] < 0) ov[r] = coreOverlap(F, r, G) ? 1 : 0;
+  return ov[r] === 0;
+}
+// leaves grouped by their (depth interval, offset): G.of[leaf] → group, G.list[group] → one leaf of it (its depth and
+// offset), G.members[group] → its leaves
+function leafGroups(F) {
+  const of = new Int32Array(F.VAL.length).fill(-1), list = [], members = [], keys = new Map();
+  for (let i = 0; i < F.VAL.length; i++) if (F.VAL[i] >= 0) {
+    const k = F.BMIN[i * 7 + DEPTH] + ',' + F.BMAX[i * 7 + DEPTH] + ',' + F.D6[i];
+    let g = keys.get(k); if (g === undefined) { keys.set(k, g = list.length); list.push(i); members.push([]); }
+    of[i] = g; members[g].push(i);
+  }
+  return { of, list, members: members.map(m => Int32Array.from(m)) };
+}
+// whether another leaf of r's group has a box that reaches r's interior in the five other parameters
+function coreOverlap(F, r, G) {
+  const g = G.of[r], mn = F.BMIN, mx = F.BMAX, ex = F.EX;
+  for (let s = 0; s < F.VAL.length; s++) {
+    if (s === r || G.of[s] !== g) continue;
+    let meets = true;
+    for (let k = 0; k < 6 && meets; k++) if (k !== DEPTH) {
+      // r's interior [min + 1, max - ex - 1] against s's points [min, max - ex]
+      const lo = Math.max(mn[r * 7 + k] + 1, mn[s * 7 + k]), hi = Math.min(mx[r * 7 + k] - ex - 1, mx[s * 7 + k] - ex);
+      if (lo > hi) meets = false;
+    }
+    if (meets) return true;
+  }
+  return false;
+}
+
+// The search without a previous result (a fresh thread's first search) that also counts the leaves at the nearest distance:
+// sTies > 1 is a climate tie, which the game settles by its previous search. Children at exactly the best distance are
+// visited too (they can hold another nearest leaf) but never replace the best, so sBest is the same leaf as
+// flatSearch(F, 0, t, -1). bound: a distance some leaf is known to have (or Infinity); only leaves at most that far count.
+let sTies = 0;
+function searchTie(F, t, bound) {
+  sBest = -1; sD = bound; sTies = 0;
+  searchTieIn(F, 0, t);
+  return sBest;
+}
+function searchTieIn(F, node, t) {
+  const CH = F.CH, VAL = F.VAL;
+  for (let k = F.CS[node], e = F.CS[node + 1]; k < e; k++) {
+    const child = CH[k], cd = flatDistB(F, child, t, sD + 1);
+    if (cd <= sD) {
+      if (VAL[child] < 0) searchTieIn(F, child, t);
+      else if (cd < sD || sBest < 0) { sD = cd; sBest = child; sTies = 1; }
+      else sTies++;
+    }
+  }
+}
 
 // ---------------------------------------------------------------- BiomeManager zoom seed: sha256(long LE) first 8 bytes LE
 function sha256(bytes) {
@@ -304,35 +374,82 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     target[6] = 0;
     return find();
   }
-
-  // The RTree search with a second candidate: hint, a leaf found for a neighbouring point (the 2D map's pixel above). Same
-  // leaf as find() (ties included): distances are integers, so with the hint's distance d below lastResult's, searching for
-  // anything at distance ≤ d (bound d + 1, nothing taken as found) visits the nearest leaves in the same order as find()
-  // does, and find() can't stop at lastResult (it is farther than d, so not the nearest). Only the pruning is tighter.
-  function findHinted(hint) {
-    const dh = flatDistB(F, hint, target, Infinity), dl = last < 0 ? Infinity : flatDistB(F, last, target, dh + 1);
-    if (dl <= dh) { last = flatSearch(F, 0, target, last); return last; }
-    sBest = -1; sD = dh + 1; searchIn(F, 0, target);
-    return last = sBest;
+  /** Whether the point path's climate at a quart is a climate tie (two or more nearest parameter points; tests). */
+  function isTieAt(qx, qy, qz) {
+    if (FIXED >= 0 || end) return false;
+    const x = qx << 2, y = qy << 2, z = qz << 2, T = new Float64Array(7);
+    for (let i = 0; i < 6; i++) T[i] = quant(fns[i].sampleValue(pointCtx, x, y, z));
+    searchTie(F, T, Infinity);
+    return sTies > 1;
   }
-  /** getNoiseBiomeId at n quarts (QX, QY, QZ) into out, in that order (the same RTree query sequence as n calls). The climate
-   *  noises are worked out in one batch per noise first (density.js prepareMany; bit-identical values). stride: the points
-   *  are rows of that width (a map tile): the result above each point is a second search candidate (findHinted). */
-  function biomeIdsMany(QX, QY, QZ, n, out, stride = 0, leavesOut = null, hints = null) {
+
+  // ---- the 2D map's samples: the same in any order. The point path's climate at the quart; the nearest parameter point
+  // when it is the only nearest one; at a climate tie (two or more exactly as near), the game's answer depends on its previous
+  // search (lastResult, per worldgen thread), and what the game stores is the chunk fill's: the chunk's quarts in its order
+  // (section by section, x → y → z), each search starting from the one before. So a tie is settled by the stored biome of that
+  // quart, from a fill of its chunk that starts like a fresh thread (no previous result; the game's own first quart of a
+  // chunk depends on whichever chunk its thread made before). That fill needn't run: the stored leaf of a quart is its
+  // nearest leaf if that is the only one, else the leaf before it in the fill if that is among the nearest, else the first
+  // nearest in the tree's order (RTree.Node.search). So only the chain of quarts back to one without a tie is worked out
+  // (usually one), each with the chunk path's own (bulk) climate.
+  let tieCount = 0, slowCount = 0;
+  const tieTarget = new Float64Array(7), storedLeaves = new Map(), ctx1 = new SamplerContext({ caches: true }), buf1 = fns.map(() => new Float32Array(1));
+  function storedLeaf(qx, qy, qz) {   // qy within the world's quarts
+    const key = `${qx},${qy},${qz}`;
+    let leaf = storedLeaves.get(key);
+    if (leaf !== undefined) return leaf;
+    const vol = makeVolume(1, 1, 1, qx << 2, qy << 2, qz << 2, 4, 4, 4);
+    for (let k = 0; k < 6; k++) { fns[k].sampleVolume(ctx1, buf1[k], vol); }
+    const T = new Float64Array(7); for (let k = 0; k < 6; k++) T[k] = quant(buf1[k][0]);
+    leaf = searchTie(F, T, Infinity);
+    if (sTies > 1) {
+      const d = sD, x = qx & 3, z = qz & 3, y = qy - qMinY, sy = y & ~3;   // the previous quart of the chunk fill
+      let p = null;
+      if (z > 0) p = [qx, qy, qz - 1];
+      else if (y > sy) p = [qx, qy - 1, qz + 3];
+      else if (x > 0) p = [qx - 1, qy + 3, qz + 3];
+      else if (sy > 0) p = [qx + 3, qy - 1, qz + 3];
+      if (p) { const c = storedLeaf(p[0], p[1], p[2]); if (flatDistB(F, c, T, d + 1) === d) leaf = c; }
+    }
+    if (storedLeaves.size > 65536) storedLeaves.clear();
+    storedLeaves.set(key, leaf);
+    return leaf;
+  }
+  function tieBiome(qx, qy, qz) {
+    tieCount++;
+    return F.VAL[storedLeaf(qx, Math.min(Math.max(qy, qMinY), qMinY + qH - 1), qz)];
+  }
+  /** The map's biome at quart (qx, qy, qz) for the climate in `target`; hint: a leaf found nearby (it only speeds the search
+   *  up, it never decides the answer) or -1. Sets mapLeafOut to the nearest leaf (a hint for the next sample). */
+  let mapLeafOut = -1;
+  function mapBiome(qx, qy, qz, hint) {
+    let leaf = flatSearch(F, 0, target, hint);   // a nearest leaf (the hint itself if it is one)
+    if (!uniqueNearest(F, leaf, target, sD)) {   // maybe a tie: every nearest leaf counted
+      slowCount++;
+      leaf = searchTie(F, target, sD);
+      if (sTies > 1) { mapLeafOut = leaf; return tieBiome(qx, qy, qz); }
+    }
+    mapLeafOut = leaf;
+    return F.VAL[leaf];
+  }
+  /** The 2D map's biomes at n quarts (QX, QY, QZ) into out: the point path's climate (as getNoiseBiomeId), worked out in one
+   *  batch per noise first (density.js prepareMany; bit-identical values), and the nearest biome independent of the order
+   *  the quarts come in (mapBiome; ties settled as the game stores them). stride: rows of that width (a map tile); a
+   *  neighbour's leaf bounds each search. */
+  function biomeIdsMany(QX, QY, QZ, n, out, stride = 0, tieFlags = null) {   // tieFlags: set to 1 where a tie was settled (tests)
     if (FIXED >= 0 || end) { for (let p = 0; p < n; p++) out[p] = getNoiseBiomeId(QX[p], QY[p], QZ[p]); return out; }
     const X = new Float64Array(n), Y = new Float64Array(n), Z = new Float64Array(n);
     for (let p = 0; p < n; p++) { X[p] = QX[p] << 2; Y[p] = QY[p] << 2; Z[p] = QZ[p] << 2; }
-    const { stacks, values } = prepareMany(fns, X, Y, Z, n), leaves = leavesOut ?? (stride ? new Int32Array(n) : null), VAL = F.VAL;
+    const { stacks, values } = prepareMany(fns, X, Y, Z, n), leaves = new Int32Array(n);
     try {
       for (let p = 0; p < n; p++) {
         setMemoPoint(p);
         const x = X[p], y = Y[p], z = Z[p];
         for (let i = 0; i < 6; i++) { const v = values[i]; target[i] = quant(v ? v[p] : fns[i].sampleValue(pointCtx, x, y, z)); }
         target[6] = 0;
-        const h = hints ? hints[p] : stride && p >= stride ? leaves[p - stride] : -1;
-        const leaf = h >= 0 ? findHinted(h) : (last = flatSearch(F, 0, target, last));
-        if (leaves) leaves[p] = leaf;
-        out[p] = VAL[leaf];
+        const h = p === 0 ? -1 : stride && p % stride === 0 ? leaves[p - stride] : leaves[p - 1];
+        const t0 = tieCount; out[p] = mapBiome(QX[p], QY[p], QZ[p], h); if (tieFlags) tieFlags[p] = tieCount - t0;
+        leaves[p] = mapLeafOut;
       }
     } finally { setMemoPoint(-1); for (const s of stacks) s.forget(); }
     return out;
@@ -495,7 +612,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   return {
     names, ids, zoomSeed, qMinY, qH,
     fixedId: FIXED >= 0 ? FIXED : null,   // a FixedBiomeSource's one biome (its possibleBiomes), else null
-    getNoiseBiomeId, biomeIdsMany, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
+    getNoiseBiomeId, biomeIdsMany, tieStats: () => tieCount, slowStats: () => slowCount, isTieAt, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
     getNoiseBiome: (qx, qy, qz) => names[getNoiseBiomeId(qx, qy, qz)],
     storedBiome: (qx, qy, qz) => names[storedBiomeId(qx, qy, qz)],
     biomeIdAt: (x, y, z, getter) => zoomed(x, y, z, getter),

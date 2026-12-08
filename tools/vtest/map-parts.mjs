@@ -1,5 +1,5 @@
 // node tools/vtest/map-parts.mjs [seed] — the batched biome path's parts on map-tile point sets, per level: the noise batches
-// (prepareMany), the whole biomeIdsMany without and with the neighbour hint, and the per-point path (getNoiseBiomeId)
+// (prepareMany: noises, splines), the whole map path (biomeIdsMany: + the biome search), and the per-point path (getNoiseBiomeId)
 import fs from 'node:fs'; import path from 'node:path';
 import { toolsPath } from './tools-dir.mjs';
 const { packWorldgen, ExactWorld } = await import('../../demo/exact.js');
@@ -21,17 +21,14 @@ for (const bpp of [4, 16, 64, 256, 4096]) {
         }
         sets.push([QX, QY, QZ]);
     }
-    const out = new Int32Array(N), t = { prep: 0, nohint: 0, hint: 0, point: 0, oracle: 0 };
+    const out = new Int32Array(N), t = { prep: 0, hint: 0, point: 0 };
     for (const [QX, QY, QZ] of sets) {
-        // the best a hint could do: each point's own answer as its hint (the search then only proves nothing is nearer)
-        const leaves = new Int32Array(N); w.bs.biomeIdsMany(QX, QY, QZ, N, out, 0, leaves);
-        let t1 = performance.now(); w.bs.biomeIdsMany(QX, QY, QZ, N, out, 0, null, leaves); t.oracle += performance.now() - t1;
         const X = Float64Array.from(QX, q => q << 2), Y = Float64Array.from(QY, q => q << 2), Z = Float64Array.from(QZ, q => q << 2);
         let t0 = performance.now(); const { stacks } = prepareMany(fns, X, Y, Z, N); t.prep += performance.now() - t0; stacks.forEach(s => s.forget());
-        t0 = performance.now(); w.bs.biomeIdsMany(QX, QY, QZ, N, out, 0); t.nohint += performance.now() - t0;
+
         t0 = performance.now(); w.bs.biomeIdsMany(QX, QY, QZ, N, out, S); t.hint += performance.now() - t0;
         t0 = performance.now(); for (let p = 0; p < N; p++) out[p] = w.bs.getNoiseBiomeId(QX[p], QY[p], QZ[p]); t.point += performance.now() - t0;
     }
     const f = v => (v / R).toFixed(2);
-    console.log(`bpp ${String(bpp).padStart(4)}: noise batches ${f(t.prep)} ms · batched, no hint ${f(t.nohint)} · batched + hint ${f(t.hint)} · per point ${f(t.point)} · own answer as hint ${f(t.oracle)}`);
+    console.log(`slow ${w.bs.slowStats()} ties ${w.bs.tieStats()} · bpp ${String(bpp).padStart(4)}: noise batches ${f(t.prep)} ms · batched biomes (map path) ${f(t.hint)} · per point (getNoiseBiomeId) ${f(t.point)}`);
 }
