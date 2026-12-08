@@ -1,4 +1,4 @@
-// node refgen-features.mjs <seed> <name> <strip> <cx0,cz0,cx1,cz1>… — like refgen-areas.mjs, but freezes ticking (tick freeze, random tick speed 0)
+// [LEVEL_TYPE=large_biomes|amplified] node refgen-features.mjs <seed> <name> <strip> <cx0,cz0,cx1,cz1>… — like refgen-areas.mjs, but freezes ticking (tick freeze, random tick speed 0)
 // as soon as the server is up, so saved chunks show generation results (no random ticks / fluid flow / growth) as far as possible.
 // carvers,features,structures ('none' = full world). Output: tools/server-<seed>-<name>/world/dimensions/minecraft/overworld/region.
 // Waits until every requested chunk is saved at status minecraft:full (re-saving periodically), then stops the server.
@@ -13,7 +13,9 @@ const dir = path.join(tools, `server-${seed}-${name}`);
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
 fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25598', 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
-  'spawn-protection=0', 'max-players=1', `generate-structures=${!strip.includes('structures')}`, 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
+  'spawn-protection=0', 'max-players=1', `generate-structures=${!strip.includes('structures')}`, 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1',
+  // LEVEL_TYPE=large_biomes | amplified: the world type (world preset) the server makes the world with
+  ...(process.env.LEVEL_TYPE ? [`level-type=minecraft\\:${process.env.LEVEL_TYPE}`] : [])].join('\n') + '\n');
 if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');
   const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');

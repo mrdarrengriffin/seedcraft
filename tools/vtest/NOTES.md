@@ -161,6 +161,16 @@ spawns), `tools/loot/verify.mjs` (loot vs a server world), `tools/calc-test.mjs`
 | features 196 chunks (`nostruct`) | 99.73625% of blocks; feature blocks reproduced 97.573% |
 | features + structures (`full`, −4..3) | 99.63833% of blocks |
 
+World types (2026-12-08, seed 20261130, chunks −4..3; reference worlds `server-20261130-<type>-terrain` /
+`-full` from `LEVEL_TYPE=<type> refgen-features.mjs … features,structures | none`; the port reads the type's noise settings
+as the overworld's through `DATA_OVERLAY=<dir>` holding `data/minecraft/worldgen/noise_settings/overworld.json` = a copy of
+`<type>.json`, which is what the Explorer's `packLoader` does):
+
+| World type | Terrain + carvers (`surface-diff.mjs … carvers`) | Full, features + structures (`feature-diff.mjs … --structures`) | Control: normal settings vs the type's terrain |
+|---|---|---|---|
+| Amplified | 99.99995% (3 blocks differ) | 99.81926%; feature blocks 98.651% | 85.32% |
+| Large Biomes | 100% | 99.98892%; feature blocks 99.873% | 82.87% |
+
 Not in the suite (it needs `client-assets/`): `render-states-test.mjs` on 2026-12-07, every block drawn in its own state:
 `struct` world 100,073,472/100,073,472 (100%, 729 distinct states), `full` world 39,321,600/39,321,600 (100%, 403 states). Before
 the renderer registered every render-relevant state (commit c1188a0) it was 99.99288% / 99.97411%: east_west rails drawn
