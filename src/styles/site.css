@@ -260,3 +260,6 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .brand-mark { image-rendering: pixelated; flex: none; }
+
+/* the top bar's tip-jar button: 16x16 pixel art, kept crisp */
+.tipjar img { width: 16px; height: 16px; display: block; image-rendering: pixelated; }

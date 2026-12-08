@@ -1,0 +1,55 @@
+{
+  "about": "Original 16x16 pixel art for the top bar's Buy Me a Coffee button (public/support-*.png). Rows top to bottom, \".\" is transparent.",
+  "palette": {
+    "K": "#261a12",
+    "w": "#ffffff",
+    "W": "#e2dbc8",
+    "c": "#5b3a1e",
+    "C": "#8c5c2e",
+    "m": "#f6f3ec",
+    "M": "#ccc4b4",
+    "s": "#d7e1e8",
+    "d": "#9c6a38",
+    "D": "#6e4a24",
+    "i": "#969696",
+    "I": "#606060"
+  },
+  "icons": {
+    "support-tankard": [
+      "................",
+      "...wwwwwwww.....",
+      "..wWwwwwwwWw....",
+      "..KKKKKKKKKK....",
+      "..KiiiiiiiIKKK..",
+      "..KdDdddDddK.K..",
+      "..KdDdddDddK.K..",
+      "..KdDdddDddK.K..",
+      "..KdDdddDddKKK..",
+      "..KiiiiiiiIK....",
+      "..KdDdddDddK....",
+      "..KdDdddDddK....",
+      "..KiiiiiiiIK....",
+      "..KKKKKKKKKK....",
+      "................",
+      "................"
+    ],
+    "support-mug": [
+      ".....s...s......",
+      "....s...s.......",
+      ".....s...s......",
+      "....s...s.......",
+      "................",
+      "..KKKKKKKKKK....",
+      "..KCccccccCK....",
+      "..KmmmmmmmMKKK..",
+      "..KmmmmmmmMK.K..",
+      "..KmmmmmmmMK.K..",
+      "..KmmmmmmmMK.K..",
+      "..KmmmmmmmMKKK..",
+      "..KmmmmmmmMK....",
+      "..KMmmmmmMMK....",
+      "...KKKKKKKK.....",
+      "................"
+    ]
+  }
+}

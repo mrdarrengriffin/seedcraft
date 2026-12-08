@@ -325,3 +325,6 @@ html.narrow body.panel-open #flypad { display: none; }
 html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge)); }
 #reportDlg form { gap: var(--s2); flex-wrap: wrap; }
 .brand .brand-mark { image-rendering: pixelated; flex: none; }
+
+/* the top bar's tip-jar button (Site.astro has the same): 16x16 pixel art, kept crisp */
+.btn.tipjar img { width: 16px; height: 16px; display: block; image-rendering: pixelated; }
