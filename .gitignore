@@ -10,6 +10,7 @@ tools/decompiled*/
 tools/inner/
 tools/datagen/
 tools/client/
+tools/client-assets/
 tools/vanilla/
 tools/server*/
 tools/vanilla-outer/

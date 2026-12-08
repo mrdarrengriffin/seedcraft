@@ -14,8 +14,9 @@ const [seed, areasFile] = process.argv.slice(2);
 const areas = JSON.parse(fs.readFileSync(areasFile, 'utf8'));
 const dir = path.join(TOOLS, `server-loot-${seed}`);
 fs.mkdirSync(dir, { recursive: true });
+fs.copyFileSync(areasFile, path.join(dir, 'areas.json'));   // verify.mjs reads the areas from here
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
-fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', 'server-port=25597', 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
+fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25597}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
 const DIM = { overworld: 'overworld', the_nether: 'the_nether', the_end: 'the_end' };
 const dimDir = (d, kind) => path.join(dir, 'world/dimensions/minecraft', d, kind);
