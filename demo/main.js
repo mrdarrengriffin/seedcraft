@@ -2,7 +2,7 @@
 import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL} from './assets.js';
 import {fallbackSource} from './fallback.js';
-import {versionedSource} from './legacy-assets.js';
+import {versionedSource, isLegacyJar} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
 import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES} from './exact.js';
@@ -768,7 +768,26 @@ async function compiledKey(src, {maxLayers, wg}) {
         return [ASSET_CACHE_VERSION, dataKey, src.files.size, bytes, code, maxLayers, showcase ? 1 : 0, wg ? 1 : 0, VBIOMES.length].join('|');
     } catch { return null; }
 }
-async function install(src, label) {
+/** The loading line while the block assets compile: the step and how far the whole compile is (the 3D banner shows it). */
+const compileProgress = (step, f) => { $('dataStatus').textContent = `Preparing blocks and textures: ${step}… ${Math.round(100 * f)}%`; };
+/** A modern jar's block assets compiled in a worker (asset-worker.js), off this thread: here the compile shared the thread
+ *  with the frames and the conductor (3.7-4.6 s on a first visit for ~1.3 s of work). null: not possible here (another kind
+ *  of source, no module workers, an error), and the page compiles them itself. */
+/** wg: the exact generator's block states join the registry (exact.js worldgenStateKeys, worked out in the worker too).
+ *  → {result: Promise<compiled | null>, cancel()} | null */
+function compileOffThread(src, opts, wg) {
+    if (!src.files || isLegacyJar(src.files) || params.has('compilehere')) return null;
+    let w, done;
+    try { w = new Worker(new URL('./asset-worker.js', import.meta.url), {type: 'module'}); } catch { return null; }
+    const result = new Promise(res => {
+        done = c => { w.terminate(); res(c); };
+        w.onmessage = ({data}) => { if (data.progress) compileProgress(...data.progress); else { if (data.error) console.warn('asset worker', data.error); done(data.compiled ?? null); } };
+        w.onerror = e => { console.warn('asset worker', e.message); done(null); };
+        w.postMessage({files: src.files, opts, wg});
+    });
+    return {result, cancel: () => done(null)};
+}
+async function install(src, label, {fresh = false} = {}) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
     // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
     const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
@@ -776,12 +795,17 @@ async function install(src, label) {
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
     mark('compile0');
     // a repeat visit with the same game data and compiler reads the compiled assets back instead (asset-cache.js)
-    const maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), saveKey = await compiledKey(src, {maxLayers, wg});
+    const maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), base = {maxLayers, extraKeys: showcase ? SHOWCASE : [], biomes: src.files ? VBIOMES : []};
+    // game data just read from Mojang (a first visit: nothing compiled is saved for it): the compile starts in its worker at
+    // once, alongside the saved-copy lookup (its key fingerprints the compiler's source: a fetch, slow on a phone network)
+    const off = fresh ? compileOffThread(src, base, wg) : null;
+    const saveKey = await compiledKey(src, {maxLayers, wg});
     let compiled = saveKey && !params.has('nocompiledcache') ? await loadCompiled(saveKey) : null;
-    if (compiled) mark('compiledSaved');
+    if (compiled) { off?.cancel(); mark('compiledSaved'); }
     else {
-        compiled = await compileAssets(src, {maxLayers, extraKeys: showcase ? SHOWCASE : [],
-            worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], biomes: src.files ? VBIOMES : []});
+        compiled = await (off ?? compileOffThread(src, base, wg))?.result
+            ?? await compileAssets(src, {...base, worldgenKeys: wg ? worldgenStateKeys(src.files, src.json) : [], onProgress: compileProgress});
+        mark('compileDone');
         if (saveKey) saveCompiled(saveKey, compiled);   // (cloned now, before anything hands its buffers on)
     }
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
@@ -827,7 +851,7 @@ async function loadJar(file, want = $('gameVersion').value) {
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await mapFirst();
-        await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng, r.version), label);
+        await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng, r.version), label, {fresh: r.source === 'mojang'});
         trackOnce('Explorer game data', {version: r.source === 'file' ? 'own jar' : r.version, world: genPack ? 'exact' : 'stand-in', from: r.source});
         trackOnce('Explorer ready', {seconds: secondsBucket(performance.now() / 1000), from: r.source});
     } catch (e) {

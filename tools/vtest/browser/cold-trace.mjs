@@ -25,6 +25,7 @@ ws.onmessage = e => {
     if (m.method === 'Network.requestWillBeSent') reqs.set(p.requestId, {url: p.request.url, range: p.request.headers.Range ?? p.request.headers.range ?? null, t0: p.timestamp, type: p.type});
     else if (m.method === 'Network.responseReceived') { const r = reqs.get(p.requestId); if (r) { r.tr = p.timestamp; r.status = p.response.status; r.fromCache = p.response.fromDiskCache || p.response.fromServiceWorker; } }
     else if (m.method === 'Network.loadingFinished') { const r = reqs.get(p.requestId); if (r) { r.t1 = p.timestamp; r.bytes = p.encodedDataLength; } }
+    else if (m.method === 'Runtime.consoleAPICalled' && /warn|error/.test(p.type)) console.log('console', p.type, JSON.stringify(p.args.map(x => x.value ?? x.description)).slice(0, 300));
     else if (m.method === 'Network.loadingFailed') { const r = reqs.get(p.requestId); if (r) { r.t1 = p.timestamp; r.failed = p.errorText; } }
 };
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });

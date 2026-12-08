@@ -524,7 +524,7 @@ function tick(now) {
             if (lp.entering && !a.ready) { const st = $('dataStatus').textContent.trim(); segs.unshift(st ? `Loading 3D · ${st}` : 'Loading 3D… getting the game data'); turn = 0; }
             else if (lp.entering) {
                 const [have, want] = lp.near ? [lp.near.have, lp.near.want] : [lp.far.have, lp.far.want];
-                segs.unshift(`Loading 3D… ${pct(have, want || 1)}`);
+                segs.unshift(have ? `Loading 3D… ${pct(have, want || 1)}` : 'Loading 3D · making the first chunks…');   // (no frozen 0%)
                 turn = Math.min(0.99, have / Math.max(1, want));
             }
             // (with the exact pipeline the 3D view opens once the chunks near the target are in: then the small pill only)

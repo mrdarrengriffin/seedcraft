@@ -158,8 +158,11 @@ export function renderStates(name, bs, keep) {
     for (const [k, vs] of Object.entries(dom)) out = out.flatMap(o => [...vs].map(v => ({...o, [k]: v})));
     return out.map(p => stateKeyOf({Name: name, Properties: Object.keys(p).length ? p : undefined}));
 }
-export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worldgenKeys = [], biomes = []} = {}) {
+export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worldgenKeys = [], biomes = [], onProgress = null} = {}) {
     const t0 = performance.now();
+    // progress for the loading banner: (step, fraction 0..1 of the whole compile), at most every ~100 ms
+    let lastP = 0;
+    const progress = (step, f) => { const now = performance.now(); if (onProgress && now - lastP > 100) { lastP = now; onProgress(step, Math.min(1, f)); } };
     const keys = ['minecraft:air'], index = new Map([['minecraft:air', 0], ['minecraft:cave_air', 0], ['minecraft:void_air', 0]]);
     const idOfCanonical = k => { let i = index.get(k); if (i === undefined) { i = keys.length; keys.push(k); index.set(k, i); } return i; };
     const id = key => idOfCanonical(canonical(key));
@@ -168,7 +171,9 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // structures first: their palettes add to the universe of block states
     const templates = {}, pools = {}, processors = {};
     if (src.structures) {
+        let ti = 0; const tn = src.structures.size ?? src.structures.length ?? 1;
         for (const [name, bytes] of src.structures) {
+            progress('structure templates', 0.3 * ti++ / tn);
             if (performance.now() - lastYield > 40) await yieldTask();
             try { templates[name] = compactTemplate(parseNBT(await gunzip(bytes))); } catch (e) { console.warn('template', name, e.message); }
         }
@@ -211,7 +216,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         for (const part of bs?.multipart ?? []) walk(part.when);
         return (renderProps[name] = [...used].sort());
     };
-    for (const [n, k] of worldgenKeys.entries()) { if ((n & 63) === 0 && performance.now() - lastYield > 40) await yieldTask(); const name = parseKey(k).name; propsOf(name); id(renderKey(k, renderProps)); }
+    for (const [n, k] of worldgenKeys.entries()) { if ((n & 63) === 0) progress('block states', 0.3 + 0.1 * n / worldgenKeys.length); if ((n & 63) === 0 && performance.now() - lastYield > 40) await yieldTask(); const name = parseKey(k).name; propsOf(name); id(renderKey(k, renderProps)); }
     // ...and every other look each of those blocks can take. The generator also sets states by code (mineshaft rails, logs laid
     // along x or z, stairs and fences shaped by their neighbours, rotated and mirrored template pieces) that no JSON spells
     // out: without them here a worker would map such a state onto the closest registered one (a rail always north_south, a
@@ -299,6 +304,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     }
 
     for (let s = 1; s < N; s++) {
+        if ((s & 31) === 0) progress('block models', 0.4 + 0.3 * s / N);
         if ((s & 31) === 0 && performance.now() - lastYield > 40) await yieldTask();
         const {name, props} = parseKey(keys[s]);
         let b = blockIndex.get(name); if (b === undefined) { b = blockNames.length; blockNames.push(name); blockIndex.set(name, b); } stateBlock[s] = b;
@@ -398,6 +404,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         ?? (texHi[i] && /_flow$/.test(n) ? await src.image(n.replace(/_flow$/, '_still')) : null);
     const images = [];   // decoded 64 at a time: starting all ~1500 decodes at once was one long task
     for (let i = 0; i < texNames.length; i += 64) {
+        progress('textures', 0.7 + 0.25 * i / texNames.length);
         images.push(...await Promise.all(texNames.slice(i, i + 64).map((n, k) => decodeTex(n, i + k))));
         if (performance.now() - lastYield > 40) await yieldTask();
     }
@@ -469,8 +476,10 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     //   flags: 1 emissive | 2,4 offset type | 8 hi texture array | 16 fluid | 32 fluid side | 64 fluid top, flowing
     if (quads.length > QUAD_LOW + (32768 - QUAD_LOW) * 4096) console.warn('Too many quads for the face format');
     const Q = quads.length, quadTex = new Float32Array(Math.ceil(Q / 256) * 256 * 5 * 4), quadCull = new Int8Array(Q), quadInfo = new Uint8Array(Q), quadAO = new Uint8Array(Q), quadDir = new Int8Array(Q);
+    progress('finishing', 0.95);
     for (let i = 0; i < quads.length; i++) {
         const q = quads[i], o = i * 20, k = texScale[q.tex];
+        if ((i & 1023) === 0) progress('finishing', 0.95 + 0.03 * i / quads.length);
         if ((i & 1023) === 0 && performance.now() - lastYield > 40) await yieldTask();
         for (let c = 0; c < 4; c++) quadTex.set([q.c[c][0], q.c[c][1], q.c[c][2], Math.round(q.uv[c][0] * k * 32) * 1024 + Math.round(q.uv[c][1] * k * 32)], o + c * 4);
         const semi = semiTex[q.tex] || (q.tint === TINT.water);
@@ -525,7 +534,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const stateTopColor = new Uint8Array(N * 3);
     for (let s = 1; s < N; s++) if (stateTopTex[s] >= 0) stateTopColor.set(avgColor.subarray(stateTopTex[s] * 3, stateTopTex[s] * 3 + 3), s * 3);
     const stateRot = new Uint16Array(N * 4);
-    for (let s = 0; s < N; s++) { if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask(); const k = keys[s], turns = s < nTemplateKeys && TURNS.test(k); for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = turns && r ? index.get(rotateKey(k, r)) ?? s : s; }
+    for (let s = 0; s < N; s++) { if ((s & 255) === 0) progress('finishing', 0.98 + 0.02 * s / N); if ((s & 255) === 0 && performance.now() - lastYield > 40) await yieldTask(); const k = keys[s], turns = s < nTemplateKeys && TURNS.test(k); for (let r = 0; r < 4; r++) stateRot[s * 4 + r] = turns && r ? index.get(rotateKey(k, r)) ?? s : s; }
     const terrain = Object.fromEntries(Object.entries(T).map(([k, v]) => [k, index.get(canonical(v))]));
 
     return {
