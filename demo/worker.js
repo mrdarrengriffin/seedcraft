@@ -29,9 +29,9 @@ let queue = Promise.resolve();
 // queued: a cancelled job still waiting here is answered without work, a running one stops at its next stage (staleFn)
 self.onmessage = e => {
     const m = e.data;
-    if (m.type === 'ctl') { ctl = m.ctl; if (m.reg) globalThis.__sharedStates = STATES.share(m.reg); return; }
+    if (m.type === 'ctl') { ctl = m.ctl; mapOnly = !!m.mapOnly; if (m.reg) globalThis.__sharedStates = STATES.share(m.reg); return; }
     if (m.type === 'cancel') { cancelled.add(m.id); if (cancelled.size > 4096) cancelled.delete(cancelled.values().next().value); return; }
-    if (m.type === 'epoch') { pageEpoch = m.epoch; return; }
+    if (m.type === 'epoch') { pageEpoch = m.epoch; if (m.mapOnly !== undefined) mapOnly = !!m.mapOnly; return; }
     // jigsaw starts another worker made (main.js): taken at once, ahead of the jobs that need them (they were sent after this)
     if (m.type === 'sstarts') { addSharedStarts(m.key, m.list); return; }
     // the biome tree: built here once for the page (main.js asks one worker) and handed back, or one built elsewhere to use
@@ -41,8 +41,9 @@ self.onmessage = e => {
 // The feature stage (decorator, structure generator with every template, their modules) is set up as soon as the data for it
 // is here, between this worker's jobs, not when the first proto chunk is wanted (that job would wait ~0.5 s for it). Only with
 // every structure template in: a feature stage set up without them would keep a structure generator that has none.
+let mapOnly = false;   // one of the page's map-only workers (main.js mapPool): map tiles only, never a feature stage
 function warmUp() {
-    if (world?.exact && world.features && !world.unavailable && !world.readyP && (genPack?.templates ?? 0) >= 2) world.ready?.();
+    if (!mapOnly && world?.exact && world.features && !world.unavailable && !world.readyP && (genPack?.templates ?? 0) >= 2) world.ready?.();
 }
 const handle = async ({data: m}) => {
     if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }

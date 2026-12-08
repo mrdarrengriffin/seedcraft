@@ -189,7 +189,7 @@ class Pool {
     spawn(idx) {
         const w = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
         w.busy = 0; w.lent = 0; w.jobs = new Set();
-        w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg} : {type: 'epoch', epoch});
+        w.postMessage(this.ctl ? {type: 'ctl', ctl: this.ctl, reg: this.reg, mapOnly: this.mapOnly} : {type: 'epoch', epoch, mapOnly: this.mapOnly});
         for (const data of sharedTrees.values()) w.postMessage({type: 'tree', data});
         w.onmessage = ({data}) => {
             if (data.tree) { shareTree(data.tree); return; }   // not a job's answer: the biome tree a worker built for the others
