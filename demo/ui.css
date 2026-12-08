@@ -326,7 +326,5 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 #reportDlg form { gap: var(--s2); flex-wrap: wrap; }
 .brand .brand-mark { image-rendering: pixelated; flex: none; }
 
-/* the top bar's tip-jar button (Site.astro has the same): 16x16 pixel art, kept crisp */
-.btn.tipjar img { width: 16px; height: 16px; display: block; image-rendering: pixelated; box-sizing: content-box; padding: 2px;
-  /* an inventory-slot tile (mid grey, bevelled): the icon's dark outline would vanish on the dark bar */
-  background: #8b8b8b; box-shadow: inset 1px 1px #373737, inset -1px -1px #c6c6c6; }
+/* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
+.btn.tipjar svg { width: 16px; height: 16px; display: block; }

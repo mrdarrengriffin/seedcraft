@@ -261,7 +261,5 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .brand-mark { image-rendering: pixelated; flex: none; }
 
-/* the top bar's tip-jar button: 16x16 pixel art, kept crisp, on a slot tile */
-.tipjar img { width: 16px; height: 16px; display: block; image-rendering: pixelated; box-sizing: content-box; padding: 2px;
-  /* an inventory-slot tile (mid grey, bevelled): the icon's dark outline would vanish on the dark bar */
-  background: #8b8b8b; box-shadow: inset 1px 1px #373737, inset -1px -1px #c6c6c6; }
+/* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
+.tipjar svg { width: 16px; height: 16px; display: block; }

@@ -6,8 +6,9 @@ import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
+import CoffeeIcon from '../components/CoffeeIcon.astro';
 import Analytics from '../components/Analytics.astro';
-import {toolBySlug, REPO, COFFEE, COFFEE_ICON, NAME, SITE, DISCLAIMER} from '../data/tools';
+import {toolBySlug, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
 import OG_CARDS from '../data/og-cards.json';
 
@@ -79,7 +80,7 @@ const t = tool ? toolBySlug(tool) : undefined;
     {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
     <span class="grow"></span>
     <button class="btn ghost" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu"><span class="burger" aria-hidden="true"></span>Tools</button>
-    <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><img src={COFFEE_ICON} alt="" width="16" height="16"></a>
+    <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><CoffeeIcon /></a>
     <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">
       <GitHubIcon />
     </a>
