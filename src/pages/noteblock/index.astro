@@ -162,6 +162,15 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
   </section>
   <div class="drop-hint" id="dropHint" hidden aria-hidden="true"><span>Drop a .nbs or MIDI file to open it</span></div>
+  <dialog class="panel unsaved" id="unsaved" aria-labelledby="unsavedTitle">
+    <h2 id="unsavedTitle">Save your song first?</h2>
+    <p id="unsavedText">Your changes haven't been saved. Opening another song replaces them.</p>
+    <div class="unsaved-btns">
+      <button class="btn primary" type="button" value="save">Save .nbs, then open</button>
+      <button class="btn" type="button" value="discard">Open without saving</button>
+      <button class="btn ghost" type="button" value="cancel">Keep editing</button>
+    </div>
+  </dialog>
 </Site>
 
 <style>
@@ -184,6 +193,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .drop-hint { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--s4);
     background: rgba(0, 0, 0, 0.55); pointer-events: none; }
   .drop-hint[hidden] { display: none; }
+  .unsaved { max-width: min(440px, calc(100vw - 2 * var(--s4))); padding: var(--s4); color: var(--text); }
+  .unsaved::backdrop { background: rgba(0, 0, 0, 0.55); }
+  .unsaved h2 { margin: 0 0 var(--s2); }
+  .unsaved p { margin: 0 0 var(--s4); }
+  .unsaved-btns { display: flex; flex-wrap: wrap; gap: var(--s2); }
   .drop-hint span { padding: var(--s4); border: 2px dashed var(--accent-hover); border-radius: var(--radius); background: var(--surface-solid);
     color: var(--text-strong); text-align: center; }
   .head h2 { line-height: var(--h); }
@@ -303,6 +317,10 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   // ---- state ----
   let song: Song = emptySong(), active = 0, demoId: string | null = null, communityId: string | null = null;
   let undo: Song[] = [], redo: Song[] = [];
+  // edits since the song was opened, loaded from a link or saved as .nbs: another song replacing it asks first, and so does
+  // closing the tab (an empty song has nothing to lose)
+  let dirty = false;
+  const unsaved = () => dirty && noteCount(song) > 0;
   let cursor = {step: 0, key: 12}, hover: {step: number; key: number} | null = null;
   let engine: Engine | null = null, gameSounds: Map<string, ArrayBuffer> | null = null;
   const eng = () => {
@@ -323,7 +341,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
   /** After any change to the notes or settings: redraw, rebuild the guide, update the link. */
   function changed(edit = true) {
-    if (edit) { demoId = null; if (communityId) { communityId = null; markCommunity(); } }
+    if (edit) { dirty = true; demoId = null; if (communityId) { communityId = null; markCommunity(); } }
     $<HTMLButtonElement>('undo').disabled = !undo.length; $<HTMLButtonElement>('redo').disabled = !redo.length;
     draw(); guideSoon(); saveHash();
   }
@@ -358,11 +376,11 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     }
     renderControls();
   });
-  nameIn.addEventListener('input', () => { song.name = nameIn.value.slice(0, 60); demoId = null; communityId = null; saveHash(); });
-  $<HTMLSelectElement>('demo').addEventListener('change', e => {
+  nameIn.addEventListener('input', () => { song.name = nameIn.value.slice(0, 60); dirty = true; demoId = null; communityId = null; saveHash(); });
+  $<HTMLSelectElement>('demo').addEventListener('change', async e => {
     const sel = e.target as HTMLSelectElement, id = sel.value; sel.value = '';
-    if (!id) return;
-    stop(); remember();
+    if (!id || !(await okToReplace(id === 'new' ? 'Starting a blank song replaces them.' : undefined))) return;
+    stop(); remember(); dirty = false;
     if (id === 'new') { song = emptySong(); demoId = null; } else { song = demoSong(id)!; demoId = id; }
     communityId = null;
     active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
@@ -384,6 +402,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   });
   /** A picked or dropped file: a MIDI file (by its name or its first bytes) or a .nbs file. */
   async function openFile(f: File) {
+    if (!(await okToReplace())) return;
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
       if (/\.(midi?|kar|rmi)$/i.test(f.name) || isMidi(bytes)) openMidi(bytes, f.name.replace(/\.(midi?|kar|rmi)$/i, ''));
@@ -395,7 +414,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     const {song: s, notes} = midiToSong(bytes, {name: fallbackName});
     stop(); remember();
     song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
-    renderAll(); changed();
+    renderAll(); changed(); dirty = false;
     say(`Opened “${s.name}” from MIDI: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'}.${notes.length ? ' ' + notes.join(' ') : ''}`);
     play(0);
   }
@@ -418,7 +437,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (!s.name) s.name = fallbackName;
     stop(); if (!fromLink) remember();
     song = s; active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
-    renderAll(); changed(); demoId = null; communityId = community; saveHash();
+    renderAll(); changed(); dirty = false; demoId = null; communityId = community; saveHash();
     say(`Opened “${s.name}”: ${noteCount(s)} notes on ${s.layers.length} layer${s.layers.length === 1 ? '' : 's'} (one per instrument).${notes.length ? ' ' + notes.join(' ') : ''}`);
   }
 
@@ -448,13 +467,15 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       const a = document.createElement('span'); a.className = 'c-artist'; a.textContent = r.artist;
       const n = document.createElement('span'); n.className = 'c-n'; fillCount(n, r.n);
       const meta = document.createElement('span'); meta.className = 'c-meta'; meta.append(n, ...(r.artist ? [a] : []));
-      const p = document.createElement('span'); p.className = 'c-play'; p.setAttribute('aria-hidden', 'true'); p.textContent = r.file === busy ? '◌' : '▶';
-      b.append(t, meta, p); li.append(b); out.push(li);
+      b.append(t, meta);
+      // (no play icon: picking a card plays it; a spinner while it loads)
+      if (r.file === busy) { const p = document.createElement('span'); p.className = 'c-play'; p.setAttribute('aria-hidden', 'true'); p.textContent = '◌'; b.append(p); }
+      li.append(b); out.push(li);
     }
     cList.replaceChildren(...out);
     $('communityCount').textContent = String(names.length);
     cState.textContent = q ? (rows.length ? `${rows.length} of ${names.length} songs match.` : 'No songs match. Try an artist or part of a title.')
-      : `All ${names.length} songs. Pick one to open it; Play or Space to hear it.`;
+      : `All ${names.length} songs. Pick one to play it.`;
   }
   const instText = (n: number) => `${n} instrument${n === 1 ? '' : 's'}`;
   function fillCount(el: HTMLElement, n: number) {
@@ -470,11 +491,13 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
   const markCommunity = () => { if (names) for (const b of cList.querySelectorAll<HTMLButtonElement>('.c-song')) {
     if (b.dataset.file === communityId) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); } };
-  async function openCommunity(file: string, fromLink = false) {
+  /** Open a community song; autoplay (a card or "Surprise me" picked): play it once it's in. */
+  async function openCommunity(file: string, fromLink = false, autoplay = false) {
     const title = communityTitle(file);
+    if (autoplay) eng();   // the audio starts inside the click (browsers allow sound only after one), the song plays when it arrives
     busy = file; renderCommunity();
     say(`Loading “${title}” from GitHub…`);
-    try { openNbs(await communityFile(file), title, file, fromLink); return true; }
+    try { openNbs(await communityFile(file), title, file, fromLink); if (autoplay && busy === file) play(0); return true; }
     catch (err) { say(`“${title}” couldn't be opened: ${(err as Error).message}`); return false; }
     finally { busy = null; renderCommunity(); }
   }
@@ -490,24 +513,48 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   cQ.addEventListener('input', renderCommunity);
   cSort.addEventListener('change', renderCommunity);
   $('communityRandom').addEventListener('click', async () => {
+    eng();
+    if (!(await okToReplace())) return;
     await loadCommunity(); if (!names?.length) return;
     const pick = names[Math.floor(Math.random() * names.length)];
     cQ.value = ''; renderCommunity();
-    await openCommunity(pick);
+    await openCommunity(pick, false, true);
     cList.querySelector<HTMLButtonElement>(`.c-song[aria-current="true"]`)?.scrollIntoView({block: 'nearest'});
   });
   cList.addEventListener('click', e => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-file]');
-    if (b && !busy) openCommunity(b.dataset.file!);
+    if (!b || busy) return;
+    eng();   // (inside the click: the song plays once it's in)
+    okToReplace().then(ok => { if (ok) openCommunity(b.dataset.file!, false, true); });
   });
-  $('exportBtn').addEventListener('click', () => {
+  $('exportBtn').addEventListener('click', saveNbs);
+  function saveNbs() {
     const b = writeNbs(song), a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([b as BlobPart], {type: 'application/octet-stream'}));
     a.download = (song.name.trim().replace(/[\\/:*?"<>|]+/g, '').slice(0, 60) || 'note block song') + '.nbs';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     say(INSTRUMENTS.some((I, i) => I.nbs < 0 && song.layers.some(l => l.inst === i && l.notes.size))
       ? 'Saved. Note Block Studio has no copper trumpets of its own: they are saved as custom instruments, so give it their sounds.' : 'Saved as a Note Block Studio file.');
-  });
+    dirty = false;
+  }
+  /** Before another song replaces this one: true to go ahead. With unsaved edits, asks first (save, replace or keep editing). */
+  const unsavedDlg = $<HTMLDialogElement>('unsaved');
+  function okToReplace(what = 'Opening another song replaces them.'): Promise<boolean> {
+    if (!unsaved()) return Promise.resolve(true);
+    $('unsavedText').textContent = `Your changes${song.name ? ` to “${song.name}”` : ''} haven't been saved. ${what}`;
+    return new Promise(res => {
+      const pick = (e: Event) => {
+        const v = (e.target as HTMLElement).closest<HTMLButtonElement>('button[value]')?.value; if (!v) return;
+        unsavedDlg.removeEventListener('click', pick); unsavedDlg.close();
+        if (v === 'save') saveNbs();
+        res(v !== 'cancel');
+      };
+      unsavedDlg.addEventListener('click', pick);
+      unsavedDlg.addEventListener('cancel', () => { unsavedDlg.removeEventListener('click', pick); res(false); }, {once: true});   // Esc
+      unsavedDlg.showModal();
+    });
+  }
+  addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 
   // ---- layers ----
   const layersEl = $('layers');
@@ -838,7 +885,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   addEventListener('hashchange', () => {
     const h = readHash();
     if (h.get('nbs') && h.get('nbs') === communityId) return;   // the link this page just wrote
-    if (h.get('s') || h.get('demo') || h.get('nbs')) { stop(); load(); }
+    if (h.get('s') || h.get('demo') || h.get('nbs')) okToReplace().then(ok => { if (ok) { stop(); load(); } });
   });
   paintGameIcons($('slots')); paintGameIcons($('community'));
   loadGameIcons(INSTRUMENTS.map(i => i.item));
