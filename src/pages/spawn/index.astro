@@ -238,6 +238,7 @@ const jsonLd = {
 
 <script>
   import {loadParseSeed} from '@/lib/engine';
+  import {track, bucket} from '@/lib/track';
   import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
 
   // ---- the engine (loaded at run time from /demo/, never bundled) ----
@@ -349,10 +350,11 @@ const jsonLd = {
         if (my !== ask) return;
         spawn = r.spawn; origin = spawn!.origin; drawSpawn();
         if (state.fromX === '' && state.fromZ === '') drawRings();
+        track('Spawn lookup', {result: 'done', version: state.version});
       }
       setStatus(`Seed ${s}, Java Edition ${state.version}.`);
     } catch (e) {
-      if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
+      if (my === ask) { setStatus(`Something went wrong: ${(e as Error).message}`, true); track('Spawn lookup', {result: 'error', version: state.version}); }
     }
   }
 
@@ -573,6 +575,13 @@ const jsonLd = {
     } catch { /* the pieces aren't essential */ }
   }
   $('throws').addEventListener('input', e => { state.throws = (e.target as HTMLTextAreaElement).value; writeUrl(); drawEye(); });
+  // Plausible: once the throws are pasted or typed (on change, not every key), how many and whether they meet
+  $('throws').addEventListener('change', () => {
+    const throws = parseThrows(state.throws);
+    if (!throws.length) return;
+    const e = throws.length > 1 ? triangulate(throws, Number(state.sigma) || 0.3) : null;
+    track('Eye triangulation', {throws: bucket(throws.length), result: throws.length === 1 ? 'one line' : e ? 'found' : 'parallel', 'with seed': seed ? 'yes' : 'no'});
+  });
   $('sigma').addEventListener('change', e => { state.sigma = (e.target as HTMLSelectElement).value; writeUrl(); drawEye(); });
   $('clearThrows').addEventListener('click', () => { state.throws = ''; ($('throws') as HTMLTextAreaElement).value = ''; writeUrl(); drawEye(); });
 

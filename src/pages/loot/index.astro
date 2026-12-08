@@ -172,6 +172,7 @@ const jsonLd = {
 
 <script>
   import {loadParseSeed, loadGameIcons} from '@/lib/engine';
+  import {track, bucket} from '@/lib/track';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   type Stack = {id: string; count: number; enchantments?: [string, number][]; stored?: boolean; damage?: number; maxDamage?: number; potion?: string;
@@ -316,9 +317,11 @@ const jsonLd = {
       const secs = ((performance.now() - t0) / 1000).toFixed(1);
       setStatus(`Seed ${seed}, Java Edition ${st.version}: ${nf.format(chests.length)} loot containers in ${nf.format(res.chunks)} chunks (${secs} s).`);
       $('results').hidden = false;
+      track('Loot scan', {result: 'done', chests: bucket(chests.length, [20, 100, 500]), dim: st.dim, dungeons: st.dungeons && st.dim === 'overworld' ? 'yes' : 'no'});
       fillKinds(); fillSuggestions(); render(); loadIcons();
     } catch (e) {
       bar.hidden = true;
+      if (my === ask) track('Loot scan', {result: 'error', dim: st.dim});
       if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
     }
   }

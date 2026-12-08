@@ -67,6 +67,7 @@ const jsonLd = {
 
 <script>
   import {checkBlocked} from '../../lib/blocked';
+  import {track} from '../../lib/track';
   const $ = (id: string) => document.getElementById(id)!;
   const input = $('q') as HTMLInputElement;
   let list: Set<string> | null = null;
@@ -81,8 +82,9 @@ const jsonLd = {
     history.replaceState(null, '', addr ? '#' + new URLSearchParams({q: addr}) : location.pathname);
     if (!addr) { $('out').hidden = true; return; }
     await load;
-    if (!list) return;
+    if (!list) { track('Blocked check', {result: 'error'}); return; }
     const r = await checkBlocked(addr, list);
+    track('Blocked check', {result: r.blocked ? 'blocked' : 'not blocked'});
     $('verdict').textContent = r.blocked ? `${addr} is blocked` : `${addr} isn't blocked`;
     $('verdict').className = r.blocked ? 'yes' : 'no';
     $('rows').replaceChildren(...r.rows.map(x => {

@@ -166,6 +166,7 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
   import {BlockView, type Above} from '../../lib/blockview';
   import {blockById} from '../../lib/blocks';
   import {loadGameIcons} from '../../lib/engine';
+  import {settled, bucket} from '../../lib/track';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const wIn = $<HTMLInputElement>('w'), dIn = $<HTMLInputElement>('d'), hIn = $<HTMLInputElement>('h');
@@ -210,8 +211,13 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     if (!st.d) st.d = st.w;
     if (!st.h) st.h = st.kind === 'torus' ? Math.max(1, Math.round(st.w / 3)) : Math.ceil(st.w / 2);
   }
+  // Plausible: "Shape plan" {shape, fill, width}, once the visitor's changes settle (not for the shape the page opens with)
+  const shapeEvent = settled('Shape plan');
+  let built = false;
   function build() {
     defaults();
+    if (built) shapeEvent.send({shape: st.kind, fill: st.fill, width: bucket(st.w, [16, 32, 64, 128])});
+    built = true;
     const sz = sizes({kind: st.kind, w: st.w, h: st.h, d: st.d, fill: st.fill});
     grid = shape({kind: st.kind, w: st.w, h: st.h, d: st.d, fill: st.fill});
     wIn.value = String(sz.w);

@@ -236,6 +236,7 @@ const jsonLd = {
   const toOverworld = (p: {x: number; y: number; z: number}) => ({x: p.x * 8, y: p.y, z: p.z * 8});
   import {yawTo, nearestTo} from '@/lib/triangulate';
   import {paintGameIcons} from '@/lib/engine';
+  import {track} from '@/lib/track';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -372,8 +373,10 @@ const jsonLd = {
         status(`Found in ${((performance.now() - t0) / 1000).toFixed(1)} s. Every structure below is from the game's own ${mojangId || version} world generation.`);
         seed = r.seed; writeUrl(); showMatch(r);
       } else status('Stopped.');
+      track('Practice seed', {result: r ? 'found' : 'stopped', preset: preset ?? 'custom'});
     } catch (e: any) {
       status('Something went wrong: ' + (e?.message ?? e), true);
+      track('Practice seed', {result: 'error', preset: preset ?? 'custom'});
     } finally {
       finding = false;
       ($('find') as HTMLButtonElement).disabled = false; ($('stop') as HTMLButtonElement).disabled = true;
@@ -523,7 +526,8 @@ const jsonLd = {
       const base = 'https://api.mcsrranked.com/users/' + encodeURIComponent(name);
       const [u, m] = await Promise.all([getJson(base), getJson(base + '/matches?count=5&type=2').catch(() => null)]);
       if (ask !== rankedAsk) return;
-      if (u?.status !== 'success' || !u.data) { out.replaceChildren(h('p', {class: 'note warn'}, `MCSR Ranked has no player called ${name}.`)); return; }
+      if (u?.status !== 'success' || !u.data) { out.replaceChildren(h('p', {class: 'note warn'}, `MCSR Ranked has no player called ${name}.`)); track('Ranked lookup', {result: 'not found'}); return; }
+      track('Ranked lookup', {result: 'found'});
       const d = u.data, st = d.statistics ?? {}, se = st.season ?? {}, to = st.total ?? {};
       const stat = (label: string, value: string) => h('div', {}, h('dt', {}, label), h('dd', {}, value));
       const elo = d.eloRate != null ? `${d.eloRate}${d.eloRank ? ` (#${fmt(d.eloRank)})` : ''}` : 'unrated';
@@ -549,6 +553,7 @@ const jsonLd = {
       kids.push(h('p', {}, h('a', {href: 'https://mcsrranked.com/stats/' + encodeURIComponent(d.nickname ?? name), rel: 'noopener', target: '_blank'}, 'Full profile on mcsrranked.com')));
       out.replaceChildren(...kids);
     } catch (e: any) {
+      if (ask === rankedAsk) track('Ranked lookup', {result: 'error'});
       if (ask === rankedAsk) out.replaceChildren(h('p', {class: 'note warn'}, 'Couldn\'t reach MCSR Ranked just now. Try again in a moment.'));
     }
   }

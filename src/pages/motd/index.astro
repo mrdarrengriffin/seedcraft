@@ -107,6 +107,7 @@ const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
 <script>
   import {parseLegacy, parseComponent, toLegacy, toComponent, propertiesEscape, plainStyle, type Run} from '../../lib/mctext';
   import {drawEntry, animate, ready, layout, MOTD_W} from '../../lib/mctext-render';
+  import {track, settled} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const text = $<HTMLTextAreaElement>('text'), amp = $<HTMLInputElement>('amp'), nameIn = $<HTMLInputElement>('name');
@@ -161,6 +162,9 @@ const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
     stop = animate(() => drawEntry(canvas, {name, motd: runs, players: {online: 12, max: 20}, latency: 40}, w));
   }
 
+  // Plausible: "MOTD edit" {mode, fits} once the typing settles (not the sample the page opens with); "MOTD copy" {format}
+  const editEvent = settled('MOTD edit');
+  let started = false;
   function update() {
     const runs = current();
     const p = new URLSearchParams();
@@ -177,6 +181,7 @@ const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
       const msgs = widths.slice(0, 2).map((w, i) => `line ${i + 1}: ${w} of ${MOTD_W} px`);
       fit.textContent = msgs.join(' · ') + (lines.length > 2 ? ` · ${lines.length - 2} more line${lines.length > 3 ? 's' : ''} won't show: the list shows two.` : '');
       fit.className = 'note' + (lines.length > 2 ? ' warn' : '');
+      if (started) editEvent.send({mode, fits: lines.length > 2 ? 'no' : 'yes'});
     });
     const legacy = toLegacy(runs);
     $('outProps').textContent = 'motd=' + propertiesEscape(legacy);
@@ -185,6 +190,7 @@ const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
   }
 
   document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(b => b.addEventListener('click', async () => {
+    track('MOTD copy', {format: ({outProps: 'server.properties', outJson: 'json', outLegacy: 'codes'} as Record<string, string>)[b.dataset.copy!] ?? 'other'});
     try { await navigator.clipboard.writeText($(b.dataset.copy!).textContent ?? ''); b.textContent = 'Copied'; } catch { b.textContent = 'Select it'; }
     setTimeout(() => { b.textContent = 'Copy'; }, 1500);
   }));
@@ -193,4 +199,5 @@ const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCa
   nameIn.addEventListener('input', update);
   new ResizeObserver(() => paint()).observe($('entryWrap'));
   setMode(mode, false);
+  ready.then(() => { started = true; });   // after the first paint's own ready.then: the opening text isn't an edit
 </script>

@@ -157,6 +157,7 @@ const jsonLd = {
 <script>
   import {readGameData, compatible, cheapestOrder, stepsOf, booksIn, levelName, ROMAN, TOO_EXPENSIVE, type GameData, type Enchantment, type Book, type Node} from '../../lib/enchant';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {settled, bucket} from '../../lib/track';
   import {paintIcons, paintGameIcons, itemIconPaths} from '../../lib/engine';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -263,6 +264,9 @@ const jsonLd = {
   }
   const hasItem = (x: Node): boolean => x.kind === 'item' || (x.kind === 'step' && hasItem(x.left));
 
+  // Plausible: "Enchant order" {item, books, result}, once the choice settles (every tick re-solves; this waits for a pause)
+  const planEvent = settled('Enchant order');
+  const trackPlan = (books: number, result: 'plan' | 'too expensive') => planEvent.send({item: short(itemId), books: bucket(books, [1, 3, 6, 10]), result});
   function solve() {
     save();
     if (!data) return;
@@ -270,13 +274,14 @@ const jsonLd = {
     const books: Book[] = [...chosen].map(([id, level]) => ({id, name: ench(id).name, level, anvilCost: ench(id).anvilCost}))
       .sort((a, b) => ench(a.id).order - ench(b.id).order);
     stepsEl.innerHTML = '';
-    if (!books.length) { summary.innerHTML = '<p class="muted">Tick the enchantments you want.</p>'; return; }
+    if (!books.length) { summary.innerHTML = '<p class="muted">Tick the enchantments you want.</p>'; planEvent.cancel(); return; }
     const uses = Number(usesSel.value), plan = cheapestOrder(books, {itemUses: uses, objective: bySel.value === 'xp' ? 'xp' : 'levels'});
     if (!plan) {
       const any = cheapestOrder(books, {itemUses: uses, ignoreTooExpensive: true});
       summary.innerHTML = `<p class="warn"><span class="err" aria-hidden="true"></span><span class="mc-cost too">Too Expensive!</span></p>`
         + `<p>Every order has a step of 40 levels or more, which Survival won't allow.${uses ? ' The item\'s earlier anvil uses add a big penalty: try a fresh one.' : ' Try fewer enchantments.'}</p>`
         + (any ? `<p class="muted">In Creative it would take ${any.levels} levels, the dearest step ${any.maxStep}.</p>` : '');
+      trackPlan(books.length, 'too expensive');
       return;
     }
     summary.innerHTML = `<div class="big"><b>${plan.levels}</b><span>levels in total</span></div><div class="big"><b>${plan.xp.toLocaleString('en-GB')}</b><span>experience points</span></div>`
@@ -286,6 +291,7 @@ const jsonLd = {
       + `<div class="cost"><span class="mc-cost${s.cost >= TOO_EXPENSIVE ? ' too' : ''}">${s.cost >= TOO_EXPENSIVE ? 'Too Expensive!' : `Enchantment Cost: ${s.cost}`}</span>`
       + `<span class="detail">${s.enchantCost} for the enchantments${s.penaltyCost ? ` + ${s.penaltyCost} prior work penalty` : ''}.</span></div></li>`).join('');
     paint(stepsEl);
+    trackPlan(books.length, 'plan');
   }
 
   itemSel.addEventListener('change', () => { itemId = itemSel.value; renderList(); solve(); });

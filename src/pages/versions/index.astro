@@ -141,6 +141,7 @@ const jsonLd = {
   import {sanitise} from '../../lib/sanitise';
   import {frameImages} from '../../lib/shots';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {track} from '../../lib/track';
 
   const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
   const NOTES = 'https://launchercontent.mojang.com/v2/javaPatchNotes.json', CONTENT = 'https://launchercontent.mojang.com/v2/';
@@ -222,8 +223,11 @@ const jsonLd = {
     const notesEl = $('notes');
     try { await data; } catch (e) { $('vLede').textContent = `Couldn't reach Mojang: ${(e as Error).message}.`; notesEl.innerHTML = ''; return; }
     const v = versions.find(x => x.id === id);
-    if (!v) { $('vLede').textContent = `Mojang's version list has no version “${id}”.`; notesEl.innerHTML = '<p><a href="/versions/">See every version</a></p>'; return; }
-    const n = notes.get(id);
+    if (!v) { track('Version view', {kind: 'unknown'}); $('vLede').textContent = `Mojang's version list has no version “${id}”.`; notesEl.innerHTML = '<p><a href="/versions/">See every version</a></p>'; return; }
+    const n = notes.get(id), kind = v.type.startsWith('old_') ? 'old' : v.type === 'release' ? 'release' : 'snapshot';
+    // Plausible: "Version view" {kind, notes} on opening a version, "Version explore" {kind, exact} from its Explorer button
+    track('Version view', {kind, notes: n ? 'yes' : 'no'});
+    explore.addEventListener('click', () => track('Version explore', {kind, exact: EXACT.includes(id) ? 'yes' : 'no'}));
     $('vTitle').textContent = n?.title ?? `Java Edition ${id}`;
     $('vLede').textContent = `${kindOf(v)}, released ${day(v.releaseTime)}.`;
     const facts: [string, string][] = [['Version', `<code>${esc(v.id)}</code>`], ['Type', esc(kindOf(v))], ['Released', esc(day(v.releaseTime))]];

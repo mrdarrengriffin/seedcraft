@@ -2,6 +2,7 @@
 // (mouse, touch, keyboard), chunk coordinates on hover or tap, the densest spots for a farm, and a seed search in a worker.
 // The slime test is demo/slime.js (the game's own sum), loaded at run time from /demo/. State in the hash: #seed=…&x=…&z=…&r=…
 import {loadParseSeed} from './engine';
+import {track, bucket} from './track';
 
 type SlimeMod = {slimeChecker(seed: string): (cx: number, cz: number) => boolean};
 const loadSlime = (): Promise<SlimeMod> => import(/* @vite-ignore */ '/demo/slime.js');
@@ -177,6 +178,7 @@ export async function startSlimePage() {
             if ((cx * 16 + 8 - cx0) ** 2 + (cz * 16 + 8 - cz0) ** 2 > radius * radius) continue;
             all++; if (slimeAt(cx, cz)) n++;
         }
+        track('Slime map', {radius: String(radius)});
         status.textContent = `Seed ${seed}${ps.text ? ` (from the text “${t}”)` : ''}: ${fmt(n)} slime chunks of ${fmt(all)} within ${fmt(radius)} blocks of X ${fmt(cx0)}, Z ${fmt(cz0)}.`;
         redraw();
         return true;
@@ -211,14 +213,18 @@ export async function startSlimePage() {
         list.querySelectorAll<HTMLButtonElement>('[data-go]').forEach(b => b.addEventListener('click', () => { const p = spots[Number(b.dataset.go)]; view.x = p.cx * 16 + 8; view.z = p.cz * 16 + 8; view.px = Math.max(view.px, Math.min(W, H) / 22); redraw(); canvas.focus(); }));
         list.querySelectorAll<HTMLButtonElement>('[data-tp]').forEach(b => b.addEventListener('click', () => copy(b.dataset.tp!, b)));
         $('clusters').hidden = false;
+        track('Slime farm spots', {best: bucket(spots[0]?.n ?? 0, [10, 20, 30, 40])});
         status.textContent = `Checked ${fmt(all.length)} spots in ${Math.round(performance.now() - t0)} ms.`;
         redraw();
     });
 
     // ---- seed search (a worker; src/lib/slime-seeds.worker.ts)
     const sForm = $<HTMLFormElement>('seedForm'), go = $<HTMLButtonElement>('seedGo'), stop = $<HTMLButtonElement>('seedStop'), rate = $('seedRate'), seedList = $('seedList');
-    let worker: Worker | null = null;
-    const halt = () => { worker?.terminate(); worker = null; go.disabled = false; stop.disabled = true; };
+    let worker: Worker | null = null, found = 0;
+    const halt = (ended = 'replaced') => {
+        if (worker) track('Slime seed search', {found: bucket(found, [1, 5, 20, 100]), ended});
+        worker?.terminate(); worker = null; go.disabled = false; stop.disabled = true;
+    };
     sForm.addEventListener('submit', e => {
         e.preventDefault(); halt();
         const size = Number((sForm.elements.namedItem('size') as HTMLSelectElement).value), min = Math.max(1, Math.min(size * size, Number((sForm.elements.namedItem('min') as HTMLInputElement).value) || 1));
@@ -226,10 +232,10 @@ export async function startSlimePage() {
         try { start = BigInt(((sForm.elements.namedItem('start') as HTMLInputElement).value || '0').trim()).toString(); } catch { rate.textContent = 'The start must be a whole number.'; return; }
         seedList.innerHTML = ''; go.disabled = true; stop.disabled = false; rate.textContent = 'Starting…';
         worker = new Worker(new URL('./slime-seeds.worker.ts', import.meta.url), {type: 'module'});
-        let found = 0;
+        found = 0;
         worker.onmessage = ({data: d}) => {
             if (d.found) for (const [s, n] of d.found as [string, number][]) {
-                if (++found > 200) { halt(); rate.textContent += ' Stopped after 200 seeds.'; return; }
+                if (++found > 200) { found = 200; halt('limit'); rate.textContent += ' Stopped after 200 seeds.'; return; }
                 const li = document.createElement('li'); li.className = 's-item';
                 li.innerHTML = `<span class="n">${n} of ${size * size}</span><span class="xyz">${s}</span><span class="acts"><button class="btn" type="button">Show on the map</button></span>`;
                 li.querySelector('button')!.addEventListener('click', () => { seedIn.value = s; xIn.value = '0'; zIn.value = '0'; save(); apply(); view.px = Math.min(W, H) / 14; redraw(); canvas.scrollIntoView({block: 'center'}); });
@@ -239,7 +245,8 @@ export async function startSlimePage() {
         };
         worker.postMessage({start, size, min});
     });
-    stop.addEventListener('click', halt);
+    stop.addEventListener('click', () => halt('stopped'));
+    addEventListener('pagehide', () => { if (worker) track('Slime seed search', {found: bucket(found, [1, 5, 20, 100]), ended: 'left'}); });
 
     const copy = async (text: string, b: HTMLButtonElement) => {
         try { await navigator.clipboard.writeText(text); } catch { /* clipboard blocked */ }

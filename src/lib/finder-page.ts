@@ -3,6 +3,7 @@
 // jobs on finder-job.js / vanilla/structures/locate.js). State lives in the hash: #seed=…&v=26.3&dim=…&type=…&x=…&z=…&n=…
 import type {Structure, Variant, Dim} from '../data/structures';
 import {loadParseSeed} from './engine';
+import {track} from './track';
 
 interface Start { id: string; x: number; y: number; z: number; lx: number; lz: number; cx: number; cz: number; d: number; info?: Record<string, string> | null }
 interface FinderApi {
@@ -109,6 +110,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
             ]);
             if (my !== token) return;
             show(near.starts, t, {seed, x, z, dim: t.dim, version: data.id});
+            track('Structure find', {structure: s.slug, result: near.starts.length ? 'found' : 'none', dim: t.dim});
             const secs = ((performance.now() - t0) / 1000).toFixed(1);
             status.textContent = near.starts.length ? `The ${near.starts.length === 1 ? 'nearest' : near.starts.length + ' nearest'} to X ${fmt(x)}, Z ${fmt(z)} in seed ${seed} (Minecraft ${data.id}), found in ${secs} s.`
                 : `None within ${fmt(near.reach)} blocks of X ${fmt(x)}, Z ${fmt(z)}.`;
@@ -119,6 +121,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
         } catch (e) {
             if (my !== token) return;
             console.error(e);
+            track('Structure find', {structure: s.slug, result: 'error'});
             status.textContent = `Couldn't search: ${(e as Error).message}. The game data comes from Mojang's servers; check your connection and try again.`;
         } finally { if (my === token) btn.disabled = false; }
     }

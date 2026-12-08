@@ -309,6 +309,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   import {midiToSong, isMidi} from '../../lib/midi';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
+  import {track as trackEvent} from '../../lib/track';   // (this page has its own `track`: the song's scrolling strip)
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const COLOURS = ['#4fc3f7', '#ffb74d', '#aed581', '#f06292', '#ba68c8', '#fff176', '#4db6ac', '#ff8a65', '#90a4ae', '#9575cd', '#81c784', '#e57373', '#64b5f6', '#dce775', '#f48fb1', '#a1887f'];
@@ -385,6 +386,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     communityId = null;
     active = 0; cursor = {step: 0, key: 12}; scroller.scrollLeft = 0;
     renderAll(); changed(false);
+    trackEvent('Song open', {source: id === 'new' ? 'new' : 'example'});
     say(id === 'new' ? 'A blank song. Undo brings the last one back.' : `Loaded “${song.name}”. Press Play or Space to hear it.`);
   });
   $('undo').addEventListener('click', () => restore(undo, redo));
@@ -392,6 +394,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   $('share').addEventListener('click', async () => {
     const state: Record<string, string> = demoId ? {demo: demoId} : communityId ? {nbs: communityId} : {...(song.name ? {n: song.name} : {}), s: await encodeSong(song)};
     const url = location.origin + location.pathname + `#${new URLSearchParams(state)}`;
+    trackEvent('Song save', {format: 'link'});
     try { await navigator.clipboard.writeText(url); say(`Link copied (${url.length} characters). Anyone who opens it gets this song.`); }
     catch { say('Copy this link: ' + url); }
   });
@@ -405,9 +408,9 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (!(await okToReplace())) return;
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
-      if (/\.(midi?|kar|rmi)$/i.test(f.name) || isMidi(bytes)) openMidi(bytes, f.name.replace(/\.(midi?|kar|rmi)$/i, ''));
-      else openNbs(bytes, f.name.replace(/\.nbs$/i, ''), null);
-    } catch (err) { say(`That file couldn't be opened. ${(err as Error).message}`); }
+      if (/\.(midi?|kar|rmi)$/i.test(f.name) || isMidi(bytes)) { openMidi(bytes, f.name.replace(/\.(midi?|kar|rmi)$/i, '')); trackEvent('Song open', {source: 'midi'}); }
+      else { openNbs(bytes, f.name.replace(/\.nbs$/i, ''), null); trackEvent('Song open', {source: 'nbs'}); }
+    } catch (err) { trackEvent('Song open', {source: 'unreadable file'}); say(`That file couldn't be opened. ${(err as Error).message}`); }
   }
   /** Turn a MIDI file into a song, open it and play it. */
   function openMidi(bytes: Uint8Array, fallbackName: string) {
@@ -497,7 +500,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (autoplay) eng();   // the audio starts inside the click (browsers allow sound only after one), the song plays when it arrives
     busy = file; renderCommunity();
     say(`Loading “${title}” from GitHub…`);
-    try { openNbs(await communityFile(file), title, file, fromLink); if (autoplay && busy === file) play(0); return true; }
+    try { openNbs(await communityFile(file), title, file, fromLink); trackEvent('Song open', {source: fromLink ? 'community link' : 'community'}); if (autoplay && busy === file) play(0); return true; }
     catch (err) { say(`“${title}” couldn't be opened: ${(err as Error).message}`); return false; }
     finally { busy = null; renderCommunity(); }
   }
@@ -533,6 +536,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     a.href = URL.createObjectURL(new Blob([b as BlobPart], {type: 'application/octet-stream'}));
     a.download = (song.name.trim().replace(/[\\/:*?"<>|]+/g, '').slice(0, 60) || 'note block song') + '.nbs';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    trackEvent('Song save', {format: 'nbs'});
     say(INSTRUMENTS.some((I, i) => I.nbs < 0 && song.layers.some(l => l.inst === i && l.notes.size))
       ? 'Saved. Note Block Studio has no copper trumpets of its own: they are saved as custom instruments, so give it their sounds.' : 'Saved as a Note Block Studio file.');
     dirty = false;
@@ -874,7 +878,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
         if (await openCommunity(h.get('nbs')!, true)) { gameSounds = await savedSounds(); fetchOnlineSounds(); showSounds(); return; }
         demoId = DEMOS[0].id; renderAll(); changed(false); gameSounds = await savedSounds(); fetchOnlineSounds(); showSounds(); return;
       }
-      if (h.get('s')) { song = await decodeSong(h.get('s')!); song.name = (h.get('n') ?? '').slice(0, 60); }
+      if (h.get('s')) { song = await decodeSong(h.get('s')!); song.name = (h.get('n') ?? '').slice(0, 60); trackEvent('Song open', {source: 'shared link'}); }
       else if (h.get('demo') && demoSong(h.get('demo')!)) { demoId = h.get('demo'); song = demoSong(demoId!)!; }
       else { demoId = DEMOS[0].id; song = demoSong(demoId)!; }
     } catch (e) { song = demoSong(DEMOS[0].id)!; say(`That link couldn't be read (${(e as Error).message}); here's an example instead.`); }

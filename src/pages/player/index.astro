@@ -140,6 +140,7 @@ const jsonLd = {
   }
 
   import {SkinViewer, type Pose} from '../../lib/skin3d';
+  import {track} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
@@ -214,12 +215,17 @@ const jsonLd = {
     try {
       const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();
       if (n !== seq) return;
-      if (!r.ok) { result.hidden = true; say(j.message ?? 'That lookup failed.', 'error'); return; }
+      if (!r.ok) {
+        result.hidden = true; say(j.message ?? 'That lookup failed.', 'error');
+        track('Player lookup', {result: r.status === 404 ? 'not found' : r.status === 400 ? 'invalid' : 'error'});
+        return;
+      }
       p = j;
     } catch {
-      if (n === seq) say('The lookup failed. Check your connection and try again.', 'error');
+      if (n === seq) { say('The lookup failed. Check your connection and try again.', 'error'); track('Player lookup', {result: 'error'}); }
       return;
     }
+    track('Player lookup', {result: 'found', skin: p.skin ? p.skin.model : 'default', cape: p.cape ? 'yes' : 'no'});
     current = p;
     say('');
     result.hidden = false;

@@ -209,6 +209,7 @@ const jsonLd = [{
 
 <script>
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {track} from '../../lib/track';
 
   type FileLike = {name: string; size: number; bytes: () => Promise<Uint8Array>; slice: (a: number, b: number) => Promise<Uint8Array>};
   const load = (url: string) => import(/* @vite-ignore */ url);
@@ -262,6 +263,9 @@ const jsonLd = [{
     bytes: async () => new Uint8Array(await f.arrayBuffer()), slice: async (a, b) => new Uint8Array(await f.slice(a, b).arrayBuffer())});
   // a world folder: only what the viewer reads (not the thousands of other files a world has)
   const worldFile = (p: string) => /(^|\/)level\.dat$/i.test(p) || /(^|\/)data\/minecraft\/(world_gen_settings|game_rules)\.dat$/i.test(p) || /\.mca$/i.test(p) && !/(^|\/)(entities|poi)\//i.test(p);
+  // Plausible: "Schematic open" {format} (demo/schematic.js names the format; the file's name is never sent)
+  const formatOf = (f: string) => /^Sponge/.test(f) ? 'schem' : f === 'Litematica' ? 'litematic' : f === 'Structure file' ? 'nbt'
+    : f === 'World' ? 'world folder' : f === 'Region file' ? 'region' : f === 'level.dat' ? 'level.dat' : f === 'world_gen_settings.dat' ? 'world settings' : 'other';
   async function open(files: FileLike[], label?: string) {
     showError(null);
     if (!files.length) return;
@@ -271,8 +275,10 @@ const jsonLd = [{
       const r = await S.openFiles(files);
       current = r; exampleName = '';
       present(r);
+      track('Schematic open', {format: formatOf(r.format)});
     } catch (e: any) {
       console.error(e);
+      track('Schematic open', {format: 'error'});
       showError(e instanceof S.SchematicError ? `${t}: ${e.message}` : `${t} couldn't be opened: ${e?.message ?? e}`);
     } finally { document.body.classList.remove('busy'); }
   }
@@ -462,6 +468,7 @@ const jsonLd = [{
       r.name = EXAMPLES.find(e => e[0] === path)?.[1] ?? r.name;
       r.meta.unshift(['From the game', `data/minecraft/structure/${path}.nbt`]);
       current = r; exampleName = path; present(r); saveHash();
+      track('Schematic open', {format: 'example'});
     } catch (e: any) { showError(e.message); }
   }
   $<HTMLSelectElement>('example').addEventListener('change', e => { const v = (e.target as HTMLSelectElement).value; if (v) openExample(v); });

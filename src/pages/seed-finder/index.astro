@@ -115,6 +115,7 @@ const jsonLd = {
 </style>
 
 <script>
+  import {track, bucket} from '../../lib/track';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
   const load = (u: string) => import(/* @vite-ignore */ u);
   main();
@@ -352,7 +353,7 @@ const jsonLd = {
     ($('go') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
     $('searchStatus').textContent = 'Loading the game data…';
     try { await ensureData(); $('searchStatus').textContent = 'Starting workers…'; await startWorkers(); }
-    catch (e: any) { $('searchStatus').textContent = 'Could not start: ' + (e?.message ?? e); stopSearch(); return; }
+    catch (e: any) { stopSearch('error'); $('searchStatus').textContent = 'Could not start: ' + (e?.message ?? e); return; }
     if (me.stop) return;
     await Promise.all(workers.map(w => new Promise<void>(res => { w.onmessage = () => res(); w.postMessage({op: 'query', q: query}); })));
     if (me.stop) return;
@@ -384,7 +385,7 @@ const jsonLd = {
   }
   function onDone(me: any, w: Worker, m: any) {
     if (me !== run || me.stop) return;
-    if (m.op === 'error') { $('searchStatus').textContent = 'A worker failed: ' + m.error.split('\n')[0]; stopSearch(); return; }
+    if (m.op === 'error') { stopSearch('error'); $('searchStatus').textContent = 'A worker failed: ' + m.error.split('\n')[0]; return; }
     const job = me.inflight.get(m.id); me.inflight.delete(m.id);
     if (!job) return;
     if (job.kind === 'lower') {
@@ -435,9 +436,11 @@ const jsonLd = {
     $('cursor').textContent = at;
     if (now - (me.lastLink ?? 0) > 2000) { me.lastLink = now; ($('from') as HTMLInputElement).value = at; writeLink(); }
   }
-  function stopSearch() {
+  /** Ends the running search; `why` is for Plausible's "Seed search" (how many seeds it found, and how it ended). */
+  function stopSearch(why: 'stopped' | 'limit' | 'changed' | 'error' | 'left' = 'changed') {
     const me = run;
     if (!me) return;
+    track('Seed search', {found: bucket(me.results, [1, 5, 20, 100]), ended: why});
     me.stop = true; clearInterval(me.timer);
     stats(me);
     ($('from') as HTMLInputElement).value = resumePoint(me); writeLink();
@@ -448,7 +451,8 @@ const jsonLd = {
     $('searchStatus').textContent = `Stopped. Searching again carries on from seed ${$('cursor').textContent}.`;
   }
   $('go').onclick = () => { clearResults(); startSearch(); };
-  $('stop').onclick = () => stopSearch();
+  $('stop').onclick = () => stopSearch('stopped');
+  addEventListener('pagehide', () => { if (run) track('Seed search', {found: bucket(run.results, [1, 5, 20, 100]), ended: 'left'}); });
   $('share').onclick = async () => { writeLink(); try { await navigator.clipboard.writeText(location.href); $('searchStatus').textContent = 'Link copied.'; } catch { $('searchStatus').textContent = 'Copy the address bar to share this search.'; } };
 
   // ---- results
@@ -458,7 +462,7 @@ const jsonLd = {
   function addResult(me: any, r: any) {
     if (seen.has(r.seed) || seen.size >= MAX_RESULTS) return;
     seen.add(r.seed); me.results++;
-    if (seen.size >= MAX_RESULTS) setTimeout(() => { if (run === me) { stopSearch(); $('searchStatus').textContent = `Stopped at ${MAX_RESULTS} matches. Search again to carry on from seed ${$('cursor').textContent}.`; } });
+    if (seen.size >= MAX_RESULTS) setTimeout(() => { if (run === me) { stopSearch('limit'); $('searchStatus').textContent = `Stopped at ${MAX_RESULTS} matches. Search again to carry on from seed ${$('cursor').textContent}.`; } });
     $('count').textContent = nf.format(seen.size); $('noResults').hidden = true;
     const ow = r.items.find((i: any) => i.dim === 'overworld');
     const lines = r.items.map((i: any) => {

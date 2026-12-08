@@ -130,6 +130,7 @@ const jsonLd = {
 <script>
   import {toNether, toOverworld, linkTarget, overlaps, WORLD_Y, RADIUS, type Portal, type Dim, type Pos} from '../../lib/portal';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {settled, bucket} from '../../lib/track';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const num = (s: string | null | undefined) => { const t = (s ?? '').trim().replace(/−/g, '-'); if (!/^-?\d+(\.\d+)?$/.test(t)) return null; return Math.floor(Number(t)); };
@@ -159,6 +160,9 @@ const jsonLd = {
   // ---- converter ----
   const ow = ['owX', 'owY', 'owZ'].map(id => $<HTMLInputElement>(id)), ne = ['neX', 'neY', 'neZ'].map(id => $<HTMLInputElement>(id));
   const convNote = $('convNote');
+  // Plausible, once the visitor's typing settles: "Portal convert" {from} and "Portal links" {portals, shared}
+  const convEvent = settled('Portal convert'), linksEvent = settled('Portal links');
+  let started = false;
   function showConv(from: 'ow' | 'ne' | null) {
     const n = toNether(conv);
     if (from !== 'ow') { ow[0].value = String(conv.x); ow[1].value = String(conv.y); ow[2].value = String(conv.z); }
@@ -170,12 +174,12 @@ const jsonLd = {
   ow.forEach(i => i.addEventListener('input', () => {
     const [x, y, z] = ow.map(e => num(e.value));
     if (x === null || y === null || z === null) return;
-    Object.assign(conv, {x, y, z}); showConv('ow'); save();
+    Object.assign(conv, {x, y, z}); showConv('ow'); save(); convEvent.send({from: 'overworld'});
   }));
   ne.forEach(i => i.addEventListener('input', () => {
     const [x, y, z] = ne.map(e => num(e.value));
     if (x === null || y === null || z === null) return;
-    Object.assign(conv, toOverworld({x, y, z})); showConv('ne'); save();
+    Object.assign(conv, toOverworld({x, y, z})); showConv('ne'); save(); convEvent.send({from: 'nether'});
   }));
   $('convAdd').addEventListener('click', () => {
     const n = toNether(conv);
@@ -226,6 +230,7 @@ const jsonLd = {
     warnEl.innerHTML = shared.map(s => `<p>⚠ ${esc(s.sources.map(label).join(' and '))} ${s.sources.length === 2 ? 'both' : 'all'} lead to ${esc(label(s.target))}. Build a Nether portal at each one's converted coordinates.</p>`).join('')
       + (portals.length > 1 && !shared.length && portals.some(p => p.dim === 'overworld') ? '<p class="ok">No two Overworld portals share a Nether portal.</p>' : '');
     drawMap();
+    if (started && portals.length) linksEvent.send({portals: bucket(portals.length, [1, 2, 4, 8]), shared: shared.length ? 'yes' : 'no'});
   }
   const renderAll = () => { renderList(); };
 
@@ -335,4 +340,5 @@ const jsonLd = {
   if (!readHash().has('p') && !readHash().has('c')) { conv.x = 100; conv.y = 64; conv.z = -200; }
   showConv(null);
   renderAll();
+  started = true;
 </script>

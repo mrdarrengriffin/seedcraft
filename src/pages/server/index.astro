@@ -93,6 +93,7 @@ const jsonLd = {
   import {parseComponent, parseLegacy, toLegacy, componentToPlain, plainStyle} from '../../lib/mctext';
   import {drawEntry, animate, ready} from '../../lib/mctext-render';
   import {checkBlocked} from '../../lib/blocked';
+  import {track} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
@@ -148,12 +149,13 @@ const jsonLd = {
     try {
       const r = await fetch(`/api/server/${encodeURIComponent(addr)}${edition === 'bedrock' ? '?edition=bedrock' : ''}`), j = await r.json();
       if (n !== seq) return;
-      if (!r.ok) { result.hidden = true; say(j.message ?? 'That check failed.', 'error'); return; }
+      if (!r.ok) { result.hidden = true; say(j.message ?? 'That check failed.', 'error'); track('Server check', {result: r.status === 400 ? 'invalid' : 'error', edition}); return; }
       s = j;
     } catch {
-      if (n === seq) say('The check failed. Check your connection and try again.', 'error');
+      if (n === seq) { say('The check failed. Check your connection and try again.', 'error'); track('Server check', {result: 'error', edition}); }
       return;
     }
+    track('Server check', {result: s.online ? 'online' : 'offline', edition});
     say('');
     result.hidden = false;
     document.title = `${addr} · Server status · Seedcraft`;

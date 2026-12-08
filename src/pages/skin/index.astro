@@ -304,6 +304,7 @@ const jsonLd = [{
 <script>
   import {SkinViewer, normaliseSkin, skinParts, boxFaces, type Pose, type PartName} from '../../lib/skin3d';
   import {loadDefault, defaultFor, defaultLabel, DEFAULT_IDS, isDefaultId} from '../../lib/game-skins';
+  import {track} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const status = $('status'), stage = $('stage');
@@ -355,7 +356,9 @@ const jsonLd = [{
 
   // ---- loading ----
   let seq = 0;
-  async function use(src: Source) {
+  // Plausible: "Skin load" {source, result}; `quiet` for the Steve every page opens with
+  const SOURCE = {name: 'name', tex: 'texture link', file: 'file', default: 'default skin'} as const;
+  async function use(src: Source, quiet = false) {
     const bmp = await decode(src.blob);
     const legacy = bmp.height === 32;
     skin = normaliseSkin(bmp);
@@ -373,6 +376,7 @@ const jsonLd = [{
     document.title = `${src.kind === 'file' || src.kind === 'default' ? src.title : src.base} · 3D skin viewer · Seedcraft`;
     redrawAll();
     writeHash();
+    if (!quiet) track('Skin load', {source: SOURCE[src.kind], result: 'loaded'});
   }
 
   async function fetchBlob(url: string): Promise<Blob> {
@@ -388,7 +392,7 @@ const jsonLd = [{
     try {
       const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();
       if (n !== seq) return;
-      if (!r.ok) { say(j.message ?? 'That lookup failed.', 'error'); return; }
+      if (!r.ok) { say(j.message ?? 'That lookup failed.', 'error'); track('Skin load', {source: SOURCE.name, result: r.status === 404 ? 'not found' : 'error'}); return; }
       $<HTMLInputElement>('name').value = j.name;
       let src: Source;
       if (j.skin) {
@@ -411,7 +415,7 @@ const jsonLd = [{
       }
       say('');
     } catch (e) {
-      if (n === seq) say(e instanceof Error && !(e instanceof TypeError) ? e.message : 'The lookup failed. Check your connection and try again.', 'error');
+      if (n === seq) { say(e instanceof Error && !(e instanceof TypeError) ? e.message : 'The lookup failed. Check your connection and try again.', 'error'); track('Skin load', {source: SOURCE.name, result: 'error'}); }
     }
   }
 
@@ -428,7 +432,7 @@ const jsonLd = [{
       viewer?.setCape(null); capeOn(false);
       await use({kind: 'tex', key: hashId, title: `Texture ${hashId.slice(0, 12)}…`, base: `skin-${hashId.slice(0, 12)}`, blob, arms: null});
       say('');
-    } catch (e) { if (n === seq) say(e instanceof Error ? e.message : 'That texture didn\'t load.', 'error'); }
+    } catch (e) { if (n === seq) track('Skin load', {source: SOURCE.tex, result: 'error'}); if (n === seq) say(e instanceof Error ? e.message : 'That texture didn\'t load.', 'error'); }
   }
 
   async function loadFile(file: File | Blob, name = (file as File).name ?? 'skin.png') {
@@ -438,10 +442,10 @@ const jsonLd = [{
       viewer?.setCape(null); capeOn(false);
       await use({kind: 'file', key: '', title: name, base: name.replace(/\.png$/i, '') || 'skin', blob: file, arms: null});
       if (n === seq) say('');
-    } catch (e) { if (n === seq) say(e instanceof Error ? e.message : 'That file couldn\'t be read.', 'error'); }
+    } catch (e) { if (n === seq) track('Skin load', {source: SOURCE.file, result: 'error'}); if (n === seq) say(e instanceof Error ? e.message : 'That file couldn\'t be read.', 'error'); }
   }
 
-  async function loadDefaultSkin(id: string) {
+  async function loadDefaultSkin(id: string, quiet = false) {
     if (!isDefaultId(id)) id = 'wide/steve';
     const n = ++seq;
     say(`Reading ${defaultLabel(id)} from Mojang's game files…`);
@@ -450,7 +454,7 @@ const jsonLd = [{
       if (n !== seq) return;
       viewer?.setCape(null); capeOn(false);
       const name = id.split('/')[1];
-      await use({kind: 'default', key: id, title: defaultLabel(id), base: `${name}${id.startsWith('slim') ? '-slim' : ''}`, blob: new Blob([bytes], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'});
+      await use({kind: 'default', key: id, title: defaultLabel(id), base: `${name}${id.startsWith('slim') ? '-slim' : ''}`, blob: new Blob([bytes], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'}, quiet);
       say('');
     } catch (e) {
       if (n === seq) say('The game\'s skins couldn\'t be read from Mojang just now. Open your own PNG or look up a player instead.', 'error');
@@ -873,5 +877,5 @@ const jsonLd = [{
   regions = buildRegions(); drawLayout(); applyArms();
   if (h0.get('name')) { $<HTMLInputElement>('name').value = h0.get('name')!; loadName(h0.get('name')!); }
   else if (h0.get('tex')) loadTex(h0.get('tex')!);
-  else loadDefaultSkin(h0.get('default') ?? 'wide/steve');
+  else loadDefaultSkin(h0.get('default') ?? 'wide/steve', !h0.get('default'));
 </script>

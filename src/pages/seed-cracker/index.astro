@@ -179,6 +179,7 @@ const jsonLd = [{
   import {TYPES, typeByKey, placementOf, buildProblem, lowSieve, makePlan, workEstimate, specialSeeds, hitChunks, withUpper, exactSpec,
     type Placement, type Observation, type BiomeObservation, type Problem, type Plan} from '../../lib/cracker/core';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
+  import {track, bucket} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const obsList = $('obsList'), biomeList = $('biomeList'), status = $('status'), meterFill = $('meterFill'), meterText = $('meterText');
@@ -344,6 +345,8 @@ const jsonLd = [{
 
   // ---------------------------------------------------------------- the search
   let running = false, searchWorkers: Worker[] = [], liftWorkers: Worker[] = [], t0 = 0, cancelled = false;
+  // Plausible: "Seed crack" (the structure search and its full-seed check) and "Seed crack sweep" (all 65,536 upper bits)
+  let phase: 'Seed crack' | 'Seed crack sweep' = 'Seed crack';
   const fmt = (n: number) => n >= 1e12 ? (n / 1e12).toFixed(1) + ' trillion' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' billion' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' million' : Math.round(n).toLocaleString('en-GB');
   function stopAll() {
     for (const w of [...searchWorkers, ...liftWorkers]) w.terminate();
@@ -354,12 +357,12 @@ const jsonLd = [{
     for (const el of document.querySelectorAll<HTMLInputElement>('.rows input, .rows select, .rows button, #addObs, #addBiome, #example, #clearAll')) el.disabled = on;
     if (!on) refreshMeter();
   }
-  cancelBtn.onclick = () => { cancelled = true; stopAll(); setRunning(false); status.textContent = 'Cancelled.'; };
+  cancelBtn.onclick = () => { if (running) track(phase, {result: 'cancelled'}); cancelled = true; stopAll(); setRunning(false); status.textContent = 'Cancelled.'; };
 
   async function crack() {
     if (!problem || !estimate) return;
     const {obs, biomes} = readForm();
-    cancelled = false; setRunning(true);
+    cancelled = false; setRunning(true); phase = 'Seed crack';
     results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = false; progress.value = 0;
     t0 = performance.now();
     const {plan, sieve} = estimate, P = problem;
@@ -410,10 +413,13 @@ const jsonLd = [{
       status.textContent = `No structure seed fits, after ${searchSecs.toFixed(1)} s.`;
       results.innerHTML = `<p>Nothing matches every structure. One of them is probably off: check the coordinates (block or chunk?), the
         structure types, and that they're all from the Overworld. Then try again, perhaps leaving out the one you're least sure of.</p>`;
+      track('Seed crack', {result: 'none', seeds: '0', structures: bucket(obs.length)});
       setRunning(false); return;
     }
     status.textContent = `${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`;
-    await lift(seeds, P, obs, biomes, searchSecs);
+    const fits = await lift(seeds, P, obs, biomes, searchSecs);
+    if (fits !== null) track('Seed crack', fits ? {result: 'found', seeds: bucket(fits), structures: bucket(obs.length)}
+      : {result: 'structure seed', seeds: bucket(seeds.length), structures: bucket(obs.length)});
     setRunning(false);
   }
 
@@ -447,26 +453,28 @@ const jsonLd = [{
   }
   const makeSpecObs = (P: Problem) => exactSpec(P).obs;
 
-  async function lift(seeds: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], searchSecs: number) {
+  /** The number of full seeds that fit (0: only structure seeds were shown), or null when cancelled. */
+  async function lift(seeds: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], searchSecs: number): Promise<number | null> {
     let all: Map<string, Uint8Array>;
-    try { all = await loadStarts(); } catch (e) { status.textContent = 'Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message; showStructureSeeds(seeds, P, [], searchSecs); return; }
-    if (cancelled) return;
+    try { all = await loadStarts(); } catch (e) { status.textContent = 'Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message; showStructureSeeds(seeds, P, [], searchSecs); return 0; }
+    if (cancelled) return null;
     const w = await liftWorker(all);
     const found: Verdict[] = [];
     for (const s48 of seeds) {
       for (const {seed, why} of specialSeeds(BigInt(s48))) {
-        if (cancelled) return;
+        if (cancelled) return null;
         const v = await ask(w, verifyMsg(P, s48, seed, biomes));
         if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
       }
     }
     const secs = (performance.now() - t0) / 1000;
-    if (found.length) { showFound(found, P, obs, biomes, secs); return; }
+    if (found.length) { showFound(found, P, obs, biomes, secs); return found.length; }
     showStructureSeeds(seeds, P, biomes, secs);
+    return 0;
   }
 
   async function sweep(s48: number, P: Problem, obs: Observation[], biomes: BiomeObservation[]) {
-    setRunning(true); cancelled = false;
+    setRunning(true); cancelled = false; phase = 'Seed crack sweep';
     const all = await loadStarts();
     const t1 = performance.now();
     // the structures' own biome checks at their chunk centres (the start chunk under this structure seed)
@@ -499,6 +507,7 @@ const jsonLd = [{
     }
     stopAll();
     const secs = (performance.now() - t0) / 1000;
+    track('Seed crack sweep', {result: found.length ? 'found' : 'none', seeds: bucket(found.length)});
     if (found.length) showFound(found, P, obs, biomes, secs);
     else results.innerHTML = `<p>None of the 65,536 seeds with structure seed <code>${s48}</code> matches every biome and structure${surv.length > 40 ? ' among the first 40 that fit the biomes: add more biomes' : ''}. Check the biome names and coordinates (Y matters underground).</p>`;
     setRunning(false);
@@ -538,7 +547,7 @@ const jsonLd = [{
           <button class="btn copy" type="button" data-seed="${s}">Copy</button></div>
         ${biomes.length ? '' : '<p class="note">Without biomes, only the structures\' own biome checks are used: slower, and it may leave several seeds.</p>'}
       </div>`).join('') + (many ? `<p class="note">And ${seeds.length - 20} more.</p>` : '');
-    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.textContent = 'Failed: ' + e.message; stopAll(); setRunning(false); }); };
+    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.textContent = 'Failed: ' + e.message; track('Seed crack sweep', {result: 'error'}); stopAll(); setRunning(false); }); };
     wireCopy();
   }
   function wireCopy() {
@@ -563,7 +572,7 @@ const jsonLd = [{
     {type: 'ruined_portal', mode: 'middle', x: 133, z: 133},
   ];
   $('example').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; for (const o of EXAMPLE) obsRow(o); update(); };
-  runBtn.onclick = () => { crack().catch(e => { status.textContent = 'Failed: ' + (e as Error).message; stopAll(); setRunning(false); }); };
+  runBtn.onclick = () => { crack().catch(e => { status.textContent = 'Failed: ' + (e as Error).message; track('Seed crack', {result: 'error'}); stopAll(); setRunning(false); }); };
 
   loadHash();
   loadData().then(refreshMeter).catch(e => { meterText.textContent = 'Couldn\'t read the game\'s structure data from Mojang: ' + (e as Error).message + '. Check your connection and reload.'; });
