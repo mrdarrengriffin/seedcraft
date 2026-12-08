@@ -22,9 +22,8 @@ TOOLS_DIR=/path/to/tools node tools/vtest/suite.mjs         # adds the slow regi
 - Every line compares with the game (probe dumps or region files). Compare the numbers with the [baseline](#baseline).
 - `suite.mjs` always exits 0: read the lines, a `FAIL` doesn't fail the command.
 - `biome point path` (`biome-point-test.mjs`) runs the Java probe live (it starts the JDK): it is the one "heavy" step of the
-  quick suite. `probe/run.sh` and `probe/runs.sh` look for the JDK at `../../jdk-25.0.5.1+2` relative to `probe/`, i.e. in the
-  checkout's own `tools/`, even when `TOOLS_DIR` is set, so in a worktree without that folder this test fails with "No such
-  file or directory".
+  quick suite. `probe/run.sh` and `probe/runs.sh` run from `TOOLS_DIR/vtest/probe/` (its `classes/` and `classpath.txt`)
+  with `TOOLS_DIR`'s own `jdk-25*`, else the one in the checkout's `tools/` (so `TOOLS_DIR=tools/mc-26.4` works too).
 - For speed work, also run `golden-test.mjs` against a frozen copy of the previous `demo/vanilla/` (bit-identical or it
   doesn't land), and bump `GENERATOR_VERSION` in `demo/exact.js` whenever output changes.
 
@@ -45,12 +44,67 @@ junction or symlink it in** (deleting the worktree can follow the link and wipe 
 | `server-<seed>-<name>/` | Reference worlds (region files) | The `refgen*` scripts below |
 | `vtest/ref/` | Probe dumps (rng, noise, density, chunk volumes, starts, block flags) | `probe/run.sh`, `probe/runs.sh`, `FeatProbe` |
 | `vtest/probe/classes/`, `classpath.txt` | Compiled probes | `probe/build.sh` |
-| `mc-26.4/` | The same layout for 26.4 (`server-26.4-pre-2.jar`, its data, worlds, probe output) | As above, with the 26.4 jars |
+| `mc-26.4/` | The same layout for 26.4 (`server-26.4.jar`, the release, since 2026-12-08; `server-26.4-pre-2.jar` before; its data, worlds, probe output) | As above, with the 26.4 jars (see [A fresh machine](#a-fresh-machine)) |
 | `client-assets/` | The client jar's `assets/minecraft/blockstates/` and `models/block/` (for `render-states-test.mjs`) | `node tools/extract.mjs '^assets/minecraft/(blockstates\|models/block)/' <TOOLS_DIR>/client-assets` |
 | `decompiled*/` | Decompiled game code, **for reading only**; never copied into the port | A decompiler of your choice |
 
 `tools-dir.mjs` also reads `SERVER_JAR` (default: the only `server-*.jar`, or `server-26.3.jar` when there are several) and
-`PACK_FORMAT` (data-pack format for the stripping packs; 121 for 26.3, 128 for 26.4).
+`PACK_FORMAT` (data-pack format for the stripping packs; by default from the jar's name: 121 for 26.3, 128 for 26.4-pre-2, 129 for
+the 26.4 release, as in each jar's `version.json` `data_major`).
+
+### A fresh machine
+
+Everything below was made from scratch on the owner's main PC on 2026-12-08 (64 GB, 16 threads: three servers at a time,
+each ~30–60 s; the whole set took under half an hour of Java). Run the scripts from a worktree with
+`TOOLS_DIR=<main checkout>/tools` (on Windows a `C:/…` path: `build.sh` writes it into `classpath.txt` for `java.exe`),
+take the heavy lock for each batch of Java runs, and give concurrent servers their own `SERVER_PORT`.
+
+1. Already needed: `vanilla/data/` (`tools/extract.mjs`), `server-26.3.jar`, `jdk-25*/`, `inner/server-inner.jar`.
+2. `client-assets/`: `node tools/extract.mjs '^assets/minecraft/(blockstates|models/block)/' <TOOLS_DIR>/client-assets`.
+3. Datagen: in `<TOOLS_DIR>/datagen`, `java -DbundlerMainClass=net.minecraft.data.Main -jar ../server-26.3.jar --reports --output gen`.
+4. Probes: `TOOLS_DIR=… tools/vtest/probe/build.sh` (needs a `server-*/libraries` folder: any server run makes one), then into
+   `<TOOLS_DIR>/vtest/ref/`:
+   - `run.sh rng|noise <seed>` for 20261130, 1 and −4172144997902289642 (`rng-<seed>.txt`, `noise-<seed>.txt`);
+   - `run.sh df 20261130 minecraft:shift_x minecraft:shift_z minecraft:y minecraft:zero`, every `minecraft:overworld/…` density
+     function file (26 of them), and `noise_settings:` barrier, fluid_level_floodedness, fluid_level_spread, lava, exclusion,
+     surface_level (`df-20261130.txt`: 2627 values);
+   - `run.sh chunk` into `chunks/<seed>_<cx>_<cz>.bin`: 20261130 at 0,0 1,−1 −3,5 10,−7 100,200 −500,300 1874999,−1874999
+     −1875000,1874998; seed 1 at 0,0 7,−3 −40,25 1874999,0 −1875000,−1875000; −4172144997902289642 at 0,0 −5,−5 3,3
+     1874990,1874990 −1874990,100 (`chunk-test` reads every file of its seed; the far ones take the noise wrap path);
+   - `java -cp "classes;$(cat classpath.txt)" FeatProbe order|blocks|classes` → `feature-order.txt`, `block-flags.txt`, `block-classes.txt`;
+   - `runs.sh starts` 20261130 −32..31 and −128..127 (`structure-test`, `finder-test`), seeds 1 and −4172144997902289642 −96..95,
+     `runs.sh rings 20261130 > rings-20261130.txt`, `DIM=nether runs.sh starts 20261130 -64 -64 63 63` and `DIM=end … -64 -64 127 63`
+     (`dims-starts-<dim>-20261130.txt`); the tests also make these themselves when they are missing;
+   - `runs.sh beard 20261130 <cx> <cz> <TOOLS_DIR>/vtest/ref/beard/<cx>_<cz>.bin …` for 10,2 11,3 −17,1 −18,2 28,−20 27,−21
+     −108,−71 −107,−70 −21,4 33,−20 (villages, trial chambers, ancient city, stronghold, outpost).
+5. Suite worlds: `cd <TOOLS_DIR> && node <checkout>/tools/refgen.mjs 20261130 -8 -8 7 7` (the unstripped `server-20261130`);
+   `refgen-stripped.mjs 20261130 -8 -8 7 7` (`stripped`), the same with `features,structures` (`no-features-structures`) and
+   `carvers` (`no-carvers`); `refgen-stripped.mjs -4172144997902289642 -8 -8 7 7 features,structures`;
+   `refgen-areas.mjs 20261130 areas-no-features-structures features,structures <the rectangles of areas.txt>`;
+   `refgen-features.mjs 20261130 nostruct structures -8,-8,7,7`.
+6. Other worlds (the rectangles used on this PC):
+   - `refgen-areas.mjs 20261130 struct features` 6,-4,16,7 -27,-1,-16,8 -2,-71,8,-63 -24,-3,-14,6 8,-21,17,-12 30,-23,35,-18 -27,-12,-24,-9 9,-32,12,-29 23,5,27,8 12,38,16,41 19,30,21,32 -39,0,-37,2 -21,-6,-14,6 13,-11,23,-2 20,-28,35,-13 7,7,9,9 -18,14,-16,17 -33,-21,-30,-19 39,-25,42,-20
+     (villages, trial chambers, outpost, camps, shipwrecks, ocean ruins, mineshafts, ancient city, ruined portals, trail ruins);
+   - `refgen-areas.mjs 20261130 struct2 features` -26,34,-21,39 -20,78,-15,83 -180,-57,-177,-54 -178,-79,-175,-76 -84,2,-82,4 101,48,103,50 80,86,82,88 3,23,5,25 9,23,11,25 -113,-73,-103,-65 -289,-147,-283,-140 -391,92,-384,98 81,181,83,183
+     (monuments, desert pyramids, jungle temple, swamp huts, buried treasure, stronghold, mansions, igloo);
+   - `refgen-dims.mjs 20261130 dims-nfs features,structures` and `dims-stripped carvers,features,structures` over `dim-diff.mjs`'s
+     `DIM_RECTS`; `dims-feat structures` and `dims-struct none` over `dim-feature-diff.mjs`'s `FEAT_RECTS`; `dims-sf features` over
+     the_nether: 2,-9,15,3 12,0,27,11 -8,10,-3,17 -14,-24,-9,-20 1,-5,3,-3 3,-5,5,-3 1,-7,3,-5 7,7,9,10 -18,14,-16,16 and the_end: 63,-22,66,-19 -60,-60,-49,-54 122,18,133,26
+     (fortresses, bastions, nether fossils, nether ruined portals, end cities);
+   - sweeps: `refgen-features.mjs <seed> sweep-terrain features,structures` and `… sweep none` with every rectangle of
+     `sweep-areas-<seed>.txt` on one command line (`$(tr '\n' ' ' < sweep-areas-<seed>.txt)`);
+   - `/locate`: `locate-ref.mjs <seed> <TOOLS_DIR>/vtest/ref/locate-<seed>.txt` for the three seeds, and `DIM=nether|end` for 20261130
+     (`locate-20261130-<dim>.txt`). Its `server-locate-<seed>` worlds also give `seedfinder/spawn-test.mjs` and `vtest/spawn-test.mjs`
+     their level.dat spawns;
+   - loot: `node tools/loot/areas.mjs 20261130` (its last line is the JSON), then `loot/ref.mjs 20261130 <areas.json>`.
+7. 26.4 (`mc-26.4/`): the server and client jars from Mojang's version manifest
+   (`https://piston-meta.mojang.com/mc/game/version_manifest_v2.json`, entry `26.4`; check the sha1s); `server-26.4.jar`;
+   `inner/server-inner.jar` = `META-INF/versions/26.4/server-26.4.jar` from it; `vanilla/data/` = the client jar's `data/`
+   (`jar xf client.jar data`); datagen as step 3 with `../server-26.4.jar`; with `TOOLS_DIR=<tools>/mc-26.4`:
+   `cd mc-26.4 && SERVER_JAR=server-26.4.jar node <checkout>/tools/refgen.mjs 20261130 -8 -8 7 7`, `refgen-stripped.mjs` (`stripped`,
+   `features,structures`), `refgen-features.mjs 20261130 nostruct structures -8,-8,7,7` and `… icecaves structures -12,-228,3,-213`;
+   `FeatProbe` compiled on its own (`javac … FeatProbe.java` against `mc-26.4/inner` and its libraries) into `mc-26.4/vtest/probe/`,
+   its output in `mc-26.4/vtest/ref/`.
 
 ## Making reference worlds and probe dumps
 
@@ -58,7 +112,8 @@ All of these start the Java server or JVM: **heavy**. Run one at a time on a low
 
 ### Reference worlds (official server)
 
-Each script writes `server.properties` (offline, peaceful, `eula=true` for local reference generation), force-loads the
+Each script writes `server.properties` (offline, peaceful, `eula=true` for local reference generation; `SERVER_PORT=<port>` sets
+the port, so several servers can run at once), force-loads the
 chunk rectangles, waits until they are saved at status `full`, then stops the server. Output:
 `<TOOLS_DIR>/server-<seed>-<name>/world/dimensions/minecraft/<dim>/region/`.
 
@@ -74,8 +129,9 @@ chunk rectangles, waits until they are saved at status `full`, then stops the se
 | `node tools/loot/ref.mjs <seed> <areas.json>` | A loot reference world (`server-loot-<seed>/loot-ref.json`); `tools/loot/areas.mjs <seed>` picks the areas. |
 
 Typical names the tests expect, for seed 20261130: `stripped`, `no-carvers`, `no-features-structures`,
-`areas-no-features-structures`, `nostruct` (features on, structures off), `struct`, `struct2`, `dims-feat`, `dims-sf`,
-`dims-stripped`, `dims-struct`, and the unstripped `server-20261130`. Example:
+`areas-no-features-structures`, `nostruct` (features on, structures off), `struct`, `struct2`, `dims-nfs` (`dim-diff.mjs`'s
+default), `dims-feat`, `dims-sf`, `dims-stripped`, `dims-struct`, and the unstripped `server-20261130` (rectangles: [A fresh
+machine](#a-fresh-machine)). Example:
 
 ```sh
 TOOLS_DIR=/path/to/tools node tools/vtest/refgen-features.mjs 20261130 nostruct structures -8,-8,7,7
@@ -198,6 +254,37 @@ north_south, stairs facing north, logs upright, lit copper bulbs unlit.
 
 The full suite adds terrain vs stripped worlds (99.99995%), the biome-diverse areas with carvers (99.99969%) and stripped
 surface. Per-stage numbers, other seeds, the Nether, the End and 26.4 are in the sections below.
+
+**This PC (the owner's main machine), 2026-12-08, commit ded5504**, every reference rebuilt from scratch ([A fresh
+machine](#a-fresh-machine)); `suite.mjs` quick and full, every line `ok`:
+
+| Test | This PC | vs the table above |
+|---|---|---|
+| rng, noise, density fns, feature types, chunk fill (3 seeds) | identical to the table above | same |
+| biome point path | 16,336/16,336 | same |
+| biomes stored | 393,216/393,216 | same |
+| blocks 256 chunks, carvers | 25,165,736/25,165,824 (99.99965%, 88 differ) | same |
+| blocks seed −417…, carvers | 7,962,624/7,962,624 (100%) | same |
+| features 196 chunks (`nostruct`) | 99.81256%; feature blocks 98.252% | higher |
+| features + structures (`full`, −4..3) | 99.64989% | higher |
+| terrain vs stripped (full suite) | stripped 99.9999% (13 differ); carvers only 99.3486%; no carvers 99.7003% / fair 99.9544%; full 99.0496% / fair 99.3079% | stripped same |
+| blocks areas carvers (full suite) | 99.99962% (120 differ) | lower: see below |
+| blocks stripped surface (full suite) | 25,165,811/25,165,824 (99.99995%) | same |
+
+The areas world (`refgen-areas.mjs`) isn't tick-frozen, so how much water and lava flows before the save varies run to run:
+all 120 blocks are flowing water/lava (level ≠ 0) and one random-tick grass → dirt, the categories listed under "Biomes, material
+rules, carvers". A second run of the same command (`server-20261130-areas-nfs-rerun`, kept beside it) gives 99.99984% (50
+differ, the same kinds). Not a generator change.
+
+Outside the suite, on the same data: beardifier 983,040/983,040; structure starts 529/529 (−128..127), 31 starts / 2,959 pieces
+(−32..31), seeds 1 and −417… 323/323 (29,247 pieces) and 353/353 (28,987); strongholds 128/128 rings; `/locate` 99/99 for each
+of the three seeds, Nether 30/30, End 15/15; finder worker 69/69; strongholds-test 0 wrong; spawn (seed finder and level.dat)
+all match; feature order 171/171; Nether / End: terrain 100% (`dims-nfs`, `dims-stripped`), features 99.90296% / 97.857%
+(Nether, 332 chunks) and 100% (End, 401), with structures 99.88316% (Nether) and 100% (End); Nether starts 290/290 (2,653
+pieces), End 4/4 in the default range; structure blocks Nether 100% (316,558), End cities 100% (71,352); `struct` world (1,982
+chunks) 99.7013% inside structure boxes, `struct2` (1,075 chunks) 99.9349%; render states 100% (`struct`, `full`); sweeps:
+terrain 99.9993–100% in all 26 areas; loot 294/300 slot for slot (the abandoned-camp and stronghold-library cases of the
+backlog, and two dungeons the scan doesn't report).
 
 ---
 
@@ -528,6 +615,11 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
 - Verification (seed 20261130, 26.4-pre-2 worlds): stripped 99.99995%, carvers 99.99965% (256 chunks; the same fluid-tick
   blocks as 26.3), stored biomes 100%, features (tick-frozen, 196 chunks) spawn 99.784% blocks / 98.06% feature blocks, ice
   caves (-11..2, -227..-214) 99.888% / 98.83%, features + structures (64 chunks) 99.646%.
+- **26.4 release** (2026-12-08, this PC): its worldgen data and tags are byte-identical to pre-2's and its structure templates
+  differ only in DataVersion; the generated tables (`gen-biome-params`, `gen-block-defaults`, `gen-block-info`) come out
+  unchanged. Against release worlds: stripped 99.99995%, carvers 99.99965%, stored biomes 100%, features spawn 99.81906% /
+  98.307%, ice caves 99.92193% / 99.221% (`icecaves` world), features + structures 99.67499%, feature order 197/197, feature
+  types agree (55). Its data packs need format 129 (pre-2: 128).
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
 
