@@ -166,10 +166,10 @@ FEATURES.iceberg = (K, j) => {
       const t = yo < 3 + r.nextIntBound(6) ? half(yo) : yo;
       scale = fr(fr(1.0 - fr(t / fr(fr(h * k) * fr(0.4)))) * w);
     }
-    return Math.ceil(fr(scale / 2.0));
+    return Math.ceil(fr(scale / 2.0)) | 0;
   };
-  const radEllipse = (yo, h, w) => Math.ceil(fr(fr(fr(1.0 - fr(fr(Math.pow(yo, 2.0)) / fr(h * 1.0))) * w) / 2.0));
-  const radSteep = (r, yo, h, w) => { const k = fr(1.0 + fr(r.nextFloat() / 2.0)); return Math.ceil(fr(fr(fr(1.0 - fr(yo / fr(h * k))) * w) / 2.0)); };
+  const radEllipse = (yo, h, w) => Math.ceil(fr(fr(fr(1.0 - fr(fr(Math.pow(yo, 2.0)) / fr(h * 1.0))) * w) / 2.0)) | 0;
+  const radSteep = (r, yo, h, w) => { const k = fr(1.0 + fr(r.nextFloat() / 2.0)); return Math.ceil(fr(fr(fr(1.0 - fr(yo / fr(h * k))) * w) / 2.0)) | 0; };
   const sdCircle = (xo, zo, radius, r) => { const off = fr(fr(10.0 * Math.min(Math.max(r.nextFloat(), fr(0.2)), fr(0.8))) / radius); return off + Math.pow(xo, 2.0) + Math.pow(zo, 2.0) - Math.pow(radius, 2.0); };
   const sdEllipse = (xo, zo, lx, lz, a, c, ang) => Math.pow(((xo - lx) * Math.cos(ang) - (zo - lz) * Math.sin(ang)) / a, 2.0) + Math.pow(((xo - lx) * Math.sin(ang) + (zo - lz) * Math.cos(ang)) / c, 2.0) - 1.0;
   const ellC = (yo, h, c) => (yo > 0 && h - yo <= 3 ? c - (4 - (h - yo)) : c);
