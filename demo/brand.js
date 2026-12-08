@@ -6,5 +6,6 @@ export const LOGO = 'SEEDCRAFT';           // the big title-screen word
 export const EDITION = 'EXPLORER';         // the small banner under it
 export const VERSION = '0.1.0';
 export const REPO = 'https://github.com/mrdarrengriffin/seedcraft';   // linked from the top bar and the About screen
+export const COFFEE = 'https://buymeacoffee.com/mrdarrengriffin';   // the About screen's tip jar link
 export const SPLASHES = ['Open source!', 'Seed-perfect terrain!', 'Now in 3D!', 'Reads your own jar!', 'Nothing to install!', 'Fly into caves!',
     'Find the nearest village!', 'Made with WebGL 2!', 'Zero dependencies!', 'Try seed 0!', 'Press F3!', 'Also try the 2D map!'];

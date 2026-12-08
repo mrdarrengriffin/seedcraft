@@ -6,7 +6,7 @@ import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
-import {toolBySlug, REPO, NAME, SITE, DISCLAIMER} from '../data/tools';
+import {toolBySlug, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
 import OG_CARDS from '../data/og-cards.json';
 
@@ -88,7 +88,7 @@ const t = tool ? toolBySlug(tool) : undefined;
     <p class="disclaimer">{DISCLAIMER}</p>
     <p>{NAME} is free and open source (MIT licence), with no ads and no sign-up. Game files are never hosted here: tools that need them read them in your browser, from Mojang's servers or your own copy.</p>
     <nav aria-label="Site">
-      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a>
+      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
     </nav>
   </div>
 </footer>

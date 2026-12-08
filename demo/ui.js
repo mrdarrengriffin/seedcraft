@@ -2,7 +2,7 @@
 // Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
-import {NAME, VERSION, REPO} from './brand.js';
+import {NAME, VERSION, REPO, COFFEE} from './brand.js';
 import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
@@ -134,7 +134,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
-    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''} · version ${VERSION}</p>
+    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${VERSION}</p>
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>

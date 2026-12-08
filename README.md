@@ -202,6 +202,11 @@ npm run check        # the Explorer's modulepreload list is up to date
 [CONTRIBUTING.md](CONTRIBUTING.md) covers adding a tool, engine changes, the Worker and releases. [CLAUDE.md](CLAUDE.md) is the
 architecture map and the project's rules, for people and coding agents.
 
+## ☕ Support
+
+Seedcraft has no ads and never will. If it's saved you some time and you'd like to say thanks, you can
+[buy me a coffee](https://buymeacoffee.com/mrdarrengriffin). Bug reports, ideas and pull requests help just as much.
+
 ## 🙏 Credits
 
 Built on what open-source seed tools taught everyone: [Cubiomes](https://github.com/Cubitect/cubiomes) (biome and structure

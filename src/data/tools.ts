@@ -112,6 +112,7 @@ export const TOOLS: Tool[] = [
 
 export const SITE = 'https://seedcraft.app';
 export const REPO = 'https://github.com/mrdarrengriffin/seedcraft';
+export const COFFEE = 'https://buymeacoffee.com/mrdarrengriffin';   // the owner's tip jar (footer, README, the Explorer's About screen)
 export const NAME = 'Seedcraft';
 export const DISCLAIMER = 'NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.';
 
