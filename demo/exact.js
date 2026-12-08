@@ -158,21 +158,25 @@ export function mapKeyOf(pack, seed, dim = 'overworld') {
 export const mapKeyFrom = (code, mapFp, seed, dim = 'overworld') => `m|${GENERATOR_VERSION}|${code ?? 'nocode'}|${mapFp}|${seed}|${dim === 'overworld' ? '' : dim + '|'}`;
 /** A saved map tile (ExactWorld.mapTile: biome ids, then the coarse height grid as f32) back to what mapTile returns; null if
  *  it isn't one. The page reads saved tiles itself too (main.js), with the same code. */
-export function decodeMapTile(b, S, dim = 'overworld', bpp = 0) {
+export function decodeMapTile(b, S, dim = 'overworld', bpp = 0, water = false) {
     const HG = S / 8 + 1;
     if (!b || b.length !== S * S + HG * HG * 4) return null;
     const ids = b.slice(0, S * S), heights = new Float32Array(b.slice(S * S).buffer);
-    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000, bpp), ids, heights, hg: HG, cached: true};
+    return {px: mapPixels(ids, heights, HG, S, dim, dim === 'overworld' ? SEA : -1000, bpp, water), ids, heights, hg: HG, cached: true};
 }
 /** A 2D map tile's pixels from its biome ids and coarse height grid (flat colours, hill shading; water in depth steps).
  *  Every zoom level stays crisp: each pixel shows its own biome (zoomed far out, the one the tile job chose for it by
  *  vote), never a blend of its neighbours (that blurred the far-out map; the owner prefers it sharp). */
-export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0) {   // bpp: kept for callers; every level draws alike
+// water: a single-biome world, where the one biome's colour would hide the seas and lakes: ground below sea level is drawn in
+// the ocean colours (deep past 20 blocks; frozen ones for icy biomes), as the oceans of a normal world are
+const WATER_COL = ['ocean', 'deep_ocean', 'frozen_ocean', 'deep_frozen_ocean'].map(n => BIOME_COLORS[VB.indexOf('minecraft:' + n)]);
+const ICY = new Set(VB.map((n, i) => /snowy|frozen|ice|grove|jagged_peaks/.test(n) ? i : -1).filter(i => i >= 0));
+export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0, water = false) {   // bpp: kept for callers; every level draws alike
     const px = new Uint8ClampedArray(S * S * 4);
     for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
         const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
         const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
-        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : BIOME_COLORS[ids[j * S + i]];
+        const c = dim === 'end' && h <= MINY + 1 ? END_VOID : water && h < sea ? WATER_COL[(sea - h > 20 ? 1 : 0) + (ICY.has(ids[j * S + i]) ? 2 : 0)] : BIOME_COLORS[ids[j * S + i]];
         const s = mapShade(h, sea), o = (j * S + i) * 4;
         px[o] = c[0] * s; px[o + 1] = c[1] * s; px[o + 2] = c[2] * s; px[o + 3] = 255;
     }
@@ -240,6 +244,7 @@ export class ExactWorld {
         // generator even when nobody bumped GENERATOR_VERSION) + game-data fingerprint (every byte, not sampled) + seed +
         // pipeline flags. Entries under any other prefix are never read; each entry also carries its full key (checked on read).
         this.dim = dim;   // #dim (demo/dimension.js): which dimension's generator (demo/vanilla/dimensions.js)
+        this.mapWater = pack?.worldType === 'single_biome' && dim === 'overworld';   // a single-biome map draws its seas (mapPixels)
         this.ckey = generatorId(pack, seed, features, structures, dimKey(dim, cut));
         this.genId = this.ckey;
         const t0 = performance.now();
@@ -678,14 +683,14 @@ export class ExactWorld {
             const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
             ids[j * S + i] = this.biomeAt(x0 + i * bpp, z0 + j * bpp, h);
         }
-        const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea, bpp);
+        const px = mapPixels(ids, Hc, HG, S, this.dim, this.sea, bpp, this.mapWater);
         return {px, ids, heights: Hc, hg: HG};
     }
     /** biomeTile, kept in IndexedDB (biome ids + height grid, ~1 KB compressed): a revisited map draws without generating. */
     async mapTile(tx, tz, bpp, S, tried = false) {   // tried: the page already looked it up in IndexedDB (and missed)
         const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
         // (that lookup here, a miss, was ~70% of a tile's time in the browser: IndexedDB reads from eight workers queue up)
-        if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp); if (t) return t; }
+        if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp, this.mapWater); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
         if (key) { const b = new Uint8Array(S * S + HG * HG * 4); b.set(r.ids); b.set(new Uint8Array(r.heights.buffer, r.heights.byteOffset, HG * HG * 4), S * S); cachePut(key, b); }
         return r;

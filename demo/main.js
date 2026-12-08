@@ -358,7 +358,7 @@ function readSavedTiles(prefix, keys) {
         const got = await cacheGetRaw(keys.map(k => prefix + k));
         await Promise.all(keys.map(async k => {
             try {
-                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION, Number(k.split(',')[0]));
+                const v = got.get(prefix + k), t = v && decodeMapTile(await inflateEntry(v), MAP_TILE, DIMENSION, Number(k.split(',')[0]), genPack?.worldType === 'single_biome' && DIMENSION === 'overworld');
                 if (!t) savedMissed();
                 if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
                 const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
