@@ -2045,6 +2045,9 @@ function draw3D(c) {
             calls++; tris += t.tris;
         }
     }
+    // other opaque things in the world, on the same depth buffer (the Server map's players: player-models.js), then the state
+    // the translucent pass expects
+    if (globalThis.__draw3dExtra && !holeTest) { globalThis.__draw3dExtra(gl, c, DIMENSION); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.enable(gl.CULL_FACE); }
     gpuEnd(); gpuBegin('translucent');
     if (visible.length) {   // translucent: water, stained glass, ice — blended, no depth writes (holes: drawn solid)
         gl.useProgram(faceProg.p); if (!holeTest) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }

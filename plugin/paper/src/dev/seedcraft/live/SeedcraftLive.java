@@ -333,9 +333,10 @@ public final class SeedcraftLive extends JavaPlugin {
                 var l = p.getLocation();
                 s.append(first ? "" : ",").append("{\"name\":").append(str(p.getName())).append(",\"dim\":").append(str(dimOf(p.getWorld())))
                     .append(",\"x\":").append(r1(l.getX())).append(",\"y\":").append(r1(l.getY())).append(",\"z\":").append(r1(l.getZ()))
-                    .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
+                    .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
                 var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
                 if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
+                if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));
                 s.append('}');
                 first = false;
             }

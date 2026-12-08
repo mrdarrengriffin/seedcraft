@@ -6,6 +6,7 @@
 // The link /seedcraft link gives is /server-map/#server=<plugin address>&key=<key>. The key leaves the address bar at once: it's
 // kept in memory only and sent only to that server.
 import './markers.js';   // (its frame hook moves the players' markers too)
+import {playerRenderer} from './player-models.js';
 
 const $ = id => document.getElementById(id);
 const app = () => globalThis.__app;
@@ -56,6 +57,7 @@ function statusText() {
 const DELAY = 150;
 const layer = $('markers') ?? document.body;
 const people = new Map();   // name → {samples: [{t, x, y, z, yaw}], dim, el, row, info, skin}
+globalThis.__serverMap = {people};   // (for tests and the console)
 const FACING = ['south', 'south-west', 'west', 'north-west', 'north', 'north-east', 'east', 'south-east'];
 const facing = yaw => FACING[((Math.round(yaw / 45) % 8) + 8) % 8];
 const where = (s, dim) => `${Math.round(s.x)}, ${Math.round(s.y)}, ${Math.round(s.z)} · facing ${facing(s.yaw)}${dim === 'overworld' ? '' : ' · ' + (DIMS[dim] ?? dim)}`;
@@ -66,12 +68,14 @@ pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; dis
   #markers .mk-live canvas { width: 24px; height: 24px; image-rendering: pixelated; border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); background: #555; }
   #markers .mk-live .nm { font: 600 var(--fs-meta) / var(--lh-meta) var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); }
   #markers .mk-live .at { font: var(--fs-meta) / 1.2 var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--text-muted); }
-  .live-players canvas { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }`;
+  .live-players canvas { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }
+  .live-players li { flex-wrap: wrap; } .live-players .who { flex: 1 1 calc(100% - 32px); }
+  .live-players .btn { flex: 1; } .live-players .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }`;
 document.head.append(pcss);
 
 function players(list) {
     const now = performance.now(), names = new Set(list.map(p => p.name));
-    for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); }
+    for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); if (following === n) follow(null); }
     for (const p of list) {
         let P = people.get(p.name);
         if (!P) {
@@ -81,14 +85,17 @@ function players(list) {
             el.addEventListener('click', () => goTo(p.name));
             layer.append(el);
             const row = document.createElement('li'), small = document.createElement('canvas'); small.width = small.height = 8;
-            row.innerHTML = `<span class="who">${esc(p.name)}<br><span class="note"></span></span><button class="btn" type="button">Go to</button>`;
-            row.prepend(small); row.querySelector('button').addEventListener('click', () => goTo(p.name));
+            row.innerHTML = `<span class="who">${esc(p.name)}<br><span class="note"></span></span><button class="btn" type="button" data-act="go">Go to</button>` +
+                `<button class="btn" type="button" data-act="follow" aria-pressed="false" data-tip="Keep the view on them as they move">Follow</button>`;
+            row.prepend(small);
+            row.querySelector('[data-act=go]').addEventListener('click', () => { follow(null); goTo(p.name); });
+            row.querySelector('[data-act=follow]').addEventListener('click', () => follow(following === p.name ? null : p.name));
             $('playersList').append(row);
-            P = {samples: [], el, row, info: el.querySelector('.at'), rowInfo: row.querySelector('.note'), faces: [face, small]};
+            P = {samples: [], el, row, info: el.querySelector('.at'), rowInfo: row.querySelector('.note'), faces: [face, small], skin: null};
             people.set(p.name, P);
-            drawFace(p, P.faces);
+            loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); });
         }
-        const s = P.samples, last = s[s.length - 1], smp = {t: now, x: p.x, y: p.y, z: p.z, yaw: p.yaw};
+        const s = P.samples, last = s[s.length - 1], smp = {t: now, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0};
         if (P.dim !== p.dim) s.length = 0;   // (another dimension: no gliding there)
         else if (last && now - last.t > 300) s.push({...last, t: now - 200});   // (moving again after a pause: from where they stood)
         s.push(smp); P.dim = p.dim;
@@ -104,7 +111,8 @@ function at(P, t) {
     for (let i = s.length - 1; i > 0; i--) if (s[i - 1].t <= t) {
         const a = s[i - 1], b = s[i]; if (t >= b.t) return b;
         const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;
-        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k};
+        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k,
+            moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.05};
     }
     return s[s.length - 1];
 }
@@ -112,29 +120,57 @@ let lastInfo = 0;
 const mk = globalThis.__markers, frame0 = mk.frame;
 mk.frame = v => {
     frame0(v);
-    const now = performance.now(), W = innerWidth, H = innerHeight, info = now - lastInfo > 200;
+    const a = app(), now = performance.now(), W = innerWidth, H = innerHeight, info = now - lastInfo > 200, in3d = a?.mode !== '2d';
     if (info) lastInfo = now;
-    for (const P of people.values()) {
-        const q = P.dim === v.dimension ? at(P, now - DELAY) : null, p = q && v.project(q.x, q.y + 2.2, q.z);
+    for (const [name, P] of people) {
+        const q = P.dim === v.dimension ? at(P, now - DELAY) : null;
+        P.now = q;
+        if (q && following === name && a) a.goto(q.x, q.z);   // (Follow: the view's centre on them, every frame)
+        // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js)
+        const p = q && v.project(q.x, q.y + (in3d ? 2.05 : 0), q.z);
         const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60;
         if (P.el.hidden === show) P.el.hidden = !show;
         if (!show) continue;
-        P.el.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, -14px)`;   // (the face on the spot)
+        if (P.faces[0].hidden !== in3d) P.faces[0].hidden = in3d;
+        P.el.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, ${in3d ? '-100%' : '-14px'})`;
         if (info) P.info.textContent = where(q, P.dim);
     }
 };
 function goTo(name) {
     const P = people.get(name), s = P?.samples.at(-1), a = app(); if (!s || !a) return;
     if (a.dimension !== P.dim && DIMS[P.dim]) a.switchDimension(P.dim);
-    a.goto(Math.floor(s.x), Math.floor(s.z));
+    a.goto(s.x, s.z);
 }
+// Follow: one player at a time; a drag, wheel, key or another action on the view stops it
+let following = null;
+function follow(name) {
+    following = name;
+    if (name) goTo(name);
+    for (const [n, P] of people) P.row.querySelector('[data-act=follow]').setAttribute('aria-pressed', String(n === name));
+}
+for (const ev of ['pointerdown', 'wheel']) $('view')?.addEventListener(ev, () => following && follow(null), {passive: true});
+addEventListener('keydown', e => { if (following && !e.target.closest?.('input, select, textarea')) follow(null); });
 
+// ---- the players in the 3D world: main.js draws them with its own renderer, after the opaque chunks (player-models.js) ------
+let drawPlayers = null;
+globalThis.__draw3dExtra = (gl, c, dim) => {
+    if (!people.size) return;
+    if (!drawPlayers) { try { drawPlayers = playerRenderer(gl); } catch (e) { console.warn('players: no 3D models', e); globalThis.__draw3dExtra = null; return; } }
+    const t = performance.now() / 1000, list = [];
+    for (const P of people.values()) {
+        const q = P.now; if (!q || P.dim !== dim || !P.skin) continue;
+        P.walk = (P.walk ?? 0) + ((q.moving ? 1 : 0) - (P.walk ?? 0)) * 0.15;   // (eases in and out of the walk)
+        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk, t, skin: {img: P.skin.bmp, slim: P.skin.slim, cape: P.skin.cape}});
+    }
+    drawPlayers(c, list, Math.max(0.35, app()?.sun ?? 1));
+};
 // the face: the skin's 8 x 8 face and its hat layer, from the server's profile (textures.minecraft.net sends CORS), or the
 // game's default skin for the player's UUID (read from Mojang's jar in this browser, as the player tool does)
 const SKINS = /^assets\/minecraft\/textures\/entity\/(player\/(wide|slim)\/[a-z]+|equipment\/wings\/elytra)\.png$/;   // (the player tool's set: one shared cache)
 const DEFAULTS = ['alex', 'ari', 'efe', 'kai', 'makena', 'noor', 'steve', 'sunny', 'zuri'];
 let defaults = null;
-function defaultSkin(uuid) {
+/** The game's default skin for a UUID (Math.floorMod(uuid.hashCode(), 18) into its table): {bytes, slim}. */
+async function defaultSkin(uuid) {
     const hex = (uuid ?? '').replace(/-/g, '');
     let id = 'wide/steve';
     if (hex.length === 32) {
@@ -143,19 +179,19 @@ function defaultSkin(uuid) {
         id = (i < 9 ? 'slim/' : 'wide/') + DEFAULTS[i % 9];
     }
     defaults ??= import('./jar.js').then(j => j.readJarFiles({version: 'release', tag: 'skins', match: SKINS})).then(r => r.files);
-    return defaults.then(files => files.get(`assets/minecraft/textures/entity/player/${id}.png`));
+    return {bytes: (await defaults).get(`assets/minecraft/textures/entity/player/${id}.png`), slim: id.startsWith('slim/')};
 }
-async function drawFace(p, canvases) {
-    let bmp = null;
-    try {
-        if (p.skin && /^https?:\/\/textures\.minecraft\.net\//.test(p.skin)) bmp = await createImageBitmap(await (await fetch(p.skin.replace(/^http:/, 'https:'), {mode: 'cors', credentials: 'omit'})).blob());
-    } catch { /* the default below */ }
-    try { if (!bmp) { const b = await defaultSkin(p.uuid); if (b) bmp = await createImageBitmap(new Blob([b], {type: 'image/png'})); } } catch { /* grey */ }
-    if (!bmp) return;
-    for (const c of canvases) {
-        const x = c.getContext('2d'); x.imageSmoothingEnabled = false;
-        x.drawImage(bmp, 8, 8, 8, 8, 0, 0, 8, 8); x.drawImage(bmp, 40, 8, 8, 8, 0, 0, 8, 8);
-    }
+const texture = async url => /^https?:\/\/textures\.minecraft\.net\//.test(url ?? '')
+    ? createImageBitmap(await (await fetch(url.replace(/^http:/, 'https:'), {mode: 'cors', credentials: 'omit'})).blob()) : null;
+/** A player's skin: {bmp, slim, cape}, from their profile's textures, else the default skin for their UUID. */
+async function loadSkin(p) {
+    try { const bmp = await texture(p.skin); if (bmp) return {bmp, slim: !!p.slim, cape: await texture(p.cape).catch(() => null)}; } catch { /* the default */ }
+    try { const d = await defaultSkin(p.uuid); if (d.bytes) return {bmp: await createImageBitmap(new Blob([d.bytes], {type: 'image/png'})), slim: d.slim, cape: null}; } catch { /* none */ }
+    return null;
+}
+function drawFace(bmp, c) {
+    const x = c.getContext('2d'); x.imageSmoothingEnabled = false;
+    x.drawImage(bmp, 8, 8, 8, 8, 0, 0, 8, 8); x.drawImage(bmp, 40, 8, 8, 8, 0, 0, 8, 8);
 }
 
 // ---- connecting -------------------------------------------------------------------------------------------------------------
