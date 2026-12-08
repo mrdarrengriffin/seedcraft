@@ -1373,6 +1373,48 @@ ${per(k => `      c${k}_000 = c${k}_010; c${k}_100 = c${k}_110; c${k}_001 = c${k
 }
 
 // ------------------------------------------------------------------ batched point path (2D map)
+/** A spline (SplineSampler) as generated code, run over n points: (coords: Float64Array per coordinate, out, n). One small
+ *  function per spline node (a shared sub-spline once), with the same arithmetic as SplineSampler.sample in the same order:
+ *  the binary search unrolled into its comparisons, the constant parts (dx, d·dx) worked out here exactly as sample() does.
+ *  null where code can't be generated. */
+function compileSplineMany(s) {
+  if (!CODEGEN) return null;
+  const num = v => (Object.is(v, -0) ? '-0' : String(v));
+  const names = new Map(), defs = [], args = s.samplers.map((_, ci) => 'c' + ci).join(', ');
+  function fn(node) {   // the name of the function computing node (null for a constant)
+    if (node.k !== undefined) return null;
+    let name = names.get(node);
+    if (name) return name;
+    name = 'f' + names.size; names.set(node, name);
+    const loc = node.locations, last = loc.length - 1, x = 'c' + node.ci, der = node.derivatives, lines = [];
+    const val = child => { const f = fn(child); return f ? `${f}(${args})` : num(child.k); };
+    const branch = start => {
+      if (start < 0 || start === last) {
+        const i = start < 0 ? 0 : last, d = der[i];
+        lines.push(d === 0 ? `return ${val(node.values[i])};` : `return fr(${val(node.values[i])} + fr(${num(d)} * fr(${x} - ${num(loc[i])})));`);
+        return;
+      }
+      const x1 = loc[start], dx = fr(loc[start + 1] - x1), c1 = fr(der[start] * dx), c2 = fr(-der[start + 1] * dx);
+      lines.push(`{ const y1 = ${val(node.values[start])}, y2 = ${val(node.values[start + 1])}, t = fr(fr(${x} - ${num(x1)}) / ${num(dx)}), dy = fr(y2 - y1), a = fr(${num(c1)} - dy), b = fr(${num(c2)} + dy);`
+        + ` return fr(fr(y1 + fr(t * fr(y2 - y1))) + fr(fr(t * fr(1 - t)) * fr(a + fr(t * fr(b - a))))); }`);
+    };
+    // Mth.binarySearch(0, n, i -> x < loc[i]) - 1, unrolled
+    const search = (from, len) => {
+      if (len <= 0) { branch(from - 1); return; }
+      const half = len >> 1, mid = from + half;
+      lines.push(`if (${x} < ${num(loc[mid])}) {`); search(from, half); lines.push('} else {'); search(mid + 1, len - half - 1); lines.push('}');
+    };
+    search(0, loc.length);
+    defs.push(`function ${name}(${args}) {\n${lines.join('\n')}\n}`);
+    return name;
+  }
+  const root = fn(s.root);
+  if (!root) return null;
+  const head = s.samplers.map((_, ci) => `const C${ci} = coords[${ci}];`).join(' ');
+  const loop = `for (let p = 0; p < n; p++) out[p] = ${root}(${s.samplers.map((_, ci) => `C${ci}[p]`).join(', ')});`;
+  try { return new Function('fr', `${defs.join('\n')}\nreturn (coords, out, n) => { ${head} ${loop} };`)(fr); }
+  catch (e) { console.warn('spline codegen', e); return null; }
+}
 /** Work out ahead, in one batch per noise, the noise values the point path (sampleValue) of `samplers` will ask for at the n
  *  points (X, Y, Z: Float64Array block coordinates), and leave them with their noises (NoiseStack.remember). The point path
  *  then runs as before, one point at a time after noise.js setMemoPoint(i); each noise call whose coordinates match the
@@ -1443,6 +1485,8 @@ export function prepareMany(samplers, X, Y, Z, n) {
     if (s instanceof SplineSampler) {
       const coords = s.samplers.map(c => many(c, Yc)); if (coords.some(c => !c)) return null;
       const out = new Float64Array(n);
+      const fast = s._many === undefined ? (s._many = compileSplineMany(s)) : s._many;
+      if (fast) { fast(coords, out, n); return out; }
       let p = 0; const input = ci => coords[ci][p];
       for (; p < n; p++) out[p] = SplineSampler.sample(s.root, input);
       return out;
