@@ -163,8 +163,9 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 - **`main` auto-deploys to seedcraft.app** (Workers Builds: `npm run build`, then `npx wrangler deploy`). Push to `main` only
   verified work. Work on a branch or worktree; merge when it's checked.
 - **Branch previews.** Every other branch pushed to GitHub is built and deployed by Workers Builds to its own preview URL
-  (`<branch>-seedcraft-explorer.<account>.workers.dev`; `wrangler.jsonc` `preview_urls`), with the real headers, `/api/`
-  Worker and secrets, but no edge cache and no analytics. For a feature the owner should try, push its branch, share the
+  (Cloudflare Previews, `npx wrangler preview`; the link is on the branch's check on GitHub). `wrangler.jsonc` `previews`
+  gives them their own rate limiters; secrets are separate from production's. Real headers and `/api/` Worker, but no edge
+  cache and no analytics. For a feature the owner should try, push its branch, share the
   preview link, and merge to `main` only after they've seen it.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
