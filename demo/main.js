@@ -332,6 +332,19 @@ const pickCached = versions => { const v = versions.filter(k => String(k).starts
 const mapFpKey = dataKey => 'seedx-mapfp:' + dataKey;
 let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved data; dataKey: the IndexedDB key of the game data in use
 const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
+// Map tiles kept in memory, least recently drawn first out: ~21 KB each (64x64 RGBA bitmap + biome ids + height grid), within a
+// budget from the device's memory (navigator.deviceMemory, GB, at most 8): 24 MB a GB, 48-192 MB, i.e. ~2,300-9,400 tiles.
+// An evicted tile is looked up in IndexedDB again (not made again) if it comes back into view.
+const MAP_TILE_CAP = Math.round(Math.min(192, Math.max(48, (navigator.deviceMemory ?? 4) * 24)) * 1024 / 21);
+function trimMapTiles() {
+    if (mapTiles.size <= MAP_TILE_CAP) return;
+    const prefix = savedMapPrefix();
+    for (const [k, b] of mapTiles) {
+        if (mapTiles.size <= MAP_TILE_CAP) break;
+        b.close(); mapTiles.delete(k); mapInfo.delete(k);
+        if (prefix) savedTried.delete(prefix + k);
+    }
+}
 /** Resolves true when this visit's map is probably saved (saved game data whose map fingerprint is remembered). */
 const bootMapP = (async () => {
     if (params.has('approx') || params.has('procedural') || params.has('version') || params.has('data') || WORLD_TYPE !== 'normal' || !PERSIST) return false;
@@ -363,7 +376,7 @@ function readSavedTiles(prefix, keys) {
                 if (!t || me !== mapEpoch || savedMapPrefix() !== prefix) return;
                 const bitmap = await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE));
                 if (me !== mapEpoch || savedMapPrefix() !== prefix) return bitmap.close();
-                mapTiles.get(k)?.close(); mapTiles.set(k, bitmap); mapInfo.set(k, {ids: t.ids, heights: t.heights, hg: t.hg});
+                mapTiles.get(k)?.close(); mapTiles.delete(k); mapTiles.set(k, bitmap); mapInfo.set(k, {ids: t.ids, heights: t.heights, hg: t.hg}); trimMapTiles();
                 if (!stats.savedTiles++) mark('saved1');
             } catch { /* unreadable: the workers make it */ }
             finally { if (me === mapEpoch) pendingMap.delete(k); }
@@ -904,7 +917,7 @@ function schedule(c, W, H) {
             jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp, tried: !!prefix},
                 done: d => { if (me !== mapEpoch) return d.bitmap.close(); pendingMap.delete(key); if (!stats.mapBuilt) mark('tile1'); mapTiles.set(key, d.bitmap); stats.mapBuilt++; stats.mapMs = (stats.mapMs ?? 0) + (d.ms ?? 0);
                     if (d.ids) mapInfo.set(key, {ids: d.ids, heights: d.heights, hg: d.hg});
-                    while (mapTiles.size > 1800) { const [k, b] = mapTiles.entries().next().value; b.close(); mapTiles.delete(k); mapInfo.delete(k); } }});
+                    trimMapTiles(); }});
         } };
         // holding (the map is only the backdrop of "Loading 3D"): the coarse levels only, a few tiles
         if (mapOn) (holding ? levels.slice(0, -1) : levels).forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
@@ -1281,16 +1294,19 @@ function drawMap(W, H, dpr) {
     ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
     for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
         const x = tx * span - cam.x, y = tz * span - cam.z;
-        let bmp = mapTiles.get(bpp + ',' + tx + ',' + tz);
+        const key = bpp + ',' + tx + ',' + tz;
+        let bmp = mapTiles.get(key);
         mapWant++;
-        if (bmp) { mapHave++; ctx.drawImage(bmp, x, y, span + pad, span + pad); continue; }
+        if (bmp) { mapHave++; mapTiles.delete(key); mapTiles.set(key, bmp); ctx.drawImage(bmp, x, y, span + pad, span + pad); continue; }   // most recently drawn last (trimMapTiles)
         const old = staleMap.get(bpp + ',' + tx + ',' + tz);
         if (old) { ctx.drawImage(old, x, y, span + pad, span + pad); continue; }
         const m = {covered: false, n: new Map()};
         missing.set(tx + ',' + tz, m);
         for (let pb = bpp * 2; pb <= MAX_BPP * 4; pb *= 2) {   // finest ready ancestor stands in
             const pspan = MAP_TILE * pb, ptx = Math.floor(tx * span / pspan), ptz = Math.floor(tz * span / pspan);
-            bmp = mapTiles.get(pb + ',' + ptx + ',' + ptz); if (!bmp) continue;
+            const pk = pb + ',' + ptx + ',' + ptz;
+            bmp = mapTiles.get(pk); if (!bmp) continue;
+            mapTiles.delete(pk); mapTiles.set(pk, bmp);
             ctx.drawImage(bmp, (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
             if (opts.tint) { ctx.strokeStyle = 'rgba(255,80,80,.8)'; ctx.lineWidth = 2 / z; ctx.strokeRect(x, y, span, span); }
             m.covered = true; break;
