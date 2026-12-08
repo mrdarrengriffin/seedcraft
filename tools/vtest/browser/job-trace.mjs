@@ -6,7 +6,7 @@
 //      CLEARCHUNKS=1 (forget the finished-chunk cache first), MAX (ms, 40000), EXTRA (appended to the link)
 import {spawn} from 'node:child_process'; import fs from 'node:fs';
 const label = process.argv[2] ?? 'run', env = (k, d) => process.env[k] ?? d;
-const BASE = env('BASE', 'http://127.0.0.1:8811/demo/'), PORT = Number(env('PORT', 9611)), W = 1400, H = 850, MAX = Number(env('MAX', 40000));
+const BASE = env('BASE', 'http://127.0.0.1:8811/demo/'), PORT = Number(env('PORT', 9611)), W = Number(env('W', 1400)), H = Number(env('H', 850)), MOBILE = env('MOBILE', '0') === '1', MAX = Number(env('MAX', 40000));
 const PROFILE = env('PROFILE', process.env.TEMP + '/seedcraft-speed-a446'), OUT = env('OUT', '.'), SCEN = env('SCEN', 'link');
 const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', `--remote-debugging-port=${PORT}`, '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist',
     '--no-first-run', '--no-default-browser-check', `--window-size=${W},${H}`, `--user-data-dir=${PROFILE}`, 'about:blank']);
@@ -36,7 +36,8 @@ const INJECT = `(() => {
 })();`;
 try {
     await send('Page.enable'); await send('Runtime.enable');
-    await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: 1, mobile: false});
+    await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: 1, mobile: MOBILE});
+    if (MOBILE) await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     if (process.env.CLEARCHUNKS === '1') {
         await send('Page.navigate', {url: new URL('/favicon.ico', BASE).href}); await sleep(500);
         console.log('cleared', await ev(`new Promise(r => { const q = indexedDB.deleteDatabase('exact-chunks'); q.onsuccess = () => r('ok'); q.onerror = () => r('err'); q.onblocked = () => r('blocked'); })`));
@@ -46,6 +47,18 @@ try {
     let zoomAt = 0;
     if (SCEN === 'link') await send('Page.navigate', {url: BASE + hero + '&dist=130&tilt=0.3&yaw=0.7' + extra});
     else if (SCEN === 'fly') await send('Page.navigate', {url: BASE + '#seed=20261130&fly=-36,-2,0,0.6,-0.1' + extra});
+    else if (SCEN === 'pan') {   // the map drawn, then panned 4000 blocks east over 4 s: tiles in view over time, frames
+        await send('Page.navigate', {url: BASE + hero + '&dist=3200&tilt=0.3&yaw=0.7' + extra});
+        for (let t = Date.now(); Date.now() - t < 120000; await sleep(250)) if (await ev(`!!(globalThis.__app?.ready && __demo?.stats?.mapWant && __demo.stats.mapHave === __demo.stats.mapWant)`)) break;
+        await sleep(2000);
+        const t0 = await ev(`(() => { const c = __app.cam, x0 = c.x, t0 = performance.now(); const f = now => { const t = Math.min(1, (now - t0) / 4000); c.x = x0 + 4000 * t; if (t < 1) requestAnimationFrame(f); }; requestAnimationFrame(f); return t0; })()`);
+        const line = [];
+        for (let i = 0; i < 32; i++) { await sleep(250); const s = await ev(`(() => { const s = __demo.stats; return [Math.round(performance.now() - ${t0}), s.mapHave ?? 0, s.mapWant ?? 0]; })()`); line.push(s); }
+        const full = line.find(([t, h, w]) => t > 4000 && h >= w);
+        const fr = await ev(`JSON.stringify(__trace.frames.filter(([t]) => t > ${t0}).map(f => f[1]))`), F = JSON.parse(fr);
+        console.log(`pan: map covered ${full ? full[0] + ' ms after the pan began' : 'not within 8 s'}; frames ${F.length}, over 50 ms ${F.filter(d => d > 50).length}, longest ${Math.max(...F)} ms; coverage while panning ${line.filter(([t]) => t <= 4000).map(([, h, w]) => w ? Math.round(100 * h / w) : 0).join(' ')}%`);
+        process.exitCode = 0; throw 'done';
+    }
     else {
         await send('Page.navigate', {url: BASE + hero + '&dist=3200&tilt=0.3&yaw=0.7' + extra});
         for (let t = Date.now(); Date.now() - t < 120000; await sleep(250)) if (await ev(`!!(globalThis.__app?.ready && __demo?.stats?.mapWant && __demo.stats.mapHave === __demo.stats.mapWant)`)) break;
@@ -65,7 +78,7 @@ try {
           marks: performance.getEntriesByType('mark').map(m => [m.name, Math.round(m.startTime)]), jobMs: d.stats.jobMs, nw: d.pool.workers.length, zoomAt: ${zoomAt}, conductor: d.conductor.stats}); })()`);
     fs.writeFileSync(`${OUT}/${label}.json`, dump);
     console.log('wrote', `${OUT}/${label}.json`, (dump.length / 1e6).toFixed(1), 'MB');
-} finally {
+} catch (e) { if (e !== 'done') throw e; } finally {
     try { await send('Browser.close'); } catch { /* gone */ }
     await sleep(1000); try { chrome.kill(); } catch { /* gone */ }
 }
