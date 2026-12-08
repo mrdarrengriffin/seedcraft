@@ -676,6 +676,19 @@ export class ExactWorld {
         const x0 = tx * S * bpp, z0 = tz * S * bpp, HG = S / 8 + 1, hs = 8 * bpp;
         const Hc = this.heights(x0, z0, HG, HG, hs);   // every 8 px (hs blocks: a multiple of 16, on the noise-cell grid)
         const ids = new Uint8Array(S * S);
+        if (this.bs.biomeIdsMany && !this.slowMap) {   // the same samples as below, the climate noises in one batch per noise
+            if (this.stale?.()) throw STALE;
+            const N = S * S, QX = new Int32Array(N), QY = new Int32Array(N), QZ = new Int32Array(N);
+            for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+                const fx = Math.min(HG - 1.001, i / 8), fz = Math.min(HG - 1.001, j / 8), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
+                const h = (Hc[b * HG + a] * (1 - u) + Hc[b * HG + a + 1] * u) * (1 - w) + (Hc[(b + 1) * HG + a] * (1 - u) + Hc[(b + 1) * HG + a + 1] * u) * w;
+                const p = j * S + i;
+                QX[p] = (x0 + i * bpp) >> 2; QY[p] = Math.floor(Math.max(h, this.sea)) >> 2; QZ[p] = (z0 + j * bpp) >> 2;
+            }
+            this.bs.biomeIdsMany(QX, QY, QZ, N, ids, S);
+            for (let p = 0; p < N; p++) ids[p] = this.gid[ids[p]];
+            return {px: mapPixels(ids, Hc, HG, S, this.dim, this.sea, bpp, this.mapWater), ids, heights: Hc, hg: HG};
+        }
         // one point sample per pixel at every level: crisp, each pixel the biome at its corner
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
             if (i === 0 && (j & 7) === 0 && this.stale?.()) throw STALE;   // called off (worker.js): the map moved on, or the 3D view needs the workers

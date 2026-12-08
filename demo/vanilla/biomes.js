@@ -14,7 +14,8 @@
 // RTree: built exactly like Climate.RTree (19 children, stable sorts, same bucketing/cost) and searched with the
 // game's "last result" seed candidate, so equal-distance ties resolve the same way for the same query order.
 
-import { SamplerContext, makeVolume } from './density.js';
+import { SamplerContext, makeVolume, prepareMany } from './density.js';
+import { setMemoPoint } from './noise.js';
 import { BIOMES as OW_BIOMES, ALL_BIOMES as OW_ALL_BIOMES, INTERVALS as OW_INTERVALS, ENTRIES as OW_ENTRIES, PATCHES as OW_PATCHES } from './biome-parameters.js';
 import { atLeast } from './version.js';
 
@@ -281,6 +282,39 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     return find();
   }
 
+  // The RTree search with a second candidate: hint, a leaf found for a neighbouring point (the 2D map's pixel above). Same
+  // leaf as find() (ties included): distances are integers, so with the hint's distance d below lastResult's, searching for
+  // anything at distance ≤ d (bound d + 1, nothing taken as found) visits the nearest leaves in the same order as find()
+  // does, and find() can't stop at lastResult (it is farther than d, so not the nearest). Only the pruning is tighter.
+  function findHinted(hint) {
+    const dh = flatDistB(F, hint, target, Infinity), dl = last < 0 ? Infinity : flatDistB(F, last, target, dh + 1);
+    if (dl <= dh) { last = flatSearch(F, 0, target, last); return last; }
+    sBest = -1; sD = dh + 1; searchIn(F, 0, target);
+    return last = sBest;
+  }
+  /** getNoiseBiomeId at n quarts (QX, QY, QZ) into out, in that order (the same RTree query sequence as n calls). The climate
+   *  noises are worked out in one batch per noise first (density.js prepareMany; bit-identical values). stride: the points
+   *  are rows of that width (a map tile): the result above each point is a second search candidate (findHinted). */
+  function biomeIdsMany(QX, QY, QZ, n, out, stride = 0, leavesOut = null, hints = null) {
+    if (FIXED >= 0 || end) { for (let p = 0; p < n; p++) out[p] = getNoiseBiomeId(QX[p], QY[p], QZ[p]); return out; }
+    const X = new Float64Array(n), Y = new Float64Array(n), Z = new Float64Array(n);
+    for (let p = 0; p < n; p++) { X[p] = QX[p] << 2; Y[p] = QY[p] << 2; Z[p] = QZ[p] << 2; }
+    const { stacks, values } = prepareMany(fns, X, Y, Z, n), leaves = leavesOut ?? (stride ? new Int32Array(n) : null), VAL = F.VAL;
+    try {
+      for (let p = 0; p < n; p++) {
+        setMemoPoint(p);
+        const x = X[p], y = Y[p], z = Z[p];
+        for (let i = 0; i < 6; i++) { const v = values[i]; target[i] = quant(v ? v[p] : fns[i].sampleValue(pointCtx, x, y, z)); }
+        target[6] = 0;
+        const h = hints ? hints[p] : stride && p >= stride ? leaves[p - stride] : -1;
+        const leaf = h >= 0 ? findHinted(h) : (last = flatSearch(F, 0, target, last));
+        if (leaves) leaves[p] = leaf;
+        out[p] = VAL[leaf];
+      }
+    } finally { setMemoPoint(-1); for (const s of stacks) s.forget(); }
+    return out;
+  }
+
   // chunk path: ChunkGenerator.doCreateBiomes → createResolverForChunk (bulk volume) → fillBiomesFromNoise
   // Returns Uint8Array(4 * qH * 4) of biome ids indexed ((qy - qMinY) * 4 + (qz & 3)) * 4 + (qx & 3) (section storage order),
   // filled in the game's order (section by section, x → y → z) so RTree tie-breaking follows the same query sequence.
@@ -438,7 +472,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   return {
     names, ids, zoomSeed, qMinY, qH,
     fixedId: FIXED >= 0 ? FIXED : null,   // a FixedBiomeSource's one biome (its possibleBiomes), else null
-    getNoiseBiomeId, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
+    getNoiseBiomeId, biomeIdsMany, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
     getNoiseBiome: (qx, qy, qz) => names[getNoiseBiomeId(qx, qy, qz)],
     storedBiome: (qx, qy, qz) => names[storedBiomeId(qx, qy, qz)],
     biomeIdAt: (x, y, z, getter) => zoomed(x, y, z, getter),
