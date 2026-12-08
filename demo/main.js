@@ -34,7 +34,7 @@ const exitDist = () => lodOn() ? Math.max(EXIT, Math.min(2000, farBlocks() * 0.9
 const enterDist = () => Math.min(lodOn() ? exitDist() - 300 : ENTER, useConductor() && opts.exact ? EXACT_DIST - 60 : Infinity);
 // zoomed right out: the whole world, border and all (a deliberate choice: no closer cap, even though the coarsest tiles blur biomes)
 const maxDist = () => Math.ceil(BORDER * 1.12 / TAN3);
-const MAX_BPP = 2 ** Math.ceil(Math.log2(2 * BORDER * 1.12 / 240));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
+const MAX_BPP = 4 ** Math.ceil(Math.log(2 * BORDER * 1.12 / 240) / Math.log(4));               // the map's coarsest level (blocks per pixel), down to a 240 px tall view
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
@@ -1302,7 +1302,7 @@ function exactInfo(x, z) {
         const i = Math.min(t.n - 1, Math.max(0, Math.round((x - t.tx * SURF_TILE) / t.stride))), j = Math.min(t.n - 1, Math.max(0, Math.round((z - t.tz * SURF_TILE) / t.stride)));
         return {b: t.bgrid[j * t.n + i], h: t.hgrid[j * t.n + i]};
     }
-    for (let bpp = 2; bpp <= MAX_BPP; bpp *= 2) {
+    for (let bpp = 4; bpp <= MAX_BPP; bpp *= 4) {
         const span = MAP_TILE * bpp, tx = Math.floor(x / span), tz = Math.floor(z / span), m = mapInfo.get(bpp + ',' + tx + ',' + tz);
         if (!m) continue;
         const i = Math.min(MAP_TILE - 1, Math.floor((x - tx * span) / bpp)), j = Math.min(MAP_TILE - 1, Math.floor((z - tz * span) / bpp));
@@ -1352,13 +1352,15 @@ function pump() {
 
 // ---- 2D map (with structure icons) -----------------------------------------------------------------
 const zoomOf = H => H / (2 * cam.dist * TAN3);
-// about one map pixel per device pixel (the nearest level; device pixels up to 2 a CSS pixel), point-sampled and drawn crisp
-// at every zoom, as other seed maps do; coarser only if the view would need more than ~700 tiles (very large screens).
-// Zoomed right out the coarsest level's pixels are drawn a few screen pixels wide.
+// The map's levels are 4, 16, 64… blocks a sample (4: one sample per quart, the biomes' own resolution). The view's level is
+// the coarsest whose samples are at most ~3 CSS pixels across (the device's pixel ratio doesn't matter: a sample is a point
+// sample either way, drawn crisp as a block of pixels), so a sample covers 0.75-3 CSS pixels; coarser only if the view
+// would need more than ~900 tiles (very large screens). Zoomed right in, 4 blocks a sample are drawn larger.
+const SAMPLE_PX = 3;
 function mapBpp(W, H) {
-    const z = zoomOf(H), dpr = Math.min(2, globalThis.devicePixelRatio || 1);
-    let b = Math.max(2, 2 ** Math.round(Math.log2(1 / (z * dpr))));
-    while (b < MAX_BPP && (W / (z * b * MAP_TILE) + 1) * (H / (z * b * MAP_TILE) + 1) > 700) b *= 2;
+    const z = zoomOf(H);
+    let b = 4; while (b * 4 <= MAX_BPP && b * 4 * z <= SAMPLE_PX) b *= 4;
+    while (b < MAX_BPP && (W / (z * b * MAP_TILE) + 1) * (H / (z * b * MAP_TILE) + 1) > 900) b *= 4;
     return Math.min(MAX_BPP, b);
 }
 /** The map tiles under the screen: the screen rectangle turned by the view's yaw, its bounding box in the world (not the circle
@@ -1401,7 +1403,7 @@ function drawMap(W, H, dpr) {
         if (old) { ctx.drawImage(old, x, y, span + pad, span + pad); continue; }
         const m = {covered: false, n: new Map()};
         missing.set(tx + ',' + tz, m);
-        for (let pb = bpp * 2; pb <= MAX_BPP * 4; pb *= 2) {   // finest ready ancestor stands in
+        for (let pb = bpp * 4; pb <= MAX_BPP; pb *= 4) {   // finest ready ancestor stands in
             const pspan = MAP_TILE * pb, ptx = Math.floor(tx * span / pspan), ptz = Math.floor(tz * span / pspan);
             const pk = pb + ',' + ptx + ',' + ptz;
             bmp = mapTiles.get(pk); if (!bmp) continue;
@@ -1536,7 +1538,7 @@ let miniLast = null;
 function miniFrame(W, H) {
     const S = Math.max(1, Math.round((mini?.offsetWidth || 160) * (devicePixelRatio || 1)));
     const across = mode === '2d' && !fly ? Math.min(2 * BORDER, Math.max(512, 5 * Math.max(W, H) / zoomOf(H))) : MINI_3D;
-    let bpp = 1; while (bpp < MAX_BPP && bpp * S < across) bpp *= 2;   // the level whose pixels are at least the minimap's
+    let bpp = 4; while (bpp < MAX_BPP && bpp * S < across) bpp *= 4;   // the first level whose samples cover at least a minimap pixel
     const p = fly ?? cam;
     return {S, across, bpp, x0: p.x - across / 2, z0: p.z - across / 2};
 }
@@ -1555,7 +1557,7 @@ function drawMinimap(now, W, H, dpr) {
     mctx.imageSmoothingEnabled = false;
     for (const [tx, tz] of miniTiles(f)) {
         const dx = (tx * span - f.x0) * k, dz = (tz * span - f.z0) * k, dw = span * k + 0.5;
-        for (let pb = f.bpp; pb <= MAX_BPP * 4; pb *= 2) {   // the tile, else its finest ready ancestor, cropped
+        for (let pb = f.bpp; pb <= MAX_BPP; pb *= 4) {   // the tile, else its finest ready ancestor, cropped
             const ps = MAP_TILE * pb, ptx = Math.floor(tx * span / ps), ptz = Math.floor(tz * span / ps), bmp = mapTiles.get(pb + ',' + ptx + ',' + ptz);
             if (!bmp) continue;
             mctx.drawImage(bmp, (tx * span - ptx * ps) / pb, (tz * span - ptz * ps) / pb, span / pb, span / pb, dx, dz, dw, dw);
