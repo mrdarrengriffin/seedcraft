@@ -38,8 +38,9 @@ if (isMainThread) {
   console.log(`${W} threads ready in ${((performance.now() - tInit) / 1000).toFixed(1)} s; ${want.length} chunks to show, ${targets.length} final chunks to make`);
   const C = new Conductor({ maxRecs: +(process.env.MAXRECS ?? 800) }), finals = new Map();
   C.want(targets, k => finals.has(k));
+  if (process.env.NEAR === '1') C.nearKeys = new Set(targets.filter(t => t.pri < 56 + 24).map(t => t.cx + ',' + t.cz));   // main.js: near chunks first
   const t0 = performance.now();
-  let first = null, near = null, busyMs = 0; const seq = [];
+  let first = null, near = null, near35 = null, busyMs = 0; const seq = [], typeMs = {};
   await new Promise(done => {
     const pump = () => {
       for (const t of threads) while (t.busy < +(process.env.INFLIGHT ?? 2)) {
@@ -52,20 +53,22 @@ if (isMainThread) {
       if (finals.size === targets.length) done();
     };
     for (const t of threads) t.on('message', d => {
-      t.busy--; const j = t.jobs.shift(); busyMs += d.ms;
+      t.busy--; const j = t.jobs.shift(); busyMs += d.ms; const ty = (typeMs[j.type] ??= [0, 0, 0, 0]); ty[0]++; ty[1] += d.ms; if ((t.done = (t.done ?? 0) + 1) <= 10) { ty[2]++; ty[3] += d.ms; }
       C.done(j, d);
       if (j.type === 'final' && d.blocks) {
         const k = j.cx + ',' + j.cz; finals.set(k, d.blocks);
         const now = performance.now() - t0;
         first ??= now; if (near === null && [...nearKeys].every(k => finals.has(k))) near = now;
+        if (near35 === null && want.filter(w => w[2] < 56).every(w => finals.has(w[0] + ',' + w[1]))) near35 = now;
       }
       pump();
     });
     pump();
   });
   const all = performance.now() - t0;
-  console.log(`conductor ${JSON.stringify(C.stats)}; wall: first final ${(first / 1000).toFixed(2)} s, near (6.5 chunks) ${(near / 1000).toFixed(2)} s, all ${finals.size} ${(all / 1000).toFixed(2)} s; ` +
+  console.log(`conductor ${JSON.stringify(C.stats)}; wall: first final ${(first / 1000).toFixed(2)} s, near (3.5 chunks) ${(near35 / 1000).toFixed(2)} s, near (6.5 chunks) ${(near / 1000).toFixed(2)} s, all ${finals.size} ${(all / 1000).toFixed(2)} s; ` +
     `busy ${(busyMs / 1000).toFixed(1)} s (${(100 * busyMs / all / W).toFixed(0)}% of ${W} threads)`);
+  console.log('jobs: ' + Object.entries(typeMs).map(([k, [n, ms, n0, ms0]]) => `${k} ${n} x ${(ms / n).toFixed(1)} ms` + (n0 ? ` (a thread's first 10 jobs: ${(ms0 / n0).toFixed(1)} ms)` : '')).join(', '));
   for (const t of threads) t.terminate();
   if (process.env.CHECK) {
     STATES.sync();
