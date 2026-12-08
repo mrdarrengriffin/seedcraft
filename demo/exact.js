@@ -241,17 +241,23 @@ export class ExactWorld {
         this.sea = dim === 'overworld' ? SEA : -1000;                       // no water level to draw (nether lava sea, End void)
         this.initMs = performance.now() - t0;
         this.mapKey = mapKeyOf(pack, seed, dim);
-        // A (the block assets) is null in a map-only world: the 2D map starts before the models and textures have arrived
+        this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
+        this.finished = [];    // chunks finalised during the current job (their edges go back to the main thread)
+        this.adoptAssets(A);
+        this.deco = null;         // demo/vanilla/decorate.js createDecorator(...) when features are on (#features)
+    }
+    /** The renderer's block states (A, from assets.js; null in a map-only world: the 2D map starts before the models and
+     *  textures have arrived). Arriving later, they only change the renderer ids: the generator, its feature stage and its
+     *  compiled samplers stay (worker.js), so a worker doesn't build and warm up its world a second time. */
+    adoptAssets(A) {
+        this.A = A;
         this.index = new Map((A?.keys ?? []).map((k, i) => [k, i]));
         this.byBlock = new Map();
         A?.keys.forEach((k, i) => { const {name, props} = parseKey(k); let l = this.byBlock.get(name); if (!l) this.byBlock.set(name, l = []); l.push({id: i, props}); });
         this.map = new Int32Array(0);
-        this.cache = new Map();
+        this.cache = new Map();    // finished chunks in renderer ids
         this.tcache = new Map();   // terrain-stage chunks (no features, no structure pieces): the first 3D picture, never saved
-        this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
-        this.finished = [];    // chunks finalised during the current job (their edges go back to the main thread)
         if (A) { this.bedrock = this.idOf('minecraft:bedrock'); this.water = this.idOf('minecraft:water'); }
-        this.deco = null;         // demo/vanilla/decorate.js createDecorator(...) when features are on (#features)
     }
     /** Async set-up before the first job: the feature stage (demo/vanilla/decorate.js), opt-in with #features while it's
      *  being ported. Its decorateChunk(cx, cz) keeps its own 5x5 proto-chunk world, so final() only swaps the call. */

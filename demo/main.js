@@ -788,6 +788,7 @@ async function install(src, label) {
     const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)}, src.files) : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
+    if (pack && genPack) mark(generatorId(pack, seed, true, true) === generatorId(genPack, seed, true, true) ? 'sameGen' : 'newGen');   // (the workers keep their worlds when the same)
     genPack = pack; mapOnly = false;
     exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
     checkSavedMap(); bootMap = null;
@@ -1157,7 +1158,16 @@ function schedule(c, W, H) {
                 return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
-        if (conducting) { targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6); }
+        if (conducting) {
+            targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6);
+            // the chunks within NEAR_BLOCKS (what the hand-off into 3D waits for) and the ring their meshes need go first
+            const nk = new Set(), nr = Math.ceil(NEAR_BLOCKS / 16) + 1;
+            for (let dz = -nr; dz <= nr; dz++) for (let dx = -nr; dx <= nr; dx++) {
+                const cx = ccx + dx, cz = ccz + dz;
+                if (Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) < NEAR_BLOCKS + 24) nk.add(cx + ',' + cz);
+            }
+            conductor.nearKeys = nk;
+        }
         const ccx2 = cam.x / 16, ccz2 = cam.z / 16, keep = (R + 3) * (R + 3);
         for (const [key, ch] of chunks) if ((ch.cx + 0.5 - ccx2) ** 2 + (ch.cz + 0.5 - ccz2) ** 2 > keep) dropChunk(key);
         // far edge strips are dropped, and the conductor forgets it finished those chunks (one it still counted as finished,

@@ -36,6 +36,8 @@ export class Conductor {
         this.stats = {proto: 0, deco: 0, final: 0, dropped: 0, failed: 0};
         this.inflight = 0;
     }
+    /** Keys of targets that go strictly first (main.js: the chunks the hand-off into 3D waits for, and their neighbours), or null. */
+    nearKeys = null;
     /** protoReady(cx, cz): whether a proto chunk can be made now (main.js: the jigsaw starts within 8 chunks are shared), or null. */
     protoReady = null;
     /** The wanted final chunks (nearest first), each {cx, cz, pri}; isFinal(key) says whether the page has it already. */
@@ -51,6 +53,17 @@ export class Conductor {
      *  is that worker's (4x4-chunk regions hashed over the workers) is preferred, so a worker's own caches (structure starts
      *  around, biomes) serve more of its jobs. */
     next(worker = -1, n = 1, force = false) {
+        // the chunks the view opens on (main.js: those around the camera and the ring their meshes need): strictly in priority
+        // order, before anything else that can run (the window and the home-region preference below let work for targets up
+        // to 3 chunks further on in first)
+        if (this.nearKeys?.size && !this.inNear) {
+            const all = this.targets, near = all.filter(t => this.nearKeys.has(t.key));
+            if (near.length) {
+                this.inNear = true; this.targets = near;
+                try { const j = this.next(-1, 1, force); if (j) return j; }
+                finally { this.inNear = false; this.targets = all; }
+            }
+        }
         const R = this.recs, home = (x, z) => ((Math.imul(x >> 2, 73856093) ^ Math.imul(z >> 2, 19349663)) >>> 0) % n;
         const avail = (x, z) => { const r = R.get(K(x, z)); return r && r.rec; };
         const hood = (x, z) => { for (const [dx, dz] of AROUND) if (!avail(x + dx, z + dz)) return false; return true; };
@@ -67,7 +80,7 @@ export class Conductor {
         };
         scan: for (const t of this.targets) {
             if (this.finalised.has(t.key) || this.finalPending.has(t.key)) continue;
-            if (first && (t.pri > first.pri + 48 || seen > 64)) break;
+            if (first && (t.pri > first.pri + (this.inNear ? 0 : 48) || seen > 64)) break;
             let allDone = true;
             for (const [dx, dz] of AROUND) {
                 const nx = t.cx + dx, nz = t.cz + dz, nk = K(nx, nz);
@@ -86,7 +99,7 @@ export class Conductor {
         }
         let pick = homeJob ?? job ?? homeProto ?? proto;
         // over the record budget with nothing runnable and nothing out: one more proto chunk (never stall)
-        if (!pick) return !room && !this.inflight && this.targets.length ? this.next(worker, n, true) : null;
+        if (!pick) return !room && !this.inflight && this.targets.length && !this.inNear ? this.next(worker, n, true) : null;
         this.inflight++;
         const {type, x, z, pri} = pick, key = K(x, z);
         const bio = this.biomesAround(x, z, type === 'proto' ? 1 : 2);

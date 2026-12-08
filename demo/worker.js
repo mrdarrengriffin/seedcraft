@@ -38,9 +38,25 @@ self.onmessage = e => {
     if (m.type === 'tree') { try { if (m.data) adoptFlatTree(m.data); else self.postMessage({tree: sharedFlatTree(m.version)}); } catch (e) { console.warn('biome tree', e); } return; }
     queue = queue.then(() => handle(e));
 };
+// The feature stage (decorator, structure generator with every template, their modules) is set up as soon as the data for it
+// is here, between this worker's jobs, not when the first proto chunk is wanted (that job would wait ~0.5 s for it). Only with
+// every structure template in: a feature stage set up without them would keep a structure generator that has none.
+function warmUp() {
+    if (world?.exact && world.features && !world.unavailable && !world.readyP && (genPack?.templates ?? 0) >= 2) world.ready?.();
+}
 const handle = async ({data: m}) => {
     if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }
-    if (m.type === 'setup') { setAssets(m.payload); genPack = m.gen ?? null; before = world; world = null; return; }
+    if (m.type === 'setup') {
+        setAssets(m.payload);
+        // the block assets for the world generator this worker already runs (same game data and code): the world stays, with
+        // the renderer's ids (its generator, feature stage, structure starts and warmed-up code would otherwise be made again,
+        // ~0.3-0.9 s per worker, just as the first chunks are wanted)
+        if (world?.exact && !world.unavailable && m.gen && world.adoptAssets
+            && world.genId === generatorId(m.gen, world.seed, world.features, world.structures, dimKey(world.dim, world.cut))) {
+            world.adoptAssets(m.payload); genPack = m.gen; warmUp(); return;
+        }
+        genPack = m.gen ?? null; before = world; world = null; return;
+    }
     if (m.type === 'worldgen') {   // the world generator's data before the block assets: 2D map (and finder) jobs only
         // more of the same game data (structure templates arriving, main.js installWorldgen): the map-only world stays, with
         // the new files (no rebuild, so the finder's next jobs don't pay for a new generator)
@@ -49,7 +65,7 @@ const handle = async ({data: m}) => {
             world.ckey = world.genId = generatorId(m.gen, world.seed, world.features, world.structures, dimKey(world.dim, world.cut));
             world.finderLocator = null; world.sgP = null; if (world.sg !== undefined) world.sg = undefined;
         } else world = null;
-        genPack = m.gen; return;
+        genPack = m.gen; warmUp(); return;
     }
     if (m.type === 'flush') { world = null; flushCaches(); return; }   // cold-start benchmark: forget generated chunks
     if (!world || world.seedKey !== String(m.seed) || !!world.exact !== !!m.exact || !!world.features !== !!m.features || (m.features && !!world.structures !== !!m.structures)
@@ -59,6 +75,9 @@ const handle = async ({data: m}) => {
         // the same world generator as before the game data came: the far terrain's voxels made ahead, its tree features, its key list
         if (before?.mapKey && before.mapKey === world.mapKey && before.cut === world.cut) for (const k of ['lodMem', 'treeCtx', 'lodKnown', 'lodPool']) if (before[k] !== undefined) world[k] = before[k];
         before = null;
+        // the feature stage (decorator, structure templates, their modules) set up now, between this worker's jobs, not when the
+        // first proto chunk is wanted (that job would wait for it)
+        warmUp();
     }
     let out; const t0 = performance.now();
     // a cancellable job checks world.stale() between its stages (world.js runJob, exact.js padded): stale → it throws {cancelled}
