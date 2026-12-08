@@ -12,7 +12,14 @@
 // Registered by demo/app.js and src/layouts/Site.astro on seedcraft.app (locally only with #sw; #nosw removes it), scope /.
 // Server-side answers (/api/), attached data (/_blob/), Range requests and the game data (Mojang, IndexedDB) never pass here.
 // Cached responses keep their headers, COOP/COEP included, so pages stay cross-origin isolated.
-const PREFIX = 'seedcraft-shell-', META = 'seedcraft-sw-meta', LAST = '/__current', BUILD = '/build.json', ID_WAIT = 2500;
+//
+// Settling: for a minute or two after a deploy, Cloudflare's edge can answer some files from the new deploy and some from
+// the old one (build.json was seen new while pages and modules were still old). A generation is therefore filled only once
+// it has been known for SETTLE: until then its files come from the network (revalidated) and aren't kept, so the edge's
+// leftovers can't be saved as the new deploy's and served until the next one (which only a hard refresh used to cure).
+const PREFIX = 'seedcraft-shell2-', OLD_PREFIX = 'seedcraft-shell-', META = 'seedcraft-sw-meta', LAST = '/__current', BUILD = '/build.json', ID_WAIT = 2500;
+const SETTLE = 5 * 60 * 1000;
+const seen = new Map();   // generation → when this worker first met it (also in META, for a restarted worker)
 let current = null;                  // the newest generation a page loaded with
 const byClient = new Map();          // client id (page or worker) → its generation
 
@@ -21,11 +28,24 @@ async function remembered() {
     return r ? r.text() : null;
 }
 async function remember(name) { await (await caches.open(META)).put(LAST, new Response(name)).catch(() => {}); }
+/** Whether a generation has been known long enough (SETTLE) to keep its files. */
+async function settled(name) {
+    let t = seen.get(name);
+    if (t === undefined) {
+        const meta = await caches.open(META), key = '/__seen/' + name, r = await meta.match(key).catch(() => null);
+        t = r ? Number(await r.text()) : Date.now();
+        if (!r) await meta.put(key, new Response(String(t))).catch(() => {});
+        seen.set(name, t);
+    }
+    return Date.now() - t >= SETTLE;
+}
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
-    // generations of the old scheme (numbered, refreshed in the background) go: they could be a deploy or more behind
-    for (const n of await caches.keys()) if (n.startsWith(PREFIX) && /^\d+$/.test(n.slice(PREFIX.length))) await caches.delete(n);
+    // generations of the older schemes go: numbered ones (refreshed in the background), and those filled without settling
+    // (seedcraft-shell-*), which may hold another deploy's files
+    for (const n of await caches.keys()) if (n.startsWith(OLD_PREFIX)) await caches.delete(n);
+    await (await caches.open(META)).delete(LAST).catch(() => {});
     await self.clients.claim();
 })()));
 
@@ -47,6 +67,7 @@ async function pickForPage() {
         current = name; remember(name);
         const keep = new Set([name, last]);
         for (const n of await caches.keys()) if (n.startsWith(PREFIX) && !keep.has(n)) caches.delete(n);
+        settled(name);   // starts its settling time
     } else current = name;
     return name;
 }
@@ -65,7 +86,7 @@ async function respond(e, req, navigation) {
     // copy for a few minutes), never from another generation
     // (a page itself: as it is, since a navigation request can't be re-made with options; pages are sent max-age=0 anyway)
     const r = navigation ? await fetch(req) : await fetch(req, {cache: 'no-cache'});
-    if (cacheable(r)) cache.put(req, r.clone()).catch(() => {});
+    if (cacheable(r) && await settled(name)) cache.put(req, r.clone()).catch(() => {});
     return r;
 }
 // demo/main.js asks for this when its workers run other generator code than the page: every generation goes, so the reload
@@ -74,7 +95,7 @@ self.addEventListener('message', e => {
     if (e.data?.type !== 'reset-shell') return;
     e.waitUntil((async () => {
         for (const n of await caches.keys()) if (n.startsWith(PREFIX)) await caches.delete(n);
-        current = null; byClient.clear(); await (await caches.open(META)).delete(LAST).catch(() => {});
+        current = null; byClient.clear(); seen.clear(); await caches.delete(META).catch(() => {});
         e.source?.postMessage?.({type: 'shell-reset'});
     })());
 });
