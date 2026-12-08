@@ -2,6 +2,7 @@
 import './ui.js';
 import './finder.js';   // structure and biome finder (its sections in the panel, map overlays: main.js hooks)
 import './spawn-layer.js';   // the world spawn on the map (markers.js, moved by main.js's hook)
+import './save-open.js';   // Open your world: a save's seed, version, world type and players
 import {attachedDataId} from './attach.js';
 
 // Game data attached to this page (claude.ai artifact with db + assets): handed to main.js as #data=<asset id>, as a link would.

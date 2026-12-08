@@ -1,0 +1,153 @@
+// save-open.js — "Open your world" in the Explorer's Game data section (ui.js #saveBox): the visitor picks a save (a folder with
+// showDirectoryPicker() or <input webkitdirectory>, or a .zip of one); save.js reads its level.dat, world_gen_settings.dat,
+// player files and usercache.json, and the Explorer switches to that world (seed, version, world type), marks each player on the
+// map (markers.js) and lists them with "Go to". The first step of GitHub issue #3 (the save's own blocks aren't drawn yet).
+//
+// Everything stays in the browser: the files are read here and never sent anywhere. A version or world type change reloads
+// the page (main.js starts again with the new #version / #type); what was read crosses that one reload in sessionStorage and
+// is deleted as soon as it's read back.
+import {setMarkers} from './markers.js';
+import {track} from './track.js';
+import {currentSpawn} from './spawn-layer.js';
+
+const $ = id => document.getElementById(id);
+const app = () => globalThis.__app;
+const HANDOFF = 'seedcraft-open-save';
+const DIMS = {overworld: 'Overworld', nether: 'Nether', end: 'The End'};
+const TYPES = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
+const fmt = v => (v < 0 ? '−' : '') + Math.abs(Math.floor(v)).toLocaleString('en-GB');
+const label = b => b.replace(/^minecraft:/, '').split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
+const playersBucket = n => n === 0 ? '0' : n === 1 ? '1' : n <= 5 ? '2–5' : n <= 20 ? '6–20' : '21+';
+/** The versions whose worlds the Explorer generates exactly: a save from another is shown as 26.x makes its seed. */
+const exactVersion = v => /^26\.[34](\.\d+)?(-(pre|rc)-?\d+)?$/.test(v ?? '');
+const major = v => /^26\.[34]/.exec(v ?? '')?.[0] ?? null;
+
+let save = null;   // what was read: save.js readSave()
+
+function status(text) { const el = $('saveStatus'); el.hidden = !text; el.textContent = text; }
+function busy(on) { for (const id of ['saveOpen', 'saveZipBtn']) $(id).disabled = on; }
+
+async function pickFolder() {
+    if (typeof showDirectoryPicker === 'function') {
+        let dir;
+        try { dir = await showDirectoryPicker({id: 'seedcraft-save', mode: 'read'}); }
+        catch (e) { if (e?.name !== 'AbortError') $('saveDir').click(); return; }   // (blocked in a frame: the plain picker)
+        busy(true); status('Reading your world…');
+        const {filesFromDirectory} = await import('./save.js');
+        return read(() => filesFromDirectory(dir), 'folder');
+    }
+    $('saveDir').click();
+}
+async function read(files, from) {
+    busy(true); status('Reading your world…');
+    try {
+        const S = await import('./save.js');
+        const s = await S.readSave(await files());
+        await open(s, from);
+    } catch (e) {
+        const known = e?.name === 'SaveError' || e?.constructor?.name === 'SaveError' || e?.constructor?.name === 'SchematicError';
+        status(known ? e.message : 'This world couldn\'t be read: ' + (e?.message ?? e));
+        if (!known) console.warn('open save', e);
+        track('Explorer open save', {result: /level\.dat in here/.test(e?.message ?? '') ? 'no level.dat' : 'unreadable', from});
+    } finally { busy(false); }
+}
+
+/** Switch the Explorer to the save's world, then mark its players. */
+async function open(s, from) {
+    const a = app();
+    const params = new URLSearchParams(location.hash.slice(1));
+    // the version: the save's own when the Explorer generates it (else the one in use, with a word about it)
+    const curVersion = params.get('version') ?? 'release';
+    const sameGen = exactVersion(s.version) && major(s.version) === a.genVersion && (curVersion === s.version || /^(release|snapshot)$/.test(curVersion));
+    const version = !exactVersion(s.version) || sameGen ? null : s.version;
+    // the world type, when it's one the Explorer makes
+    const type = TYPES[s.worldType] ? s.worldType : 'normal', biome = type === 'single_biome' ? s.biome.replace(/^minecraft:/, '') : null;
+    const typeChanges = type !== (params.get('type') ?? 'normal') || (biome && biome !== (params.get('biome') ?? 'plains'));
+    // where to look: the singleplayer player, else the first player in the Overworld (else anywhere), else the spawn
+    const p = s.players.find(p => p.host && DIMS[p.dim]) ?? s.players.find(p => p.dim === 'overworld') ?? s.players.find(p => DIMS[p.dim]) ?? null;
+    const at = p ?? (s.spawn ? {...s.spawn, dim: DIMS[s.spawn.dim] ? s.spawn.dim : 'overworld'} : {x: 0, z: 0, dim: 'overworld'});
+    track('Explorer open save', {result: 'opened', from, players: playersBucket(s.players.length),
+        version: !exactVersion(s.version) ? 'other' : version ? 'switched' : 'same', type: s.worldType});
+    if (version || typeChanges) {
+        // main.js reloads for a new #version or #type; the save crosses that reload in this tab's sessionStorage (read once)
+        try { sessionStorage.setItem(HANDOFF, JSON.stringify(s)); } catch { /* private mode: the markers are lost, the world still opens */ }
+        const q = new URLSearchParams({seed: s.seed, x: String(Math.floor(at.x)), z: String(Math.floor(at.z))});
+        if (at.dim !== 'overworld') q.set('dim', at.dim);
+        if (version) q.set('version', version); else if (params.has('version')) q.set('version', params.get('version'));
+        if (type !== 'normal') q.set('type', type);
+        if (biome) q.set('biome', biome);
+        status('Opening your world…');
+        location.hash = q.toString();
+        return;
+    }
+    if (a.seed !== s.seed) a.setSeed(s.seed);
+    if (DIMS[at.dim] && a.dimension !== at.dim) a.switchDimension(at.dim);
+    a.goto(Math.floor(at.x), Math.floor(at.z));
+    show(s);
+}
+
+/** The save's players on the map and in the list. */
+function show(s, open = true) {
+    save = s;
+    // no name (no usercache.json): the start of the UUID, longer where two would read the same
+    const short = new Map(); for (const p of s.players) short.set(p.uuid.slice(0, 8), (short.get(p.uuid.slice(0, 8)) ?? 0) + 1);
+    const name = p => p.name ?? (p.host ? 'You' : p.uuid.slice(0, short.get(p.uuid.slice(0, 8)) > 1 ? 13 : 8));
+    setMarkers('players', s.players.filter(p => DIMS[p.dim]).map(p => ({x: p.x, y: p.y, z: p.z, dim: p.dim, seed: s.seed, kind: 'player', label: name(p),
+        tip: `${name(p)}${p.host ? ' (singleplayer)' : ''}\n${fmt(p.x)}, ${fmt(p.y)}, ${fmt(p.z)} in the ${DIMS[p.dim]}, from your save`, onClick: () => goTo(p)})));
+    const words = [s.name ? `“${s.name}”` : 'Your world', `seed ${s.seed}`];
+    if (s.version) words.push(s.version);
+    if (s.worldType !== 'normal' && TYPES[s.worldType]) words.push(TYPES[s.worldType] + (s.biome ? ` (${label(s.biome)})` : ''));
+    let text = words.join(' · ') + '.';
+    if (s.version && !exactVersion(s.version)) text += ` The Explorer generates 26.3 and 26.4 worlds, so the map shows this seed as 26.x makes it: it won't match a world saved in ${s.version}.`;
+    if (!s.players.length) text += ' No players have joined it yet.';
+    for (const w of s.warnings) text += ' ' + w;
+    status(text);
+    const sec = $('sec-data'); if (sec && open) sec.open = true;   // the list is in the Game data section
+    const list = $('saveList'); list.replaceChildren();
+    const row = (who, where, onGo, title) => {
+        const li = document.createElement('li');
+        const w = document.createElement('span'); w.className = 'who'; w.textContent = who; if (title) w.title = title;
+        const d = document.createElement('span'); d.className = 'where'; d.textContent = where;
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = 'Go to';
+        b.setAttribute('aria-label', `Go to ${who}`);
+        b.addEventListener('click', onGo);
+        li.append(w, d, b); list.append(li);
+    };
+    if (s.spawn) {
+        const sp = s.spawn, here = currentSpawn(), same = here?.pos && here.seed === s.seed && here.pos[0] === sp.x && here.pos[2] === sp.z;
+        row('World spawn', `${fmt(sp.x)}, ${fmt(sp.z)}`, () => goTo(sp), same ? 'The same block the Explorer works out for this seed' : 'From your save');
+    }
+    for (const p of s.players) row(name(p) + (p.host ? ' (singleplayer)' : ''), DIMS[p.dim] ? `${fmt(p.x)}, ${fmt(p.z)}${p.dim !== 'overworld' ? ' · ' + DIMS[p.dim] : ''}` : p.dim, () => goTo(p), p.uuid);
+}
+function goTo(p) {
+    const a = app(); if (!a || !save) return;
+    if (a.seed !== save.seed) a.setSeed(save.seed);
+    if (DIMS[p.dim] && a.dimension !== p.dim) a.switchDimension(p.dim);
+    a.goto(Math.floor(p.x), Math.floor(p.z));
+    track('Explorer open save', {result: 'go to'});
+}
+
+$('saveOpen')?.addEventListener('click', pickFolder);
+$('saveZipBtn')?.addEventListener('click', () => $('saveZip').click());
+$('saveDir')?.addEventListener('change', async () => {
+    const list = $('saveDir').files; if (!list?.length) return;
+    const {filesFromList} = await import('./save.js');
+    const files = filesFromList(list); $('saveDir').value = '';
+    read(async () => files, 'folder');
+});
+$('saveZip')?.addEventListener('change', async () => {
+    const f = $('saveZip').files?.[0]; if (!f) return;
+    $('saveZip').value = '';
+    const {filesFromZip} = await import('./save.js');
+    read(() => filesFromZip(f), 'zip');
+});
+
+// the list says whether the save's spawn is the one the Explorer works out (spawn-layer.js), once that's known
+addEventListener('app-spawn', () => { if (save) show(save, false); });
+
+// back from the reload a version or world type change made: the save's players again
+{
+    let s = null;
+    try { s = JSON.parse(sessionStorage.getItem(HANDOFF) ?? 'null'); sessionStorage.removeItem(HANDOFF); } catch { /* none */ }
+    if (s?.seed) show(s);
+}

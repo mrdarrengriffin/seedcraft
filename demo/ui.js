@@ -70,6 +70,15 @@ document.body.insertAdjacentHTML('afterbegin', `
     <input type="file" id="jarFile" accept=".jar,application/java-archive" hidden>
     <p class="note" id="genStatus"></p>
     <p class="note">Textures, models, structures, world-generation data, item icons and the wordmark's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
+    <div class="save" id="saveBox">
+      <p class="note strong">Open your world</p>
+      <div class="row"><button class="btn" id="saveOpen" type="button" data-tip="Your world's folder: .minecraft/saves/&lt;world&gt;, or a server's world folder">Open your world…</button>
+        <button class="btn" id="saveZipBtn" type="button" data-tip="A zipped world">A .zip…</button></div>
+      <input type="file" id="saveDir" webkitdirectory multiple hidden><input type="file" id="saveZip" accept=".zip,application/zip" hidden>
+      <p class="note">Shows your save's seed, version, world type, spawn and players on the map. It's read here, in your browser: nothing is uploaded or kept.</p>
+      <p class="note strong" id="saveStatus" aria-live="polite" hidden></p>
+      <ul class="save-list" id="saveList" aria-label="Your world's spawn and players"></ul>
+    </div>
     <div id="attachBox" class="attach" hidden>
       <p class="note strong">Attach to this page</p>
       <p class="note" id="attachStatus"></p>

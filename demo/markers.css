@@ -1,4 +1,5 @@
-/* markers.css — points over the map and the 3D view (markers.js). Uses ui.css's tokens only. */
+/* markers.css — points over the map and the 3D view (markers.js) and the "Open your world" part of the Game data section
+   (save-open.js). Uses ui.css's tokens only. */
 #markers { position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
 #markers .mk { position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; padding: 0; border: 0; background: none;
   color: var(--text-strong); display: flex; align-items: center; gap: var(--s1); white-space: nowrap; }
@@ -14,3 +15,9 @@
 #markers .mk-name { padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); text-shadow: none; }
 #markers .mk-player:hover .mk-name { background: var(--surface-hover); }
 
+/* Open your world (Game data section) */
+.save { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--border); }
+.save-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.save-list li { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); }
+.save-list .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save-list .where { color: var(--text-muted); font-size: var(--fs-meta); }
