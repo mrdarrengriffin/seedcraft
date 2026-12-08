@@ -47,7 +47,7 @@ export function multiface(K) {
         if (B.sturdy(L.getBlock(nx, ny, nz), face, 0)) return false;
       }
       const f = B.fluid(ex);
-      if (f !== 0 && f !== 1 && f !== 2) return false;
+      if (f !== 0 && f !== 1) return false;   // only still water (Fluids.WATER) may be spread into
       if (fire(ex)) return false;
       return B.replaceable(ex) || B.isAir(ex) || B.base(ex) === B.base(block) || (B.is(ex, 'water') && B.isWaterSource(ex));
     };
@@ -193,13 +193,13 @@ FEATURES.sculk_patch = (K, j) => {
   function attemptSpreadVein(L, kind, x, y, z, s, facings) {
     if (kind === 0) {
       if (facings === null) return sameSpace.spreadAll(L, L.getBlock(x, y, z), x, y, z, true) > 0;
-      if (facings.length) return !B.isAir(s) && !B.isWaterFluid(s) ? false : regrow(L, x, y, z, s, facings);
+      if (facings.length) return !B.isAir(s) && !B.isWaterSource(s) ? false : regrow(L, x, y, z, s, facings);
     }
     return veinSpreader.spreadAll(L, s, x, y, z, true) > 0;
   }
   function canPlaceGrowth(L, x, y, z) {
     const a = L.getBlock(x, y + 1, z);
-    if (!(B.isAir(a) || (B.is(a, 'water') && B.isWaterFluid(a)))) return false;
+    if (!(B.isAir(a) || (B.is(a, 'water') && B.isWaterSource(a)))) return false;
     let n = 0;
     for (let zz = z - 4; zz <= z + 4; zz++) for (let yy = y; yy <= y + 2; yy++) for (let xx = x - 4; xx <= x + 4; xx++) if (inhibitors(L.getBlock(xx, yy, zz)) && ++n > 2) return false;
     return true;
