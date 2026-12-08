@@ -1,0 +1,16 @@
+/* markers.css — points over the map and the 3D view (markers.js). Uses ui.css's tokens only. */
+#markers { position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+#markers .mk { position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; padding: 0; border: 0; background: none;
+  color: var(--text-strong); display: flex; align-items: center; gap: var(--s1); white-space: nowrap; }
+#markers.off-spawn .mk-spawn, #markers.off-players .mk-player { display: none; }
+/* the world spawn: a house in a ring, centred on the spot */
+#markers .mk-spawn { width: var(--h); height: var(--h); margin: calc(var(--h) / -2) 0 0 calc(var(--h) / -2); justify-content: center;
+  border-radius: 50%; background: var(--accent); border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); }
+#markers .mk-spawn:hover { background: var(--accent-hover); }
+#markers .mk-spawn.pending { opacity: 0.6; border-style: dashed; }
+/* a player: a dot on the spot and the name beside it */
+#markers .mk-player { height: var(--h); margin: calc(var(--h) / -2) 0 0 calc(var(--s3) / -2); font: 600 var(--fs-meta) / var(--lh-meta) var(--font); }
+#markers .mk-dot { width: var(--s3); height: var(--s3); flex: none; border-radius: 50%; background: var(--warn); border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); }
+#markers .mk-name { padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); text-shadow: none; }
+#markers .mk-player:hover .mk-name { background: var(--surface-hover); }
+

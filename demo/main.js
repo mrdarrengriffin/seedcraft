@@ -2283,6 +2283,8 @@ globalThis.__app = {
         return {dim: to, label: DIMENSION_INFO[to].label, x: ox, z: oz};
     },
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; }, get genVersion() { return genVersion(); },
+    /** The world generator's data in use (exact.js packWorldgen, with the world type), or null: spawn-layer.js. */
+    get genPack() { return genPack; },
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
     /** The 2D map's epoch: changes only when the world generator does (seed, data, dimension), not with the 3D view. */
@@ -2434,6 +2436,7 @@ function frame(now) {
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
     drawMinimap(now, W, H, dpr);
+    globalThis.__markers?.frame({seed, dimension: DIMENSION, project: markerProjector(c, W, H)});   // markers.js: spawn, players
     if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
         stats.benchResult = `${desiredChunkKeys.length} chunks in ${ms.toFixed(0)} ms with ${stats.bench.workers} worker${stats.bench.workers > 1 ? 's' : ''} → ${(desiredChunkKeys.length / ms * 1000).toFixed(0)} chunks/s`;
@@ -2441,6 +2444,20 @@ function frame(now) {
     }
     if (now - statTimer > 250) { statTimer = now; renderStats(); }
     requestAnimationFrame(frame);
+}
+/** Where a world point is on screen in CSS pixels (markers.js): on the 2D map while it shows, else in the 3D view (null behind
+ *  the camera). The 3D view's matrix is camera-relative: the camera's position comes off first. */
+function markerProjector(c, W, H) {
+    if (fade < 0.5 && !fly) {
+        const zc = zoomOf(H), co = Math.cos(cam.yaw), si = Math.sin(cam.yaw);
+        return (x, y, z) => { const dx = x - cam.x, dz = z - cam.z; return [W / 2 + (co * dx + si * dz) * zc, H / 2 + (-si * dx + co * dz) * zc]; };
+    }
+    const M = c.VP, [px, py, pz] = c.pos;
+    return (x, y, z) => {
+        x -= px; y -= py; z -= pz;
+        const w = M[3] * x + M[7] * y + M[11] * z + M[15];
+        return w <= 1e-3 ? null : [(1 + (M[0] * x + M[4] * y + M[8] * z + M[12]) / w) * W / 2, (1 - (M[1] * x + M[5] * y + M[9] * z + M[13]) / w) * H / 2];
+    };
 }
 function exactSummary() {
     let gen = 0, nb = 0, main = 0, cache = 0;
