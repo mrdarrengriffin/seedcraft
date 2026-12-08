@@ -1452,14 +1452,11 @@ function compileSplineMany(s) {
  *  left to the point path. Returns {stacks: the noises to forget() afterwards, values: each sampler's sampleValue at every
  *  point (Float64Array), where its whole tree was one of those shapes, else null}. */
 export function prepareMany(samplers, X, Y, Z, n) {
-  const stacks = new Set(), cache = new Map(), ys = new Map();
+  const cache = new Map(), ys = new Map();
   const yOf = c => { let a = ys.get(c); if (!a) { a = new Float64Array(n).fill(c); ys.set(c, a); } return a; };
-  const batch = (noise, xs, yy, zs) => {
-    if (typeof noise.getMany !== 'function') return null;
-    const vs = noise.getMany(xs, yy, zs, n, new Float64Array(n));
-    noise.remember(xs, yy, zs, vs); stacks.add(noise);
-    return vs;
-  };
+  // one noise over the n points: fill(X, Y, Z) writes the coordinates straight into the kernel's memory (getManyInto); the
+  // values come back as a copy (f32 values, the same numbers as get()'s)
+  const batch = (noise, fill) => typeof noise.getManyInto === 'function' ? noise.getManyInto(n, fill).slice() : null;
   function many(s, Yc) {   // Yc: the y coordinates (slices replace them); the sampler's sampleValue at every point, or null
     if (s instanceof FusedSampler) return many(s.orig, Yc);
     if (s instanceof SliceYSampler) return many(s.input, yOf(s.y));
@@ -1520,24 +1517,21 @@ export function prepareMany(samplers, X, Y, Z, n) {
       return out;
     }
     if (s instanceof NoiseSampler) {
-      const xs = new Float64Array(n), yy = new Float64Array(n), zs = new Float64Array(n);
-      for (let p = 0; p < n; p++) { xs[p] = X[p] * s.xz; yy[p] = Yc[p] * s.y; zs[p] = Z[p] * s.xz; }
-      return batch(s.noise, xs, yy, zs);
+      const xz = s.xz, ys = s.y;
+      return batch(s.noise, (xs, yy, zs) => { for (let p = 0; p < n; p++) { xs[p] = X[p] * xz; yy[p] = Yc[p] * ys; zs[p] = Z[p] * xz; } });
     }
     if (s instanceof ShiftBSampler) {
-      const xs = new Float64Array(n), yy = new Float64Array(n), zs = new Float64Array(n);
-      for (let p = 0; p < n; p++) { xs[p] = Z[p] * 0.25; yy[p] = X[p] * 0.25; zs[p] = 0; }
-      const v = batch(s.noise, xs, yy, zs); if (!v) return null;
+      const v = batch(s.noise, (xs, yy, zs) => { for (let p = 0; p < n; p++) { xs[p] = Z[p] * 0.25; yy[p] = X[p] * 0.25; zs[p] = 0; } });
+      if (!v) return null;
       const out = new Float64Array(n); for (let p = 0; p < n; p++) out[p] = fr(v[p] * 4); return out;
     }
     if (s instanceof ShiftedXzSampler) {
       const sx = many(s.sx, Yc), sz = many(s.sz, Yc); if (!sx || !sz) return null;
-      const xs = new Float64Array(n), yy = new Float64Array(n), zs = new Float64Array(n);
-      for (let p = 0; p < n; p++) { xs[p] = X[p] * s.xz + sx[p]; yy[p] = Yc[p] * s.y; zs[p] = Z[p] * s.xz + sz[p]; }
-      return batch(s.noise, xs, yy, zs);
+      const xz = s.xz, ys = s.y;
+      return batch(s.noise, (xs, yy, zs) => { for (let p = 0; p < n; p++) { xs[p] = X[p] * xz + sx[p]; yy[p] = Yc[p] * ys; zs[p] = Z[p] * xz + sz[p]; } });
     }
     return null;
   }
   const values = samplers.map(s => many(s, Y));
-  return { stacks: [...stacks], values };
+  return { stacks: [], values };
 }

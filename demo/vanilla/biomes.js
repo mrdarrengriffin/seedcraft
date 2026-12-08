@@ -15,7 +15,7 @@
 // game's "last result" seed candidate, so equal-distance ties resolve the same way for the same query order.
 
 import { SamplerContext, makeVolume, prepareMany } from './density.js';
-import { setMemoPoint } from './noise.js';
+import { setMemoPoint, wasmKernel } from './noise.js';
 import { BIOMES as OW_BIOMES, ALL_BIOMES as OW_ALL_BIOMES, INTERVALS as OW_INTERVALS, ENTRIES as OW_ENTRIES, PATCHES as OW_PATCHES } from './biome-parameters.js';
 import { atLeast } from './version.js';
 
@@ -283,6 +283,33 @@ function cellNearest(F, t) {
   cellD = bd;
   return n === 1 ? best : -2;
 }
+// cellNearest's tables in the WebAssembly kernel's memory, for its cellMany (perlin.wat; the layout is described there):
+// {K, cfg}, or null without the kernel or the tables
+function wasmCells(F) {
+  const K = wasmKernel(), C = F.cells ??= buildCells(F);
+  if (!K?.cellMany || !C.ok) return null;
+  const G = C.groups, S = C.smallLeaves, bounds = G.flatMap(g => g.bounds);
+  const size = 32 + 80 * G.length + 112 * S.length + bounds.reduce((a, B) => a + 4 * B.length + 16, 0) + G.reduce((a, g) => a + 4 * g.table.length + 16, 0);
+  const cfg = K.alloc(size), i32 = K.i32(), f64 = K.f64();
+  let at = cfg + 32 + 80 * G.length + 112 * S.length;
+  const put = arr => { const p = at; i32.set(arr, p >> 2); at += (4 * arr.length + 15) & ~15; return p; };
+  i32[cfg >> 2] = G.length; i32[(cfg >> 2) + 1] = S.length; i32[(cfg >> 2) + 2] = F.EX; i32[(cfg >> 2) + 3] = cfg + 32; i32[(cfg >> 2) + 4] = cfg + 32 + 80 * G.length;
+  const placed = new Map();
+  G.forEach((g, gi) => {
+    const r = cfg + 32 + 80 * gi, leaf = (() => { for (let i = 0; i < g.table.length; i++) if (g.table[i] >= 0) return g.table[i]; return -1; })();
+    i32[r >> 2] = gi > 0 && G[gi - 1].bounds === g.bounds ? 1 : 0;
+    i32[(r >> 2) + 1] = put(g.table);
+    if (!placed.has(g.bounds)) placed.set(g.bounds, g.bounds.map(B => put(Int32Array.from(B))));
+    placed.get(g.bounds).forEach((p, j) => { i32[(r >> 2) + 2 + j] = p; i32[(r >> 2) + 7 + j] = g.bounds[j].length; });
+    f64[(r >> 3) + 6] = F.BMIN[leaf * 7 + DEPTH]; f64[(r >> 3) + 7] = F.BMAX[leaf * 7 + DEPTH]; f64[(r >> 3) + 8] = F.D6[leaf];   // the group's depth and offset
+  });
+  for (let m = 0; m < S.length; m++) {
+    const r = (cfg + 32 + 80 * G.length + 112 * m) >> 3, l = S[m];
+    for (let k = 0; k < 6; k++) { f64[r + k] = F.BMIN[l * 7 + k]; f64[r + 6 + k] = F.BMAX[l * 7 + k]; }
+    f64[r + 12] = F.D6[l]; i32[(r << 1) + 26] = l;
+  }
+  return { K, cfg };
+}
 function buildCells(F) {
   const G = F.groups ??= leafGroups(F), groups = [], small = [], ex = F.EX; let ok = true;
   G.members.forEach(M => {
@@ -503,6 +530,23 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     const X = new Float64Array(n), Y = new Float64Array(n), Z = new Float64Array(n);
     for (let p = 0; p < n; p++) { X[p] = QX[p] << 2; Y[p] = QY[p] << 2; Z[p] = QZ[p] << 2; }
     const { stacks, values } = prepareMany(fns, X, Y, Z, n), leaves = new Int32Array(n);
+    const W = values.every(v => v) ? F.wcells === undefined ? (F.wcells = wasmCells(F)) : F.wcells : null;
+    if (W) {   // quantising and the cell tables in WebAssembly; ties and uncovered cells as below
+      const K = W.K, base = K.buf(19 * n), f64 = K.f64(), b = base >> 3;
+      for (let k = 0; k < 6; k++) f64.set(values[k].length === n ? values[k] : values[k].subarray(0, n), b + k * n);
+      K.cellMany(W.cfg, n, base, base + 48 * n, base + 72 * n);
+      const i32 = K.i32(), tg = (base + 48 * n) >> 2, oo = (base + 72 * n) >> 2, VAL = F.VAL;
+      for (let p = 0; p < n; p++) {
+        const o = i32[oo + p];
+        if (o >= 0) { out[p] = VAL[o]; leaves[p] = o; if (tieFlags) tieFlags[p] = 0; continue; }
+        for (let i = 0; i < 6; i++) target[i] = i32[tg + p * 6 + i];
+        target[6] = 0;
+        const h = p === 0 ? -1 : stride && p % stride === 0 ? leaves[p - stride] : leaves[p - 1];
+        const t0 = tieCount; out[p] = mapBiome(QX[p], QY[p], QZ[p], h); if (tieFlags) tieFlags[p] = tieCount - t0;
+        leaves[p] = mapLeafOut;
+      }
+      return out;
+    }
     try {
       for (let p = 0; p < n; p++) {
         setMemoPoint(p);
