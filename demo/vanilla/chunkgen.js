@@ -25,7 +25,9 @@ import { atLeast } from './version.js';
 export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
   const dim = dimensionOf(dimension);
   const gen = createGenerator(BigInt(seed), loader, { settings: dim.settings, dimensionType: dim.dimensionType });
-  const biomes = createBiomeSource(gen, dim.biomeSource);
+  // a single-biome world (world preset single_biome_surface): the loader names the overworld's fixed biome (exact.js packLoader)
+  const fixed = dim.id === 'overworld' ? loader.fixedBiome ?? null : null;
+  const biomes = createBiomeSource(gen, fixed ? { ...dim.biomeSource, fixed } : dim.biomeSource);
   const surface = createSurfaceSystem(gen, biomes, loader);
   const carvers = createCarvers(gen, biomes, surface, loader);
   const minY = gen.minY, v264 = atLeast(gen.version, '26.4');

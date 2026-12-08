@@ -209,7 +209,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
 | Player / skin | The default-skin formula (`src/lib/game-skins.ts`, `floorMod(uuid.hashCode(), 18)`) isn't verified against the game. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
-| World types | Large Biomes and Amplified (`#type=`, exact.js `packLoader` swaps the overworld's noise settings): checked against server worlds of those types (NOTES.md "World types"). Superflat and Single Biome aren't offered. |
+| World types | Large Biomes, Amplified and Single Biome (`#type=`, `&biome=`; exact.js `packLoader`): checked against server worlds of those types (NOTES.md "World types"). Superflat isn't offered yet. |
 | Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
 
 ## Where to find things

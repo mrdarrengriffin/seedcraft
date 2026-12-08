@@ -4,6 +4,8 @@ import { toolsUrl } from './tools-dir.mjs';
 export function fileLoader(root = toolsUrl('vanilla/data/')) {
   const cache = new Map();
   return {
+    // FIXED_BIOME=desert: a Single Biome world (the Explorer's exact.js packLoader sets the same; vanilla/chunkgen.js reads it)
+    fixedBiome: process.env.FIXED_BIOME ? 'minecraft:' + process.env.FIXED_BIOME.replace(/^minecraft:/, '') : undefined,
     json(path) {
       let v = cache.get(path);
       if (v === undefined) {

@@ -49,7 +49,8 @@ document.body.insertAdjacentHTML('afterbegin', `
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
-    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option>')}
+    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option>')}
+    <div id="biomeRow" hidden>${select('singleBiome', 'Biome', '<option value="plains">Plains</option>')}</div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
@@ -320,12 +321,21 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
 {
     const sel = $('worldType'), now = new URLSearchParams(location.hash.slice(1)).get('type') ?? 'normal';
     sel.value = [...sel.options].some(o => o.value === now) ? now : 'normal';
-    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains. The Nether and the End are the same in each.';
-    sel.addEventListener('change', () => {
+    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains; Single Biome is one biome everywhere. The Nether and the End are the same in each.';
+    // Single Biome: which biome (the version's overworld biomes, filled once the Explorer has started)
+    const bsel = $('singleBiome'), wantBiome = new URLSearchParams(location.hash.slice(1)).get('biome') ?? 'plains';
+    bsel.closest('.sel').dataset.tip = 'The one biome a Single Biome world is made of. The terrain is the normal shape; the surface, plants, trees and structures are the biome’s own.';
+    const fillBiomes = () => { const list = app()?.singleBiomes?.(); if (!list?.length) return setTimeout(fillBiomes, 300); bsel.innerHTML = list.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); bsel.value = list.some(([v]) => v === wantBiome) ? wantBiome : 'plains'; };
+    const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; };
+    showBiome(); fillBiomes();
+    const go = () => {
         const p = new URLSearchParams(location.hash.slice(1));
         if (sel.value === 'normal') p.delete('type'); else p.set('type', sel.value);
+        if (sel.value === 'single_biome') p.set('biome', bsel.value); else p.delete('biome');
         location.hash = p.toString();
-    });
+    };
+    sel.addEventListener('change', () => { showBiome(); go(); });
+    bsel.addEventListener('change', go);
 }
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {

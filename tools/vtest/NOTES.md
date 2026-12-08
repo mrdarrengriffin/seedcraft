@@ -170,6 +170,13 @@ as the overworld's through `DATA_OVERLAY=<dir>` holding `data/minecraft/worldgen
 |---|---|---|---|
 | Amplified | 99.99995% (3 blocks differ) | 99.81926%; feature blocks 98.651% | 85.32% |
 | Large Biomes | 100% | 99.98892%; feature blocks 99.873% | 82.87% |
+| Single Biome, plains (`level-type=single_biome_surface`) | 100% | 99.98512%; feature blocks 99.796% | full world: 98.96% |
+| Single Biome, desert (a data pack's `dimension/overworld.json` with a fixed desert biome) | 100% (control 95.91%) | 99.98043%; feature blocks 99.738% | |
+
+Single Biome: the port runs with `FIXED_BIOME=<biome>` (loader.mjs). The one thing it needed beyond the fixed biome source:
+FeatureSorter works over the biome source's *possible* biomes, so a single-biome world orders (and seeds) only its own biome's
+features (features/index.js). Without that, the full world matched 99.40% / 99.52%. The normal world, rechecked after the
+change against a fresh `server-20261130-normal-full` (−4..3, features + structures): 99.72979%.
 
 Not in the suite (it needs `client-assets/`): `render-states-test.mjs` on 2026-12-07, every block drawn in its own state:
 `struct` world 100,073,472/100,073,472 (100%, 729 distinct states), `full` world 39,321,600/39,321,600 (100%, 403 states). Before

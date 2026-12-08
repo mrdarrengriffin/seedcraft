@@ -140,8 +140,8 @@ export function generatorId(pack, seed, features, structures, dim = 'overworld')
 }
 /** The world types (world presets) the Explorer offers: 'normal', and those whose overworld uses other noise settings
  *  ('large_biomes', 'amplified'), as the game's world_preset files say. The Nether and the End are the same in each. */
-export const WORLD_TYPES = ['normal', 'large_biomes', 'amplified'];
-const typeKey = pack => pack.worldType && pack.worldType !== 'normal' ? `wt=${pack.worldType}|` : '';
+export const WORLD_TYPES = ['normal', 'large_biomes', 'amplified', 'single_biome'];
+const typeKey = pack => !pack.worldType || pack.worldType === 'normal' ? '' : `wt=${pack.worldType}${pack.worldType === 'single_biome' ? ':' + pack.biome : ''}|`;
 
 /** The IndexedDB key prefix of a seed's 2D map tiles: generator version and code, a fingerprint of the world generator's data
  *  only (data/minecraft/worldgen and tags: the same before and after the rest of the game data has arrived), seed. */
@@ -192,6 +192,8 @@ export function packLoader(pack) {
     return {
         json(path) { let v = cache.get(path); if (v === undefined) { v = JSON.parse(dec.decode(raw(path).slice())); cache.set(path, v); } return v; },   // slice: TextDecoder refuses shared memory
         bytes: raw, has: path => at.has('data/' + path),
+        // single_biome: the overworld's FixedBiomeSource biome (vanilla/chunkgen.js)
+        fixedBiome: pack.worldType === 'single_biome' ? pack.biome : undefined,
     };
 }
 

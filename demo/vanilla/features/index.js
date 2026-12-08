@@ -77,7 +77,9 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
   const featureSets = biomeJson.map(j => new Set(j.features.flat().map(f => f.includes(':') ? f : 'minecraft:' + f)));
   K.biomeHasFeature = (biome, placedId) => featureSets[biome].has(placedId);
   K.biomeFeatures = biomeJson.map(j => j.features.map(s => s.map(f => f.includes(':') ? f : 'minecraft:' + f)));
-  K.featureOrder = sortFeatures(K.biomeFeatures);
+  // FeatureSorter runs over the biome source's possible biomes: a single-biome world has only its own biome's features, so
+  // their order (and with it each feature's decoration seed) differs from the normal world's
+  K.featureOrder = sortFeatures(biomeSource.fixedId != null ? [K.biomeFeatures[biomeSource.fixedId]] : K.biomeFeatures);
   const fr = Math.fround;
   const warmEnoughToRain = (biome, x, y, z) => climates[biome].temperature(x, y, z, seaLevel) >= fr(0.15);
   const SNOW = B.state('minecraft:snow');

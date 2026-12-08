@@ -14,6 +14,7 @@ import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 import {track, trackOnce, secondsBucket} from './track.js';
+import {overworldTable} from './vanilla/biomes.js';
 import {slimeChecker} from './slime.js';
 
 // stage marks for the load timings (tools/vtest/browser/load-timing.mjs prints every sc:* mark)
@@ -47,12 +48,16 @@ if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
 const params = new URLSearchParams(location.hash.slice(1));
-// #type=large_biomes | amplified: the world type (world preset); its overworld's noise settings come from the data (exact.js packLoader)
+// #type=large_biomes | amplified | single_biome (&biome=desert): the world type (world preset). Large Biomes and Amplified are
+// other noise settings, from the data; Single Biome is one biome everywhere (exact.js packLoader, vanilla/chunkgen.js)
 const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
+const SINGLE_BIOME = 'minecraft:' + (params.get('biome') ?? 'plains').replace(/^minecraft:/, '').replace(/[^a-z0-9_]/g, '');
 /** The world generator's data with this page's world type (normal when the data has no noise settings for it). */
-const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified'};
+const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
+const typeName = p => !p?.worldType ? '' : ' ' + TYPE_NAME[p.worldType] + (p.worldType === 'single_biome' ? ` (${biomeLabel(p.biome)})` : '');
 if (WORLD_TYPE !== 'normal') trackOnce('Explorer world type', {type: WORLD_TYPE});
-const typed = (pack, files) => WORLD_TYPE !== 'normal' && files?.has(`data/minecraft/worldgen/noise_settings/${WORLD_TYPE}.json`) ? {...pack, worldType: WORLD_TYPE} : pack;
+const typed = (pack, files) => WORLD_TYPE === 'single_biome' ? (overworldTable(pack.version).BIOMES.includes(SINGLE_BIOME) ? {...pack, worldType: WORLD_TYPE, biome: SINGLE_BIOME} : pack)
+    : WORLD_TYPE !== 'normal' && files?.has(`data/minecraft/worldgen/noise_settings/${WORLD_TYPE}.json`) ? {...pack, worldType: WORLD_TYPE} : pack;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
@@ -92,7 +97,7 @@ function updateExact() {
     exact = !!genPack && !!pool && !pool.inline;
     document.body.classList.toggle('exact', exact);
     const el = $('genStatus');
-    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${genPack?.worldType ? ' ' + TYPE_NAME[genPack.worldType] : ''} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
+    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${typeName(genPack)} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)'
         : standInFor ? `Stand-in world: exact generation covers 26.3 and 26.4 so far, not ${standInFor}`
         : 'Approximate generator (load the game data for the real world)';
@@ -2041,7 +2046,7 @@ function switchDim(to) {
 }
 /** Controls that depend on the dimension: clouds (overworld only). */
 function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
-const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE)); } catch { /* sandbox */ } };
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : ''))); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
 $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed', {how: 'random'}); };   // a random 64-bit seed, as the game picks one
@@ -2072,7 +2077,7 @@ $('loadMojang').onclick = () => loadJar(null);
 if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
 // a link to another version opened over this page (only the #hash changes, so the browser doesn't reload): start again with it
-addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type'].some(k => h.get(k) !== params.get(k))) location.reload(); });
+addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type', 'biome'].some(k => h.get(k) !== params.get(k))) location.reload(); });
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
@@ -2148,7 +2153,9 @@ globalThis.__app = {
         if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
     },
-    get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),   // #dim (demo/dimension.js), in place
+    get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
+    /** The biomes a Single Biome world can have: the overworld biomes of the version in use. */
+    singleBiomes: () => overworldTable(genVersion()).BIOMES.map(n => [n.slice(10), biomeLabel(n)]),   // #dim (demo/dimension.js), in place
     /** x, z of another dimension ('overworld' | 'nether'), converted to this one (overworld = nether × 8). */
     toHere: (x, z, from) => from && from !== DIMENSION ? convertXZ(x, z, from, DIMENSION) : [x, z],
     /** The matching overworld / nether position of x, z here (null in the End, which has no such mapping):
@@ -2331,7 +2338,7 @@ function renderStats() {
     const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(hasFinal).length, naive = stats.solids * 12;
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
-        ['Generator', exact ? `Minecraft ${genVersion()}${genPack?.worldType ? ' ' + TYPE_NAME[genPack.worldType] : ''} (exact)` + exactSummary() : 'approximate'],
+        ['Generator', exact ? `Minecraft ${genVersion()}${typeName(genPack)} (exact)` + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
         ...(useConductor() ? [['Exact pipeline', `${conductor.stats.proto} proto chunks · ${conductor.stats.deco} decorations · ${conductor.stats.final} finished · ${conductor.live} records kept · ${conductor.lost.size} lost · ${conductor.stats.failed} failed`]] : []),
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],

@@ -243,9 +243,12 @@ function fiddle(r) { return (Number(((r >> 24n) % 1024n + 1024n) % 1024n) / 1024
 
 // ---------------------------------------------------------------- biome source
 // source: 'multi_noise' with a parameter table (overworld default, NETHER_TABLE), or 'the_end' (TheEndBiomeSource).
-export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noise', table = overworldTable(gen.version) } = {}) {
+export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noise', table = overworldTable(gen.version), fixed = null } = {}) {
   const end = source === 'the_end';
   const BIOMES = end ? END_BIOMES : table.BIOMES;
+  // FixedBiomeSource (world preset single_biome_surface): one biome everywhere, the same noise terrain. Its id in this table.
+  const FIXED = fixed ? BIOMES.indexOf(fixed.replace(/^(?!minecraft:)/, 'minecraft:')) : -1;
+  if (fixed && FIXED < 0) throw new Error('fixed biome not in the overworld table: ' + fixed);
   const r = gen.router;
   const fns = [r.temperature, r.vegetation, r.continents, r.erosion, r.depth, r.ridges].map(f => f.sampler);
   const minY = gen.minY, height = gen.height, qMinY = minY >> 2, qH = height >> 2;
@@ -267,6 +270,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
 
   // point path: Climate.Sampler.sample → sampleValue per function (uncached context)
   function getNoiseBiomeId(qx, qy, qz) {
+    if (FIXED >= 0) return FIXED;
     const x = qx << 2, y = qy << 2, z = qz << 2;
     if (end) return endBiomeId(new SamplerContext(), qx, qy, qz);
     // one caching context for the six: their shared parts (the shift noises; continents, erosion and ridges again inside
@@ -285,6 +289,12 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     const key = cx * 4194304 + cz;
     let out = chunkCache.get(key);
     if (out) return out;
+    if (FIXED >= 0) {
+      out = new Uint8Array(16 * qH).fill(FIXED);
+      if (chunkCache.size >= cacheChunks) chunkCache.delete(chunkCache.keys().next().value);
+      chunkCache.set(key, out);
+      return out;
+    }
     if (end) {
       out = new Uint8Array(16 * qH);
       const ctx = new SamplerContext({ caches: true });
@@ -427,6 +437,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   const names = BIOMES, ids = new Map(BIOMES.map((n, i) => [n, i]));
   return {
     names, ids, zoomSeed, qMinY, qH,
+    fixedId: FIXED >= 0 ? FIXED : null,   // a FixedBiomeSource's one biome (its possibleBiomes), else null
     getNoiseBiomeId, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
     getNoiseBiome: (qx, qy, qz) => names[getNoiseBiomeId(qx, qy, qz)],
     storedBiome: (qx, qy, qz) => names[storedBiomeId(qx, qy, qz)],
