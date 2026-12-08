@@ -106,15 +106,25 @@ function players(list, t) {
     }
     $('playersHead').hidden = !people.size;
 }
-// The timeline: samples carry the server's time (ms); the page draws DELAY behind it on its own clock, by the smallest
-// arrival-minus-server-time seen lately (the quickest delivery), which drifts back up slowly if delivery slows for good.
-let clock = null;
+// The timeline: samples keep the server's own time (ms). The page draws at "server now" minus DELAY, where server now is
+// its own clock minus the offset of the quickest delivery of the last ~3 s (arrival minus server time); the offset it
+// uses eases towards that, so a change in delivery never shows as a step.
+let offset = null, target = null;
+const recent = [];   // [arrival, arrival - server time]
 function serverTime(t) {
     const now = performance.now();
-    if (t === undefined) return now;   // (an old plugin, or the first message of a stream: no time)
-    const off = now - t;
-    clock = clock === null || off < clock ? off : clock + 0.02;
-    return t + clock;   // (in the page's clock)
+    if (t === undefined) return now - (offset ?? 0);   // (an old plugin, or the first message of a stream: no time)
+    recent.push([now, now - t]);
+    while (recent.length > 2 && recent[0][0] < now - 3000) recent.shift();
+    target = Math.min(...recent.map(r => r[1]));
+    offset ??= target;
+    return t;
+}
+/** The server time the players are drawn at now. */
+function drawTime(dt) {
+    if (offset === null) return performance.now() - DELAY;
+    offset += (target - offset) * Math.min(1, dt / 500);
+    return performance.now() - offset - DELAY;
 }
 /** Where a player is drawn at time t (the page's clock): between the samples either side; past the newest, carried on at
  *  its speed for up to 200 ms (then held), never back. */
@@ -150,10 +160,10 @@ const mk = globalThis.__markers, frame0 = mk.frame;
 mk.frame = v => {
     frame0(v);
     const a = app(), now = performance.now(), W = innerWidth, H = innerHeight, info = now - lastInfo > 200, in3d = a?.mode !== '2d';
-    const dt = Math.min(100, now - lastFrame); lastFrame = now;
+    const dt = Math.min(100, now - lastFrame), ts = drawTime(dt); lastFrame = now;
     if (info) lastInfo = now;
     for (const [name, P] of people) {
-        const r = P.dim === v.dimension ? at(P, now - DELAY) : null, q = r && smooth(P, r, dt);
+        const r = P.dim === v.dimension ? at(P, ts) : null, q = r && smooth(P, r, dt);
         if (P.trace) P.trace.push([now, q?.x, q?.z]);   // (globalThis.__serverMap: measuring the motion)
         P.now = q;
         if (q && following === name && a) a.frameOn(q.x, q.y, q.z);   // (Follow: framed every frame where the model is drawn)
@@ -172,7 +182,7 @@ mk.frame = v => {
 function goTo(name) {
     const P = people.get(name), a = app(); if (!P?.samples.length || !a) return;
     if (a.dimension !== P.dim && DIMS[P.dim]) a.switchDimension(P.dim);
-    const q = P.shown ?? at(P, performance.now() - DELAY), cam = globalThis.__demo?.cam;
+    const q = P.shown ?? P.samples.at(-1), cam = globalThis.__demo?.cam;
     const dist = a.mode === '3d' ? 18 : cam && cam.dist > 1500 ? 600 : null;
     a.frameOn(q.x, q.y, q.z, {dist});
 }
