@@ -160,6 +160,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 - **Commits:** subject `Area: what changed, in plain words` (e.g. `Seed finder: …`, `Exact 3D: …`, `Worker: …`), then a body
   that says why, wrapped near 120 columns, ending with the `Co-Authored-By:` trailer the session asks for. One logical change
   per commit.
+- **Issue labels:** a type (`bug`, `accuracy`, `feature`, `idea`, `docs`, `housekeeping`), an `area: …`, and while open a
+  status (`needs info`, `planned`, `in progress`, `blocked`, `won't do`). Label issues you open the same way.
 - **`main` auto-deploys to seedcraft.app** (Workers Builds: `npm run build`, then `npx wrangler deploy`). Push to `main` only
   verified work. Work on a branch or worktree; merge when it's checked.
 - **Branch previews.** Every other branch pushed to GitHub is built and deployed by Workers Builds to its own preview URL
@@ -206,7 +208,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 1. Add or find the entry in `src/data/tools.ts` with `live: false`.
 2. Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`; its comments are the checklist.
 3. Build it, keeping state in the URL hash; check it at 360 px.
-4. Set `live: true`; run `npm run icons` if you added an `item`.
+4. Set `live: true`; run `npm run icons` if you added an `item`. Add the tool to `.github/issue-areas.json` and the issue
+   forms' "Which tool?" dropdowns (`npm test` checks).
 5. `npm run build`, browser check; make its social card (`SHOTS` in `tools/og-cards.mjs`, then `node tools/og-cards.mjs <slug>`).
 6. Commit page + registry + card (+ `_redirects` rule) together.
 

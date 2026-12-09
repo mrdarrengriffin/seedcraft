@@ -1,0 +1,29 @@
+# Adds an issue's area label from its form's "Which tool?" answer (.github/issue-areas.json).
+name: Issue area label
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/issue-areas.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const areas = JSON.parse(require('fs').readFileSync('.github/issue-areas.json', 'utf8'));
+            // an issue form writes each answer under its label as a heading: "### Which tool?\n\nSeed finder"
+            const m = /^###\s+Which tool\?\s*\n+([^\n]+)/m.exec(context.payload.issue.body ?? '');
+            const label = m && areas[m[1].trim()];
+            if (!label) return;
+            if (context.payload.issue.labels.some(l => l.name === label)) return;
+            await github.rest.issues.addLabels({...context.repo, issue_number: context.payload.issue.number, labels: [label]});
