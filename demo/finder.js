@@ -339,6 +339,9 @@ function go(x, z, dist) {
     if (dist && !a.fly && a.cam.dist > dist) a.cam.dist = dist;
     if (document.documentElement.classList.contains('narrow')) ui()?.setPanel(false);
 }
+// the row buttons' arrows: drawn, so they read clearly at small sizes (a text arrow was thin and faint)
+const arrowSvg = d => `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ARROW_GO = arrowSvg('M2.5 8h11M9 3.5 13.5 8 9 12.5'), ARROW_BACK = arrowSvg('M13.5 8h-11M7 3.5 2.5 8 7 12.5');
 const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
 
 // ---- the Structures section ---------------------------------------------------------------------------------------------------
@@ -380,7 +383,7 @@ const structUI = {
             const list = a?.structureList?.() ?? [];
             ul.replaceChildren(...list.filter(s => !q || String(s.label).toLowerCase().includes(q)).map(s => {
                 const li = document.createElement('li');
-                li.innerHTML = `<img alt="" class="icon"><span class="name">${esc(String(s.label).replace(/_/g, ' '))}</span><button class="btn ghost square go" type="button" aria-label="Go to the nearest" data-tip="Go to the nearest">→</button>`;
+                li.innerHTML = `<img alt="" class="icon"><span class="name">${esc(String(s.label).replace(/_/g, ' '))}</span><button class="btn ghost square go" type="button" aria-label="Go to the nearest" data-tip="Go to the nearest">${ARROW_GO}</button>`;
                 li.querySelector('img').src = iconFor('', s.color);
                 li.querySelector('.go').onclick = async () => { const f = await a.locate(s.id); ui()?.say(f ? `${s.label} at ${Math.round(f.x)}, ${Math.round(f.z)}` : `No ${s.label} found nearby.`); };
                 return li;
@@ -397,8 +400,8 @@ const structUI = {
             li.innerHTML = `<label class="check"><input type="checkbox"${H.has(uidOf(s)) ? '' : ' checked'} aria-label="Show ${esc(s.label)} on the map"><span class="box" aria-hidden="true"></span></label>
                 <img alt="" class="icon"><button class="fl-name" type="button" aria-expanded="${selected === s}" data-tip="${esc(s.label)}${s.under ? '\nUnderground' : ''}\nShow the nearest, /locate and variants">${esc(s.label)}${fl ? `<span class="fl-tag">${esc(fl)}</span>` : ''}</button>
                 <span class="dot${s.under ? ' under' : ''}" aria-hidden="true"></span>
-                ${trailOf(s).at > 0 ? `<button class="btn ghost square back" type="button" aria-label="Back to the previous ${esc(s.label)}" data-tip="Back to the previous one">←</button>` : ''}
-                <button class="btn ghost square go" type="button" aria-label="Go to the next nearest ${esc(s.label)}" data-tip="${trailOf(s).list.length ? 'Go to the next nearest' : 'Go to the nearest'}">→</button>`;
+                ${trailOf(s).at > 0 ? `<button class="btn ghost square back" type="button" aria-label="Back to the previous ${esc(s.label)}" data-tip="Back to the previous one">${ARROW_BACK}</button>` : ''}
+                <button class="btn ghost square go" type="button" aria-label="Go to the next nearest ${esc(s.label)}" data-tip="${trailOf(s).list.length ? 'Go to the next nearest' : 'Go to the nearest'}">${ARROW_GO}</button>`;
             li.querySelector('img').src = iconFor(s.icon, s.color);
             li.style.setProperty('--dot', s.color);
             li.querySelector('input').addEventListener('change', e => {
@@ -465,7 +468,7 @@ const structUI = {
             go(st.x, st.z, s.under ? 1400 : 700);
             flashAt(st, s.color);
             ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.x, st.z).word}${h.at ? ` · ${h.at + 1} visited, ← goes back` : ''}`);
-        } finally { btn.classList.remove('busy'); btn.textContent = '→'; this.list(); }
+        } finally { btn.classList.remove('busy'); btn.innerHTML = ARROW_GO; this.list(); }
     },
     /** ← on a row: the previous structure on its trail. */
     goBack(s) { const h = trailOf(s); if (h.at > 0) this.step(s, h, h.at - 1); },
