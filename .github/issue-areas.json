@@ -12,6 +12,7 @@
     "3D skin viewer": "area: players",
     "Server status": "area: servers",
     "Blocked check": "area: servers",
+    "Server map": "area: servers",
     "MOTD preview": "area: servers",
     "Nether portal": "area: other tools",
     "Enchant order": "area: other tools",

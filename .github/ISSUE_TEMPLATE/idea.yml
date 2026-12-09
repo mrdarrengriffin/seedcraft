@@ -24,6 +24,7 @@ body:
         - "3D skin viewer"
         - "Server status"
         - "Blocked check"
+        - "Server map"
         - "MOTD preview"
         - "Nether portal"
         - "Enchant order"
