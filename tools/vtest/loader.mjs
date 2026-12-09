@@ -10,9 +10,17 @@ export function fileLoader(root = toolsUrl('vanilla/data/')) {
     json(path) {
       let v = cache.get(path);
       if (v === undefined) {
-        // DATA_OVERLAY=<datapack dir>: its data/ files win (experiments with a datapack the reference server also loads)
-        const o = process.env.DATA_OVERLAY && `${process.env.DATA_OVERLAY}/data/${path}`;
-        v = JSON.parse(fs.readFileSync(o && fs.existsSync(o) ? o : new URL(path, root), 'utf8')); cache.set(path, v);
+        // DATA_OVERLAY=<datapack dir>[;<dir>…]: data packs over the game's data, in load order (the last wins), as the server
+        // loads them: a file replaces the one before, except tags, whose values add up unless a pack says "replace": true
+        const packs = (process.env.DATA_OVERLAY ?? '').split(';').filter(Boolean).map(d => `${d}/data/${path}`).filter(f => fs.existsSync(f));
+        const base = new URL(path, root), read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+        if (/^[^/]+\/tags\//.test(path)) {
+          let values = fs.existsSync(base) ? read(base).values : null;
+          for (const f of packs) { const t = read(f); values = t.replace || !values ? [...t.values] : [...values, ...t.values]; }
+          if (!values) throw new Error('not found: ' + path);
+          v = { values };
+        } else v = read(packs.length ? packs.at(-1) : base);
+        cache.set(path, v);
       }
       return v;
     },

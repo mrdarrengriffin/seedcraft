@@ -30,7 +30,9 @@ if (strip.includes('carvers') || strip.includes('features')) {
     fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
   }
 }
-if (process.env.EXTRA_PACK) fs.cpSync(process.env.EXTRA_PACK, path.join(dir, 'world/datapacks/extra'), { recursive: true });   // experiments (see loader.mjs DATA_OVERLAY)
+// EXTRA_PACK=<dir>[;<dir>…]: data packs, in load order (named extra-1, extra-2… so the server adds them in that order; see
+// loader.mjs DATA_OVERLAY, which takes the same list)
+(process.env.EXTRA_PACK ?? '').split(';').filter(Boolean).forEach((p, i) => fs.cpSync(p, path.join(dir, `world/datapacks/extra-${i + 1}`), { recursive: true }));
 const region = path.join(dir, 'world/dimensions/minecraft/overworld/region');
 const missing = () => { let n = 0; for (const [x0, z0, x1, z1] of rects) for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const c = fs.existsSync(region) ? readChunk(region, x, z) : null; if (!c || c.status !== 'minecraft:full') n++; } return n; };
 const p = spawn(jdkJava(), ['-Xmx2G', '-jar', serverJar(), '--nogui'], { cwd: dir });
