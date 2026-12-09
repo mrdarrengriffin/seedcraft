@@ -194,6 +194,9 @@ function ringsIn(s, x0, z0, x1, z1, pri) {
 }
 const ringsAsync = (s, pri) => new Promise(res => { const l = ringsOf(s, pri, res); if (l) res(l); });
 const detailKey = st => `detail|${st.set}|${st.cx}|${st.cz}`;
+/** Where a structure is shown, jumped to and given as coordinates: what /locate structure answers for it, so a /tp there in the
+ *  game lands on the marker. */
+const mid = st => [st.lx ?? st.x, st.lz ?? st.z];
 function detailOf(st, pri, cb) {
     const key = detailKey(st);
     if (F.details.has(key)) { cb?.(F.details.get(key)); return F.details.get(key); }
@@ -344,6 +347,7 @@ const chevron = d => `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden=
 const ARROW_GO = chevron('M6 3.5 10.5 8 6 12.5'), ARROW_BACK = chevron('M10 3.5 5.5 8 10 12.5');
 // the first jump, before a structure type has a trail to step through: a map pin
 const TARGET = `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.6s-4.8-4.6-4.8-8.3a4.8 4.8 0 0 1 9.6 0c0 3.7-4.8 8.3-4.8 8.3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="8" cy="6.3" r="1.7" fill="currentColor"/></svg>`;
+function goStructure(st, s) { const [x, z] = mid(st); go(x, z, s.under ? 1400 : 700); }
 const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
 
 // ---- the Structures section ---------------------------------------------------------------------------------------------------
@@ -351,7 +355,7 @@ let flash = null;      // {x, z, color, t0}: the structure just jumped to, ringe
 // the structure in focus (just found, or picked on the map): its outline on the map and in 3D / fly (boxes3D)
 let focus = null;      // {st, s, t0}
 const flashAt = (st, color, s = structById.get(st.id)?.set ?? setById.get(st.set)) => {
-    flash = {x: st.x, z: st.z, color, t0: performance.now()};
+    flash = {st, color, t0: performance.now()};
     if (s) focus = {st, s, t0: performance.now()};
 };
 let drawn = [], drawnDpr = 1;        // the markers on the map last frame: {x, y (device px), st, s} — for picking one with a tap
@@ -424,16 +428,16 @@ const structUI = {
         selected = null; results = []; searchToken++;
         focus = {st, s, t0: performance.now()};
         this.list();
-        const p = $('flStructPanel'), o = origin(), b = bearing(o.x, o.z, st.x, st.z), dist = Math.round(Math.hypot(st.x - o.x, st.z - o.z));
-        const y = st.y ?? '~', tp = `/tp @s ${st.x} ${y} ${st.z}`, dim = app()?.dimension ?? 'overworld';
-        const tpIn = dim === 'overworld' ? tp : `/execute in minecraft:${dim === 'nether' ? 'the_nether' : 'the_end'} run tp @s ${st.x} ${y} ${st.z}`;
+        const p = $('flStructPanel'), o = origin(), b = bearing(o.x, o.z, st.lx, st.lz), dist = Math.round(Math.hypot(st.lx - o.x, st.lz - o.z));
+        const y = st.y ?? '~', tp = `/tp @s ${st.lx} ~ ${st.lz}`, dim = app()?.dimension ?? 'overworld';
+        const tpIn = dim === 'overworld' ? tp : `/execute in minecraft:${dim === 'nether' ? 'the_nether' : 'the_end'} run tp @s ${st.lx} ~ ${st.lz}`;
         p.hidden = false;
         p.innerHTML = `
             <div class="fl-head"><img alt="" class="icon" src="${iconFor(s.icon, s.color)}"><b>${esc(label(st))}</b><span class="grow"></span>
               <button class="btn ghost square" type="button" data-act="close" aria-label="Close" data-tip="Close">×</button></div>
             <dl class="fl-facts">
               <dt>Type</dt><dd>${esc(s.label)}${st.id !== s.structures[0]?.id || s.structures.length > 1 ? ` · ${esc(st.id.replace('minecraft:', ''))}` : ''}</dd>
-              <dt>Position</dt><dd>X ${nf.format(st.x)} · Y ${y} · Z ${nf.format(st.z)}</dd>
+              <dt>Position</dt><dd>X ${nf.format(st.lx)} · Y ${y} · Z ${nf.format(st.lz)}</dd>
               <dt>Distance</dt><dd>${arrow(b.deg)}${nf.format(dist)} blocks ${b.word} <span class="muted">from X ${o.x}, Z ${o.z}</span></dd>
               <dt>/locate</dt><dd>[${st.lx}, ~, ${st.lz}] <span class="muted">(the chunk corner the game reports)</span></dd>
               <dd class="fl-more" data-part="more"></dd>
@@ -442,9 +446,9 @@ const structUI = {
               <button class="btn" type="button" data-act="tp" data-tip="Copy: ${esc(tpIn)}">Copy /tp</button>
               <button class="btn ghost square fl-copy" type="button" data-act="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button></div>`;
         p.querySelector('[data-act=close]').onclick = () => this.close();
-        p.querySelector('[data-act=go]').onclick = () => { go(st.x, st.z, s.under ? 1400 : 700); flashAt(st, s.color, s); };
+        p.querySelector('[data-act=go]').onclick = () => { goStructure(st, s); flashAt(st, s.color, s); };
         p.querySelector('[data-act=tp]').onclick = () => copy(tpIn, 'command');
-        p.querySelector('[data-act=xyz]').onclick = () => copy(`${st.x} ${y} ${st.z}`, 'coordinates');
+        p.querySelector('[data-act=xyz]').onclick = () => copy(`${st.lx} ${y} ${st.lz}`, 'coordinates');
         const more = p.querySelector('[data-part=more]'), token = searchToken;
         detailOf(st, SEARCH_PRI, d => {
             if (token !== searchToken || !d) return;
@@ -469,9 +473,9 @@ const structUI = {
             const st = r.starts.find(v => !h.list.some(w => sameStart(v, w)));
             if (!st) { ui()?.say(`No ${h.list.length ? 'other ' : ''}${s.label} within ${nf.format(Math.round(r.reach))} blocks.`, 'warn'); return; }
             h.list.push(st); h.at = h.list.length - 1;
-            go(st.x, st.z, s.under ? 1400 : 700);
+            goStructure(st, s);
             flashAt(st, s.color);
-            ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.x, st.z).word}${h.at ? ` · ${h.at + 1} visited` : ''}`);
+            ui()?.say(`${label(st)} at ${st.lx}, ${st.lz} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.lx, st.lz).word}${h.at ? ` · ${h.at + 1} visited` : ''}`);
         } finally { btn.classList.remove('busy'); this.list(); }
     },
     /** ← on a row: the previous structure on its trail. */
@@ -480,16 +484,16 @@ const structUI = {
         searchToken++;
         h.at = i;
         const st = h.list[i];
-        go(st.x, st.z, s.under ? 1400 : 700);
+        goStructure(st, s);
         flashAt(st, s.color);
-        ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${i + 1} of ${h.list.length} visited`);
+        ui()?.say(`${label(st)} at ${st.lx}, ${st.lz} · ${i + 1} of ${h.list.length} visited`);
         this.list();
     },
     /** One of the open results, from its row or its numbered pin on the map: go there (as close as → goes, which keeps the
      *  2D map), outline it, and mark its row. */
     pickResult(i) {
         const st = results[i], s = selected; if (!st || !s) return;
-        go(st.x, st.z, s.under ? 1400 : 700);
+        goStructure(st, s);
         flashAt(st, s.color, s);
         const rows = this.root?.querySelectorAll('.fl-results > li') ?? [];
         rows.forEach((li, k) => li.classList.toggle('on', k === i));
@@ -540,13 +544,13 @@ const structUI = {
         const ol = p.querySelector('[data-part=list]');
         if (!r.length) { ol.innerHTML = `<li class="note">None within ${nf.format(Math.round(nr.reach))} blocks.</li>`; return; }
         ol.replaceChildren(...r.map((st, i) => {
-            const b = bearing(o.x, o.z, st.x, st.z), li = document.createElement('li'), tp = `/tp @s ${st.x} ~ ${st.z}`;
+            const b = bearing(o.x, o.z, st.lx, st.lz), li = document.createElement('li'), tp = `/tp @s ${st.lx} ~ ${st.lz}`;
             li.innerHTML = `<button class="fl-go" type="button" data-tip="Go there"><span class="fl-n">${i + 1}</span><span class="fl-main"><span class="fl-name2">${esc(label(st))}</span>
-                <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(st.d))} ${b.word}<span class="fl-sub">· ${st.x}, ${st.z}${s.under && s.key !== 'strongholds' ? ` · Y ${st.y}` : ''}</span></span></span></button>
+                <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(st.d))} ${b.word}<span class="fl-sub">· ${st.lx}, ${st.lz}${s.under && s.key !== 'strongholds' ? ` · Y ${st.y}` : ''}</span></span></span></button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="tp" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button>`;
             li.querySelector('.fl-go').onclick = () => this.pickResult(i);
-            li.querySelector('[data-copy=xyz]').onclick = () => copy(`${st.x} ${st.y} ${st.z}`, 'coordinates');
+            li.querySelector('[data-copy=xyz]').onclick = () => copy(`${st.lx} ${st.y} ${st.lz}`, 'coordinates');
             li.querySelector('[data-copy=tp]').onclick = () => copy(tp, 'command');
             if (s.key === 'strongholds' && i < 10) detailOf(st, SEARCH_PRI + 50, d => {   // the portal room, from the pieces
                 if (!d?.portal || token !== searchToken) return;
@@ -734,7 +738,7 @@ function drawStructures(ctx, v) {
         }
         for (const st of starts) {
             if (!matches(s, st)) continue;
-            const p = scr(st.x, st.z);
+            const p = scr(...mid(st));
             if (!inView(p, boxes ? 400 * dpr : 20)) continue;
             if (boxes && layers.outlines !== false && detailBudget > 0) {
                 const d = detailOf(st, -0.9e7 + Math.hypot(p[0] - W / 2, p[1] - H / 2) / dpr);
@@ -751,7 +755,7 @@ function drawStructures(ctx, v) {
     // the open results: numbered pins (drawn even when that set's icons are hidden)
     resultsDrawn = [];
     results.forEach((st, i) => {
-        const p = scr(st.x, st.z); if (!inView(p)) return;
+        const p = scr(...mid(st)); if (!inView(p)) return;
         resultsDrawn.push({x: p[0], y: p[1], i});
         ctx.beginPath(); ctx.arc(p[0], p[1], 9 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
         ctx.lineWidth = 2 * dpr; ctx.strokeStyle = selected?.color ?? '#11161b'; ctx.stroke();
@@ -759,14 +763,14 @@ function drawStructures(ctx, v) {
         ctx.fillText(String(i + 1), p[0], p[1] + 0.5 * dpr); ctx.textAlign = 'start';
     });
     if (focus) {   // the structure in focus: its outline (any zoom), a ring round its marker
-        const d = detailOf(focus.st, SEARCH_PRI + 10), p = scr(focus.st.x, focus.st.z);
+        const d = detailOf(focus.st, SEARCH_PRI + 10), p = scr(...mid(focus.st));
         if (d && layers.outlines !== false) drawBox(ctx, scr, d, focus.s.color, dpr, zc >= 0.3);
         if (inView(p)) for (const [w, c] of [[5, '#11161b'], [2.5, '#ffffff']]) { ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(p[0], p[1], 13 * dpr, 0, Math.PI * 2); ctx.stroke(); }
     }
     if (flash) {   // a just-found structure: an expanding ring for a few seconds
         const t = (performance.now() - flash.t0) / 1000;
         if (t > 5) flash = null;
-        else { const p = scr(flash.x, flash.z), k = (t % 1) / 1;
+        else { const p = scr(...mid(flash.st)), k = (t % 1) / 1;
             for (const [w, c] of [[5, '#11161b'], [3, flash.color]]) {   // a dark edge keeps the ring visible on snow and sand
                 ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.globalAlpha = 1 - k;
                 ctx.beginPath(); ctx.arc(p[0], p[1], (12 + 36 * k) * dpr, 0, Math.PI * 2); ctx.stroke();
