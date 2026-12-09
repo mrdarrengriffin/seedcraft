@@ -15,7 +15,50 @@ const slug = 'seed-finder';
     <p class="lede">Describe the world you want and search seeds for it in your browser. Every match is checked with the game's own world generation for 26.x.</p>
   </div>
 
-  <div class="layout">
+  <div class="row mode-switch" role="group" aria-label="What to search">
+    <button class="btn" type="button" id="modeMany" aria-pressed="true">Search many seeds</button>
+    <button class="btn" type="button" id="modeMy" aria-pressed="false">Search my seed</button>
+  </div>
+
+  <div class="layout" id="mySeed" hidden>
+    <div class="stack">
+      <section class="panel stack" aria-labelledby="h-my">
+        <h2 id="h-my">Search my seed</h2>
+        <p class="note">Find places in one seed: a start, then steps. Each step is measured from the step before unless you pick another: an earlier step, the start, or a fixed place. A village near spawn, then a mushroom island near that village, then a stronghold near 0, 0.</p>
+        <label class="field" for="mySeedIn"><span class="label">Seed</span><input id="mySeedIn" type="text" spellcheck="false" autocomplete="off" placeholder="Your world's seed"></label>
+        <div class="row" id="myPresets"></div>
+      </section>
+      <section class="panel stack" aria-labelledby="h-chain">
+        <h2 id="h-chain">Steps</h2>
+        <div class="fields start-row">
+          <label class="field" for="myStart"><span class="label">Start at</span><select id="myStart"><option value="s">The world spawn</option><option value="o">0, 0</option><option value="p">A point…</option></select></label>
+          <label class="field" for="myPoint" id="myPointWrap" hidden><span class="label">X, Z</span><input id="myPoint" type="text" spellcheck="false" placeholder="e.g. 1200, -800"></label>
+        </div>
+        <ol id="mySteps" class="steps"></ol>
+        <div class="row"><button class="btn" type="button" id="myAdd">Add a step</button></div>
+        <p class="note">Distances are flat (x and z) to the spot <code>/locate</code> reports; biome patches measure to the patch's middle; a cluster to its AFK spot. Nether steps use Nether coordinates (the Overworld ÷ 8).</p>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="panel stack" aria-labelledby="h-mysearch">
+        <h2 id="h-mysearch">Search</h2>
+        <label class="field" for="myVersion"><span class="label">Game version</span><select id="myVersion"><option value="26.4">26.4</option><option value="26.3">26.3</option></select></label>
+        <div class="row">
+          <button class="btn primary" type="button" id="myGo">Search</button>
+          <button class="btn" type="button" id="myStop" disabled>Stop</button>
+          <button class="btn ghost" type="button" id="myShare">Copy link</button>
+        </div>
+        <p class="note" id="myStatus" aria-live="polite"></p>
+      </section>
+      <section class="panel stack" aria-labelledby="h-myresults">
+        <h2 id="h-myresults">Places</h2>
+        <ol id="myResults" class="results"></ol>
+        <p class="note" id="myNone">Places appear here as they are found, nearest first.</p>
+      </section>
+    </div>
+  </div>
+
+  <div class="layout" id="manySeeds">
     <div class="stack">
       <section class="panel stack" aria-labelledby="h-presets">
         <h2 id="h-presets">Start from a preset</h2>
@@ -103,8 +146,22 @@ const slug = 'seed-finder';
   .result .seed { font-family: var(--mono); font-size: var(--fs-title); color: var(--text-strong); overflow-wrap: anywhere; }
   .result ul { margin: 0; padding-left: var(--s4); display: flex; flex-direction: column; gap: 2px; }
   .result a { color: var(--focus); }
+  .mode-switch { margin-bottom: var(--s4); }
+  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); counter-reset: step; }
+  .step { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); background: var(--surface-solid); display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 560px) { .step { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step .full { grid-column: 1 / -1; } }
+  .step .head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); color: var(--text-muted); font-size: var(--fs-meta); }
+  .start-row { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+  .place ol { margin: 0; padding-left: var(--s5, 20px); display: flex; flex-direction: column; gap: var(--s1); }
+  .place .pt { font-family: var(--mono); }
+  .place .acts { display: inline-flex; gap: var(--s2); margin-left: var(--s2); font-size: var(--fs-meta); }
   .preset-btn { white-space: normal; height: auto; min-height: var(--h); padding: var(--s1) var(--s3); text-align: left; }
 </style>
+
+<script>
+  import {startMySeed} from '../../lib/my-seed-page';
+  startMySeed();
+</script>
 
 <script>
   import {track, bucket} from '../../lib/track';
@@ -147,6 +204,7 @@ const slug = 'seed-finder';
   let threads = Math.min(cores, Math.max(1, Number(params.get('w')) || Math.min(4, Math.max(1, cores - 1))));
   ($('from') as HTMLInputElement).value = params.get('from') ?? '';
   function writeLink() {
+    if (new URLSearchParams(location.hash.slice(1)).get('mode') === 'my') return;   // "Search my seed" keeps its own link (src/lib/my-seed-page.ts)
     const p = new URLSearchParams();
     p.set('q', Q.encodeQuery(query));
     if (version !== 'release') p.set('v', version);
