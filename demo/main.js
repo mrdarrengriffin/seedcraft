@@ -2416,7 +2416,7 @@ globalThis.__app = {
         const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
         for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
         const far = lodOn() ? lod.progress : {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount};
-        return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && enterAskedAt > 0,
+        return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && (enterAskedAt > 0 || (flight && flight.to < enterDist())),   // (from the moment a zoom heads for 3D)
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
     get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
