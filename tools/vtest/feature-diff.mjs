@@ -28,7 +28,7 @@ const alsoDirs = (opts.also ? String(opts.also).split(',') : []).map(w => region
 const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader);
 // structure templates (fossils, desert wells use them as features); --structures also places structure pieces + beardifier
-const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(loader.file(`${ns}/structure/${p}.nbt`)))); };
 const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates });
 const deco = createDecorator(cg, loader, { mode: opts.mode ?? 'shared', ...(opts.cache ? { cacheChunks: +opts.cache } : {}), ...(opts.hot ? { hot: +opts.hot } : {}), ...(opts.finals ? { finalsCache: +opts.finals } : {}) });
 const placer = createPlacer(sg, deco.B);
