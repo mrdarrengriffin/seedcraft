@@ -180,6 +180,11 @@ pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; dis
   body.holding #playerCard { display: none; }`;
 document.head.append(pcss);
 
+// the world's game time (ticks), from the plugin: the 3D view's clouds are placed from it as the game places them (main.js
+// drawClouds), carried on at 20 a second between updates
+let gameTime = null;
+function setGameTime(gt) { if (Number.isFinite(gt)) gameTime = {gt, at: performance.now()}; }
+globalThis.__cloudTicks = () => gameTime ? gameTime.gt + (performance.now() - gameTime.at) / 50 : null;
 function players(list, t) {
     const st = serverTime(t), names = new Set(list.map(p => p.name));
     for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); if (following === n) follow(null); if (carded === n) closeCard(); }
@@ -490,7 +495,8 @@ async function connect() {
     const dims = new Set(b.info.dimensions ?? ['overworld']), sel = $('dimension');
     if (sel) for (const o of sel.options) o.hidden = o.disabled = !dims.has(o.value);
     if (!dims.has(app().dimension)) app().switchDimension('overworld');
-    remote.onPlayers = players;
+    setGameTime(b.info.gt);
+    remote.onPlayers = (list, t, gt) => { setGameTime(gt); players(list, t); };
     // an arm swing (hitting, using, placing, breaking): drawn when the player's movement around then is (DELAY behind)
     remote.onSwing = names => { for (const n of names) { const P = people.get(n); if (P) P.swingAt = performance.now() + DELAY * 0.6; } };
     remote.onChange = () => { statusTimer ||= setTimeout(() => { statusTimer = 0; status(statusText()); }, 300); };

@@ -379,7 +379,7 @@ export class RemoteBlocks extends SaveBlocks {
     }
     stop() { this.conn.close(); }
     event(j) {
-        if (j.ev === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players, j.t); }
+        if (j.ev === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players, j.t, j.gt); }
         else if (j.ev === 'swing') this.onSwing?.(j.names ?? [], j.t);
         else if (j.ev === 'chunks') this.added(j.dim, j.c ?? []);
         else if (j.ev === 'blocks') {

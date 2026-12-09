@@ -456,7 +456,8 @@ public final class SeedcraftLive extends JavaPlugin {
         if (ticks % 2 == 0 && watched && getConfig().getBoolean("players", true)) {
             String p = playersJson();
             // (and once a second unchanged: the page knows a player who stopped has stopped, and its clock stays fresh)
-            if (!p.equals(lastPlayers) || ticks % 20 == 0) { lastPlayers = p; broadcast(link, "players", "\"t\":" + System.currentTimeMillis() + "," + p.substring(1, p.length() - 1)); }
+            // (with the world's game time, gt: the page's clouds drift from it, so they're where they are in game)
+            if (!p.equals(lastPlayers) || ticks % 20 == 0) { lastPlayers = p; broadcast(link, "players", "\"t\":" + System.currentTimeMillis() + ",\"gt\":" + Bukkit.getWorlds().get(0).getGameTime() + "," + p.substring(1, p.length() - 1)); }
             // arm swings since the last update (hitting, using, placing, breaking): the page swings the model's arm
             if (!swung.isEmpty()) {
                 StringBuilder s = new StringBuilder("\"t\":").append(System.currentTimeMillis()).append(",\"names\":[");
@@ -569,6 +570,7 @@ public final class SeedcraftLive extends JavaPlugin {
             s.append("],\"seedShared\":").append(share);
             if (share) s.append(",\"seed\":").append(str(Long.toString(main.getSeed())));
             s.append(",\"players\":").append(getConfig().getBoolean("players", true));
+            s.append(",\"gt\":").append(main.getGameTime());   // the world's game time (ticks): the clouds' position
             return s.toString();
         });
     }
