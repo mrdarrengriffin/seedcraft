@@ -81,3 +81,4 @@
 .list .btn.go, .list .btn.back { color: var(--text); }
 .list li:hover .btn.go, .list li:hover .btn.back { color: var(--text-strong); }
 .list .btn.back:disabled { color: var(--text-muted); opacity: .4; }
+.fl-results li.on { background: var(--surface-raised); }

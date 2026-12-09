@@ -357,6 +357,7 @@ const flashAt = (st, color, s = structById.get(st.id)?.set ?? setById.get(st.set
 let drawn = [], drawnDpr = 1;        // the markers on the map last frame: {x, y (device px), st, s} — for picking one with a tap
 let selected = null;   // the set whose results are open
 let results = [];      // the open set's nearest starts, drawn numbered on the map
+let resultsDrawn = [];   // their pins last frame: {x, y (device px), i} — a tap on one zooms to it and selects it in the list
 // → on a row steps to the nearest structure not yet visited, and ← back: one trail per seed, dimension, set and variant filter
 const trails = new Map();   // key → {list: [start], at: index of the one shown}
 const trailOf = s => { const a = app(), k = `${a?.seed}|${a?.dimension}|${s.key}|${filterOf(s)}`; if (!trails.has(k)) trails.set(k, {list: [], at: -1}); return trails.get(k); };
@@ -484,6 +485,16 @@ const structUI = {
         ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${i + 1} of ${h.list.length} visited`);
         this.list();
     },
+    /** One of the open results, from its row or its numbered pin on the map: go there (a pin zooms the map in close),
+     *  outline it, and mark its row. */
+    pickResult(i, zoom) {
+        const st = results[i], s = selected; if (!st || !s) return;
+        go(st.x, st.z, zoom ? (s.under ? 500 : 250) : (s.under ? 1400 : 700));
+        flashAt(st, s.color, s);
+        const rows = this.root?.querySelectorAll('.fl-results > li') ?? [];
+        rows.forEach((li, k) => li.classList.toggle('on', k === i));
+        rows[i]?.scrollIntoView({block: 'nearest'});
+    },
     /** The results panel for one set: variant filter, the game's /locate answer, the nearest N. */
     async open(s, o = origin(), N = 10) {
         selected = s; this.list();
@@ -534,7 +545,7 @@ const structUI = {
                 <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(st.d))} ${b.word}<span class="fl-sub">· ${st.x}, ${st.z}${s.under && s.key !== 'strongholds' ? ` · Y ${st.y}` : ''}</span></span></span></button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="tp" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button>`;
-            li.querySelector('.fl-go').onclick = () => { go(st.x, st.z, s.under ? 1400 : 700); flashAt(st, s.color); };
+            li.querySelector('.fl-go').onclick = () => this.pickResult(i, false);
             li.querySelector('[data-copy=xyz]').onclick = () => copy(`${st.x} ${st.y} ${st.z}`, 'coordinates');
             li.querySelector('[data-copy=tp]').onclick = () => copy(tp, 'command');
             if (s.key === 'strongholds' && i < 10) detailOf(st, SEARCH_PRI + 50, d => {   // the portal room, from the pieces
@@ -738,8 +749,10 @@ function drawStructures(ctx, v) {
     }
     ctx.globalAlpha = 1;
     // the open results: numbered pins (drawn even when that set's icons are hidden)
+    resultsDrawn = [];
     results.forEach((st, i) => {
         const p = scr(st.x, st.z); if (!inView(p)) return;
+        resultsDrawn.push({x: p[0], y: p[1], i});
         ctx.beginPath(); ctx.arc(p[0], p[1], 9 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
         ctx.lineWidth = 2 * dpr; ctx.strokeStyle = selected?.color ?? '#11161b'; ctx.stroke();
         ctx.fillStyle = '#11161b'; ctx.font = `600 ${11 * dpr}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -841,6 +854,8 @@ function tap(x, y) {
     if (!app()?.exact) return false;
     const k = drawnDpr, R = 14 * k;
     let best = null, bd = R;
+    for (const m of resultsDrawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
+    if (best) { structUI.pickResult(best.i, true); return true; }
     for (const m of drawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
     if (!best) return false;
     structUI.showOne(best.s, best.st);
@@ -924,7 +939,7 @@ setInterval(() => { if (findsUI.open.size && document.getElementById('sec-struct
 addEventListener('app-dimension', () => findsUI.render());
 addEventListener('ui-icons', () => findsUI.render());   // the game's item icons, once they're in
 
-globalThis.__finder = {jobs, drawMap, tap, boxes3D, addFinds, get finds() { return findsFor(); }, get drawn() { return drawn; }, get focus() { return focus; }, get state() { return F; }, times,
+globalThis.__finder = {jobs, drawMap, tap, boxes3D, addFinds, get finds() { return findsFor(); }, get drawn() { return drawn; }, get resultsDrawn() { return resultsDrawn; }, get focus() { return focus; }, get state() { return F; }, times,
     /** Structure-placement jobs for the map still to come back (the loading indicator). */
     get loadingCells() { let n = 0; for (const k of F.wants.keys()) if (k.startsWith('cells|')) n++; return n; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
     locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },
