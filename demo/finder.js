@@ -861,14 +861,11 @@ function tap(x, y) {
     structUI.showOne(best.s, best.st);
     return true;
 }
-/** main.js draw3D(): the structure in focus as outlines in 3D (its bounding box and pieces), or a marker column until its
- *  pieces are in. */
+/** main.js draw3D(): the structure in focus as outlines in 3D (its bounding box and pieces), once its pieces are in. */
 function boxes3D() {
     if (!focus || !app()?.exact || app().mapLayers?.outlines === false) return null;   // only with 'Structure outlines' ticked
-    const d = detailOf(focus.st, SEARCH_PRI), st = focus.st, pulse = 0.75 + 0.25 * Math.cos((performance.now() - focus.t0) / 300);
-    if (d) return [{boxes: [d.bb, ...(d.boxes.length > 1 ? d.boxes.slice(0, 400) : [])], color: focus.s.color, pulse}];
-    const y = st.y ?? 64;
-    return [{boxes: [[st.x - 1, y, st.z - 1, st.x + 1, y + 48, st.z + 1]], color: focus.s.color, pulse}];
+    const d = detailOf(focus.st, SEARCH_PRI), pulse = 0.75 + 0.25 * Math.cos((performance.now() - focus.t0) / 300);
+    return d ? [{boxes: [d.bb, ...(d.boxes.length > 1 ? d.boxes.slice(0, 400) : [])], color: focus.s.color, pulse}] : null;
 }
 // ---- decoration finds: wells, fossils, geodes, dungeons --------------------------------------------------------------------------
 // Their places come from the decoration pass itself (exact.js reports what decorate.js places), so only where chunks have been
