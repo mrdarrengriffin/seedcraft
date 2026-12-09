@@ -189,7 +189,7 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Decoration order | `deco-order.mjs`, `lent-test.mjs` | Infers server order; lent records vs shared mode |
 | Structures | `structure-test.mjs`, `beard-test.mjs`, `structure-blocks-test.mjs` | StructProbe starts / beardifier; `struct` worlds |
 | Nether / End | `dim-diff.mjs`, `dim-feature-diff.mjs`, `dim-structure-test.mjs`, `dim-structure-blocks-test.mjs` | `dims-*` worlds, StructProbe with `DIM=` |
-| Finder, locate | `finder-test.mjs`, `finds-test.mjs`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files; `locate-ref.mjs` answers |
+| Finder, locate | `finder-test.mjs`, `finds-test.mjs [seed] [world] [rect] [--also=…]`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files (dungeon spawners and their mobs; see "Finds and decoration order"); `locate-ref.mjs` answers |
 | Search my seed | `my-seed-server-test.mjs [--refresh]` (runs the server the first time), `my-seed-estimate.mjs` | Chains of steps on two seeds, each step's `/locate structure` / `/locate biome` from its start asked of the server (in all three dimensions) and kept in `vtest/ref/my-seed-server-<seed>.json`; the estimate beside real searches |
 | Spawn, strongholds | `spawn-test.mjs [--full]`, `strongholds-test.mjs`, `triangulate-test.mjs` | `level.dat` spawns; `/locate` answers; synthetic throws |
 | Superflat | `FLAT=1\|<preset> flat-test.mjs [seed] [world] [rects]`, `flat-starts.mjs`, `FLAT=1 locate-test.mjs` | `LEVEL_TYPE=flat` worlds (`FLAT_PRESET=` for a preset): every block, stored biomes, saved structure starts; `/locate` answers |
@@ -564,6 +564,20 @@ probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/soli
   deco-order.mjs finds no consistent total order. `shared` mode (default): each chunk decorated once, in request order
   (undecorated 3×3 neighbours x-major) — deterministic for a request sequence. `isolated` mode (fresh 5×5, 9 decorations per
   chunk) is request-order independent but 9× the work.
+- **Finds and decoration order** (2026-12-09): a dungeon needs a solid floor and ceiling and 1–5 wall openings when its chunk
+  decorates, so a neighbour decorated first can make or break it. `finds-test.mjs` (default area, −7..6) used to report one
+  dungeon the game doesn't have, −70,−54,−4 (deep, spider): its ceiling at −71,−50,−7 is air unless chunks −6,−3, −5,−3 and
+  −5,−2 have decorated first, in that order: their deep dark sculk then puts a vein there (sculk veins are legacy-solid). No one
+  of them does it alone. The shared order had decorated all three before −5,−1; the server hadn't. Each dungeon the Explorer
+  reports is now checked on its chunk decorated alone, before any neighbour (`vanilla/alone.js`, an order the game can take
+  too; exact.js `takeFinds`): where that gives no dungeon or another mob, the find carries it and the finder says it depends
+  on the order. `finds-test.mjs` scores only the unmarked dungeons and lists the marked ones with what each server run has.
+  Over every features-on world here (`nostruct` −7..6, `full` −8..7, `normal-full`, `det1` with `det2,det3` over the 18
+  determinism rectangles, the 26 sweep areas of three seeds): every unmarked dungeon is at a game spawner with its mob; two are
+  marked (−70,−54,−4: not in the game; 3,824,649,−9,−9,867,630 in seed 1's sweep: in the game); one sweep chunk would have a
+  dungeon only if it went first (−347,362,−41,627,873, seed 20261130: not in the game, and not reported); and one game dungeon
+  is missed: 1,499,596,−37,8,563,044 (seed 1's sweep), where none of the chunk's 14 dungeon attempts lands (not an order
+  effect; open).
 - **Verification** (ours vs tick-frozen worlds with structures off): 17 biome-diverse rectangles (320 chunks): blocks 99.934%,
   feature blocks (ref ≠ no-features) 99.38% reproduced; 2/3 of the remaining 20.6k mismatches are order-explained (the reference
   block is what a single neighbour decoration writes there). Spawn rectangle (256 chunks, cherry grove with many cross-border

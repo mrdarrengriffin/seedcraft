@@ -228,7 +228,16 @@ const STALE = Object.freeze({cancelled: true});
 // placed features the finder lists as they are found (finder.js 'Found so far near you')
 const SPAWNER_MOBS = ['Skeleton', 'Zombie', 'Zombie', 'Spider'];
 const copyRandom = r => Object.assign(Object.create(Object.getPrototypeOf(r)), r, {x: Object.assign(Object.create(Object.getPrototypeOf(r.x)), r.x)});
-const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'amethyst_geode', 'monster_room', 'monster_room_deep'].map(n => 'minecraft:' + n));   // neighbour order of a chunk job's `nb`
+const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'amethyst_geode', 'monster_room', 'monster_room_deep'].map(n => 'minecraft:' + n));
+/** A find as decoration's K.onPlaced reports it: [id, x, y, z], or for a dungeon [id, x, y, z, its spawner's mob] (MonsterRoomFeature
+ *  picks the mob with the feature's random right after placing it: skeleton, zombie, zombie, spider; read from a copy, so
+ *  decoration's own random isn't touched). undefined: not a find. */
+const findOf = (id, x, y, z, r) => {
+    if (!FIND_FEATURES.has(id)) return undefined;
+    const mob = id.startsWith('minecraft:monster_room') && r?.x ? SPAWNER_MOBS[copyRandom(r).nextIntBound(4)] : undefined;
+    return mob ? [id, x, y, z, mob] : [id, x, y, z];
+};
+// (NB: neighbour order of a chunk job's `nb`)
 // the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
 export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
 export const NB_OFFSETS = NB;
@@ -314,7 +323,8 @@ export class ExactWorld {
                 if (t === undefined) { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; t = L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; parsed.set(id, t); }
                 return t;
             };
-            const sg = this.sg = this.sgFull = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            this.newStructureGen = () => createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            const sg = this.sg = this.sgFull = this.newStructureGen();
             this.startsKey = startsKeyOf(this.seed, this.dim);
             if (sharedStarts.key === this.startsKey) for (const l of sharedStarts.lists) sg.addSharedStarts(l);
             sharedStarts.worlds.clear(); sharedStarts.worlds.add(this);   // (one world per worker: the latest)
@@ -324,21 +334,26 @@ export class ExactWorld {
     async setup() {
         if (!this.features || this.deco) return;
         try {
-            const [{createDecorator}, {createPlacer}, sg] = await Promise.all([
-                import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), this.structureGen()]);
+            const [{createDecorator}, {createPlacer}, {createAlone}, sg] = await Promise.all([
+                import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), import('./vanilla/alone.js'), this.structureGen()]);
             const L = this.loader;
             this.deco = createDecorator(this.cg, L, {mode: 'shared', cacheChunks: DECO_RECORDS, hot: DECO_HOT, finalsCache: 2});
             // the explorer's finds (finder.js): wells, fossils, geodes and dungeons where decoration places them (reporting only)
-            this.finds = [];
+            this.finds = []; this.unchecked = [];
             this.deco.K.onPlaced = (id, x, y, z, r) => {
-                if (!FIND_FEATURES.has(id)) return;
-                // a dungeon's spawner: MonsterRoomFeature picks its mob with the feature's random right after placing it
-                // (skeleton, zombie, zombie, spider); read from a copy, so decoration's own random isn't touched
-                const mob = id.startsWith('minecraft:monster_room') && r?.x ? SPAWNER_MOBS[copyRandom(r).nextIntBound(4)] : undefined;
-                this.finds.push(mob ? [id, x, y, z, mob] : [id, x, y, z]);
+                const f = findOf(id, x, y, z, r);
+                if (!f) return;
+                this.finds.push(f);
+                if (f[4]) this.unchecked.push(f);   // a dungeon: checked against its chunk decorated alone (takeFinds)
             };
             const placer = createPlacer(sg, this.deco.B);
             if (this.structures) this.deco.setStructures({sg, placer}); else this.deco.setTemplatePlacer(placer);
+            // the dungeons' check (vanilla/alone.js), set up as above when the first dungeon turns up; with structures, a
+            // structure generator of its own (pieces remember where they were placed)
+            this.alone = createAlone({cg: this.cg, loader: L, setup: d => {
+                const own = this.structures ? this.newStructureGen() : sg, p = createPlacer(own, d.B);
+                if (this.structures) d.setStructures({sg: own, placer: p}); else d.setTemplatePlacer(p);
+            }});
         }
         catch (e) {
             // never fall back to undecorated chunks (they would be cached and shown as final): retry with the next jobs (a
@@ -547,8 +562,18 @@ export class ExactWorld {
         return known.has(this.ckey + cx + ',' + cz);
     }
     /** The edge strips of the chunks finalised since the last call (for the main thread's edge store). */
-    /** The finds placed since the last call: [[placed feature id, x, y, z]…] (decoration's K.onPlaced). */
-    takeFinds() { const f = this.finds ?? []; this.finds = []; return f; }
+    /** The finds placed since the last call: [[placed feature id, x, y, z, mob?, alone?]…] (decoration's K.onPlaced; mob: a
+     *  dungeon's spawner). alone is set when a dungeon depends on the order the game decorates the chunks around it
+     *  (vanilla/alone.js): '' if its chunk, decorated before its neighbours, has no dungeon there, else the mob it has then. */
+    takeFinds() {
+        for (const f of this.unchecked ?? []) {
+            const [id, x, y, z, mob] = f;
+            const a = this.alone.placed(x >> 4, z >> 4, findOf).find(g => g[0] === id && g[1] === x && g[2] === y && g[3] === z);
+            if (!a) f[5] = ''; else if (a[4] !== mob) f[5] = a[4];
+        }
+        if (this.unchecked?.length) this.unchecked = [];
+        const f = this.finds ?? []; this.finds = []; return f;
+    }
     takeEdges() { const out = this.finished.map(f => ({cx: f.cx, cz: f.cz, L: f.L, sides: f.sides})); this.finished = []; return out; }
 
     /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
