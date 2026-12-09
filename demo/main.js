@@ -1515,6 +1515,9 @@ function pump() {
             // one of the save's chunks: the worker meshes the save's (its bytes go along, in case that worker no longer has it)
             const sv = savedOn();
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
+            // no generator (a live server's own chunks only): a chunk that isn't one of the server's would wait in the worker for
+            // a generator that never comes, holding its place (it's asked for again once the server's chunk is in)
+            else if (noGen) { jobQueue.splice(k, 1); continue; }
         }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};

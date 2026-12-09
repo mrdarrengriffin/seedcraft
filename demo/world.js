@@ -734,13 +734,21 @@ function keepSaved(world, f) {
 const vbIndex = new Map(VBIOMES.map((n, i) => [n, i]));
 /** A saved chunk's bytes ({comp, body}) → {f: a final chunk entry, rgba: its map colours}, or null if the game hadn't finished
  *  it (or it can't be read): then the generated chunk stands. */
-async function savedChunk(world, cx, cz, p) {
+async function savedChunk(world, cx, cz, p, mapOnly = false) {
     let nbt;
     try { nbt = await chunkNBT(p.comp, p.body); } catch (e) { console.warn('save: chunk', cx, cz, e?.message ?? e); return null; }
     if (!nbt || nbt.unsupported || chunkStatus(nbt) !== 'full') return null;
     const secs = chunkSections(nbt), N = HEIGHT * 256, ids = new Uint16Array(N), names = new Map(), byY = new Map();
     const water = new Set();   // (the water states' ids: the map darkens deeper water)
-    const rid = k => { let v = names.get(k); if (v === undefined) { names.set(k, v = world.resolveName(k)); if (k.startsWith('minecraft:water')) water.add(v); } return v; };
+    const known = world.savedNames ??= new Map();   // (block state → id, for every chunk this worker decodes: resolving one parses it)
+    const rid = k => {
+        let v = names.get(k);
+        if (v === undefined) {
+            v = known.get(k); if (v === undefined) known.set(k, v = world.resolveName(k));
+            names.set(k, v); if (k.startsWith('minecraft:water')) water.add(v);
+        }
+        return v;
+    };
     for (const s of secs) {
         byY.set(s.y0, s);
         const base = (s.y0 - MINY) * 256;
@@ -768,6 +776,7 @@ async function savedChunk(world, cx, cz, p) {
         if (water.has(ids[y * 256 + i])) { let d = 0; while (d < 12 && y - d > 0 && water.has(ids[(y - d) * 256 + i])) d++; sh = Math.max(0.55, 1.05 - d * 0.045); }
         rgba[i * 4] = c[0] * sh; rgba[i * 4 + 1] = c[1] * sh; rgba[i * 4 + 2] = c[2] * sh; rgba[i * 4 + 3] = 255;
     }
+    if (mapOnly) return {f: null, rgba};   // (the map's colours only: no chunk entry, its edges and volume, to make)
     const f = world.makeEntry(cx, cz, ids.slice(0, L * 256), L, colBiome);
     f.saved = true;
     return {f, rgba};
@@ -777,7 +786,7 @@ async function savedChunk(world, cx, cz, p) {
 async function savedJob(world, m) {
     const t0 = performance.now();
     if (!world.exact || !world.A || !A?.stateTopColor) return {msg: {id: m.id, failed: true, error: 'save: no block assets yet'}, transfer: []};
-    const r = await savedChunk(world, m.cx, m.cz, m.chunk);
+    const r = await savedChunk(world, m.cx, m.cz, m.chunk, !m.adopt);
     if (!r) return {msg: {id: m.id, full: false}, transfer: []};
     let edges = null;
     if (m.adopt) { keepSaved(world, r.f); edges = [{cx: m.cx, cz: m.cz, L: r.f.L, sides: r.f.sides.map(a => a.slice()), saved: true}]; }
