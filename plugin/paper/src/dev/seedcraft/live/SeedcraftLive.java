@@ -1,12 +1,11 @@
 package dev.seedcraft.live;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -36,208 +35,211 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.RandomAccessFile;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.DeflaterOutputStream;
 
 /**
- * Seedcraft live map (GitHub issue #8, local proof of concept): a small HTTP server inside the Minecraft server that lets the
- * Seedcraft Explorer show this server's own, already generated chunks.
+ * Seedcraft Server map (GitHub issue #8): shows this server's own, already generated chunks, live, on seedcraft.app's Server
+ * map. The server needs nothing set up: /seedcraft link connects out to Seedcraft's relay over a secure WebSocket
+ * (RelayLink) and prints a link; pages that open it reach this server through the relay. Nothing listens on this server.
  *
- * Endpoints (all need "Authorization: Bearer <key>", made by /seedcraft link):
- *   GET /seedcraft/info                      version, height range, dimensions, the seed only if the config shares it
- *   GET /seedcraft/region?dim=&rx=&rz=       which chunks of a 32x32-chunk region exist (from the region file header and
- *                                            the chunks loaded now), so the map knows where to ask
- *   GET /seedcraft/chunk?dim=&x=&z=          one finished chunk's blocks and biomes, 404 if it was never generated. The body
- *                                            is a zlib-compressed NBT compound shaped like a saved chunk, holding only
- *                                            "Status" and "sections" (Y, block_states palette + data, biomes palette + data):
- *                                            no block entities, entities, player data or seed
- *   GET /seedcraft/players                   online players' name, dimension, x, y, z and yaw, if the config enables it
- *   GET /seedcraft/events                    Server-Sent Events, kept open: "players" (as above, ~5 times a second while
- *                                            anyone moves) and "blocks" ({changes: [{dim, x, y, z, state}]}, every 200 ms)
+ * What a page can ask for (read-only; each request carries a number r, answered with the same r):
+ *   {"t":"info"}                          version, height range, dimensions, the seed only if the config shares it
+ *   {"t":"region","dim","rx","rz"}        which chunks of a 32x32-chunk region exist (region file header + loaded chunks)
+ *   {"t":"chunk","dim","x","z"}           one finished chunk's blocks and biomes, as a binary message: u32 r, then a
+ *                                         zlib-compressed NBT compound shaped like a saved chunk ("Status" and "sections" with
+ *                                         block_states and biomes only: no block entities, entities, player data or seed);
+ *                                         {"r","missing":true} if it was never generated (nothing new is generated)
+ * Busy (too many requests from that page, or too much waiting to go out): {"r","busy":true}, and the page asks again later.
+ * Sent to every page while anyone is watching: "players" (10 times a second while anyone moves, and once a second), "swing"
+ * (arm swings) and "blocks" (changed blocks, every 200 ms).
  */
 public final class SeedcraftLive extends JavaPlugin {
-    private HttpServer http;
-    private java.util.concurrent.ExecutorService pool;
-    private volatile String key;
-    private final Map<String, int[]> rate = new ConcurrentHashMap<>();   // ip -> {window start (s), requests}
+    private static final int VIEWER_PER_SECOND = 60;     // a page's requests a second (it asks for at most 16 chunks at once)
+    private static final long MAX_QUEUED = 4 << 20;      // bytes waiting to go out to the relay before chunks are refused
+    private static final int MAX_COORD = 1_900_000;      // chunk coordinates (the world border is at 30 million blocks)
+
+    private RelayLink relay;
+    private volatile int viewers;
+    private String linkSecret = "", linkKey = "";
+    private File linkFile;
+    private ThreadPoolExecutor work;
+    private final Map<Integer, int[]> rate = new ConcurrentHashMap<>();   // viewer -> {second, requests}
     private final Map<String, byte[]> cache = java.util.Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) { return size() > 512; }
     });
-    private final Map<String, Long> cacheTime = new ConcurrentHashMap<>();
-    private Set<String> origins;
-    private int rateLimit;
-    private long cacheMs;
 
     @Override public void onEnable() {
         saveDefaultConfig();
-        key = getConfig().getString("key", "");
-        origins = new HashSet<>(getConfig().getStringList("allowed-origins"));
-        rateLimit = getConfig().getInt("rate-limit-per-minute", 6000);
-        cacheMs = getConfig().getLong("cache-seconds", 10) * 1000;
-        String bind = getConfig().getString("bind", "127.0.0.1");
-        int port = getConfig().getInt("port", 8796);
-        try {
-            http = HttpServer.create(new InetSocketAddress(bind, port), 0);
-            http.createContext("/seedcraft/", this::handle);
-            http.setExecutor(pool = Executors.newFixedThreadPool(4));
-            http.start();
-            getServer().getPluginManager().registerEvents(new Changes(), this);
-            Bukkit.getScheduler().runTaskTimer(this, this::tick, 1, 1);
-            getLogger().info("Seedcraft live map on http://" + bind + ":" + port + "/seedcraft/" + (key.isEmpty() ? " (nothing is served until /seedcraft link)" : ""));
-        } catch (IOException e) {
-            getLogger().severe("Seedcraft: couldn't open port " + port + ": " + e.getMessage());
+        work = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), r -> { Thread t = new Thread(r, "Seedcraft chunks"); t.setDaemon(true); return t; });
+        getServer().getPluginManager().registerEvents(new Changes(), this);
+        Bukkit.getScheduler().runTaskTimer(this, this::tick, 1, 1);
+        // the link survives a reload or restart: it's kept in plugins/SeedcraftLive/link.yml until /seedcraft revoke
+        linkFile = new File(getDataFolder(), "link.yml");
+        if (linkFile.isFile()) {
+            YamlConfiguration y = YamlConfiguration.loadConfiguration(linkFile);
+            linkSecret = y.getString("secret", ""); linkKey = y.getString("key", "");
         }
+        if (!linkSecret.isEmpty()) { connect(); getLogger().info("Seedcraft Server map: link " + linkUrl()); }
+        else getLogger().info("Seedcraft Server map: nothing is shared until an operator runs /seedcraft link");
     }
 
     @Override public void onDisable() {
-        for (Client c : clients) c.drop();
-        writer.shutdownNow();
-        if (http != null) http.stop(0);
-        if (pool != null) pool.shutdownNow();   // (its threads would outlive a /reload)
+        if (relay != null) relay.stop(true);
+        relay = null;
+        if (work != null) work.shutdownNow();   // (its threads would outlive a /reload)
     }
 
-    // ---- /seedcraft link | revoke -----------------------------------------------------------------------------------------
+    private String origin() { return getConfig().getString("relay", "https://seedcraft.app").replaceAll("/+$", ""); }
+    private String linkUrl() { return origin() + "/server-map/#s=" + RelayLink.linkId(linkSecret) + "&k=" + linkKey; }
+    private void connect() {
+        if (relay != null) relay.stop(true);
+        viewers = 0;
+        relay = new RelayLink(getLogger(), origin(), linkSecret, linkKey, getPluginMeta().getVersion(), this::fromRelay, () -> { });
+        relay.start();
+    }
+
+    // ---- /seedcraft link | revoke | status --------------------------------------------------------------------------------
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (!sender.isOp()) { sender.sendMessage("Only operators can use /seedcraft."); return true; }
-        String sub = args.length > 0 ? args[0].toLowerCase() : "";
-        if (sub.equals("link") || sub.equals("revoke")) {
-            if (sub.equals("revoke") || key.isEmpty()) newKey();
-            if (sub.equals("revoke")) sender.sendMessage("Seedcraft: new key made; old links no longer work.");
-            String url = "http://localhost:" + getConfig().getInt("explorer-port", 8797) + "/server-map/#server=http://127.0.0.1:"
-                + getConfig().getInt("port", 8796) + "&key=" + key;
-            if (sender instanceof Player) {   // a clickable link in chat
-                sender.sendMessage(net.kyori.adventure.text.Component.text("Seedcraft: ")
-                    .append(net.kyori.adventure.text.Component.text("[Open the map]", net.kyori.adventure.text.format.NamedTextColor.GREEN)
-                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(url))
-                        .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("Opens this world in the Seedcraft Server map. Anyone with the link can see the map: share it with care.")))));
-            } else sender.sendMessage("Seedcraft link: " + url);
-            getLogger().info("Seedcraft link: " + url);
-            return true;
+        String sub = args.length > 0 ? args[0].toLowerCase() : "status";
+        switch (sub) {
+            case "link" -> {
+                if (linkSecret.isEmpty()) {
+                    linkSecret = RelayLink.random(32); linkKey = RelayLink.random(18);
+                    saveLink();
+                    connect();
+                } else if (relay == null || !relay.connected()) connect();   // (and at once, not at the next retry)
+                String url = linkUrl();
+                if (sender instanceof Player) {   // a clickable link in chat
+                    sender.sendMessage(net.kyori.adventure.text.Component.text("Seedcraft: ")
+                        .append(net.kyori.adventure.text.Component.text("[Open the map]", net.kyori.adventure.text.format.NamedTextColor.GREEN)
+                            .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(url))
+                            .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("Opens this world on the Seedcraft Server map. Anyone with the link can see the map: share it with care. /seedcraft revoke ends it.")))));
+                } else sender.sendMessage("Seedcraft link: " + url);
+                getLogger().info("Seedcraft link: " + url);
+            }
+            case "revoke" -> {
+                if (relay != null) relay.revoke();
+                relay = null; viewers = 0;
+                linkSecret = ""; linkKey = "";
+                if (linkFile.isFile() && !linkFile.delete()) getLogger().warning("Seedcraft: couldn't delete " + linkFile);
+                cache.clear();
+                sender.sendMessage("Seedcraft: the link is revoked. Everyone viewing was disconnected and the old link no longer works. /seedcraft link makes a new one.");
+            }
+            case "status" -> {
+                if (linkSecret.isEmpty()) sender.sendMessage("Seedcraft: no link. /seedcraft link makes one.");
+                else if (relay != null && relay.connected()) sender.sendMessage("Seedcraft: connected to " + origin() + ", " + viewers + " viewing.");
+                else sender.sendMessage("Seedcraft: not connected" + (relay != null && relay.problem() != null ? ": " + relay.problem() : "") + ". Retrying by itself.");
+            }
+            default -> sender.sendMessage("Usage: /seedcraft link | revoke | status");
         }
-        sender.sendMessage("Usage: /seedcraft link | revoke");
         return true;
     }
-
-    private void newKey() {
-        byte[] b = new byte[24];
-        new SecureRandom().nextBytes(b);
-        StringBuilder s = new StringBuilder();
-        for (byte x : b) s.append(String.format("%02x", x));
-        key = s.toString();
-        getConfig().set("key", key);
-        saveConfig();
-        cache.clear();
-        for (Client c : clients) c.drop();   // (old links' live streams end too)
+    @Override public List<String> onTabComplete(CommandSender sender, Command cmd, String label, String[] args) {
+        return args.length == 1 ? List.of("link", "revoke", "status").stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList() : List.of();
+    }
+    private void saveLink() {
+        YamlConfiguration y = new YamlConfiguration();
+        y.options().setHeader(List.of("Seedcraft Server map link: made by /seedcraft link, deleted by /seedcraft revoke. Keep it private."));
+        y.set("secret", linkSecret); y.set("key", linkKey);
+        try { getDataFolder().mkdirs(); y.save(linkFile); } catch (IOException e) { getLogger().warning("Seedcraft: couldn't save the link: " + e.getMessage()); }
     }
 
-    // ---- HTTP -------------------------------------------------------------------------------------------------------------
-    private void handle(HttpExchange ex) throws IOException {
-        boolean keep = false;   // (the events stream stays open)
+    // ---- requests from pages, through the relay ---------------------------------------------------------------------------
+    private static final Pattern ROUTED = Pattern.compile("^(\\d{1,6}):(\\{.*\\})$", Pattern.DOTALL);
+    private static final Pattern FIELD = Pattern.compile("\"(\\w+)\"\\s*:\\s*(?:\"([^\"\\\\]{0,64})\"|(-?\\d{1,9}))");
+    private void fromRelay(String msg) {
+        Matcher m = ROUTED.matcher(msg);
+        if (!m.matches()) {   // from the relay itself
+            Map<String, String> j = fields(msg);
+            if ("viewers".equals(j.get("t"))) viewers = Integer.parseInt(j.getOrDefault("n", "0"));
+            else if ("gone".equals(j.get("t"))) rate.remove(Integer.parseInt(j.getOrDefault("v", "0")));
+            return;
+        }
+        int v = Integer.parseInt(m.group(1));
+        Map<String, String> q = fields(m.group(2));
+        String t = q.getOrDefault("t", ""), r = q.getOrDefault("r", "0");
+        if (!r.matches("\\d{1,9}") || v == 0) return;
+        RelayLink link = relay; if (link == null) return;
+        if (!allowed(v) || (t.equals("chunk") && link.queued() > MAX_QUEUED)) { reply(link, v, r, "\"busy\":true"); return; }
         try {
-            String origin = ex.getRequestHeaders().getFirst("Origin");
-            var h = ex.getResponseHeaders();
-            h.set("Cross-Origin-Resource-Policy", "cross-origin");
-            h.set("Vary", "Origin");
-            if (origin != null && origins.contains(origin)) {
-                h.set("Access-Control-Allow-Origin", origin);
-                h.set("Access-Control-Allow-Headers", "Authorization");
-                h.set("Access-Control-Allow-Methods", "GET, OPTIONS");
-                h.set("Access-Control-Max-Age", "600");
+            work.execute(() -> {
+                try { answer(link, v, Integer.parseInt(r), t, q); }
+                catch (NumberFormatException | NullPointerException e) { reply(link, v, r, "\"error\":\"bad request\""); }
+                catch (Exception e) {
+                    if (work.isShutdown()) return;   // (the plugin is stopping: answers in flight are dropped)
+                    getLogger().warning("Seedcraft: " + e); reply(link, v, r, "\"error\":\"server error\"");
+                }
+            });
+        } catch (RejectedExecutionException e) { reply(link, v, r, "\"busy\":true"); }
+    }
+    private void answer(RelayLink link, int v, int r, String t, Map<String, String> q) throws Exception {
+        switch (t) {
+            case "info" -> reply(link, v, String.valueOf(r), info());
+            case "region" -> {
+                World w = world(q.get("dim"));
+                int rx = Integer.parseInt(q.get("rx")), rz = Integer.parseInt(q.get("rz"));
+                if (w == null || Math.abs(rx) > MAX_COORD >> 5 || Math.abs(rz) > MAX_COORD >> 5) { reply(link, v, String.valueOf(r), "\"chunks\":[]"); return; }
+                reply(link, v, String.valueOf(r), region(w, rx, rz));
             }
-            if (ex.getRequestMethod().equals("OPTIONS")) { send(ex, 204, null, null); return; }
-            if (!ex.getRequestMethod().equals("GET")) { text(ex, 405, "GET only"); return; }
-            if (!allowed(ex.getRemoteAddress().getAddress().getHostAddress())) { text(ex, 429, "Too many requests"); return; }
-            String k = key;
-            String auth = ex.getRequestHeaders().getFirst("Authorization");
-            if (k.isEmpty() || auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8), ("Bearer " + k).getBytes(StandardCharsets.UTF_8))) {
-                text(ex, 401, "A valid key is needed: ask an operator for a link (/seedcraft link)."); return;
+            case "chunk" -> {
+                World w = world(q.get("dim"));
+                int x = Integer.parseInt(q.get("x")), z = Integer.parseInt(q.get("z"));
+                if (w == null || Math.abs(x) > MAX_COORD || Math.abs(z) > MAX_COORD) { reply(link, v, String.valueOf(r), "\"missing\":true"); return; }
+                String ck = q.get("dim") + "," + x + "," + z;
+                byte[] body = cache.get(ck);
+                if (body == null) {
+                    ChunkSnapshot snap = snapshot(w, x, z);
+                    if (snap == null) { reply(link, v, String.valueOf(r), "\"missing\":true"); return; }
+                    body = encode(snap, w.getMinHeight(), w.getMaxHeight());
+                    cache.put(ck, body);
+                }
+                link.sendBinary(ByteBuffer.allocate(8 + body.length).putInt(v).putInt(r).put(body).array());
             }
-            String path = ex.getRequestURI().getPath();
-            Map<String, String> q = query(ex.getRequestURI().getRawQuery());
-            switch (path) {
-                case "/seedcraft/info" -> json(ex, info());
-                case "/seedcraft/players" -> {
-                    if (!getConfig().getBoolean("players", false)) text(ex, 403, "Player positions are off on this server");
-                    else json(ex, players());
-                }
-                case "/seedcraft/region" -> {
-                    World w = world(q.get("dim"));
-                    if (w == null) { text(ex, 404, "No such dimension"); return; }
-                    json(ex, region(w, Integer.parseInt(q.get("rx")), Integer.parseInt(q.get("rz"))));
-                }
-                case "/seedcraft/chunk" -> {
-                    World w = world(q.get("dim"));
-                    if (w == null) { text(ex, 404, "No such dimension"); return; }
-                    int x = Integer.parseInt(q.get("x")), z = Integer.parseInt(q.get("z"));
-                    String ck = q.get("dim") + "," + x + "," + z;
-                    byte[] body = cached(ck);
-                    if (body == null) {
-                        ChunkSnapshot snap = snapshot(w, x, z);
-                        if (snap == null) { text(ex, 404, "Not generated"); return; }
-                        body = encode(snap, w.getMinHeight(), w.getMaxHeight());
-                        cache.put(ck, body); cacheTime.put(ck, System.currentTimeMillis());
-                    }
-                    send(ex, 200, "application/octet-stream", body);
-                }
-                case "/seedcraft/events" -> {
-                    h.set("Content-Type", "text/event-stream");
-                    h.set("Cache-Control", "no-store");
-                    ex.sendResponseHeaders(200, 0);
-                    keep = true;
-                    Client c = new Client(ex);
-                    clients.add(c);
-                    String p = lastPlayers;
-                    c.write(": connected\n\n" + (p != null ? "event: players\ndata: " + p + "\n\n" : ""));
-                }
-                default -> text(ex, 404, "Not found");
-            }
-        } catch (NumberFormatException | NullPointerException e) {
-            text(ex, 400, "Bad request");
-        } catch (Exception e) {
-            getLogger().warning("Seedcraft: " + e);
-            text(ex, 500, "Server error");
-        } finally {
-            if (!keep) ex.close();
+            default -> reply(link, v, String.valueOf(r), "\"error\":\"not a request\"");
         }
+    }
+    private static void reply(RelayLink link, int v, String r, String fields) { link.sendText(v + ":{\"r\":" + r + (fields.isEmpty() ? "" : "," + fields) + "}"); }
+    private boolean allowed(int v) {
+        long now = System.currentTimeMillis() / 1000;
+        int[] w = rate.computeIfAbsent(v, k -> new int[]{(int) now, 0});
+        synchronized (w) {
+            if (w[0] != (int) now) { w[0] = (int) now; w[1] = 0; }
+            return ++w[1] <= VIEWER_PER_SECOND;
+        }
+    }
+    /** A flat JSON object's string and integer fields (pages' requests and the relay's notes are nothing more). */
+    private static Map<String, String> fields(String json) {
+        Map<String, String> m = new HashMap<>();
+        Matcher f = FIELD.matcher(json);
+        while (f.find()) m.put(f.group(1), f.group(2) != null ? f.group(2) : f.group(3));
+        return m;
     }
 
-    // ---- live events: Server-Sent Events, players ~5 times a second while they move, changed blocks every 200 ms ----------------
-    private final class Client {
-        final HttpExchange ex; final OutputStream out;
-        Client(HttpExchange ex) { this.ex = ex; this.out = ex.getResponseBody(); }
-        void write(String s) {
-            writer.execute(() -> {
-                try { out.write(s.getBytes(StandardCharsets.UTF_8)); out.flush(); }
-                catch (IOException e) { drop(); }
-            });
-        }
-        void drop() { if (clients.remove(this)) try { ex.close(); } catch (Exception ignored) { } }
-    }
-    private final List<Client> clients = new java.util.concurrent.CopyOnWriteArrayList<>();
-    private final java.util.concurrent.ExecutorService writer = Executors.newSingleThreadExecutor();
+    // ---- live events: players 10 times a second while they move, changed blocks every 200 ms (only while anyone watches) -----
     private final Set<Block> changed = new java.util.LinkedHashSet<>();   // (main thread only)
-    private volatile String lastPlayers;
+    private String lastPlayers;
     private int ticks;
 
     private void mark(Block b) { if (changed.size() < 8192) changed.add(b); }
-    private static final java.util.regex.Pattern AREA_CMD = java.util.regex.Pattern.compile("(?:^|\\s|/)(?:minecraft:)?(fill|setblock|clone)\\s+(.*)$");
-    private static final java.util.regex.Pattern IN_DIM = java.util.regex.Pattern.compile("\\bin\\s+(?:minecraft:)?(overworld|the_nether|the_end)\\b");
+    private static final Pattern AREA_CMD = Pattern.compile("(?:^|\\s|/)(?:minecraft:)?(fill|setblock|clone)\\s+(.*)$");
+    private static final Pattern IN_DIM = Pattern.compile("\\bin\\s+(?:minecraft:)?(overworld|the_nether|the_end)\\b");
     /** The chunks a /fill, /setblock or /clone covers (its destination for /clone), marked a tick after it runs. */
     private void commandChanged(String cmd, Location at) {
         if (cmd == null || at == null || at.getWorld() == null) return;
@@ -282,42 +284,39 @@ public final class SeedcraftLive extends JavaPlugin {
     private final Set<String> swung = new java.util.LinkedHashSet<>();   // (main thread only)
     private void tick() {
         ticks++;
+        RelayLink link = relay;
+        boolean watched = link != null && link.connected() && viewers > 0;
         // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),
         // which the page interpolates on (arrival times are uneven)
-        if (ticks % 2 == 0 && !clients.isEmpty() && getConfig().getBoolean("players", false)) {
+        if (ticks % 2 == 0 && watched && getConfig().getBoolean("players", true)) {
             String p = playersJson();
             // (and once a second unchanged: the page knows a player who stopped has stopped, and its clock stays fresh)
-            if (!p.equals(lastPlayers) || ticks % 20 == 0) { lastPlayers = p; broadcast("players", "{\"t\":" + System.currentTimeMillis() + "," + p.substring(1)); }
+            if (!p.equals(lastPlayers) || ticks % 20 == 0) { lastPlayers = p; broadcast(link, "players", "\"t\":" + System.currentTimeMillis() + "," + p.substring(1, p.length() - 1)); }
             // arm swings since the last update (hitting, using, placing, breaking): the page swings the model's arm
             if (!swung.isEmpty()) {
-                StringBuilder s = new StringBuilder("{\"t\":").append(System.currentTimeMillis()).append(",\"names\":[");
+                StringBuilder s = new StringBuilder("\"t\":").append(System.currentTimeMillis()).append(",\"names\":[");
                 boolean first = true;
                 for (String n : swung) { s.append(first ? "" : ",").append(str(n)); first = false; }
-                swung.clear();
-                broadcast("swing", s.append("]}").toString());
+                broadcast(link, "swing", s.append("]").toString());
             }
         }
+        if (ticks % 2 == 0) swung.clear();
         if (ticks % 4 == 0 && !changed.isEmpty()) {
-            StringBuilder s = new StringBuilder("{\"changes\":[");
+            StringBuilder s = new StringBuilder("\"changes\":[");
             boolean first = true;
             for (Block b : changed) {
                 String dim = dimOf(b.getWorld());
-                String ck = dim + "," + (b.getX() >> 4) + "," + (b.getZ() >> 4);
-                cache.remove(ck); cacheTime.remove(ck);
+                cache.remove(dim + "," + (b.getX() >> 4) + "," + (b.getZ() >> 4));
                 s.append(first ? "" : ",").append("{\"dim\":").append(str(dim)).append(",\"x\":").append(b.getX()).append(",\"y\":").append(b.getY())
                     .append(",\"z\":").append(b.getZ()).append(",\"state\":").append(str(b.getBlockData().getAsString())).append('}');
                 first = false;
             }
             changed.clear();
-            broadcast("blocks", s.append("]}").toString());
+            if (watched) broadcast(link, "blocks", s.append("]").toString());
         }
-        if (ticks % 300 == 0) for (Client c : clients) c.write(": ping\n\n");   // (finds closed connections)
     }
-    private void broadcast(String type, String json) {
-        if (clients.isEmpty()) return;
-        String msg = "event: " + type + "\ndata: " + json + "\n\n";
-        for (Client c : clients) c.write(msg);
-    }
+    /** To every page: {"ev": type, …fields}. */
+    private static void broadcast(RelayLink link, String type, String fields) { link.sendText("0:{\"ev\":\"" + type + "\"," + fields + "}"); }
 
     private final class Changes implements Listener {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPlaceEvent e) { mark(e.getBlockPlaced()); swung.add(e.getPlayer().getName()); }
@@ -355,21 +354,6 @@ public final class SeedcraftLive extends JavaPlugin {
         }
     }
 
-    private boolean allowed(String ip) {
-        long now = System.currentTimeMillis() / 60000;
-        int[] r = rate.computeIfAbsent(ip, i -> new int[]{(int) now, 0});
-        synchronized (r) {
-            if (r[0] != (int) now) { r[0] = (int) now; r[1] = 0; }
-            return ++r[1] <= rateLimit;
-        }
-    }
-
-    private byte[] cached(String k) {
-        Long t = cacheTime.get(k);
-        if (t == null || System.currentTimeMillis() - t > cacheMs) return null;
-        return cache.get(k);
-    }
-
     // ---- data -------------------------------------------------------------------------------------------------------------
     private static String dimOf(World w) {
         return switch (w.getEnvironment()) { case NETHER -> "nether"; case THE_END -> "end"; default -> "overworld"; };
@@ -386,7 +370,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private String info() throws Exception {
         return sync(() -> {
             World main = Bukkit.getWorlds().get(0);
-            StringBuilder s = new StringBuilder("{\"version\":").append(str(Bukkit.getMinecraftVersion()))
+            StringBuilder s = new StringBuilder("\"version\":").append(str(Bukkit.getMinecraftVersion()))
                 .append(",\"minY\":").append(main.getMinHeight()).append(",\"maxY\":").append(main.getMaxHeight())
                 .append(",\"dimensions\":[");
             List<String> seen = new ArrayList<>();
@@ -395,34 +379,31 @@ public final class SeedcraftLive extends JavaPlugin {
             boolean share = getConfig().getBoolean("share-seed", false);
             s.append("],\"seedShared\":").append(share);
             if (share) s.append(",\"seed\":").append(str(Long.toString(main.getSeed())));
-            s.append(",\"players\":").append(getConfig().getBoolean("players", false));
-            return s.append('}').toString();
+            s.append(",\"players\":").append(getConfig().getBoolean("players", true));
+            return s.toString();
         });
     }
 
-    private String players() throws Exception { return sync(this::playersJson); }
     private String playersJson() {
-        {
-            StringBuilder s = new StringBuilder("{\"players\":[");
-            boolean first = true;
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                var l = p.getLocation();
-                s.append(first ? "" : ",").append("{\"name\":").append(str(p.getName())).append(",\"dim\":").append(str(dimOf(p.getWorld())))
-                    .append(",\"x\":").append(r2(l.getX())).append(",\"y\":").append(r2(l.getY())).append(",\"z\":").append(r2(l.getZ()))
-                    .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
-                if (p.isSneaking()) s.append(",\"sneak\":true");
-                var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
-                if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
-                if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));
-                s.append('}');
-                first = false;
-            }
-            return s.append("]}").toString();
+        StringBuilder s = new StringBuilder("{\"players\":[");
+        boolean first = true;
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            var l = p.getLocation();
+            s.append(first ? "" : ",").append("{\"name\":").append(str(p.getName())).append(",\"dim\":").append(str(dimOf(p.getWorld())))
+                .append(",\"x\":").append(r2(l.getX())).append(",\"y\":").append(r2(l.getY())).append(",\"z\":").append(r2(l.getZ()))
+                .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
+            if (p.isSneaking()) s.append(",\"sneak\":true");
+            var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
+            if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
+            if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));
+            s.append('}');
+            first = false;
         }
+        return s.append("]}").toString();
     }
 
     /** The chunks of region (rx, rz) that exist: those in the region file's header plus those loaded now. Edge chunks that
-     *  were never finished are among them; /chunk answers 404 for those. */
+     *  were never finished are among them; a chunk request answers "missing" for those. */
     private String region(World w, int rx, int rz) throws Exception {
         boolean[] has = new boolean[1024];
         File f = regionFile(w, rx, rz);
@@ -439,10 +420,10 @@ public final class SeedcraftLive extends JavaPlugin {
             return out;
         });
         for (int[] c : loaded) has[(c[0] & 31) + (c[1] & 31) * 32] = true;
-        StringBuilder s = new StringBuilder("{\"chunks\":[");
+        StringBuilder s = new StringBuilder("\"chunks\":[");
         boolean first = true;
         for (int i = 0; i < 1024; i++) if (has[i]) { s.append(first ? "" : ",").append(i); first = false; }
-        return s.append("]}").toString();
+        return s.append("]").toString();
     }
     private File regionFile(World w, int rx, int rz) {
         String name = "r." + rx + "." + rz + ".mca";
@@ -537,26 +518,5 @@ public final class SeedcraftLive extends JavaPlugin {
             else b.append(c);
         }
         return b.append('"').toString();
-    }
-    private static Map<String, String> query(String raw) {
-        Map<String, String> m = new HashMap<>();
-        if (raw == null) return m;
-        for (String p : raw.split("&")) {
-            int i = p.indexOf('=');
-            if (i > 0) m.put(java.net.URLDecoder.decode(p.substring(0, i), StandardCharsets.UTF_8), java.net.URLDecoder.decode(p.substring(i + 1), StandardCharsets.UTF_8));
-        }
-        return m;
-    }
-    private static void json(HttpExchange ex, String body) throws IOException {
-        ex.getResponseHeaders().set("Cache-Control", "no-store");
-        send(ex, 200, "application/json", body.getBytes(StandardCharsets.UTF_8));
-    }
-    private static void text(HttpExchange ex, int code, String msg) throws IOException {
-        send(ex, code, "text/plain; charset=utf-8", msg.getBytes(StandardCharsets.UTF_8));
-    }
-    private static void send(HttpExchange ex, int code, String type, byte[] body) throws IOException {
-        if (type != null) ex.getResponseHeaders().set("Content-Type", type);
-        ex.sendResponseHeaders(code, body == null ? -1 : body.length);
-        if (body != null) try (OutputStream o = ex.getResponseBody()) { o.write(body); }
     }
 }
