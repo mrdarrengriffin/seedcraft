@@ -1,0 +1,23 @@
+{
+    "_": "The 'Which tool?' answer of an issue form → its area label (.github/workflows/issue-area.yml). Every tool in src/data/tools.ts needs an entry and a line in each form's dropdown; npm test checks both.",
+    "Explorer": "area: explorer",
+    "Seed finder": "area: seed finder",
+    "Structure finders": "area: finders",
+    "Slime chunks": "area: finders",
+    "Spawn and strongholds": "area: finders",
+    "Speedrun seeds": "area: speedrun",
+    "Seed cracker": "area: seed cracker",
+    "Seed-aware loot": "area: loot",
+    "Player lookup": "area: players",
+    "3D skin viewer": "area: players",
+    "Server status": "area: servers",
+    "Blocked check": "area: servers",
+    "MOTD preview": "area: servers",
+    "Nether portal": "area: other tools",
+    "Enchant order": "area: other tools",
+    "Circles and spheres": "area: other tools",
+    "Note block music": "area: other tools",
+    "Versions and notes": "area: other tools",
+    "Schematic viewer": "area: other tools",
+    "The site itself (home page, menus, search, What's new)": "area: site"
+}

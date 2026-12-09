@@ -1,0 +1,64 @@
+name: Doesn't match the game
+description: A world, structure, spawn point, loot chest or seed result is different from what the game makes with the same seed.
+labels: ["accuracy", "needs info"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Seedcraft's world generation is meant to match the game block for block, so a difference is worth reporting. The more exactly we can find the spot, the faster it gets fixed: a link and coordinates help most.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which tool?
+      options:
+        - "Explorer"
+        - "Seed finder"
+        - "Structure finders"
+        - "Slime chunks"
+        - "Spawn and strongholds"
+        - "Speedrun seeds"
+        - "Seed cracker"
+        - "Seed-aware loot"
+        - "Something else, or not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What's different?
+      description: What the game shows, and what Seedcraft shows instead.
+      placeholder: "In the game there's a shipwreck at x 120, z -340; Seedcraft shows open ocean there."
+    validations:
+      required: true
+  - type: input
+    id: seed
+    attributes:
+      label: Seed
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: Dimension and coordinates (F3 in the game shows them).
+      placeholder: "Overworld, x 120, y 63, z -340"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game version and world
+      description: The version the world was made in, its world type (normal, large biomes, amplified…), and any data packs or mods.
+      placeholder: "26.4, normal, no data packs or mods"
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: The Seedcraft page's address, which opens the same seed and place.
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshots
+      description: One from the game and one from Seedcraft, side by side if you can.

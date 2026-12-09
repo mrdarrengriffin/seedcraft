@@ -1,0 +1,62 @@
+name: Idea or feature request
+description: Something a tool could do, or a new tool.
+labels: ["feature", "needs info"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! What helps most is knowing what you're trying to do in the game, more than how the button should look.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which tool?
+      description: Pick "Something else" for an idea for a new tool.
+      options:
+        - "Explorer"
+        - "Seed finder"
+        - "Structure finders"
+        - "Slime chunks"
+        - "Spawn and strongholds"
+        - "Speedrun seeds"
+        - "Seed cracker"
+        - "Seed-aware loot"
+        - "Player lookup"
+        - "3D skin viewer"
+        - "Server status"
+        - "Blocked check"
+        - "MOTD preview"
+        - "Nether portal"
+        - "Enchant order"
+        - "Circles and spheres"
+        - "Note block music"
+        - "Versions and notes"
+        - "Schematic viewer"
+        - "The site itself (home page, menus, search, What's new)"
+        - "Something else, or not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: The thing you want to get done, and why.
+      placeholder: "I want a seed with a village and a ruined portal close to spawn for a survival series."
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: Another tool, by hand, in the game, or not at all.
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Seedcraft help?
+      description: What you picture the tool doing. Examples and screenshots are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: If it matters for the idea, your game version, and any data packs or mods.
