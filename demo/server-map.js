@@ -50,7 +50,9 @@ hcss.textContent = `#holding { position: fixed; inset: 0; z-index: 10; display: 
   #holding .how { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
   #holding form { display: flex; flex-direction: column; gap: var(--s2); }
   #holding .spin { width: 14px; height: 14px; flex: none; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
-  #holding .code { font: 600 28px / 36px var(--font); letter-spacing: 0.2em; color: var(--text-strong); text-align: center; padding: var(--s2); background: var(--sunken); border-radius: var(--radius); user-select: all; }
+  #holding .code { display: flex; flex-direction: column; align-items: center; gap: var(--s1); color: var(--text-strong); text-align: center; padding: var(--s3); background: var(--sunken); border-radius: var(--radius); user-select: all; }
+  #holding .code .cmd { font: var(--fs-body) / var(--lh-body) ui-monospace, monospace; color: var(--text-muted); }
+  #holding .code b { font: 600 28px / 36px ui-monospace, monospace; letter-spacing: 0.15em; }
   @media (prefers-reduced-motion: reduce) { #holding .spin { animation: none; } }
   body.holding #viewbar, body.holding #mapctl, body.holding #readout, body.holding #maploading, body.holding #markers, body.holding #minimapBox, body.holding #f3 { display: none !important; }`;
 document.head.append(hcss);
@@ -84,7 +86,8 @@ function hold() {
         : ['Connect to a server', false];
     $('holdTitle').textContent = title; $('holdSpin').hidden = !spin;
     const code = connState === 'verify' && conn?.code;
-    $('holdCode').hidden = !code; if (code) $('holdCode').textContent = '/seedcraft verify ' + code.code;
+    $('holdCode').hidden = !code;
+    if (code) $('holdCode').innerHTML = `<span class="cmd">/seedcraft verify</span><b>${esc(code.code)}</b>`;
     $('holdText').textContent = text; $('holdText').hidden = !text || !connState || (connState === 'connecting' && !remote);
     $('holdLinkRow').hidden = busy || connState === 'off';
     $('holdGo').textContent = busy ? (connState === 'waiting' ? 'Stop waiting' : 'Cancel') : connState === 'off' ? 'Connect again' : 'Connect';
@@ -140,7 +143,7 @@ function statusText() {
     if (connState === 'expired') return 'This link has expired: ask the server for a new one (/seedcraft link in game).';
     if (connState === 'refused') return (conn?.why ? conn.why + '.' : 'The server doesn\'t accept this link any more.') + ' Ask an operator for a new link (/seedcraft link).';
     if (connState === 'notnow') return (conn?.why || 'The server doesn\'t let this browser in just now') + '. Trying again by itself.';
-    if (connState === 'verify') return 'This server signs visitors in through the game. On the server, type this in chat:';
+    if (connState === 'verify') return 'This server signs visitors in through the game. On the server, type this in chat (the code lasts two minutes; a new one comes by itself):';
     if (connState === 'off') return "Disconnected: the server's world and players are hidden until you connect again.";
     if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';
     if (!b) return connState === 'connecting' ? 'Connecting…' : '';
