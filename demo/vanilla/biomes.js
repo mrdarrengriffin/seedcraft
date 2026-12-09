@@ -47,6 +47,20 @@ function pointTable(list) {   // [[biome, temperature, humidity, continentalness
   for (const [b, ...p] of list) { if (!BIOMES.includes(b)) BIOMES.push(b); ENTRIES.push(BIOMES.indexOf(b), ...p.slice(0, 6).map(ivx), q(p[6])); }
   return { BIOMES, INTERVALS, ENTRIES };
 }
+/** A multi_noise biome source's own parameter list (a data pack's dimension/overworld.json "biomes"), in its order:
+ *  [{ biome, parameters: { temperature, humidity, continentalness, erosion, depth, weirdness, offset } }], each parameter a
+ *  number or [min, max] (Climate.Parameter.span), quantised as the game's codec reads them (float, then (long)(v * 10000F)). */
+export function parameterListTable(list) {
+  const q = v => Math.trunc(Math.fround(Math.fround(v) * 10000));
+  const BIOMES = [], INTERVALS = [], ENTRIES = [], iv = new Map(), at = new Map();
+  const ivx = p => { const [lo, hi] = (Array.isArray(p) ? p : [p, p]).map(q), k = lo + ',' + hi; if (!iv.has(k)) { iv.set(k, INTERVALS.length / 2); INTERVALS.push(lo, hi); } return iv.get(k); };
+  for (const { biome, parameters: P } of list) {
+    const b = biome.includes(':') ? biome : 'minecraft:' + biome;
+    if (!at.has(b)) { at.set(b, BIOMES.length); BIOMES.push(b); }
+    ENTRIES.push(at.get(b), ...[P.temperature, P.humidity, P.continentalness, P.erosion, P.depth, P.weirdness].map(ivx), q(P.offset ?? 0));
+  }
+  return { BIOMES, INTERVALS, ENTRIES };
+}
 export const NETHER_TABLE = pointTable([
   ['minecraft:nether_wastes', 0, 0, 0, 0, 0, 0, 0],
   ['minecraft:soul_sand_valley', 0, -0.5, 0, 0, 0, 0, 0],

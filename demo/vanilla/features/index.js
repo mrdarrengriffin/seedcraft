@@ -26,6 +26,7 @@ export const FEATURE_TYPES = Object.keys(FEATURES);
 
 import { OVERWORLD_GEN } from './providers.js';
 import { worldgenVersion, atLeast } from '../version.js';
+import { resPath } from '../ids.js';
 
 // gen: WorldGenerationContext {minY, height, seaLevel} for vertical anchors (OVERWORLD_GEN by default)
 // version: the game version whose feature code applies (default: the one the last createGenerator detected, version.js)
@@ -48,7 +49,7 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
       const id = j.includes(':') ? j : 'minecraft:' + j;
       return K.memo('cf:' + id, () => {
         let fn = null;
-        const f = (L, r, x, y, z) => (fn ?? (fn = compileJson(K.loader.json(`minecraft/worldgen/feature/${id.slice(10)}.json`), id)))(L, r, x, y, z);
+        const f = (L, r, x, y, z) => (fn ?? (fn = compileJson(K.loader.json(resPath(id, 'worldgen/feature')), id)))(L, r, x, y, z);
         return f;
       });
     }
@@ -72,7 +73,7 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
 
   // ---- biome data
   const names = biomeSource.names;
-  const biomeJson = names.map(n => loader.json(`minecraft/worldgen/biome/${n.slice(10)}.json`));
+  const biomeJson = names.map(n => loader.json(resPath(n, 'worldgen/biome')));
   const climates = biomeJson.map(j => biomeClimate(j));
   const hasPrecip = biomeJson.map(j => j.has_precipitation !== false);
   const featureSets = biomeJson.map(j => new Set(j.features.flat().map(f => f.includes(':') ? f : 'minecraft:' + f)));

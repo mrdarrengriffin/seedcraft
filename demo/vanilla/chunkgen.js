@@ -16,12 +16,21 @@
 //          { dimension: 'overworld' | 'nether' | 'end' } picks the noise settings, dimension type and biome source.
 
 import { createGenerator } from './terrain.js';
-import { createBiomeSource } from './biomes.js';
+import { createBiomeSource, parameterListTable } from './biomes.js';
 import { createSurfaceSystem, STATES } from './surface.js';
 import { createCarvers } from './carvers.js';
 import { dimensionOf } from './dimensions.js';
 import { atLeast } from './version.js';
 import { createFlatChunkGenerator } from './flat.js';
+
+/** A data pack's own overworld biome list (dimension/overworld.json with a multi_noise source that lists its biomes) as
+ *  { table }, or {} for the game's (no such file, or a preset). */
+function packBiomeTable(loader, dim) {
+  if (dim.id !== 'overworld') return {};
+  let j; try { j = loader.json('minecraft/dimension/overworld.json'); } catch { return {}; }
+  const src = j?.generator?.biome_source;
+  return src?.type?.replace(/^minecraft:/, '') === 'multi_noise' && Array.isArray(src.biomes) ? { table: parameterListTable(src.biomes) } : {};
+}
 
 export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
   const dim = dimensionOf(dimension);
@@ -30,7 +39,7 @@ export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, 
   const gen = createGenerator(BigInt(seed), loader, { settings: dim.settings, dimensionType: dim.dimensionType });
   // a single-biome world (world preset single_biome_surface): the loader names the overworld's fixed biome (exact.js packLoader)
   const fixed = dim.id === 'overworld' ? loader.fixedBiome ?? null : null;
-  const biomes = createBiomeSource(gen, fixed ? { ...dim.biomeSource, fixed } : dim.biomeSource);
+  const biomes = createBiomeSource(gen, fixed ? { ...dim.biomeSource, fixed } : { ...dim.biomeSource, ...packBiomeTable(loader, dim) });
   const surface = createSurfaceSystem(gen, biomes, loader);
   const carvers = createCarvers(gen, biomes, surface, loader);
   const minY = gen.minY, v264 = atLeast(gen.version, '26.4');

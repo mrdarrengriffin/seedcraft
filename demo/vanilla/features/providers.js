@@ -6,6 +6,7 @@ import { NormalNoise } from '../noise.js';
 import { Legacy } from '../random.js';
 import { stateFromJson, DIRS, dirByName } from './blocks.js';
 import { HM } from './world.js';
+import { resPath } from '../ids.js';
 
 const fr = Math.fround;
 const T = j => j.type.replace('minecraft:', '');
@@ -117,7 +118,7 @@ export function blockSetTest(B, v) {
 // (`water` matches flowing water too) with source/level properties; `state` ({source: "true"|"false"}) narrows it.
 function fluidSetTest(B, loader, v, v264 = false, state = null) {
   let names;
-  if (typeof v === 'string' && v.startsWith('#')) names = loader.json(`minecraft/tags/fluid/${v.slice(11)}.json`).values;
+  if (typeof v === 'string' && v.startsWith('#')) names = loader.json(resPath(v, 'tags/fluid')).values;
   else names = [].concat(v);
   const s = new Set(names.map(n => n.replace('minecraft:', '')));
   const codes = [0, s.has('water') ? 1 : 0, s.has('flowing_water') || (v264 && s.has('water')) ? 1 : 0, s.has('lava') ? 1 : 0, s.has('flowing_lava') || (v264 && s.has('lava')) ? 1 : 0];
@@ -133,7 +134,7 @@ export function stateProvider(K, j) {
     // registry reference (block_state_provider/<id>.json) or a block state string
     const id = j.includes(':') ? j : 'minecraft:' + j;
     let ref = null;
-    try { ref = loader.json(`minecraft/worldgen/block_state_provider/${id.slice(10)}.json`); } catch { ref = null; }
+    try { ref = loader.json(resPath(id, 'worldgen/block_state_provider')); } catch { ref = null; }
     if (ref) return K.memo('bsp:' + id, () => stateProvider(K, ref));
     const s = stateFromJson(id);
     return { get: () => s, opt: () => s, simple: s };

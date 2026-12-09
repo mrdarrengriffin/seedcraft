@@ -20,6 +20,7 @@ import { JigsawPiece } from './jigsaw.js';
 import { Legacy, getSeed } from '../random.js';
 import { STATES, getBlock, setBlock } from '../surface.js';
 import { LOOT } from '../loot-hook.js';
+import { resPath } from '../ids.js';
 
 const f32 = Math.fround;
 export const STEPS = ['raw_generation', 'lakes', 'local_modifications', 'underground_structures', 'surface_structures', 'strongholds',
@@ -533,7 +534,7 @@ export function createPlacer(sg, B) {
   // structures of a step in registry (identifier) order: their index seeds the decoration random (setFeatureSeed(seed, index, step))
   const byStep = new Map();
   function structuresInStep(step) {
-    if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => (sg.loader.json(`minecraft/worldgen/structure/${id.slice(10)}.json`).step ?? 'surface_structures') === step));
+    if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => (sg.loader.json(resPath(id, 'worldgen/structure')).step ?? 'surface_structures') === step));
     return byStep.get(step);
   }
   // world.decoration: { random: DecorationRandom, seed } shared by the chunk's steps (create with decorationFor(cx, cz))

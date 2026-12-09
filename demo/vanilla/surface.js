@@ -16,6 +16,7 @@
 import { makeVolume } from './density.js';
 import { Legacy } from './random.js';
 import { defaultState } from './block-defaults.js';
+import { resPath } from './ids.js';
 
 const fr = Math.fround;
 const INT_MIN = -2147483648, INT_MAX = 2147483647, WAY_BELOW_MIN_Y = -32512;
@@ -92,7 +93,8 @@ export const AIR_ID = STATES.id('minecraft:air');            // 0
 export const STONE_ID = STATES.id('minecraft:stone');        // 1
 export const WATER_ID = STATES.id('minecraft:water');        // 2
 export const LAVA_ID = STATES.id('minecraft:lava');          // 3
-const stateOf = s => STATES.id(typeof s === 'string' ? s : s.Name + (s.Properties ? '[' + Object.keys(s.Properties).sort().map(k => k + '=' + s.Properties[k]).join(',') + ']' : ''));
+// a block state as JSON: "name[k=v]", or {id, properties} as the game writes it, or the older {Name, Properties}
+const stateOf = s => { if (typeof s === 'string') return STATES.id(s); const n = s.Name ?? s.id, P = s.Properties ?? s.properties; return STATES.id(n + (P ? '[' + Object.keys(P).sort().map(k => k + '=' + P[k]).join(',') + ']' : '')); };
 
 // ---------------------------------------------------------------- SimplexNoise (2D) + legacy-seeded biome temperature noises
 const GRAD = [[1, 1, 0], [-1, 1, 0], [1, -1, 0], [-1, -1, 0], [1, 0, 1], [-1, 0, 1], [1, 0, -1], [-1, 0, -1], [0, 1, 1], [0, -1, 1], [0, 1, -1], [0, -1, -1]];
@@ -164,7 +166,7 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
     MYCELIUM = STATES.id('minecraft:mycelium'), DIRT = STATES.id('minecraft:dirt');
   const B = name => biomeSource.ids.get(name);
   const UNCARVABLE = new Set((tryJson(loader, 'minecraft/tags/block/uncarvable.json')?.values ?? ['minecraft:bedrock']).map(n => STATES.id(n)));
-  const climates = biomeSource.names.map(n => biomeClimate(loader.json(`minecraft/worldgen/biome/${n.slice(10)}.json`)));
+  const climates = biomeSource.names.map(n => biomeClimate(loader.json(resPath(n, 'worldgen/biome'))));
   // WorldGenerationContext: max(level min y, generator min y), min(level height, generator gen depth)
   const anchorMinY = Math.max(minY, settings.noise.min_y), anchorHeight = Math.min(height, gen.genDepth ?? height);
   const resolveAnchor = a => a.absolute !== undefined ? a.absolute : a.above_bottom !== undefined ? anchorMinY + a.above_bottom
@@ -211,8 +213,8 @@ export function createSurfaceSystem(gen, biomeSource, loader) {
   }
 
   // ---- rule / condition compiler (JSON → closures over a context)
-  const ruleJson = id => loader.json(`minecraft/worldgen/material_rule/${id.replace(/^minecraft:/, '')}.json`);
-  const condJson = id => loader.json(`minecraft/worldgen/material_condition/${id.replace(/^minecraft:/, '')}.json`);
+  const ruleJson = id => loader.json(resPath(id, 'worldgen/material_rule'));
+  const condJson = id => loader.json(resPath(id, 'worldgen/material_condition'));
   function compileCond(j, C) {
     if (typeof j === 'string') return compileCond(condJson(j), C);
     switch (j.type.replace('minecraft:', '')) {
