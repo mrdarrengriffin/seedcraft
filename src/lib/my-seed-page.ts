@@ -73,14 +73,26 @@ export function startMySeed() {
             const extra = s.k === 'cluster'
                 ? select([['4', 'Four (quad)'], ['3', 'Three (triple)'], ['2', 'Two (double)']], String(s.n ?? 2), v => set({n: +v}), 'How many')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
-            const r = h('label', {class: 'field'}, h('span', {class: 'label', text: `Blocks from ${i ? 'step ' + i : 'the start'}`}),
+            const r = h('label', {class: 'field'}, h('span', {class: 'label', text: 'Within (blocks)'}),
                 h('input', {type: 'number', min: 16, max: 30000, step: 50, value: s.r, onchange: (e: Event) => set({r: Math.min(30000, Math.max(16, Math.round(+(e.target as HTMLInputElement).value || 500)))})}));
+            // what the distance is measured from: the step before (relative), an earlier step, the start, or a fixed place (absolute)
+            const fromVal = s.f === undefined ? '' : typeof s.f === 'number' ? 'n' + s.f : Array.isArray(s.f) ? 'p' : s.f;
+            const from = select([['', i ? `Step ${i} (the step before)` : 'The start'],
+                ...(i ? [['start', 'The start'] as [string, string]] : []),
+                ...Array.from({length: Math.max(0, i - 1)}, (_, k) => ['n' + k, `Step ${k + 1}`] as [string, string]),
+                ['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']], fromVal,
+                v => set({f: v === '' ? undefined : v[0] === 'n' ? +v.slice(1) : v === 'p' ? [0, 0] : v as 'start' | 's' | 'o'}), 'From');
+            const pt = Array.isArray(s.f) ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'X, Z'}),
+                h('input', {type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800', onchange: (e: Event) => { const m = (e.target as HTMLInputElement).value.match(/(-?\d+)\D+(-?\d+)/); set({f: m ? [+m[1], +m[2]] : [0, 0]}); }})) : null;
             ol.append(h('li', {class: 'step'},
                 h('div', {class: 'head full'}, h('span', {text: `Step ${i + 1}`}),
-                    chain.steps.length > 1 ? h('button', {class: 'btn ghost', type: 'button', text: 'Remove', onclick: () => { chain.steps.splice(i, 1); renderSteps(); writeLink(); }}) : null),
+                    chain.steps.length > 1 ? h('button', {class: 'btn ghost', type: 'button', text: 'Remove', onclick: () => {
+                        chain.steps.splice(i, 1);
+                        for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
+                        renderSteps(); writeLink(); }}) : null),
                 select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)']], s.k,
                     v => set(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields', s: undefined, v: undefined} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4, v: undefined} : {k: 'structure', s: 'village', v: undefined}), 'Find'),
-                what, extra, r));
+                what, extra, r, from, pt));
         });
         $<HTMLButtonElement>('myAdd').disabled = chain.steps.length >= 8;
     }
@@ -100,7 +112,7 @@ export function startMySeed() {
             h('div', {class: 'row between'}, h('strong', {text: `Place ${shown}`}), h('span', {class: 'note', text: `${nf.format(Math.round(total))} blocks in all`})),
             h('ol', {}, ...path.map(f => h('li', {},
                 h('span', {text: `${f.label} at `}), h('span', {class: 'pt', text: `${f.x}, ${f.z}`}), f.dim !== 'overworld' ? h('span', {class: 'note', text: ` (${f.dim === 'nether' ? 'Nether' : 'End'})`}) : null,
-                h('span', {class: 'note', text: ` · ${nf.format(Math.round(f.d))} blocks from the ${path.indexOf(f) ? 'step before' : 'start'}`}),
+                h('span', {class: 'note', text: ` · ${nf.format(Math.round(f.d))} blocks from ${f.of ?? 'the step before'}`}),
                 f.detail ? h('div', {class: 'note', text: f.detail}) : null,
                 f.members ? h('div', {class: 'note', text: f.members.map(m => `${m.label} ${m.x}, ${m.z}`).join(' · ')}) : null,
                 h('span', {class: 'acts'}, h('a', {href: explorer(seed, f), text: 'Open in Explorer'}),

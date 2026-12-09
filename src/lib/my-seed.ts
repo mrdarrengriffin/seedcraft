@@ -7,12 +7,15 @@ const load = (u: string) => import(/* @vite-ignore */ u);
 
 export type Kind = 'structure' | 'biome' | 'cluster';
 /** One step. structure: s (a src seed finder STRUCTURES key) and v (a variant: 'zombie', 'giant'); biome: b (a biome name);
- *  cluster: s and n (how many). r: how far from the step before (the first step: from the start). */
-export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number }
+ *  cluster: s and n (how many). r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
+ *  earlier step's index (0 = step 1), or a fixed place: 's' the world spawn, 'o' 0, 0, [x, z] a point. So a chain can mix
+ *  steps relative to each other with searches around fixed places. */
+export type From = 'start' | 's' | 'o' | number | [number, number];
+export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From }
 export type Start = 'o' | 's' | [number, number];
 export interface Chain { seed: string; start: Start; steps: Step[] }
 /** What a step found: the point the next step measures from, and what to show. */
-export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; detail?: string; members?: {x: number; z: number; label: string}[] }
+export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; of?: string; detail?: string; members?: {x: number; z: number; label: string}[] }
 type Dim = 'overworld' | 'nether' | 'end';
 type Pt = {x: number; z: number};
 
@@ -91,17 +94,31 @@ export class ChainSearch {
     /** Every chain, nearest first, handed to onChain as it's found; at most `max`. The first step keeps its `first` nearest
      *  matches, later steps their `each` nearest to the step before. */
     async run(chain: Chain, onChain: (found: Found[]) => void, {max = 20, first = 40, each = 3} = {}) {
-        let count = 0;
-        const start: Pt = chain.start === 'o' ? {x: 0, z: 0} : chain.start === 's' ? await this.spawn() : {x: chain.start[0], z: chain.start[1]};
-        const walk = async (i: number, at: Pt, atDim: Dim, path: Found[]): Promise<void> => {
+        let count = 0, spawn: Promise<Pt> | null = null;
+        const spawnPt = () => spawn ??= this.spawn();
+        const fixed = async (f: 's' | 'o' | [number, number]): Promise<Pt> => f === 'o' ? {x: 0, z: 0} : f === 's' ? spawnPt() : {x: f[0], z: f[1]};
+        const start = await fixed(chain.start);
+        // where a step measures from, and in which dimension: the step before, an earlier step, the start or a fixed place
+        const anchor = async (f: From | undefined, i: number, path: Found[]): Promise<[Pt, Dim]> => {
+            if (f === undefined) return i ? [path[i - 1], path[i - 1].dim] : [start, 'overworld'];
+            if (typeof f === 'number') return f >= 0 && f < i ? [path[f], path[f].dim] : [start, 'overworld'];
+            return f === 'start' ? [start, 'overworld'] : [await fixed(f), 'overworld'];
+        };
+        // a search around a fixed place gives the same answer whatever came before: asked once
+        const cache = new Map<string, Promise<Found[]>>();
+        const walk = async (i: number, path: Found[]): Promise<void> => {
             if (this.stopped || count >= max) return;
             if (i === chain.steps.length) { count++; onChain(path); return; }
-            const step = chain.steps[i], dim = this.dimOf(step), a = into(at, atDim, dim);
+            const step = chain.steps[i], dim = this.dimOf(step), [at, atDim] = await anchor(step.f, i, path), a = into(at, atDim, dim);
+            const relative = step.f === undefined || typeof step.f === 'number', k = i === 0 || !relative ? first : each;
             this.onStatus(`Step ${i + 1} of ${chain.steps.length}: looking near ${Math.round(a.x)}, ${Math.round(a.z)}…`);
-            const found = await this.find(step, a, dim, i === 0 ? first : each);
-            for (const f of found) { await walk(i + 1, f, dim, [...path, f]); if (this.stopped || count >= max) return; }
+            const key = relative ? '' : `${i}|${a.x}|${a.z}`;
+            const found = await (key ? (cache.get(key) ?? (cache.set(key, this.find(step, a, dim, k)), cache.get(key)!)) : this.find(step, a, dim, k));
+            const of = step.f === undefined ? (i ? 'the step before' : 'the start') : typeof step.f === 'number' ? `step ${step.f + 1}`
+                : step.f === 'start' ? 'the start' : step.f === 's' ? 'spawn' : step.f === 'o' ? '0, 0' : `${step.f[0]}, ${step.f[1]}`;
+            for (const f of found) { await walk(i + 1, [...path, {...f, of}]); if (this.stopped || count >= max) return; }
         };
-        await walk(0, start, 'overworld', []);
+        await walk(0, []);
         return count;
     }
 
@@ -188,6 +205,8 @@ const labelOf = (label: string, st: any) => {
     return /^(minecraft:)?village_/.test(String(st.id)) ? `${t[0].toUpperCase() + t.slice(1)} village` : label;
 };
 
+const fromOf = (f: any, i: number): From | undefined =>
+    f === 'start' || f === 's' || f === 'o' ? f : Number.isInteger(f) && f >= 0 && f < i ? f : Array.isArray(f) ? [Math.round(+f[0] || 0), Math.round(+f[1] || 0)] : undefined;
 /** A chain in the link (compact JSON, base64url) and back. */
 export function encodeChain(c: Omit<Chain, 'seed'>) { return btoa(JSON.stringify(c)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 export function decodeChain(t: string): Omit<Chain, 'seed'> | null {
@@ -195,7 +214,7 @@ export function decodeChain(t: string): Omit<Chain, 'seed'> | null {
         const c = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/')));
         const start: Start = c.start === 's' || c.start === 'o' ? c.start : Array.isArray(c.start) ? [Math.round(+c.start[0] || 0), Math.round(+c.start[1] || 0)] : 'o';
         const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any) => ['structure', 'biome', 'cluster'].includes(s?.k))
-            .map((s: any) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? Math.min(4, Math.max(2, Math.round(s.n))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500)))}));
+            .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? Math.min(4, Math.max(2, Math.round(s.n))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), f: fromOf(s.f, i)}));
         return steps.length ? {start, steps} : null;
     } catch { return null; }
 }
