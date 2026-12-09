@@ -280,3 +280,10 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 .tipjar svg { width: 16px; height: 16px; display: block; }
 /* a recent release's tag on a tool card (src/data/releases.ts) */
 .tag.new { color: var(--text-strong); background: #388539; border-color: #388539; }   /* the darker green: white text on it passes contrast */
+
+/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
+.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
+.wn-btn .wn-star { color: #ffd84a; }
+.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+html.wn-unseen .wn-badge { display: inline-block; }
+@media (max-width: 640px) { .wn-btn .wn-txt { display: none; } }

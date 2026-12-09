@@ -70,7 +70,7 @@ const graph = [...own, ...extra];
 const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@graph': graph}).replace(/</g, '\\u003c') : undefined;
 ---
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-release={LATEST.version}>
 <head>
 <meta charset="utf-8">
 <slot name="head-first" />
@@ -104,6 +104,10 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
 <link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
 {ld && <script type="application/ld+json" is:inline set:html={ld} />}
 <slot name="head" />
+<script is:inline>
+  // a release the visitor hasn't opened What's new for: the top bar's "What's new" button gets its "New" badge (before the first paint)
+  try { if (localStorage.getItem('seedcraft-seen-release') !== document.documentElement.dataset.release) document.documentElement.classList.add('wn-unseen'); } catch {}
+</script>
 <Analytics />
 </head>
 <body data-tool={tool}>
@@ -112,6 +116,7 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
     <a class="site-brand" href="/" aria-label={`${NAME}: all tools`}><img class="brand-mark" src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /></a>
     {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
     <span class="grow"></span>
+    <a class="btn ghost wn-btn" href="/whats-new/" aria-label={`What's new: ${LATEST.title}`} title={`What's new: ${LATEST.title}`}><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>
     <button class="btn ghost" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu"><span class="burger" aria-hidden="true"></span>Tools</button>
     <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><CoffeeIcon /></a>
     <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">
