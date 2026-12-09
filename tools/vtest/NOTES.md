@@ -574,6 +574,20 @@ probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/soli
 - **Speed** (node, shared mode, 10×10 block): ~45–60 ms per final chunk incl. the amortised no-features generation of the
   neighbour ring (25–35 ms of it); a decoration alone ~10–20 ms (sculk/geode chunks more). One chunk record = 196 KB;
   `cacheChunks` (default 1024) bounds it; only finalised records are evicted (decorations never touch a final chunk again).
+- **Warm-ocean reefs** (2026-12-09, issue #30): in 26.x there are no `coral_mushroom` or `sea_pickle` feature types any more.
+  `warm_ocean_vegetation` picks one of 15 shapes (5 corals × tree, claw, mushroom); the mushroom is the coral block feature
+  placed through `offset` + `cuboid` (hollow, no edges) + `random_chance` 0.9 + a water/coral filter, and `sea_pickle` is a
+  `simple_block` with a `randomized_int` pickles provider (also one of `coral/block_decoration`'s picks). The port has all of
+  them (K.missing stays empty in a reef). None of the suite's worlds has a warm ocean, so three tick-frozen runs of one were made:
+  `refgen-features.mjs 20261130 warm|warm2|warm3 structures -204,-52,-196,-44` (81 chunks around −3,200, −768). `feature-diff.mjs
+  20261130 warm -204,-52,-196,-44 --also=warm2,warm3`: the runs differ from each other at 20,263 blocks (0.254%, set aside); on the
+  blocks they agree on the port matches 99.96889% (2,471 differ); feature blocks 99.772% reproduced. 2,385 of those 2,471 are in
+  the reef (y 30–69), and 2,230 of them come out as the game has them when the same chunks are requested in another order
+  (reversed, or rows instead of columns): corals overwrite corals ("water or coral" is their filter), so the reef depends on
+  which neighbour decorated first. Block counts at y 30–63 (three runs / port): coral blocks 8,221 / 8,044 / 8,002 / 8,025;
+  wall fans 5,023 / 4,935 / 4,884 / 4,911; fans 754 / 697 / 690 / 711; corals 712 / 666 / 648 / 671; sea pickles 361 / 349 /
+  364 / 354 (1 to 4 a block in like shares). 26.4 (`mc-26.4/server-20261130-warm`, one run): 99.84662% of blocks (26.3, one run:
+  99.86052%).
 
 ### Nether and End (2026-12-01) — `createChunkGenerator(seed, loader, {dimension: 'nether' | 'end'})`
 ```
