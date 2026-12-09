@@ -65,6 +65,12 @@ function circum(a: Pt, b: Pt, c: Pt) {
     return {x, z, r: dist({x, z}, a)};
 }
 
+/** What a search will probably find and cost, before it runs (estimate()): expected matches per step, the expected number of
+ *  whole chains, the chance of at least one, and a rough time. */
+export interface Estimate { steps: {expected: number; note: string}[]; chains: number; chance: number; seconds: number }
+/** Rough seconds per search job, by kind (on a few workers): measured on a desktop, so a phone's will be longer. */
+const JOB_S = {structure: 0.05, biome: 0.5, cluster: 1.5};
+
 /** The search: one pool of finder workers for a seed and version. */
 export class ChainSearch {
     stopped = false;
@@ -93,7 +99,61 @@ export class ChainSearch {
 
     /** Every chain, nearest first, handed to onChain as it's found; at most `max`. The first step keeps its `first` nearest
      *  matches, later steps their `each` nearest to the step before. */
-    async run(chain: Chain, onChain: (found: Found[]) => void, {max = 20, first = 40, each = 3} = {}) {
+    /** Estimate a chain from samples of this seed: each step's structures counted around the start (biome checks included),
+     *  biome patches counted on a coarse map of about 8,000 blocks square, clusters from how often the structures sit close.
+     *  The densities are kept, so changing a distance re-estimates at once. */
+    async estimate(chain: Omit<Chain, 'seed'>, {first = 40, each = 3} = {}): Promise<Estimate> {
+        const centre: Pt = chain.start === 's' ? await (this.spawnP ??= this.spawn()) : chain.start === 'o' ? {x: 0, z: 0} : {x: chain.start[0], z: chain.start[1]};
+        const steps: Estimate['steps'] = [];
+        let chains = 1, reach = 1, seconds = chain.start === 's' && !this.spawnDone ? 1 : 0;
+        this.spawnDone = true;
+        for (let i = 0; i < chain.steps.length; i++) {
+            const s = chain.steps[i], dim = this.dimOf(s), d = await this.density(s, into(centre, 'overworld', dim), dim);
+            const expected = d * Math.PI * s.r * s.r, relative = i > 0 && (s.f === undefined || typeof s.f === 'number');
+            const cap = relative ? each : first, used = Math.min(cap, expected);
+            seconds += (relative ? reach : 1) * JOB_S[s.k] * (s.k === 'biome' ? Math.max(1, Math.min(cap, Math.ceil(expected))) : 1);
+            chains *= relative ? Math.min(expected, cap) : used;
+            reach *= Math.max(1, Math.ceil(used));
+            steps.push({expected, note: expected >= 10 ? `about ${Math.round(expected)} in range` : expected >= 1 ? `about ${expected.toFixed(1)} in range` :
+                expected >= 0.05 ? `about ${expected.toFixed(2)} in range: a larger distance helps` : 'very rare at this distance'});
+        }
+        return {steps, chains, chance: 1 - Math.exp(-chains), seconds: seconds / Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1)) + 0.5};
+    }
+    private spawnP: Promise<Pt> | null = null; private spawnDone = false;
+    private dens = new Map<string, Promise<number>>();
+    /** Matches per block² near `c`: structures, biome patches or clusters (0 when none turned up in the sample). */
+    private density(s: Step, c: Pt, dim: Dim): Promise<number> {
+        const key = [s.k, s.s, s.b, s.v, s.n, dim].join('|');
+        if (!this.dens.has(key)) this.dens.set(key, (async () => {
+            if (s.k === 'biome') {   // patches on a coarse map: 2 × 2 tiles of 64 × 64 samples, 64 blocks apart, around c
+                const id = this.VBIOMES.indexOf('minecraft:' + s.b), S = 64, bpp = 64, span = S * bpp;
+                const tx = Math.floor(c.x / span), tz = Math.floor(c.z / span);
+                const tiles = await Promise.all([[tx - 1, tz - 1], [tx, tz - 1], [tx - 1, tz], [tx, tz]].map(([x, z]) => this.pool.run({op: 'grid', seed: this.seed, dim: 'overworld', tx: x, tz: z, bpp, S, y: 64})));
+                const W = 2 * S, grid = new Uint8Array(W * W);
+                tiles.forEach((t: any, k) => { const ox = (k % 2) * S, oz = (k >> 1) * S; for (let j = 0; j < S; j++) for (let q = 0; q < S; q++) grid[(oz + j) * W + ox + q] = t.ids[j * S + q] === id ? 1 : 0; });
+                let patches = 0;
+                for (let k = 0; k < grid.length; k++) if (grid[k] === 1) {   // count 4-connected patches
+                    patches++; const st = [k]; grid[k] = 2;
+                    while (st.length) { const v = st.pop()!, x = v % W, z = (v - x) / W;
+                        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, nz = z + dz, n = nz * W + nx; if (nx >= 0 && nz >= 0 && nx < W && nz < W && grid[n] === 1) { grid[n] = 2; st.push(n); } } }
+                }
+                return patches / (W * bpp) ** 2;
+            }
+            const {set, filter} = this.target(s), R = dim === 'nether' ? 1500 : s.k === 'cluster' ? 6000 : 4000;
+            const res = await this.pool.nearest({seed: this.seed, dim, set, x: c.x, z: c.z, n: 400, filter, maxDist: R, timeLimit: 30000});
+            const sts = (res.starts as any[]).filter(st => Math.hypot(st.x - c.x, st.z - c.z) <= R);
+            if (s.k === 'structure') return sts.length / (Math.PI * R * R);
+            // clusters: groups whose centres are close enough (the real check also needs their outlines: about half pass)
+            const n = Math.max(2, s.n ?? 2), range = CLUSTERS[s.s!]?.range ?? 128, near = (p: any, q: any) => Math.hypot(p.x - q.x, p.z - q.z) <= 2 * range;
+            let groups = 0;
+            const grow = (g: any[], from: number) => { if (g.length === n) { groups++; return; } for (let i = from; i < sts.length && groups < 500; i++) if (g.every(m => near(m, sts[i]))) grow([...g, sts[i]], i + 1); };
+            for (let i = 0; i < sts.length; i++) grow([sts[i]], i + 1);
+            return 0.5 * groups / (Math.PI * R * R);
+        })());
+        return this.dens.get(key)!;
+    }
+
+    async run(chain: Chain, onChain: (found: Found[]) => void, {max = 20, first = 40, each = 3, onProgress = (_f: number) => {}} = {}) {
         let count = 0, spawn: Promise<Pt> | null = null;
         const spawnPt = () => spawn ??= this.spawn();
         const fixed = async (f: 's' | 'o' | [number, number]): Promise<Pt> => f === 'o' ? {x: 0, z: 0} : f === 's' ? spawnPt() : {x: f[0], z: f[1]};
@@ -116,7 +176,11 @@ export class ChainSearch {
             const found = await (key ? (cache.get(key) ?? (cache.set(key, this.find(step, a, dim, k)), cache.get(key)!)) : this.find(step, a, dim, k));
             const of = step.f === undefined ? (i ? 'the step before' : 'the start') : typeof step.f === 'number' ? `step ${step.f + 1}`
                 : step.f === 'start' ? 'the start' : step.f === 's' ? 'spawn' : step.f === 'o' ? '0, 0' : `${step.f[0]}, ${step.f[1]}`;
-            for (const f of found) { await walk(i + 1, [...path, {...f, of}]); if (this.stopped || count >= max) return; }
+            for (let q = 0; q < found.length; q++) {
+                await walk(i + 1, [...path, {...found[q], of}]);
+                if (i === 0) onProgress((q + 1) / found.length);   // progress: through the first step's matches
+                if (this.stopped || count >= max) return;
+            }
         };
         await walk(0, []);
         return count;
