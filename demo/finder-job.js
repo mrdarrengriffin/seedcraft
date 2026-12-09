@@ -5,7 +5,11 @@
 //   {op: 'cells', set, gx, gz, n}         → {starts}: an n×n block of a random_spread set's grid cells (locate.js cells)
 //   {op: 'rings', set, i0, i1}            → {rings: [{ring, cx, cz, start}]}: concentric ring positions i0..i1-1, resolved
 //   {op: 'detail', set, cx, cz}           → {detail: {bb, boxes, portal?} | null}: one start's pieces
-//   {op: 'biome', ids, x, y, z, i0, i1}   → {hit: {i, x, y, z, biome} | null}: /locate biome over spiral positions [i0, i1)
+//   {op: 'biome', ids, x, y, z, i0, i1, skip?, onlyY?} → {hit: {i, x, y, z, biome} | null}: /locate biome over spiral positions
+//                                         [i0, i1); skip: patch cells (patchKey) whose columns, and those next to them, don't count;
+//                                         onlyY: sample that one Y instead of the game's 64-block steps up and down
+//   {op: 'patch', ids, x, y, z, onlyY?}   → {cells: Float64Array, mid: {x, y, z}, samples, capped}: the patch around a hit and its
+//                                         middle, filled every 32 blocks at the Ys the search samples (onlyY, or every 64 up and down)
 //   {op: 'grid', tx, tz, bpp, S, y}       → {ids: Uint8Array(S*S)}: biome ids at block height y (point path, as the map's tiles)
 import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
@@ -29,6 +33,16 @@ async function locatorFor(world) {
     return world.finderLocator;
 }
 
+// biome patches (finder.js: the Biomes section's next patch): 32-block cells, one number each; the fill stops 8000 blocks out or
+// at 65,536 cells (an ocean), and a column counts as in a patch when its cell or one next to it is
+const PATCH_STEP = 32, PATCH_R = 250, PATCH_MAX = 65536;
+const patchKey = (x, z) => (Math.floor(x / PATCH_STEP) + 2 ** 20) * 2 ** 21 + Math.floor(z / PATCH_STEP) + 2 ** 20;
+function nearPatch(skip, x, z) {
+    const cx = Math.floor(x / PATCH_STEP) + 2 ** 20, cz = Math.floor(z / PATCH_STEP) + 2 ** 20;
+    for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++) if (skip.has((cx + i) * 2 ** 21 + cz + k)) return true;
+    return false;
+}
+
 export async function findJob(world, m) {
     const t0 = performance.now(), done = r => ({msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: r.ids ? [r.ids.buffer] : []});
     if (!world.exact) return done({failed: true, error: 'the finder needs the exact generator'});
@@ -36,7 +50,49 @@ export async function findJob(world, m) {
         const [, , {searchRange}] = await load();
         // the page's biome ids (exact.js VBIOMES) → this dimension's generator ids (world.gid maps them the other way)
         const want = new Set(); world.gid.forEach((page, g) => { if (m.ids.includes(page)) want.add(g); });
-        return done({hit: searchRange(world.bs.getNoiseBiomeId, want, m.x, m.y, m.z, m.i0, m.i1)});
+        let get = world.bs.getNoiseBiomeId, opts = m.onlyY !== undefined ? {minY: m.onlyY - 1, maxY: m.onlyY - 1} : {};
+        if (m.skip?.length) {   // "next patch": columns in or next to a visited patch answer no biome (one check a column)
+            const skip = new Set(m.skip), bs = world.bs;
+            let lx = NaN, lz = NaN, out = false;
+            get = (qx, qy, qz) => {
+                if (qx !== lx || qz !== lz) { lx = qx; lz = qz; out = nearPatch(skip, qx << 2, qz << 2); }
+                return out ? -1 : bs.getNoiseBiomeId(qx, qy, qz);
+            };
+        }
+        return done({hit: searchRange(get, want, m.x, m.y, m.z, m.i0, m.i1, opts)});
+    }
+    if (m.op === 'patch') {   // flood fill from the hit, 4-connected, on a 32-block grid through it (as the search steps)
+        const [, , {sampleYs, LOCATE_BIOME: LB}] = await load();
+        const want = new Set(); world.gid.forEach((page, g) => { if (m.ids.includes(page)) want.add(g); });
+        // a column is in the patch when the biome is at any of the Ys the search samples (the layer's one Y, or every 64 blocks
+        // up and down): the same test as the search, so a column it could answer next to the patch is in it. A layer's first find
+        // is /locate's, which may be at another Y: its own Y too
+        const ys = m.onlyY !== undefined ? [...new Set([m.onlyY, m.y])] : sampleYs(m.y, LB.minY + 1, LB.maxY + 1, LB.stepY), qys = ys.map(v => v >> 2);
+        const yAt = (qx, qz) => { for (let k = 0; k < qys.length; k++) if (want.has(world.bs.getNoiseBiomeId(qx, qys[k], qz))) return ys[k]; return null; };
+        const seen = new Set([0]), cells = [patchKey(m.x, m.z)], queue = [0, 0], pys = [m.y];   // pys: the Y each filled sample has the biome at
+        let capped = false;
+        for (let q = 0; q < queue.length; q += 2) {
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const i = queue[q] + dx, k = queue[q + 1] + dz, id = (i + PATCH_R) * (2 * PATCH_R + 1) + k + PATCH_R;
+                if (Math.abs(i) > PATCH_R || Math.abs(k) > PATCH_R) { capped = true; continue; }
+                if (seen.has(id)) continue;
+                seen.add(id);
+                const bx = m.x + i * PATCH_STEP, bz = m.z + k * PATCH_STEP;
+                const y = yAt(bx >> 2, bz >> 2);
+                if (y === null) continue;
+                if (cells.length >= PATCH_MAX) { capped = true; break; }
+                cells.push(patchKey(bx, bz)); queue.push(i, k); pys.push(y);
+            }
+            if (cells.length >= PATCH_MAX) break;
+        }
+        // the patch's middle: the filled sample nearest the mean of them all, so it is in the biome even for a crescent or a ring
+        let mi = 0, mk = 0;
+        for (let q = 0; q < queue.length; q += 2) { mi += queue[q]; mk += queue[q + 1]; }
+        mi /= queue.length / 2; mk /= queue.length / 2;
+        let best = 0, bd = Infinity;
+        for (let q = 0; q < queue.length; q += 2) { const d = (queue[q] - mi) ** 2 + (queue[q + 1] - mk) ** 2; if (d < bd) { bd = d; best = q; } }
+        const mid = {x: m.x + queue[best] * PATCH_STEP, y: pys[best / 2], z: m.z + queue[best + 1] * PATCH_STEP};
+        return done({cells: Float64Array.from(cells), mid, samples: cells.length, capped});
     }
     if (m.op === 'grid') {
         const S = m.S, ids = new Uint8Array(S * S), x0 = m.tx * S * m.bpp, z0 = m.tz * S * m.bpp, qy = m.y >> 2;

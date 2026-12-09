@@ -304,8 +304,9 @@ function locateDist(x0, z0, x1, z1) {
     const dx = (x1 - x0) | 0, dz = (z1 - z0) | 0, q = (Math.imul(dx, dx) + Math.imul(dz, dz)) | 0, f = Math.fround(Math.sqrt(Math.fround(q)));
     return Number.isNaN(f) ? 0 : Math.floor(f);
 }
-/** /locate biome from x, y, z: spiral ranges in parallel; the answer is the first hit along the spiral. */
-function locateBiome(ids, x, y, z, token, onProgress) {
+/** /locate biome from x, y, z: spiral ranges in parallel; the answer is the first hit along the spiral. more: {skip, onlyY}
+ *  for the next patch (finder-job.js: columns in or next to visited patches don't count; one Y instead of the game's steps). */
+function locateBiome(ids, x, y, z, token, onProgress, more = {}) {
     const total = spiralLength(Math.floor(LOCATE_BIOME.radius / LOCATE_BIOME.step)), bounds = [0, 1024, 4096];
     while (bounds.at(-1) < total) bounds.push(Math.min(total, bounds.at(-1) + 6144));
     const n = bounds.length - 1, res = new Array(n).fill(undefined), prefix = `bfind|${token}|`;
@@ -321,7 +322,19 @@ function locateBiome(ids, x, y, z, token, onProgress) {
             onProgress?.(doneTo / total);
             if (doneTo >= total) resolve(null);
         };
-        for (let i = 0; i < n; i++) want(prefix + i, SEARCH_PRI + i, {op: 'biome', ids, x, y, z, i0: bounds[i], i1: bounds[i + 1]}, d => { res[i] = d.hit ?? null; settle(); });
+        for (let i = 0; i < n; i++) want(prefix + i, SEARCH_PRI + i, {op: 'biome', ids, x, y, z, i0: bounds[i], i1: bounds[i + 1], ...more}, d => { res[i] = d.hit ?? null; settle(); });
+    });
+}
+/** A trail entry for a new hit: its patch and middle (a few ms of one worker's time: the jump waits for it). */
+async function patchEntry(b, hit) { const pt = await patchOf(b, hit, layerY()); return {hit, mid: pt?.mid ?? {x: hit.x, y: hit.y, z: hit.z}, cells: pt?.cells ?? null}; }
+/** The patch around a biome hit (finder-job.js 'patch': its 32-block cells at the layer's Y or the search's Ys, and its middle).
+ *  Resolves to {cells, mid}, or null if the world changed meanwhile or the workers failed (then the hit stands in for both). */
+function patchOf(b, hit, onlyY) {
+    return new Promise(res => {
+        const key = `patch|${b}|${hit.x}|${hit.y}|${hit.z}|${onlyY}`;
+        let done = false;
+        want(key, SEARCH_PRI - 1, {op: 'patch', ids: [b], x: hit.x, y: hit.y, z: hit.z, onlyY}, d => { done = true; res(d?.cells ? d : null); });
+        const poll = setInterval(() => { if (done) clearInterval(poll); else if (!F.wants.has(key)) { clearInterval(poll); res(null); } }, 200);
     });
 }
 
@@ -573,6 +586,24 @@ const NOT_OVERWORLD = new Set([...DIM_BIOMES.nether, ...DIM_BIOMES.end, 'minecra
 const CAVE = new Set(['minecraft:lush_caves', 'minecraft:dripstone_caves', 'minecraft:deep_dark', 'minecraft:sulfur_caves']);
 const LAYER_Y = {'minecraft:deep_dark': -40};
 let biome = null, biomeLayer = 'surface', biomeOn = true, biomeHit = null, coverage = null;
+// › on the open biome's row steps to the next nearest separate patch not yet visited, and ‹ back: one trail per seed,
+// dimension, biome and layer. Each hit keeps its patch (patchOf, filled in the workers) so the next search steps around it, and
+// the patch's middle, where the map's marker and the jumps go (the /locate answer still shows the game's own point).
+const biomeTrails = new Map();   // key → {list: [{hit, mid: {x, y, z}, cells: Float64Array | null}], at}
+const biomeTrailOf = b => { const a = app(), k = `${a?.seed}|${a?.dimension}|${b}|${biomeLayer}`; if (!biomeTrails.has(k)) biomeTrails.set(k, {list: [], at: -1}); return biomeTrails.get(k); };
+const layerY = () => biomeLayer === 'surface' ? undefined : Number(biomeLayer);   // the Y a trail searches at (surface: the game's Ys)
+const PATCH_STEP = 32, cellOf = (x, z) => (Math.floor(x / PATCH_STEP) + 2 ** 20) * 2 ** 21 + Math.floor(z / PATCH_STEP) + 2 ** 20;   // finder-job.js patchKey
+/** Which visited patch (index on the trail) a hit is in or next to, or -1. */
+function patchIndex(h, hit) {
+    const c = cellOf(hit.x, hit.z);
+    for (let j = 0; j < h.list.length; j++) {
+        const e = h.list[j];
+        if (e.hit.x === hit.x && e.hit.z === hit.z) return j;
+        const set = e.set ??= new Set(e.cells ?? [cellOf(e.hit.x, e.hit.z)]);
+        for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++) if (set.has(c + i * 2 ** 21 + k)) return j;
+    }
+    return -1;
+}
 const swatch = b => { const c = BIOME_COLORS[b]; return `rgb(${c[0]},${c[1]},${c[2]})`; };
 const biomeUI = {
     root: null,
@@ -597,8 +628,14 @@ const biomeUI = {
         $('flBiomes').replaceChildren(...(exact ? ids : []).map(b => {
             const li = document.createElement('li');
             li.className = 'fl-biome' + (biome === b ? ' on' : '');
-            li.innerHTML = `<button type="button" class="fl-bname" aria-pressed="${biome === b}"><span class="fl-sw" style="background:${swatch(b)}"></span>${esc(biomeLabel(VBIOMES[b]))}${CAVE.has(VBIOMES[b]) ? '<span class="fl-tag">cave</span>' : ''}</button>`;
-            li.querySelector('button').onclick = () => { if (biome === b) this.close(); else this.open(b); };
+            const lb = esc(biomeLabel(VBIOMES[b])), h = biome === b ? biomeTrailOf(b) : null;   // the open biome's trail: ‹ ›
+            li.innerHTML = `<button type="button" class="fl-bname" aria-pressed="${biome === b}"><span class="fl-sw" style="background:${swatch(b)}"></span>${lb}${CAVE.has(VBIOMES[b]) ? '<span class="fl-tag">cave</span>' : ''}</button>
+                ${h?.list.length ? `<button class="btn ghost square back" type="button" aria-label="Previous ${lb} patch" data-tip="Previous patch"${h.at > 0 ? '' : ' disabled'}>${ARROW_BACK}</button>
+                <button class="btn ghost square go" type="button" aria-label="Next nearest ${lb} patch" data-tip="Next nearest patch">${ARROW_GO}</button>`
+                : `<button class="btn ghost square go" type="button" aria-label="Go to the nearest ${lb}" data-tip="Go to the nearest (/locate)">${TARGET}</button>`}`;
+            li.querySelector('.fl-bname').onclick = () => { if (biome === b) this.close(); else this.open(b); };
+            li.querySelector('.go').addEventListener('click', e => h?.list.length ? this.goNext(b, e.currentTarget) : this.open(b));
+            li.querySelector('.back')?.addEventListener('click', () => this.goBack(b));
             return li;
         }));
     },
@@ -621,24 +658,64 @@ const biomeUI = {
         p.querySelector('[data-act=close]').onclick = () => this.close();
         p.querySelector('[data-act=refresh]').onclick = () => this.open(b, origin());
         p.querySelector('[data-act=hl]').onchange = e => { biomeOn = e.target.checked; };
-        p.querySelector('[data-act=layer]').onchange = e => { biomeLayer = e.target.value; F.masks.clear(); };
+        p.querySelector('[data-act=layer]').onchange = e => { biomeLayer = e.target.value; F.masks.clear(); this.list(); };   // the layer's own trail
         const token = ++searchToken, status = p.querySelector('[data-part=status]'), bar = status.querySelector('.fl-bar > span'), res = p.querySelector('[data-part=res]');
         p.querySelector('[data-act=cancel]').onclick = () => { searchToken++; status.hidden = true; res.textContent = 'cancelled'; };
-        locateBiome([b], o.x, o.y, o.z, token, f => { bar.style.width = (100 * f).toFixed(0) + '%'; }).then(hit => {
+        locateBiome([b], o.x, o.y, o.z, token, f => { bar.style.width = (100 * f).toFixed(0) + '%'; }).then(async hit => {
             if (token !== searchToken) return;
             status.hidden = true;
             if (!hit) { res.textContent = `none within 6400 blocks`; return; }
-            biomeHit = hit;
+            // the first find starts the trail (or, searched again from somewhere else, joins it where its patch already is)
+            const h = biomeTrailOf(b), j = patchIndex(h, hit), e = j >= 0 ? h.list[j] : await patchEntry(b, hit);
+            if (token !== searchToken) return;
+            if (j >= 0) h.at = j; else { h.list.push(e); h.at = h.list.length - 1; }
+            const mid = biomeHit = e.mid;   // the marker and the jumps: the patch's middle
             const d = locateBiomeDist(hit.x, hit.y, hit.z, o.x, o.y, o.z), bw = bearing(o.x, o.z, hit.x, hit.z);
             res.classList.remove('muted');
             res.innerHTML = `<button class="fl-link" type="button" data-tip="Go there">[${hit.x}, ${hit.y}, ${hit.z}]</button> ${nf.format(d)} blocks ${arrow(bw.deg)}<span class="muted">${bw.word}</span>
                 <button class="btn ghost square fl-copy" type="button" aria-label="Copy a /tp command" data-tip="Copy: /tp @s ${hit.x} ${hit.y} ${hit.z}">tp</button>`;
             res.title = `What /locate biome ${name} answers from here in the game`;
-            res.querySelector('.fl-link').onclick = () => go(hit.x, hit.z);
+            res.querySelector('.fl-link').dataset.tip = `Go to the middle of this patch (${mid.x}, ${mid.z})`;
+            res.querySelector('.fl-link').onclick = () => go(mid.x, mid.z);
             res.querySelector('.fl-copy').onclick = () => copy(`/tp @s ${hit.x} ${hit.y} ${hit.z}`, 'command');
-            go(hit.x, hit.z);
-            ui()?.say(`${biomeLabel(name)} at ${hit.x}, ${hit.y}, ${hit.z} · ${nf.format(d)} blocks`);
+            go(mid.x, mid.z);
+            ui()?.say(`${biomeLabel(name)} at ${mid.x}, ${mid.y}, ${mid.z} · /locate answers ${hit.x}, ${hit.y}, ${hit.z} (${nf.format(d)} blocks)`);
+            this.list();
         });
+    },
+    /** › on the open biome's row: forward along the trail if ‹ went back, otherwise the nearest patch not yet visited, from the
+     *  view's centre: the /locate spiral again (only the layer's Y when it is one), stepping around every visited patch (its
+     *  cells and the cells next to them). A spinner while it searches; click again to cancel. */
+    async goNext(b, btn) {
+        if (btn.classList.contains('busy')) { searchToken++; return; }   // the second click cancels
+        const h = biomeTrailOf(b), name = biomeLabel(VBIOMES[b]);
+        if (h.at < h.list.length - 1) { this.step(b, h, h.at + 1); return; }
+        btn.classList.add('busy'); btn.innerHTML = '<span class="fl-spin" aria-hidden="true"></span>'; btn.setAttribute('aria-label', 'Searching… click to cancel'); btn.dataset.tip = 'Searching… click to cancel';
+        const token = ++searchToken, o = origin(), onlyY = layerY();
+        try {
+            const skip = [];
+            for (const e of h.list) { if (e.cells) for (const c of e.cells) skip.push(c); else skip.push(cellOf(e.hit.x, e.hit.z)); }
+            const hit = await locateBiome([b], o.x, onlyY ?? o.y, o.z, token, null, {skip: Float64Array.from(skip), onlyY});
+            if (token !== searchToken) return;
+            if (!hit) { ui()?.say(`No other ${name} patch within 6400 blocks${onlyY === undefined ? '' : ` at Y ${onlyY}`}.`, 'warn'); return; }
+            const e = await patchEntry(b, hit), mid = e.mid;
+            if (token !== searchToken) return;
+            h.list.push(e); h.at = h.list.length - 1;
+            biomeHit = mid;
+            go(mid.x, mid.z);
+            const d = Math.round(Math.hypot(mid.x - o.x, mid.z - o.z));
+            ui()?.say(`${name} at ${mid.x}, ${mid.y}, ${mid.z} · ${nf.format(d)} blocks ${bearing(o.x, o.z, mid.x, mid.z).word} · ${h.at + 1} visited`);
+        } finally { btn.classList.remove('busy'); this.list(); }
+    },
+    /** ‹ on the open biome's row: the previous patch on its trail. */
+    goBack(b) { const h = biomeTrailOf(b); if (h.at > 0) this.step(b, h, h.at - 1); },
+    step(b, h, i) {
+        searchToken++;
+        h.at = i;
+        const mid = biomeHit = h.list[i].mid;
+        go(mid.x, mid.z);
+        ui()?.say(`${biomeLabel(VBIOMES[b])} at ${mid.x}, ${mid.y}, ${mid.z} · ${i + 1} of ${h.list.length} visited`);
+        this.list();
     },
 };
 
@@ -778,7 +855,7 @@ function drawStructures(ctx, v) {
             ctx.globalAlpha = 1;
             ctx.beginPath(); ctx.arc(p[0], p[1], 7 * dpr, 0, Math.PI * 2); ctx.fillStyle = flash.color; ctx.fill(); ctx.lineWidth = 2.5 * dpr; ctx.strokeStyle = '#11161b'; ctx.stroke(); }
     }
-    if (biomeHit && biome !== null) {   // the biome search's answer
+    if (biomeHit && biome !== null) {   // the biome search's answer: the middle of its patch
         const p = scr(biomeHit.x, biomeHit.z);
         if (inView(p)) { ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(p[0], p[1], 10 * dpr, 0, Math.PI * 2); ctx.stroke();
             ctx.beginPath(); ctx.arc(p[0], p[1], 3 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); }
