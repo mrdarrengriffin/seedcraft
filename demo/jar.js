@@ -243,8 +243,9 @@ export async function loadGameFiles({file = null, onProgress = () => {}, wantVer
         const p = pre; pre = null;   // a prefetch serves one load
         const manifest = await (p?.manifest.catch(() => null) ?? null) ?? await (await fetch(MANIFEST, {cache: 'no-store'})).json();
         version = wantVersion === 'snapshot' ? manifest.latest.snapshot : wantVersion === 'release' ? manifest.latest.release : String(wantVersion);
-        const entry = manifest.versions.find(v => v.id === version);
+        const entry = findVersion(manifest, version);
         if (!entry) throw new Error(`Mojang lists no version ${version}`);
+        version = entry.id;
         mark('manifest');
         const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads.client;
         mark('versionjson');
@@ -350,12 +351,16 @@ export async function loadBundle(id, onProgress = () => {}) {
  *  and keep them in IndexedDB under their own key (`tag` names the set: 'pick:<tag>:<sha1>', never read by the Explorer).
  *  version: 'release', 'snapshot' or a version id. → {files: Map(name -> Uint8Array), version, source: 'cache' | 'mojang'}.
  *  Used by the enchant-order tool (the enchantment definitions and their tags), which needs ~100 KB, not the Explorer's set. */
+/** A version in Mojang's list. Saves (and links) can name a release with a trailing ".0" ("26.3.0") that the list calls "26.3". */
+function findVersion(manifest, id) {
+    return manifest.versions.find(v => v.id === id) ?? (/^\d+\.\d+\.0$/.test(id) ? manifest.versions.find(v => v.id === id.slice(0, -2)) : undefined);
+}
 export async function readJarFiles({version = 'release', match, tag, onProgress = () => {}} = {}) {
     if (!(match instanceof RegExp) || !/^[a-z0-9_-]+$/.test(tag ?? '')) throw new Error('readJarFiles: match (RegExp) and tag ([a-z0-9_-]) needed');
     onProgress('Asking Mojang for the version list…');
     const manifest = await (await fetch(MANIFEST, {cache: 'no-store'})).json();
     const id = version === 'snapshot' ? manifest.latest.snapshot : version === 'release' ? manifest.latest.release : String(version);
-    const entry = manifest.versions.find(v => v.id === id);
+    const entry = findVersion(manifest, id);
     if (!entry) throw new Error(`Mojang lists no version ${id}`);
     const client = (await (await fetch(entry.url, {cache: 'no-store'})).json()).downloads?.client;
     if (!client) throw new Error(`Mojang has no client jar for ${id}`);
