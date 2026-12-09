@@ -19,6 +19,10 @@
     {"name": "LIMIT_API", "namespace_id": "8101", "simple": {"limit": 30, "period": 60}},
     {"name": "LIMIT_PING", "namespace_id": "8102", "simple": {"limit": 12, "period": 60}}
   ],
+  // The Server map's relay (worker/relay.ts): one Durable Object per live server link, passing messages between a server's
+  // plugin and its pages over WebSockets (hibernating while quiet). SQLite-backed, as the free plan needs; it stores nothing.
+  "durable_objects": {"bindings": [{"name": "RELAY", "class_name": "Relay"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["Relay"]}],
   "observability": {"enabled": true},
   // every branch other than main gets its own Preview (Workers Builds, `npx wrangler preview`); main is seedcraft.app.
   // Previews get their own rate limiters, so trying a branch can't use up the live site's limits.
@@ -26,6 +30,7 @@
     "ratelimits": [
       {"name": "LIMIT_API", "namespace_id": "9101", "simple": {"limit": 30, "period": 60}},
       {"name": "LIMIT_PING", "namespace_id": "9102", "simple": {"limit": 12, "period": 60}}
-    ]
+    ],
+    "durable_objects": {"bindings": [{"name": "RELAY", "class_name": "Relay"}]}
   }
 }
