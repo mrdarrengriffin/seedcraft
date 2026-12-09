@@ -12,7 +12,7 @@ const OTHER = 'Something else, or not sure';
 /** The options of a form's "Which tool?" dropdown. */
 const options = (form: string) => {
     const text = readFileSync(new URL(`ISSUE_TEMPLATE/${form}`, root), 'utf8');
-    const block = /label: Which tool\?[\s\S]*?options:\n((?:\s+- .+\n)+)/.exec(text);
+    const block = /label: Which tool\?[\s\S]*?options:\s*\n((?:\s+- .+\n)+)/.exec(text);
     assert.ok(block, `${form} has a "Which tool?" dropdown`);
     return block[1].trim().split('\n').map(l => JSON.parse(l.trim().slice(2)));
 };
