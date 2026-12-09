@@ -17,6 +17,7 @@
 import { StructurePlacement, generateRingPositions } from './placement.js';
 import { largeFeatureRandom, quart, BB } from './util.js';
 import { createTags } from './tags.js';
+import { registryIds } from '../ids.js';
 import { STRUCTURE_TYPES } from './types.js';
 import { forChunk } from './beardifier.js';
 import { wireJigsawStart, unwireJigsawStart } from './jigsaw.js';
@@ -32,7 +33,16 @@ export const STRUCTURE_SETS = { overworld: OVERWORLD_SETS, nether: NETHER_SETS, 
 
 const path = (id, kind) => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id]; return `${ns}/${kind}/${p}.json`; };
 
-export function createStructureGenerator({ seed, loader, generator, biomeSource, templates, dimension = 'overworld', sets: setIds = STRUCTURE_SETS[dimension] ?? OVERWORLD_SETS, ringPositions: ringOverride }) {
+/** The structure sets a world places (ChunkGeneratorStructureState.createForNormal), in registry order; null if the loader
+ *  can't list its registries. getStructure(id) → { biomes: Set } (the structure's biomes, tags resolved). */
+export function possibleStructureSets(loader, biomeSource, getStructure) {
+  const ids = registryIds(loader, 'worldgen/structure_set');
+  if (!ids) return null;
+  const possible = new Set(biomeSource.fixedId != null ? [biomeSource.names[biomeSource.fixedId]] : biomeSource.names);
+  return ids.filter(id => loader.json(path(id, 'worldgen/structure_set')).structures.some(e => [...getStructure(e.structure).biomes].some(b => possible.has(b))));
+}
+
+export function createStructureGenerator({ seed, loader, generator, biomeSource, templates, dimension = 'overworld', sets: setIds = null, ringPositions: ringOverride }) {
   seed = BigInt(seed);
   // StructureTemplateManager.getOrCreate: a missing template is an empty one (size 0, no palettes) - vanilla pools reference a few
   const rawTemplates = templates, EMPTY_TEMPLATE = { size: [0, 0, 0], palette: [], blocks: [] }, tcache = new Map();
@@ -59,6 +69,10 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
   // a superflat world (flat.js): only its structure_overrides (every set without them), and only those with a structure that
   // can be in its one biome (ChunkGeneratorStructureState.createForFlat); stronghold rings from seed 0, not the level seed
   const flat = dimension === 'overworld' && generator.flat ? generator.flat : null;
+  // ChunkGeneratorStructureState.createForNormal: every structure set in the registry (the game's and the data packs'), in
+  // registry order, with a structure that can be in one of the biome source's possible biomes; without a registry listing,
+  // the vanilla sets of the dimension
+  if (!setIds) setIds = possibleStructureSets(loader, biomeSource, getStructure) ?? STRUCTURE_SETS[dimension] ?? OVERWORLD_SETS;
   if (flat) setIds = (flat.structures ?? OVERWORLD_SETS).filter(id => loader.json(path(id, 'worldgen/structure_set')).structures.some(e => getStructure(e.structure).biomes.has(flat.biome)));
   for (const id of setIds) {
     const json = loader.json(path(id, 'worldgen/structure_set'));

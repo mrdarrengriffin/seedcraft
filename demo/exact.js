@@ -215,6 +215,12 @@ export function packLoader(pack) {
     const loader = {
         json(path) { let v = cache.get(path); if (v === undefined) { v = JSON.parse(dec.decode(raw(path).slice())); cache.set(path, v); } return v; },   // slice: TextDecoder refuses shared memory
         bytes: raw, has: path => at.has('data/' + path),
+        // ids('worldgen/structure_set') → every id of that registry in the data (any order; vanilla/ids.js registryOrder sorts)
+        ids(kind) {
+            const out = [], re = new RegExp(`^data/([^/]+)/${kind.replace(/[/]/g, '\\/')}/(.+)\\.json$`);
+            for (const n of pack.names) { const m = re.exec(n); if (m) out.push(`${m[1]}:${m[2]}`); }
+            return out;
+        },
         // single_biome: the overworld's FixedBiomeSource biome (vanilla/chunkgen.js)
         fixedBiome: pack.worldType === 'single_biome' ? pack.biome : undefined,
     };
