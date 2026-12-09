@@ -1,7 +1,7 @@
 // src/lib/my-seed-page.ts — the Seed finder page's "Search my seed" mode (#10): the switch between the two modes, the chain
 // editor (a start and steps), the estimate bar, and the places found (src/lib/my-seed.ts searches). State in the link:
 // #mode=my&seed=<seed>&c=<chain>&v=<version>. The other mode keeps its own link while this one is closed.
-import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
+import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, SLIME_RANGE, FINDS, SPAWNER_MOBS, FIND_MAX, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
 import {loadParseSeed} from './engine';
 import {track} from './track';
 
@@ -86,21 +86,37 @@ export function startMySeed() {
                 ? select(BIOMES.map(b => [b, pretty(b)]), s.b, v => set({b: v}), 'Biome')
                 : s.k === 'cluster'
                     ? select(Object.entries(CLUSTERS).map(([k, c]) => [k, pretty(c.label)]), s.s, v => set({s: v}), 'Of')
-                    : select(STRUCTURES.map(x => [x.key, x.label]), s.s, v => set({s: v, v: undefined}), 'Structure');
+                    : s.k === 'slime'
+                        ? select([['1', 'One slime chunk'], ...[20, 25, 30].map(n => [String(n), `${n} within ${SLIME_RANGE} blocks of one spot (a farm)`] as [string, string])],
+                            String(s.n ?? 1), v => set({n: +v}), 'How many')
+                        : s.k === 'find'
+                            ? select(Object.entries(FINDS).map(([k, f]) => [k, f.label]), s.s ?? 'dungeon', v => set({s: v, v: undefined}), 'Find')
+                        : s.k === 'height'
+                            ? select([['above', 'At or above a height'], ['below', 'At or below a height'], ['island', 'An island']],
+                                s.m ?? 'above', v => set({m: v as Step['m'], y: v === 'island' ? undefined : s.y ?? (v === 'below' ? 40 : 150)}), 'Ground')
+                            : select(STRUCTURES.map(x => [x.key, x.label]), s.s, v => set({s: v, v: undefined}), 'Structure');
             const extra = s.k === 'cluster'
                 ? select([['4', 'Four (quad)'], ['3', 'Three (triple)'], ['2', 'Two (double)']], String(s.n ?? 2), v => set({n: +v}), 'How many')
+                : s.k === 'height' && s.m !== 'island'
+                    ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'Y'}),
+                        h('input', {type: 'number', min: -64, max: 320, step: 1, value: s.y ?? (s.m === 'below' ? 40 : 150),
+                            oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v !== '' && Number.isFinite(+v)) { s.y = Math.min(320, Math.max(-64, Math.round(+v))); changed(); } },
+                            onchange: (e: Event) => set({y: Math.min(320, Math.max(-64, Math.round(+(e.target as HTMLInputElement).value || 0)))})}))
+                : s.k === 'find' && (s.s ?? 'dungeon') === 'dungeon'
+                    ? select([['', 'Any'], ...Object.entries(SPAWNER_MOBS).map(([k, m]) => [k, m.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Spawner')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
             // the distance: typing changes the chain (and the estimate) without rebuilding the editor; leaving the box tidies it
             const r = h('label', {class: 'field'}, h('span', {class: 'label', text: 'Within (blocks)'}),
-                h('input', {type: 'number', min: 0, max: 30000, step: 50, value: s.r,
+                h('input', {type: 'number', min: 0, max: s.k === 'find' ? FIND_MAX : 30000, step: s.k === 'find' ? 10 : 50, value: s.r,
                     oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (+v >= 16) { s.r = clampR(v); changed(); } },
                     onchange: (e: Event) => set({r: clampR((e.target as HTMLInputElement).value)})}));
             // what the distance is measured from: the step before (relative), an earlier step, the start, or a fixed place (absolute)
             const fromVal = s.f === undefined ? '' : typeof s.f === 'number' ? 'n' + s.f : Array.isArray(s.f) ? 'p' : s.f;
+            // (a slower step only near an earlier step)
             const from = select([['', i ? `Step ${i} (the step before)` : 'The start'],
-                ...(i ? [['start', 'The start'] as [string, string]] : []),
+                ...(i && s.k !== 'find' ? [['start', 'The start'] as [string, string]] : []),
                 ...Array.from({length: Math.max(0, i - 1)}, (_, k) => ['n' + k, `Step ${k + 1}`] as [string, string]),
-                ['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']], fromVal,
+                ...(s.k === 'find' ? [] : [['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']] as [string, string][])], fromVal,
                 v => set({f: v === '' ? undefined : v[0] === 'n' ? +v.slice(1) : v === 'p' ? [0, 0] : v as 'start' | 's' | 'o'}), 'From');
             const pt = Array.isArray(s.f) ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'X, Z'}),
                 h('input', {type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800',
@@ -112,8 +128,12 @@ export function startMySeed() {
                         chain.steps.splice(i, 1);
                         for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
                         renderSteps(); changed(); }}) : null),
-                select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)']], s.k,
-                    v => set(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields', s: undefined, v: undefined} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4, v: undefined} : {k: 'structure', s: 'village', v: undefined}), 'Find'),
+                select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
+                    ...(i ? [['find', 'Dungeons and more (slower)'] as [string, string]] : [])], s.k,
+                    v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined,
+                        ...(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields'} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4}
+                            : v === 'slime' ? {k: 'slime', n: 1} : v === 'height' ? {k: 'height', m: 'above', y: 150}
+                            : v === 'find' ? {k: 'find', s: 'dungeon', r: Math.min(s.r, 200), f: typeof s.f === 'number' ? s.f : undefined} : {k: 'structure', s: 'village'})}), 'Find'),
                 what, extra, r, from, pt,
                 h('p', {class: 'est full', 'data-est': i, 'aria-live': 'polite'})));
         });

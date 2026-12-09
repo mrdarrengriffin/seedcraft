@@ -190,8 +190,10 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Structures | `structure-test.mjs`, `beard-test.mjs`, `structure-blocks-test.mjs` | StructProbe starts / beardifier; `struct` worlds |
 | Nether / End | `dim-diff.mjs`, `dim-feature-diff.mjs`, `dim-structure-test.mjs`, `dim-structure-blocks-test.mjs` | `dims-*` worlds, StructProbe with `DIM=` |
 | Finder, locate | `finder-test.mjs`, `finds-test.mjs`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files; `locate-ref.mjs` answers |
+| Search my seed | `my-seed-server-test.mjs [--refresh]` (runs the server the first time), `my-seed-estimate.mjs` | Chains of steps on two seeds, each step's `/locate structure` / `/locate biome` from its start asked of the server (in all three dimensions) and kept in `vtest/ref/my-seed-server-<seed>.json`; the estimate beside real searches |
 | Spawn, strongholds | `spawn-test.mjs [--full]`, `strongholds-test.mjs`, `triangulate-test.mjs` | `level.dat` spawns; `/locate` answers; synthetic throws |
 | Slime chunks | `slime-test.mjs` | `slime-vectors.json` (the game's own answers) |
+| Terrain heights | `terrain-height-test.mjs [seed] [world] [step]` | The Seed finder's height steps (`demo/my-seed-ops.js`: the noise column's top solid block and water) against a `stripped` world's columns |
 | Regression | `golden-test.mjs <old vanilla dir>` | A frozen copy of the earlier generator, bit for bit |
 | Sweeps | `find-areas.mjs`, `sweep.mjs`, `user-loc.mjs`, `bone-scan.mjs`, `snowy-scan.mjs` | Far-coordinate reference worlds; spot checks |
 | Speed | `bench.mjs`, `stage-bench.mjs`, `feature-bench.mjs`, `pipeline-bench.mjs`, `pipeline-threads.mjs` (`CHECK=2`), `ab-bench.mjs` | Timings (`ab-bench` interleaves an old copy) |

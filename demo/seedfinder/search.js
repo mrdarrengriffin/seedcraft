@@ -15,7 +15,9 @@
 //   3. the full engine for that seed (terrain, biomes, structure starts: vanilla/structures/locate.js startAt, the same code
 //      the Explorer's finder uses): structure conditions decided exactly.
 //
-// Conditions are three-valued (no / yes / maybe) through all/any/none groups; children run cheapest first.
+// Conditions are three-valued (no / yes / maybe) through all/any/none/at-least-k groups; children run cheapest first. An
+// at-least-k group ('k') asks every child (it stops only when k can't be reached), so a match's score, how many of its
+// children hold, is known (the Manhunt preset ranks seeds by it).
 import { createDensityContext, SamplerContext } from '../vanilla/density.js';
 import { createBiomeSource, overworldTable } from '../vanilla/biomes.js';
 import { createGenerator } from '../vanilla/terrain.js';
@@ -42,6 +44,17 @@ const RING_MOVE = 112 + 16;                    // a stronghold ring position mov
 
 const and3 = (a, b) => a === F || b === F ? F : a === T && b === T ? T : M;
 const not3 = a => a === T ? F : a === F ? T : M;
+/** An at-least-k group: yes once k children hold, no as soon as k can't be reached (it stops there), else maybe. Every child
+ *  is asked (not only until k hold), each one's value going into `kids`, so a match's score is known. */
+function atLeast(n, each, kids = []) {
+    let t = 0, m = 0, left = n.c.length;
+    for (const c of n.c) {
+        const v = each(c); kids.push(v); left--;
+        if (v === T) t++; else if (v === M) m++;
+        if (t + m + left < n.k) return F;
+    }
+    return t >= n.k ? T : M;
+}
 
 export class Searcher {
     /** loader: {json(path under data/)}; templates(id) → parsed structure template | null. */
@@ -140,6 +153,7 @@ export class Searcher {
             : n.c.reduce((a, c) => a + cost(c), 0);
         for (const n of this.all) if (n.c) n.c.sort((a, b) => cost(a) - cost(b));
         this.needsLayout = this.all.some(n => (n.t === 's' || n.t === 'q'));
+        this.scored = this.all.filter(n => n.t === 'k');
         this.roughUseful = this.all.some(n => (n.t === 's' || n.t === 'q') && n.at === 's');
         return this.q;
     }
@@ -165,6 +179,7 @@ export class Searcher {
         return v === F ? null : lay;
     }
     eval48(n, lay) {
+        if (n.t === 'k') return atLeast(n, c => this.eval48(c, lay));
         if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
             let acc = n.t === 'all' ? T : F;
             for (const c of n.c) {
@@ -340,7 +355,9 @@ export class Searcher {
         cx = {lay, seed: sc, phase: 'A', memo: new Map()};
         v = this.evalNode(this.q, cx);
         if (v === F) return null;
-        if (v === M) {
+        // a match whose score isn't settled yet (a scored group's child still a maybe after the cheap pass): the full engine too
+        const unsure = () => this.scored.some(g => cx.memo.get(g.id)?.kids?.includes(M));
+        if (v === M || (this.scored.length && unsure())) {
             cx = {lay, seed: sc, phase: 'B', memo: new Map()};
             v = this.evalNode(this.q, cx);
             if (v !== T) return null;
@@ -365,9 +382,12 @@ export class Searcher {
         }
         const items = [];
         for (const [id] of kept) items.push(...lists.get(id).map(({from, ...i}) => i));
-        return {seed: seed.toString(), spawn: sc.spawn(), items, stage: cx.phase};
+        // the score: how many children of the at-least-k groups hold (of how many)
+        const score = this.scored.length ? {got: this.scored.reduce((a, g) => a + (cx.memo.get(g.id)?.kids ?? []).filter(v => v === T).length, 0), of: this.scored.reduce((a, g) => a + g.c.length, 0)} : undefined;
+        return {seed: seed.toString(), spawn: sc.spawn(), items, stage: cx.phase, ...(score ? {score} : {})};
     }
     evalNode(n, cx) {
+        if (n.t === 'k') { const kids = [], v = atLeast(n, c => this.evalNode(c, cx), kids); cx.memo.set(n.id, {v, kids}); return v; }
         if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
             let acc = n.t === 'all' ? T : F;
             for (const c of n.c) {
