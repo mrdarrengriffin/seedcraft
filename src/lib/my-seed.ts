@@ -433,7 +433,9 @@ export class ChainSearch {
             if (d > r) continue;
             const deep = /_deep$|_lower$/.test(f[0]);
             out.push({...p, y: f[2], dim: 'overworld', d, label: f[4] ? `Dungeon (${f[4].toLowerCase()} spawner)` : F.label,
-                detail: `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}: where the game's decoration places it (the chunks were generated in full)`});
+                detail: `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}: where the game's decoration places it (the chunks were generated in full)`
+                    // f[5] (exact.js takeFinds): it depends on which chunks around it the game decorates first
+                    + (f[5] === undefined ? '' : f[5] ? `; it may have a ${f[5].toLowerCase()} spawner instead, depending on the order the game generates the chunks around it` : '; it may not be there: it depends on the order the game generates the chunks around it')});
         }
         return out.sort((p, q) => p.d - q.d).slice(0, k);
     }

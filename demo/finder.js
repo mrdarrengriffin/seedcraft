@@ -974,16 +974,20 @@ let saveTimer = 0;
 function addFinds(list, dim) {
     if (dim !== app()?.dimension) return;
     const m = findsFor(); let n = 0;
-    for (const [id, x, y, z, mob] of list) {
+    for (const [id, x, y, z, mob, alone] of list) {
         const k = x + ',' + y + ',' + z;
         if (!FINDS[id] || m.has(k)) continue;
-        m.set(k, mob ? {id, x, y, z, mob} : {id, x, y, z}); n++;
+        // alone (exact.js takeFinds): the dungeon depends on the order the game decorates the chunks around it
+        m.set(k, mob ? (alone === undefined ? {id, x, y, z, mob} : {id, x, y, z, mob, alone}) : {id, x, y, z}); n++;
     }
     if (!n) return;
     while (m.size > 3000) m.delete(m.keys().next().value);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { store.set(finds.key, JSON.stringify([...finds.map.values()])); findsUI.render(); }, 600);
 }
+// a dungeon that depends on which neighbouring chunks the game decorates first (its threads decide): it may not be there, or
+// may have another spawner
+const orderNote = f => f.alone === undefined ? '' : f.alone ? ` (or ${esc(f.alone)}: depends on the order the game generates chunks)` : ' (may not be there: depends on the order the game generates chunks)';
 const findsUI = {
     open: new Set(),
     render() {
@@ -1000,7 +1004,7 @@ const findsUI = {
                     <button class="fl-name" type="button" aria-expanded="${this.open.has(k)}">${esc(title)}<span class="fl-tag">${l.length || 'none yet'}</span></button></li>
                     ${this.open.has(k) ? l.slice(0, 8).map(f => {
                         const b = bearing(o.x, o.z, f.x, f.z), tp = `/tp @s ${f.x} ${f.y} ${f.z}`;
-                        return `<li class="fl-find" data-k="${f.x},${f.y},${f.z}"><button class="fl-go" type="button" data-tip="Go there"><span class="fl-main"><span class="fl-name2">${esc(FINDS[f.id].label)}${f.mob ? ` · ${esc(f.mob)} spawner` : ''}</span>
+                        return `<li class="fl-find" data-k="${f.x},${f.y},${f.z}"><button class="fl-go" type="button" data-tip="Go there"><span class="fl-main"><span class="fl-name2">${esc(FINDS[f.id].label)}${f.mob ? ` · ${esc(f.mob)} spawner` : ''}${orderNote(f)}</span>
                             <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(f.d))} ${b.word}<span class="fl-sub">· ${f.x}, ${f.y}, ${f.z}</span></span></span></button>
                             <button class="btn ghost square fl-copy" type="button" data-tp="${esc(tp)}" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button></li>`;
                     }).join('') : ''}`;
