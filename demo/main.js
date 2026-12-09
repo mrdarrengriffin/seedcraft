@@ -2218,6 +2218,9 @@ view.addEventListener('wheel', e => {
     wheelZoom = {left: (wheelZoom?.left ?? 0) + Math.log(f), px: e.offsetX, py: e.offsetY};
 }, {passive: false});
 function zoomAt(factor, px, py) {
+    // waiting for 3D (the camera held at the hand-off height): a closer zoom is remembered and flown to once 3D opens; moving
+    // the view towards the cursor now would only slide the map, as the height can't follow
+    if (mode === '2d' && enterAskedAt > 0 && factor < 1) { entryWant = Math.max(MIN_DIST, Math.min(entryWant ?? cam.dist, cam.dist * factor)); return; }
     const [W, H] = sizeOf(), before = groundAt(camera(W, H), px, py, W, H);
     cam.dist = Math.max(MIN_DIST, Math.min(maxDist(), cam.dist * factor));
     const after = groundAt(camera(W, H), px, py, W, H);
