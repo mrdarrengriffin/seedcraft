@@ -107,7 +107,7 @@ export class RemoteBlocks extends SaveBlocks {
         if (reg.head || reg.failed) return;
         const {dim, rx, rz} = reg.file;
         reg.p ??= this.conn.request({t: 'region', dim, rx, rz})
-            .then(j => { if (j.busy || !Array.isArray(j.chunks)) throw new Error('busy'); const h = new Uint8Array(4096); for (const i of j.chunks) { h[i * 4 + 2] = 2; h[i * 4 + 3] = 1; } reg.head = h; })
+            .then(j => { if (j.busy || !Array.isArray(j.chunks)) throw new Error('busy'); const h = new Uint8Array(4096); for (const i of j.chunks) { h[i * 4 + 2] = 2; h[i * 4 + 3] = 1; } reg.head = h; if (reg.added) { this.added(dim, reg.added); reg.added = null; } })
             .catch(e => { reg.failed = true; this.error = e?.message ?? String(e); })
             .finally(() => { reg.at = performance.now(); reg.p = null; this.changed(); });
     }
@@ -156,10 +156,24 @@ export class RemoteBlocks extends SaveBlocks {
             if (again) this.refresh(dim, cx, cz);
         }, Math.max(0, (busy.get(k) ? 500 : 100) - (performance.now() - t0))));
     }
+    /** Chunks the server has just generated (a player exploring past the edge), [x, z, x, z, …]: put in their region's header
+     *  (or kept for it if it's being asked for now), and no longer "never finished", so the view fetches those it shows. */
+    added(dim, list) {
+        const D = this.dims.get(dim); if (!D) return;
+        for (let i = 0; i + 1 < list.length; i += 2) {
+            const cx = list[i], cz = list[i + 1], k = cx + ',' + cz;
+            if (D.result.get(k) === false) D.result.delete(k);
+            const reg = D.regions.get((cx >> 5) + ',' + (cz >> 5));
+            if (reg?.head) { const n = ((cx & 31) + (cz & 31) * 32) * 4; reg.head[n + 2] = 2; reg.head[n + 3] = 1; }
+            else if (reg?.p) (reg.added ??= []).push(cx, cz);
+        }
+        this.changed();
+    }
     stop() { this.conn.close(); }
     event(j) {
         if (j.ev === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players, j.t); }
         else if (j.ev === 'swing') this.onSwing?.(j.names ?? [], j.t);
+        else if (j.ev === 'chunks') this.added(j.dim, j.c ?? []);
         else if (j.ev === 'blocks') {
             const seen = new Set(), add = (dim, cx, cz) => { const k = dim + ',' + cx + ',' + cz; if (!seen.has(k)) { seen.add(k); this.refresh(dim, cx, cz); } };
             for (const b of j.changes ?? []) {

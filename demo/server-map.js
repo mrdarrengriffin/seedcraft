@@ -108,7 +108,7 @@ function players(list, t) {
             people.set(p.name, P);
             loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); });
         }
-        const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0, sneak: !!p.sneak};
+        const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0, sneak: !!p.sneak, fly: !!p.fly, glide: !!p.glide, swim: !!p.swim};
         if (P.dim !== p.dim) { s.length = 0; P.shown = null; }   // (another dimension: no gliding there)
         else if (last && st - last.t > 300) s.push({...last, t: st - 100});   // (moving again after a pause: from where they stood)
         if (!last || st > last.t) s.push(smp);
@@ -155,7 +155,7 @@ function at(P, t) {
     for (let i = n; i > 0; i--) if (s[i - 1].t <= t) {
         const a = s[i - 1], b = s[i];
         const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;   // (yaw: the short way round)
-        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k, sneak: b.sneak};
+        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k, sneak: b.sneak, fly: b.fly, glide: b.glide, swim: b.swim};
     }
     return s[n];
 }
@@ -166,12 +166,15 @@ function smooth(P, q, dt) {
     if (!d || Math.hypot(q.x - d.x, q.y - d.y, q.z - d.z) > 8) return (P.shown = {...q});
     const k = 1 - Math.exp(-dt / 40), dy = ((q.yaw - d.yaw + 540) % 360) - 180;
     const x0 = d.x, z0 = d.z;
-    d.x += (q.x - d.x) * k; d.y += (q.y - d.y) * k; d.z += (q.z - d.z) * k; d.yaw += dy * k; d.pitch += (q.pitch - d.pitch) * k; d.sneak = q.sneak;
+    d.x += (q.x - d.x) * k; d.y += (q.y - d.y) * k; d.z += (q.z - d.z) * k; d.yaw += dy * k; d.pitch += (q.pitch - d.pitch) * k; d.sneak = q.sneak; d.fly = q.fly; d.glide = q.glide; d.swim = q.swim;
     // the walk: from the speed it's drawn moving at (a dead zone, so standing still is standing still); quick to stop, and
-    // its stride starts again from the legs together
-    const v = Math.hypot(d.x - x0, d.z - z0) / Math.max(1, dt) * 1000, want = v > 0.6 ? Math.min(1, v / 4.3) : 0;
+    // its stride starts again from the legs together. Never faster than a sprint's (5.6 blocks a second), and none while
+    // flying or gliding, where the game's legs hardly move; swimming kicks at the walk's pace
+    const v = Math.min(5.6, Math.hypot(d.x - x0, d.z - z0) / Math.max(1, dt) * 1000), want = d.fly || d.glide ? 0 : v > 0.6 ? Math.min(1, v / 4.3) : 0;
     P.walk = (P.walk ?? 0) + (want - (P.walk ?? 0)) * Math.min(1, dt / (want > (P.walk ?? 0) ? 120 : 60));
     P.phase = P.walk < 0.03 ? 0 : (P.phase ?? 0) + v * dt / 1000 * 2.4;
+    // lying flat for swimming and gliding: eased in and out over a quarter of a second, as the game does
+    P.lie = (P.lie ?? 0) + ((d.swim || d.glide ? 1 : 0) - (P.lie ?? 0)) * Math.min(1, dt / 250);
     return d;
 }
 let lastInfo = 0, lastFrame = performance.now();
@@ -188,7 +191,7 @@ mk.frame = v => {
         if (q && following === name && a) a.frameOn(q.x, q.y - (q.sneak ? 0.3 : 0), q.z);   // (Follow: framed every frame where the model is drawn)
         // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js).
         // Sneaking hides the name, as in the game (in 2D the face stays)
-        const p = q && v.project(q.x, q.y + (in3d ? 2.05 : 0), q.z);
+        const p = q && v.project(q.x, q.y + (in3d ? ((P.lie ?? 0) > 0.5 ? 0.9 : 2.05) : 0), q.z);
         const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60 && !(in3d && q.sneak);
         if (P.el.hidden === show) P.el.hidden = !show;
         if (!show) continue;
@@ -231,7 +234,7 @@ globalThis.__draw3dExtra = (gl, c, dim) => {
     for (const P of people.values()) {
         const q = P.now; if (!q || P.dim !== dim || !P.skin) continue;
         const swing = P.swingAt && now >= P.swingAt && now < P.swingAt + 300 ? (now - P.swingAt) / 300 : 0;   // (0-1 through a swing)
-        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk ?? 0, phase: P.phase ?? 0, swing, sneak: !!q.sneak,
+        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk ?? 0, phase: P.phase ?? 0, swing, sneak: !!q.sneak, lie: P.lie ?? 0, glide: !!q.glide, swim: !!q.swim,
             skin: {img: P.skin.bmp, slim: P.skin.slim, cape: P.skin.cape}});
     }
     drawPlayers(c, list, Math.max(0.35, app()?.sun ?? 1));

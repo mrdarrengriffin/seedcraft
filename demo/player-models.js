@@ -98,19 +98,29 @@ export function playerRenderer(gl) {
     };
 
     /** list: [{x, y (the feet), z, yaw, pitch (degrees, as the game), walk (0-1: how much they're walking), phase (the stride's,
-     *  radians), swing (0-1 through an arm swing, or 0), sneak, skin: {img, slim, cape}}] */
+     *  radians), swing (0-1 through an arm swing, or 0), sneak, lie (0-1: lying flat), glide, swim, skin: {img, slim, cape}}] */
     return function draw(c, list, light = 1) {
         if (!list.length) return;
         gl.useProgram(prog); gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform1i(U.uTex, UNIT); gl.uniform1f(U.uLight, light);
         gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.depthMask(true); gl.activeTexture(gl.TEXTURE0 + UNIT);
         for (const P of list) {
             if (!P.skin?.img) continue;
-            const root = mul(trans(P.x - c.pos[0], P.y - c.pos[1], P.z - c.pos[2]), mul(scale(0.9375 / 16), rotY(-P.yaw * Math.PI / 180)));
+            // lying flat (lie 0-1: swimming or gliding with an elytra): the whole model tipped forward about the hips to the way
+            // they look (flat when looking ahead), and lowered into the low box the game gives them then
+            const lie = P.lie ?? 0, pitch = P.pitch * Math.PI / 180, tilt = lie * Math.max(0.2, Math.min(2.9, Math.PI / 2 + pitch));
+            let root = mul(trans(P.x - c.pos[0], P.y - c.pos[1], P.z - c.pos[2]), mul(scale(0.9375 / 16), rotY(-P.yaw * Math.PI / 180)));
+            if (tilt) root = mul(root, mul(trans(0, 12 - 7 * lie, 0), mul(rotX(tilt), trans(0, -12, 0))));
             // the walk (its stride from phase, how far into it from walk), an arm swing (hitting, using, placing: 0-1 through it)
             // and sneaking (as the game's model: body leant 0.5 rad, head and arms lower, legs back)
             const stride = Math.sin(P.phase ?? 0) * 0.7 * P.walk, hit = P.swing ? Math.sin(P.swing * Math.PI) : 0, sn = P.sneak;
-            const rot = {head: rotX(Math.max(-1.5, Math.min(1.5, P.pitch * Math.PI / 180))), body: sn ? rotX(0.5) : null,
-                rightArm: rotX(-stride - 1.4 * hit + (sn ? 0.4 : 0)), leftArm: rotX(stride + (sn ? 0.4 : 0)), rightLeg: rotX(stride), leftLeg: rotX(-stride)};
+            // arms: walking (or sneaking), else gliding (held a little out from the sides) or swimming (a slow stroke overhead)
+            const stroke = P.swim ? Math.sin(performance.now() / 260) : 0, mix = (a, b) => a * (1 - lie) + b * lie;
+            const rx = mix(-stride - 1.4 * hit + (sn ? 0.4 : 0), P.swim ? -2.4 - 0.5 * stroke : 0), lx = mix(stride + (sn ? 0.4 : 0), P.swim ? -2.4 + 0.5 * stroke : 0);
+            const out = lie * (P.swim ? 0.35 + 0.25 * stroke : 0.3);
+            const legs = stride * (P.swim ? 0.5 : 1), spread = P.glide ? lie * 0.12 : 0;
+            const rot = {head: rotX(Math.max(-1.5, Math.min(1.5, pitch - tilt))), body: sn ? rotX(0.5) : null,
+                rightArm: mul(rotZ(-out), rotX(rx)), leftArm: mul(rotZ(out), rotX(lx)),
+                rightLeg: mul(rotZ(-spread), rotX(legs)), leftLeg: mul(rotZ(spread), rotX(-legs))};
             const off = sn ? {head: [0, -4.2, 0], body: [0, -3.2, 0], rightArm: [0, -3.2, 0], leftArm: [0, -3.2, 0], rightLeg: [0, -0.2, -4], leftLeg: [0, -0.2, -4]} : {};
             gl.bindTexture(gl.TEXTURE_2D, tex(P.skin.img));
             for (const {p, inner, outer} of modelOf(!!P.skin.slim)) {

@@ -238,6 +238,49 @@ public final class SeedcraftLive extends JavaPlugin {
     private int ticks;
 
     private void mark(Block b) { if (changed.size() < 8192) changed.add(b); }
+    /** A change that can cut a fluid off (placing, breaking, a bucket, a sponge, an explosion, a piston, a command): marked, and
+     *  settled if a fluid is at or next to it. (Not fluids spreading or forming: those have events of their own.) */
+    private void cut(Block b) { mark(b); if (nearFluid(b)) settle(b); }
+
+    // Water and lava drain away over the following seconds through fluid ticks, which fire no event per block (only spreading
+    // does). So a change at or next to a fluid (a bucket filled, a block placed in a flow, a sponge, a source broken) keeps
+    // its chunk, and the neighbours the flow can reach, being sent again every half second: 4 s for water, 12 s for lava.
+    private record Settle(World w, int cx, int cz, int y) { }
+    private final Map<Settle, Integer> settling = new LinkedHashMap<>();   // (main thread only) -> rounds left
+    private static final org.bukkit.block.BlockFace[] AROUND = {org.bukkit.block.BlockFace.SELF, org.bukkit.block.BlockFace.UP,
+        org.bukkit.block.BlockFace.NORTH, org.bukkit.block.BlockFace.SOUTH, org.bukkit.block.BlockFace.EAST, org.bukkit.block.BlockFace.WEST};
+    private static int fluid(Block b) {
+        org.bukkit.Material m = b.getType();
+        if (m == org.bukkit.Material.LAVA) return 2;
+        if (m == org.bukkit.Material.WATER || m == org.bukkit.Material.BUBBLE_COLUMN || b.getBlockData() instanceof org.bukkit.block.data.Waterlogged w && w.isWaterlogged()) return 1;
+        return 0;
+    }
+    private int fluidAt;   // (what nearFluid found: 1 water, 2 lava)
+    private boolean nearFluid(Block b) {
+        fluidAt = 0;
+        if (!b.getWorld().isChunkLoaded(b.getX() >> 4, b.getZ() >> 4)) return false;
+        for (var f : AROUND) { Block n = b.getRelative(f); if (n.getWorld().isChunkLoaded(n.getX() >> 4, n.getZ() >> 4)) fluidAt = Math.max(fluidAt, fluid(n)); }
+        return fluidAt > 0;
+    }
+    private void settle(Block b) { settle(b, fluidAt); }
+    private void settle(Block b, int kind) {
+        if (kind == 0 || settling.size() > 64) return;
+        int rounds = kind == 2 ? 24 : 8, cx = b.getX() >> 4, cz = b.getZ() >> 4, lx = b.getX() & 15, lz = b.getZ() & 15;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            if ((dx < 0 && lx > 7) || (dx > 0 && lx < 8) || (dz < 0 && lz > 7) || (dz > 0 && lz < 8)) continue;   // (a flow reaches 7 blocks)
+            settling.merge(new Settle(b.getWorld(), cx + dx, cz + dz, b.getY()), rounds, Math::max);
+        }
+    }
+    /** Every 10 ticks: one block of each settling chunk marked (its middle), so pages fetch it again. */
+    private void settleTick() {
+        if (settling.isEmpty()) return;
+        var it = settling.entrySet().iterator();
+        while (it.hasNext()) {
+            var e = it.next(); Settle s = e.getKey();
+            if (changed.size() < 8192 && s.w().isChunkLoaded(s.cx(), s.cz())) changed.add(s.w().getBlockAt((s.cx() << 4) + 8, s.y(), (s.cz() << 4) + 8));
+            if (e.getValue() <= 1) it.remove(); else e.setValue(e.getValue() - 1);
+        }
+    }
     private static final Pattern AREA_CMD = Pattern.compile("(?:^|\\s|/)(?:minecraft:)?(fill|setblock|clone)\\s+(.*)$");
     private static final Pattern IN_DIM = Pattern.compile("\\bin\\s+(?:minecraft:)?(overworld|the_nether|the_end)\\b");
     /** The chunks a /fill, /setblock or /clone covers (its destination for /clone), marked a tick after it runs. */
@@ -267,7 +310,8 @@ public final class SeedcraftLive extends JavaPlugin {
         if ((long) (x1 - x0 + 1) * (z1 - z0 + 1) > 1024) return;   // (far bigger than /fill allows)
         int y = Math.max(world.getMinHeight(), Math.min(world.getMaxHeight() - 1, Math.min(b[1], b[4])));
         Bukkit.getScheduler().runTask(this, () -> {   // after the command: one block per chunk is enough, the page re-fetches the chunk
-            for (int cx = x0; cx <= x1; cx++) for (int cz = z0; cz <= z1; cz++) mark(world.getBlockAt(cx << 4, y, cz << 4));
+            if (b[0] == b[3] && b[1] == b[4] && b[2] == b[5]) { cut(world.getBlockAt(b[0], b[1], b[2])); return; }   // (setblock: the block itself, so a fluid there settles)
+            for (int cx = x0; cx <= x1; cx++) for (int cz = z0; cz <= z1; cz++) cut(world.getBlockAt(cx << 4, y, cz << 4));
         });
     }
     /** Three coordinates from args[i…], absolute or relative (~) to the sender; local (^) ones aren't handled. */
@@ -301,6 +345,18 @@ public final class SeedcraftLive extends JavaPlugin {
             }
         }
         if (ticks % 2 == 0) swung.clear();
+        if (ticks % 10 == 0) settleTick();
+        // chunks generated since the last time (a player exploring past the edge): pages add them to what's there and fetch
+        // the ones in view. {"ev":"chunks","dim","c":[x, z, x, z, …]}, one message per dimension
+        if (ticks % 10 == 0 && !newChunks.isEmpty()) {
+            if (watched) for (var e : newChunks.entrySet()) {
+                StringBuilder s = new StringBuilder("\"dim\":").append(str(e.getKey())).append(",\"c\":[");
+                boolean first = true;
+                for (long k : e.getValue()) { s.append(first ? "" : ",").append((int) (k >> 32)).append(',').append((int) k); first = false; }
+                broadcast(link, "chunks", s.append("]").toString());
+            }
+            newChunks.clear();
+        }
         if (ticks % 4 == 0 && !changed.isEmpty()) {
             StringBuilder s = new StringBuilder("\"changes\":[");
             boolean first = true;
@@ -318,18 +374,27 @@ public final class SeedcraftLive extends JavaPlugin {
     /** To every page: {"ev": type, …fields}. */
     private static void broadcast(RelayLink link, String type, String fields) { link.sendText("0:{\"ev\":\"" + type + "\"," + fields + "}"); }
 
+    private final Map<String, Set<Long>> newChunks = new HashMap<>();   // (main thread only) dimension -> chunk x << 32 | z
     private final class Changes implements Listener {
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPlaceEvent e) { mark(e.getBlockPlaced()); swung.add(e.getPlayer().getName()); }
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBreakEvent e) { mark(e.getBlock()); swung.add(e.getPlayer().getName()); }
+        @EventHandler(priority = EventPriority.MONITOR) void on(org.bukkit.event.world.ChunkLoadEvent e) {
+            if (!e.isNewChunk()) return;
+            Set<Long> s = newChunks.computeIfAbsent(dimOf(e.getWorld()), k -> new java.util.LinkedHashSet<>());
+            if (s.size() < 4096) s.add((long) e.getChunk().getX() << 32 | (e.getChunk().getZ() & 0xffffffffL));
+        }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPlaceEvent e) { cut(e.getBlockPlaced()); swung.add(e.getPlayer().getName()); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBreakEvent e) { cut(e.getBlock()); swung.add(e.getPlayer().getName()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(org.bukkit.event.player.PlayerAnimationEvent e) { swung.add(e.getPlayer().getName()); }
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockExplodeEvent e) { mark(e.getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(EntityExplodeEvent e) { e.blockList().forEach(SeedcraftLive.this::mark); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockExplodeEvent e) { cut(e.getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(EntityExplodeEvent e) { cut(e.getLocation().getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFromToEvent e) { mark(e.getToBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFormEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFadeEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBurnEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerBucketEmptyEvent e) { mark(e.getBlock()); }
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerBucketFillEvent e) { mark(e.getBlock()); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerBucketFillEvent e) { cut(e.getBlock()); }   // (and its flow draining: settle)
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(org.bukkit.event.block.SpongeAbsorbEvent e) {
+            mark(e.getBlock()); for (var s : e.getBlocks()) mark(s.getBlock()); settle(e.getBlock(), 1);
+        }
         // commands fire no block events: /fill, /setblock and /clone (typed, from the console or a command block, also after
         // "execute … run") are read for their area, and the chunks it covers are re-sent a tick later, once the command has run
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(PlayerCommandPreprocessEvent e) {
@@ -345,11 +410,11 @@ public final class SeedcraftLive extends JavaPlugin {
             commandChanged(e.getCommand(), Bukkit.getWorlds().get(0).getSpawnLocation());
         }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPistonExtendEvent e) {
-            mark(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection()));
+            cut(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection()));
             for (Block b : e.getBlocks()) { mark(b); mark(b.getRelative(e.getDirection())); }
         }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPistonRetractEvent e) {
-            mark(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection().getOppositeFace()));
+            cut(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection().getOppositeFace()));
             for (Block b : e.getBlocks()) { mark(b); mark(b.getRelative(e.getDirection())); }
         }
     }
@@ -393,6 +458,11 @@ public final class SeedcraftLive extends JavaPlugin {
                 .append(",\"x\":").append(r2(l.getX())).append(",\"y\":").append(r2(l.getY())).append(",\"z\":").append(r2(l.getZ()))
                 .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
             if (p.isSneaking()) s.append(",\"sneak\":true");
+            // how they move, for the model's pose: flying (legs still), gliding (elytra), swimming, sprinting
+            if (p.isFlying()) s.append(",\"fly\":true");
+            if (p.isGliding()) s.append(",\"glide\":true");
+            if (p.isSwimming()) s.append(",\"swim\":true");
+            if (p.isSprinting()) s.append(",\"sprint\":true");
             var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
             if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
             if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));
