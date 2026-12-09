@@ -77,7 +77,9 @@ const PAGE_SEA = WORLD_TYPE === 'flat' ? -63 : SEA;
 /** The dimension a saved map tile is drawn for (map-pixels.js): 'flat' draws a superflat overworld's ground unshaded */
 const mapDim = () => WORLD_TYPE === 'flat' && DIMENSION === 'overworld' ? 'flat' : DIMENSION;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
-let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
+// the field of view: 45° (the panel's slider is gone; a #fov= link still sets it, for screenshots). A value saved by the old
+// slider is ignored, so nobody is left on one they can't change back
+let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 // #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
@@ -2397,9 +2399,8 @@ $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
 for (const v of FAR_STEPS) $('farView').add(new Option(v ? `${v} chunks` : 'Off', String(v)));
 $('farView').value = String(opts.far);
 $('farView').onchange = () => { opts.far = Number($('farView').value); store.set('seedx-far', String(opts.far)); if (!opts.far) lod.clear(); };
-const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
+const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); };
 setFov(fovDeg);
-$('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
 $('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
 $('ssaa').checked = opts.ssaa; $('ssaa').onchange = () => { opts.ssaa = $('ssaa').checked; };
 $('flyin').onclick = () => { exitFly(); flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
@@ -2523,7 +2524,7 @@ globalThis.__app = {
     get mapEpoch() { return mapEpoch; },
     /** How much of the structure templates the workers' generator has (finder.js: starts need 1, pieces 2). */
     get templateLevel() { return exact ? genPack?.templates ?? 0 : 0; },
-    setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
+    setSeed, setFov,
     goto(x, z) { x = clampB(x); z = clampB(z); heldY = null; if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
     /** Frame a point at height y (the Server map's Go to and Follow; every frame while following): the orbit camera looks at
      *  it (its target held at that height, not the ground's) from dist if given; the fly camera sits `back` blocks behind it,

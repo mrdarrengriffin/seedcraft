@@ -38,7 +38,9 @@ Every tool is one Astro page at `/<slug>/`, listed in one registry. Tools run in
    `spawn-api.js`, `loot-api.js`); never import `demo/` through Vite.
 4. **Run it.** `npm run dev`, open `http://localhost:4321/<slug>/`. Check at 360 px wide: nothing may scroll sideways.
 5. **Go live.** Set `live: true`. The landing grid, the tools menu (the Explorer's too), the search box and `sitemap.xml` pick
-   it up; `npm run build` fails if a live tool has no page.
+   it up; `npm run build` fails if a live tool has no page. Add its name and area label to `.github/issue-areas.json` and to
+   the "Which tool?" dropdowns of `.github/ISSUE_TEMPLATE/tool-problem.yml` and `idea.yml` (`game-mismatch.yml` too if it
+   uses the engine); `npm test` fails if one is missing.
 6. **Pretty links** (`/player/<name>`): add a 200 rewrite to `public/_redirects`. `npm run dev` ignores it; test with
    `npm run build` and `python serve.py 8766 --prod` or `npm run dev:worker`.
 7. **Tests.** Pure logic gets a `test/<name>.test.ts` (Node's runner, `npm test`) or a `tools/*-test.mjs` script if it needs
@@ -126,6 +128,9 @@ to `main` is a release.
 - **Cross-origin isolation** is on for every page: anything from another origin must send CORS or CORP headers (Mojang's
   `piston-meta`, `piston-data` and `textures.minecraft.net` do).
 - **Text:** British English, plain and friendly, sentence case.
+- **Issues:** each one gets a type label (`bug`, `accuracy`, `feature`, `idea`, `docs`, `housekeeping`), an `area: …` label
+  and, while it's open, a status (`needs info`, `planned`, `in progress`, `blocked`, `won't do`). The issue forms set the type
+  and `needs info`; `.github/workflows/issue-area.yml` adds the area from the form's "Which tool?" answer.
 
 ## Rules
 

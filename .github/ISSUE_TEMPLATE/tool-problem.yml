@@ -1,0 +1,68 @@
+name: Something's broken
+description: A tool shows an error, won't load, or doesn't do what it says. For a world that doesn't match the game, use "Doesn't match the game" instead.
+labels: ["bug", "needs info"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Problems in the Explorer are easiest to report with its own **Report** button, which fills in the details for you.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Which tool?
+      options:
+        - "Explorer"
+        - "Seed finder"
+        - "Structure finders"
+        - "Slime chunks"
+        - "Spawn and strongholds"
+        - "Speedrun seeds"
+        - "Seed cracker"
+        - "Seed-aware loot"
+        - "Player lookup"
+        - "3D skin viewer"
+        - "Server status"
+        - "Blocked check"
+        - "MOTD preview"
+        - "Nether portal"
+        - "Enchant order"
+        - "Circles and spheres"
+        - "Note block music"
+        - "Versions and notes"
+        - "Schematic viewer"
+        - "The site itself (home page, menus, search, What's new)"
+        - "Something else, or not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What's wrong?
+      description: What did you do, what did you expect, and what happened instead? Copy any error message word for word.
+      placeholder: "I searched for a village next to a stronghold and the page stopped at 40% with …"
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: The page's address when it went wrong. Most tools keep everything you typed in the link, so it shows exactly what you saw.
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot
+      description: Paste or drag one in if it helps.
+  - type: textarea
+    id: device
+    attributes:
+      label: Browser and device
+      description: Browser and version, operating system, and phone or computer.
+      placeholder: "Chrome 141 on Windows 11, desktop"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I reloaded the page and it still happens.

@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
+  - name: Ask a question
+    url: https://github.com/mrdarrengriffin/seedcraft/discussions
+    about: How a tool works, or help with a seed. Questions are easier to answer in Discussions.
   - name: Seedcraft
     url: https://seedcraft.app/
     about: The tools themselves. Problems in the Explorer are easiest to report with its own Report button, which fills in the details.
