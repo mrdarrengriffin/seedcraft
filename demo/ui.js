@@ -14,7 +14,7 @@ const $ = id => document.getElementById(id);
 let houseView = null;   // the "Loading 3D…" picture (house-loader.js), made the first time it shows
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-document.title = NAME;
+if (!document.title) document.title = NAME;   // (the site page has its own title, written for search: keep it)
 
 // ---- markup ------------------------------------------------------------------------------------------------------------
 // One small design system (ui.css): a clean UI font at 12/13/15 px, one control height, one button family. The game's look
