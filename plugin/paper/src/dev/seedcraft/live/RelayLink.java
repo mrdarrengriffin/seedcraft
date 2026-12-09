@@ -22,8 +22,8 @@ import java.util.logging.Logger;
 
 /**
  * The plugin's connection to the Seedcraft relay (worker/relay.ts): one secure WebSocket, out from this server, so it needs no
- * open port, certificate or domain. It signs in with the link's secret (the link id is a hash of it) and a hash of the
- * viewers' key, reconnects by itself after a drop (2 s, doubling to a minute), and sends a keepalive every 30 s (answered by
+ * open port, certificate or domain. It signs in with the link's secret (the link id is a hash of it), says it decides who
+ * may view (each page's sign-in is passed to it), reconnects by itself after a drop (2 s, doubling to a minute), and sends a keepalive every 30 s (answered by
  * the relay without waking it). Plain JDK (java.net.http), no libraries.
  */
 final class RelayLink implements WebSocket.Listener {
@@ -45,11 +45,12 @@ final class RelayLink implements WebSocket.Listener {
     private int backoff = 2;
     private ScheduledFuture<?> keepalive;
 
-    RelayLink(Logger log, String relayOrigin, String secret, String key, String version, Consumer<String> onText, Runnable onState) {
+    RelayLink(Logger log, String relayOrigin, String secret, String version, Consumer<String> onText, Runnable onState) {
         this.log = log; this.onText = onText; this.onState = onState;
         String ws = relayOrigin.replaceFirst("^http", "ws").replaceAll("/+$", "");
         this.uri = URI.create(ws + "/api/relay/" + linkId(secret) + "/host");
-        this.hello = "{\"t\":\"host\",\"s\":\"" + secret + "\",\"kh\":\"" + hex(sha256(key)) + "\",\"v\":\"" + version + "\"}";
+        // (auth: plugin: the relay asks this plugin about each page signing in, SeedcraftLive.auth)
+        this.hello = "{\"t\":\"host\",\"s\":\"" + secret + "\",\"auth\":\"plugin\",\"v\":\"" + version + "\"}";
     }
 
     boolean connected() { return ws != null; }

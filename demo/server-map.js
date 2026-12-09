@@ -32,6 +32,7 @@ view.insertAdjacentHTML('beforebegin', `<details class="sec" id="sec-server" ope
     <label class="field"><span>Link</span><input id="serverLink" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the link from /seedcraft link"></label>
     <button class="btn primary wide" id="serverGo" type="submit">Connect</button>
   </form>
+  <p class="note strong" id="serverWho" hidden></p>
   <p class="note strong" id="serverStatus" aria-live="polite">Install the Seedcraft plugin on your Paper server, run <code>/seedcraft link</code> and open the link it gives, or paste it here.</p>
   <p class="note strong" id="playersHead" hidden>Online players</p>
   <ul class="live-players" id="playersList" aria-label="Online players"></ul>
@@ -72,7 +73,9 @@ function hold() {
     if (remote && connState === 'connecting' && h.hidden && !holdTimer) { holdTimer = setTimeout(() => { holdTimer = -1; hold(); }, 1500); return; }
     if (remote && connState === 'connecting' && holdTimer > 0) return;
     const busy = (conn && !conn.closed) || connState === 'connecting', text = $('serverStatus').textContent;
-    const [title, spin] = connState === 'revoked' ? ['This link was revoked', false]
+    const [title, spin] = connState === 'verify' ? ['Sign in with Minecraft', false]
+        : connState === 'notnow' ? ['Not just now', true]
+        : connState === 'revoked' ? ['This link was revoked', false]
         : connState === 'expired' ? ['This link has expired', false]
         : connState === 'refused' ? ['This link isn\'t accepted', false]
         : connState === 'waiting' ? ['Waiting for the server', true]
@@ -80,6 +83,8 @@ function hold() {
         : connState === 'off' ? ['Disconnected', false]
         : ['Connect to a server', false];
     $('holdTitle').textContent = title; $('holdSpin').hidden = !spin;
+    const code = connState === 'verify' && conn?.code;
+    $('holdCode').hidden = !code; if (code) $('holdCode').textContent = '/seedcraft verify ' + code.code;
     $('holdText').textContent = text; $('holdText').hidden = !text || !connState || (connState === 'connecting' && !remote);
     $('holdLinkRow').hidden = busy || connState === 'off';
     $('holdGo').textContent = busy ? (connState === 'waiting' ? 'Stop waiting' : 'Cancel') : connState === 'off' ? 'Connect again' : 'Connect';
@@ -97,7 +102,8 @@ $('holdForm').addEventListener('submit', e => {
 
 // the link: from the address bar (where it's then removed), else this tab's last one
 const LINK_STORE = 'seedcraft-server-link';
-const parseLink = text => { const q = new URLSearchParams(String(text).replace(/^[^#]*#/, '')), s = q.get('s'), k = q.get('k'); return s && k ? {s, k} : null; };
+// (the key, k, only with the plugin's access: key; a public or verify server's link is the link id alone)
+const parseLink = text => { const q = new URLSearchParams(String(text).replace(/^[^#]*#/, '')), s = q.get('s'), k = q.get('k'); return s ? {s, k: k || null} : null; };
 /** A link in the address bar: taken out of it at once (the rest of the address stays) and kept for this tab; null if none. */
 function linkFromAddress() {
     const l = parseLink(location.hash); if (!l) return null;
@@ -106,13 +112,13 @@ function linkFromAddress() {
     try { sessionStorage.setItem(LINK_STORE, JSON.stringify(l)); } catch { /* storage off */ }
     return l;
 }
-const linkText = l => `${location.origin}/server-map/#s=${l.s}&k=${l.k}`;
+const linkText = l => `${location.origin}/server-map/#s=${l.s}${l.k ? '&k=' + l.k : ''}`;
 let link = linkFromAddress();
 if (!link) { try { link = JSON.parse(sessionStorage.getItem(LINK_STORE) ?? 'null'); } catch { link = null; } }
 if (link) $('serverLink').value = linkText(link);
 
 let remote = null, conn = null, statusTimer = 0, connState = '';
-const status = t => { $('serverStatus').textContent = t; button(); hold(); };
+const status = t => { $('serverStatus').textContent = t; button(); hold(); whoLine(); };
 /** The button follows the connection: Connect (none, or after Disconnect or a revoked link), Connecting… (the first time,
  *  can't be pressed), Disconnect (connected), Reconnecting… (trying again by itself; pressing it stops). */
 function button() {
@@ -120,6 +126,7 @@ function button() {
     const [text, off, tip] = !live ? ['Connect', false, '']
         : connState === 'online' && remote ? ['Disconnect', false, "Stop live updates and hide the server's world"]
         : connState === 'waiting' ? ['Stop waiting', false, 'The server is not connected to Seedcraft just now']
+        : connState === 'verify' || connState === 'notnow' ? ['Cancel', false, '']
         : !remote ? ['Connecting…', true, '']
         : ['Reconnecting…', false, 'Press to stop trying'];
     if (b.textContent !== text) b.textContent = text;
@@ -131,7 +138,9 @@ function statusText() {
     const b = remote, a = app();
     if (connState === 'revoked') return 'This link was revoked on the server: ask an operator for a new one (/seedcraft link).';
     if (connState === 'expired') return 'This link has expired: ask the server for a new one (/seedcraft link in game).';
-    if (connState === 'refused') return 'The server doesn\'t accept this link any more: ask an operator for a new one (/seedcraft link).';
+    if (connState === 'refused') return (conn?.why ? conn.why + '.' : 'The server doesn\'t accept this link any more.') + ' Ask an operator for a new link (/seedcraft link).';
+    if (connState === 'notnow') return (conn?.why || 'The server doesn\'t let this browser in just now') + '. Trying again by itself.';
+    if (connState === 'verify') return 'This server signs visitors in through the game. On the server, type this in chat:';
     if (connState === 'off') return "Disconnected: the server's world and players are hidden until you connect again.";
     if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';
     if (!b) return connState === 'connecting' ? 'Connecting…' : '';
@@ -140,6 +149,16 @@ function statusText() {
     return `Connected (${b.info.version}, live): ${n.toLocaleString('en-GB')} chunk${n === 1 ? '' : 's'} shown.` +
         (b.info.seedShared ? ' The rest is generated from its seed.' : ' Its seed is private: only the land players have explored is shown.') +
         (following ? ` Following ${following}: drag, zoom or press a key to stop.` : '');
+}
+/** Signed in as a player (the plugin's access: verify): who, and a way to sign out (this browser forgets its key). */
+function whoLine() {
+    const el = $('serverWho'), w = connState === 'online' && conn?.who;
+    el.hidden = !w;
+    if (w && el.dataset.who !== w) {
+        el.dataset.who = w;
+        el.innerHTML = `Signed in as <b>${esc(w)}</b> · <button class="btn" type="button" id="signOut" data-tip="This browser forgets its sign-in">Sign out</button>`;
+        $('signOut').addEventListener('click', () => { if (conn) conn.token = null; delete el.dataset.who; disconnect(); });
+    }
 }
 
 // ---- players --------------------------------------------------------------------------------------------------------------
@@ -518,7 +537,7 @@ if (link) connect();
 // the address, the view's x, z and distance, use replaceState, which fires no hashchange, and carry no link anyway.)
 addEventListener('hashchange', () => {
     const l = linkFromAddress(); if (!l) return;
-    const same = conn && !conn.closed && conn.id === l.s && conn.key === l.k;
+    const same = conn && !conn.closed && conn.id === l.s && (conn.key ?? null) === l.k;
     $('serverLink').value = linkText(l);
     if (!same) connect();
 });

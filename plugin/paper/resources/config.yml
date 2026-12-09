@@ -7,3 +7,12 @@ relay: https://seedcraft.app
 share-seed: false
 # online players' positions, skins and arm swings on the map
 players: true
+# who can see the map:
+#   key     anyone with the link /seedcraft link gives, which carries a key (the default)
+#   public  anyone with the server's link, no key
+#   verify  the map shows a short code; typing /seedcraft verify <code> in game signs that browser in as that player.
+#           Nothing about the player's connection or address is kept or compared.
+access: key
+# with access: verify, which players may sign in (several, comma-separated: all must hold): everyone, whitelisted,
+# online (only while they're on the server), op
+allow: op

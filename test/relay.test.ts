@@ -41,7 +41,8 @@ test('routed messages and page requests are parsed strictly', () => {
     assert.equal(splitRouted('-1:{}'), null);
     assert.deepEqual(parseViewer('{"t":"chunks","dim":"overworld","c":[1,2,-1],"r":5}')?.t, 'chunks');
     assert.equal(parseViewer('{"t":"setblock"}'), null);   // (read-only: only info, region and chunk pass)
-    assert.equal(parseViewer('{"t":"view"}'), null);
+    assert.equal(parseViewer('{"t":"view"}')?.t, 'view');   // (no key: the plugin decides)
+    assert.equal(parseViewer('{"t":"view","k":5}'), null);
     assert.equal(parseViewer('x'.repeat(1100)), null);
     assert.equal(parseViewer(new ArrayBuffer(4)), null);
 });
@@ -142,4 +143,36 @@ test('a revoked link is remembered as revoked (or expired), so a page opening it
     const fresh = add('view', id);
     await r.webSocketMessage(fresh as never, JSON.stringify({t: 'view', k: KEY}));
     assert.equal(fresh.closed?.[0], 4004);   // (the note gone: offline, as for any link)
+});
+
+test('with a plugin that decides, a page\'s sign-in goes to it, and it admits, denies or gives a code to verify with', async () => {
+    const id = await linkIdOf(SECRET), {r, add} = relay();
+    const host = add('host', id);
+    await r.webSocketMessage(host as never, JSON.stringify({t: 'host', s: SECRET, auth: 'plugin', v: '0.3'}));
+    assert.equal(host.closed, null);
+    const page = add('view', id);
+    await r.webSocketMessage(page as never, JSON.stringify({t: 'view', k: KEY}));
+    assert.deepEqual(JSON.parse(host.last() as string), {t: 'auth', v: 1, kh: await keyHashOf(KEY), verify: false});
+    await r.webSocketMessage(page as never, '{"t":"chunks","r":1}');   // (not in yet: refused)
+    assert.equal(page.closed?.[0], 4003);
+    const p2 = add('view', id);
+    await r.webSocketMessage(p2 as never, JSON.stringify({t: 'view'}));
+    assert.deepEqual(JSON.parse(host.last() as string), {t: 'auth', v: 2, kh: '', verify: true});
+    await r.webSocketMessage(host as never, JSON.stringify({t: 'code', v: 2, code: 'K7QP2X', ttl: 120}));
+    assert.deepEqual(JSON.parse(p2.last() as string), {t: 'code', code: 'K7QP2X', ttl: 120});
+    await r.webSocketMessage(host as never, JSON.stringify({t: 'admit', v: 2, who: 'Steve', token: 't'.repeat(24)}));
+    assert.deepEqual(JSON.parse(p2.last() as string), {t: 'relay', host: true, n: 2, who: 'Steve', token: 't'.repeat(24)});
+    await r.webSocketMessage(p2 as never, '{"t":"chunks","r":3}');
+    assert.equal(host.last(), '2:{"t":"chunks","r":3}');
+    // the plugin reconnects: every page in is asked about again, by the key it was given
+    const h2 = add('host', id);
+    await r.webSocketMessage(h2 as never, JSON.stringify({t: 'host', s: SECRET, auth: 'plugin'}));
+    const kt = await keyHashOf('t'.repeat(24));
+    assert.ok(h2.sent.map(m => JSON.parse(m as string)).some(m => m.t === 'auth' && m.v === 2 && m.again && m.kh === kt));
+    await r.webSocketMessage(h2 as never, JSON.stringify({t: 'deny', v: 2, code: 4013, why: 'Only while you are online'}));
+    assert.equal(p2.closed?.[0], 4013);
+    const p3 = add('view', id);
+    await r.webSocketMessage(p3 as never, JSON.stringify({t: 'view'}));
+    await r.webSocketMessage(h2 as never, JSON.stringify({t: 'deny', v: 3, code: 9999}));
+    assert.equal(p3.closed?.[0], 4003);   // (only the codes pages understand)
 });

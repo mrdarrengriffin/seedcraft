@@ -63,29 +63,46 @@ function cachePut(key, value) {
 }
 
 /** The connection to the relay: signs in, keeps itself open (reconnecting after a drop, 2 s doubling to 30 s), and matches
- *  answers to requests. onState(state) hears 'connecting' | 'waiting' (no server) | 'online' | 'revoked' | 'expired' | 'refused'. */
+ *  answers to requests. onState(state) hears 'connecting' | 'waiting' (no server) | 'verify' (showing this.code) | 'notnow'
+ *  (this.why) | 'online' | 'revoked' | 'expired' | 'refused' (this.why).
+ *
+ *  It signs in with the link's key if it has one, else with the key a server gave this browser when a player verified it
+ *  (kept in localStorage per link, as a per-visitor convenience), else asks to verify; the server's plugin decides which it
+ *  takes (its access setting). A kept key that's turned away is forgotten, and it asks to verify instead. */
 export class RelayConn {
-    constructor(id, key) {
+    constructor(id, key = null) {
         this.id = id; this.key = key; this.seq = 0; this.pending = new Map(); this.state = 'connecting'; this.wait = 2000;
-        this.onState = null; this.onEvent = null; this.closed = false;
+        this.onState = null; this.onEvent = null; this.closed = false; this.code = null; this.who = null; this.why = '';
         this.bytesIn = 0; this.msgsIn = 0;   // (traffic, for measuring: globalThis.__serverMap.remote.conn)
         this.open();
     }
     url() { return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/relay/${encodeURIComponent(this.id)}/view`; }
-    set(state) { if (this.state !== state) { this.state = state; this.onState?.(state); } }
+    set(state, always = false) { if (this.state !== state || always) { this.state = state; this.onState?.(state); } }
+    get tokenKey() { return 'seedcraft-server-token:' + this.id; }
+    get token() { try { return localStorage.getItem(this.tokenKey); } catch { return null; } }
+    set token(t) { try { if (t) localStorage.setItem(this.tokenKey, t); else localStorage.removeItem(this.tokenKey); } catch { /* storage off */ } }
     open() {
         if (this.closed) return;
         let ws;
         try { ws = this.ws = new WebSocket(this.url()); } catch { return this.retry(); }
         ws.binaryType = 'arraybuffer';
-        ws.onopen = () => { ws.send(JSON.stringify({t: 'view', k: this.key})); clearInterval(this.ping); this.ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); };
+        ws.onopen = () => {
+            const k = this.key ?? this.token;
+            this.usedToken = !this.key && !!k;
+            ws.send(JSON.stringify(k ? {t: 'view', k} : {t: 'view', verify: true}));
+            clearInterval(this.ping); this.ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000);
+        };
         ws.onmessage = e => this.message(e.data);
         ws.onclose = e => {
             if (this.ws !== ws) return;
             clearInterval(this.ping); this.ws = null;
             this.fail('offline');
-            if (e.code === 4001 || e.code === 4010) { this.closed = true; this.set(e.code === 4001 ? 'revoked' : 'expired'); }
+            this.why = e.reason ?? ''; this.code = null;
+            // a key this browser kept from a sign-in, turned away (revoked, expired, not accepted): forgotten, and signed in afresh
+            if (this.usedToken && (e.code === 4001 || e.code === 4003 || e.code === 4010)) { this.token = null; this.who = null; this.wait = 500; this.set('connecting'); this.retry(); }
+            else if (e.code === 4001 || e.code === 4010) { this.closed = true; this.set(e.code === 4001 ? 'revoked' : 'expired'); }
             else if (e.code === 4003) { this.closed = true; this.set('refused'); }
+            else if (e.code === 4013) { this.wait = 15000; this.set('notnow', true); this.retry(); }   // (not allowed just now: asked again)
             else { this.set(e.code === 4004 ? 'waiting' : 'connecting'); this.retry(); }
         };
     }
@@ -110,9 +127,12 @@ export class RelayConn {
         if (data === 'pong') return;
         let j; try { j = JSON.parse(data); } catch { return; }
         if (j.t === 'relay') {
-            if (j.host) { this.wait = 2000; this.set('online'); } else { this.fail('offline'); this.set('waiting'); }
+            if (j.token) this.token = j.token;   // (a player verified this browser: its key to come back with)
+            if (j.who) this.who = j.who;
+            if (j.host) { this.wait = 2000; this.code = null; this.set('online', !!(j.token || j.who)); } else { this.fail('offline'); this.set('waiting'); }
             return;
         }
+        if (j.t === 'code') { this.code = {code: j.code, until: performance.now() + (j.ttl ?? 120) * 1000}; this.set('verify', true); return; }
         if (j.ev) { this.onEvent?.(j); return; }
         const p = this.pending.get(j.r);
         if (p) { this.pending.delete(j.r); clearTimeout(p.timer); p.resolve(j); }

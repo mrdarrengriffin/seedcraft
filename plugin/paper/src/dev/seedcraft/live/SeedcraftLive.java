@@ -101,7 +101,16 @@ public final class SeedcraftLive extends JavaPlugin {
         if (linkFile.isFile()) {
             YamlConfiguration y = YamlConfiguration.loadConfiguration(linkFile);
             linkSecret = y.getString("secret", ""); linkKey = y.getString("key", "");
+            var ts = y.getConfigurationSection("tokens");
+            if (ts != null) for (String h : ts.getKeys(false)) {
+                var s = ts.getConfigurationSection(h); if (s == null) continue;
+                try { tokens.put(h, new Token(java.util.UUID.fromString(s.getString("uuid", "")), s.getString("name", "?"), s.getLong("made"), s.getString("kind", "verify"), s.getString("key", null))); }
+                catch (IllegalArgumentException bad) { /* (not a UUID: skipped) */ }
+            }
+            var gs = y.getConfigurationSection("gone");
+            if (gs != null) for (String h : gs.getKeys(false)) gone.put(h, new long[]{gs.getLong(h + ".at"), "expired".equals(gs.getString(h + ".why")) ? 1 : 0});
         }
+        Bukkit.getScheduler().runTaskTimer(this, this::recheck, 100, 100);
         if (!linkSecret.isEmpty()) { connect(); getLogger().info("Seedcraft Server map: link " + linkUrl()); }
         else getLogger().info("Seedcraft Server map: nothing is shared until an operator runs /seedcraft link");
     }
@@ -114,18 +123,20 @@ public final class SeedcraftLive extends JavaPlugin {
     }
 
     private String origin() { return getConfig().getString("relay", "https://seedcraft.app").replaceAll("/+$", ""); }
-    private String linkUrl() { return origin() + "/server-map/#s=" + RelayLink.linkId(linkSecret) + "&k=" + linkKey; }
+    /** The server's link: with its key when the access setting is "key" (else anyone with it, or who verifies, may view). */
+    private String linkUrl() { return origin() + "/server-map/#s=" + RelayLink.linkId(linkSecret) + (access().equals("key") ? "&k=" + linkKey : ""); }
     private void connect() {
         if (relay != null) relay.stop(true);
-        viewers = 0;
-        relay = new RelayLink(getLogger(), origin(), linkSecret, linkKey, getPluginMeta().getVersion(), this::fromRelay, () -> { });
+        viewers = 0; who.clear(); codes.clear();
+        relay = new RelayLink(getLogger(), origin(), linkSecret, getPluginMeta().getVersion(), this::fromRelay, () -> { });
         relay.start();
     }
 
     // ---- /seedcraft link | revoke | status --------------------------------------------------------------------------------
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
-        if (!sender.isOp()) { sender.sendMessage("Only operators can use /seedcraft."); return true; }
         String sub = args.length > 0 ? args[0].toLowerCase() : "status";
+        if (sub.equals("verify")) { verify(sender, args.length > 1 ? args[1] : ""); return true; }
+        if (!sender.isOp()) { sender.sendMessage("Only operators can use /seedcraft " + sub + ". /seedcraft verify <code> signs the map in as you."); return true; }
         switch (sub) {
             case "link" -> {
                 if (linkSecret.isEmpty()) {
@@ -138,46 +149,62 @@ public final class SeedcraftLive extends JavaPlugin {
                     sender.sendMessage(net.kyori.adventure.text.Component.text("Seedcraft: ")
                         .append(net.kyori.adventure.text.Component.text("[Open the map]", net.kyori.adventure.text.format.NamedTextColor.GREEN)
                             .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(url))
-                            .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text("Opens this world on the Seedcraft Server map. Anyone with the link can see the map: share it with care. /seedcraft revoke ends it.")))));
+                            .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text(switch (access()) {
+                                case "public" -> "Opens this world on the Seedcraft Server map. Anyone with the link can see the map (access: public). /seedcraft revoke ends it.";
+                                case "verify" -> "Opens this world on the Seedcraft Server map. Visitors sign in with /seedcraft verify <code> (access: verify). /seedcraft revoke ends it.";
+                                default -> "Opens this world on the Seedcraft Server map. Anyone with the link can see the map: share it with care. /seedcraft revoke ends it.";
+                            })))));
                 } else sender.sendMessage("Seedcraft link: " + url);
                 getLogger().info("Seedcraft link: " + url);
             }
             case "revoke" -> {
                 if (relay != null) relay.revoke();
                 relay = null; viewers = 0;
-                linkSecret = ""; linkKey = "";
+                linkSecret = ""; linkKey = ""; tokens.clear(); gone.clear(); who.clear(); codes.clear();
                 if (linkFile.isFile() && !linkFile.delete()) getLogger().warning("Seedcraft: couldn't delete " + linkFile);
                 cache.clear();
                 sender.sendMessage("Seedcraft: the link is revoked. Everyone viewing was disconnected and the old link no longer works. /seedcraft link makes a new one.");
             }
             case "status" -> {
                 if (linkSecret.isEmpty()) sender.sendMessage("Seedcraft: no link. /seedcraft link makes one.");
-                else if (relay != null && relay.connected()) sender.sendMessage("Seedcraft: connected to " + origin() + ", " + viewers + " viewing.");
+                else if (relay != null && relay.connected()) sender.sendMessage("Seedcraft: connected to " + origin() + ", " + viewers + " viewing (access: " + access() + ", allow: " + String.join(", ", allowList()) + ").");
                 else sender.sendMessage("Seedcraft: not connected" + (relay != null && relay.problem() != null ? ": " + relay.problem() : "") + ". Retrying by itself.");
             }
-            default -> sender.sendMessage("Usage: /seedcraft link | revoke | status");
+            default -> sender.sendMessage("Usage: /seedcraft link | revoke | status | verify <code>");
         }
         return true;
     }
     @Override public List<String> onTabComplete(CommandSender sender, Command cmd, String label, String[] args) {
-        return args.length == 1 ? List.of("link", "revoke", "status").stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList() : List.of();
+        List<String> subs = sender.isOp() ? List.of("link", "revoke", "status", "verify") : List.of("verify");
+        return args.length == 1 ? subs.stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList() : List.of();
     }
     private void saveLink() {
         YamlConfiguration y = new YamlConfiguration();
         y.options().setHeader(List.of("Seedcraft Server map link: made by /seedcraft link, deleted by /seedcraft revoke. Keep it private."));
         y.set("secret", linkSecret); y.set("key", linkKey);
+        for (var e : tokens.entrySet()) {   // (by the SHA-256 of each key: a verified page's key itself isn't kept)
+            Token t = e.getValue(); String p = "tokens." + e.getKey() + ".";
+            y.set(p + "uuid", t.uuid().toString()); y.set(p + "name", t.name()); y.set(p + "made", t.made()); y.set(p + "kind", t.kind());
+            if (t.key() != null) y.set(p + "key", t.key());
+        }
+        for (var e : gone.entrySet()) { y.set("gone." + e.getKey() + ".at", e.getValue()[0]); y.set("gone." + e.getKey() + ".why", e.getValue()[1] == 1 ? "expired" : "revoked"); }
         try { getDataFolder().mkdirs(); y.save(linkFile); } catch (IOException e) { getLogger().warning("Seedcraft: couldn't save the link: " + e.getMessage()); }
     }
 
     // ---- requests from pages, through the relay ---------------------------------------------------------------------------
     private static final Pattern ROUTED = Pattern.compile("^(\\d{1,6}):(\\{.*\\})$", Pattern.DOTALL);
-    private static final Pattern FIELD = Pattern.compile("\"(\\w+)\"\\s*:\\s*(?:\"([^\"\\\\]{0,64})\"|(-?\\d{1,9}))");
+    private static final Pattern FIELD = Pattern.compile("\"(\\w+)\"\\s*:\\s*(?:\"([^\"\\\\]{0,64})\"|(-?\\d{1,9})|(true|false))");
     private void fromRelay(String msg) {
         Matcher m = ROUTED.matcher(msg);
         if (!m.matches()) {   // from the relay itself
             Map<String, String> j = fields(msg);
             if ("viewers".equals(j.get("t"))) viewers = Integer.parseInt(j.getOrDefault("n", "0"));
-            else if ("gone".equals(j.get("t"))) rate.remove(Integer.parseInt(j.getOrDefault("v", "0")));
+            else if ("gone".equals(j.get("t"))) { int v = Integer.parseInt(j.getOrDefault("v", "0")); rate.remove(v); who.remove(v); codes.values().removeIf(c -> c.v() == v); }
+            else if ("auth".equals(j.get("t"))) {
+                int v = Integer.parseInt(j.getOrDefault("v", "0"));
+                String kh = j.getOrDefault("kh", ""); boolean verify = "true".equals(j.get("verify")), again = "true".equals(j.get("again"));
+                Bukkit.getScheduler().runTask(this, () -> auth(v, kh, verify, again));
+            }
             return;
         }
         int v = Integer.parseInt(m.group(1));
@@ -222,6 +249,102 @@ public final class SeedcraftLive extends JavaPlugin {
             if (w[0] != (int) now) { w[0] = (int) now; w[1] = 0; }
             return (w[1] += n) <= VIEWER_PER_SECOND;
         }
+    }
+
+    // ---- who may view (config: access and allow) ---------------------------------------------------------------------------
+    // The relay asks about each page signing in ({"t":"auth","v","kh","verify"}: the SHA-256 of the key it came with, if any)
+    // and the plugin lets it in, turns it away, or gives it a code to show:
+    //   access: key     the server's link with its key (/seedcraft link)
+    //   access: public  anyone with the server's link
+    //   access: verify  the page shows a short code; /seedcraft verify <code> in game signs that page in as that player, and
+    //                   gives it a key of its own to come back with. Nothing about the player's connection is kept or compared.
+    // allow (key's and verify's player keys): everyone, or players who are whitelisted, online, op (several: all of them).
+    // The server's own key (a link from /seedcraft link) is always let in, except with access: public, where nothing is needed.
+    /** A key given to a player's page: whose, when, and how (verify: a page signed in by a code; link: a player's own link). */
+    private record Token(java.util.UUID uuid, String name, long made, String kind, String key) { }
+    private record Code(int v, long until) { }
+    private final Map<String, Token> tokens = new ConcurrentHashMap<>();   // SHA-256 of the key (hex) -> whose
+    private final Map<String, long[]> gone = new ConcurrentHashMap<>();    // a revoked or expired key's SHA-256 -> {when, 1 if expired}
+    private final Map<Integer, java.util.UUID> who = new ConcurrentHashMap<>();   // page -> the player it's signed in as
+    private final Map<String, Code> codes = new ConcurrentHashMap<>();      // a code shown on a page -> that page
+    private static final long CODE_MS = 120_000, GONE_MS = 30L * 86_400_000;
+    private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // (no 0/O or 1/I)
+
+    private String access() { String a = getConfig().getString("access", "key").trim().toLowerCase(); return a.equals("public") || a.equals("verify") ? a : "key"; }
+    private List<String> allowList() {
+        List<String> l = new ArrayList<>();
+        for (String s : getConfig().getString("allow", "op").toLowerCase().split("[,\\s]+")) if (List.of("whitelisted", "online", "op").contains(s)) l.add(s);
+        return l.isEmpty() ? List.of("everyone") : l;
+    }
+    /** Why a player may not view now (null: they may), and the code to close with: 4013 for "not now" (offline), else 4003. */
+    private Object[] refusal(org.bukkit.OfflinePlayer p) {
+        List<String> a = allowList();
+        if (a.contains("op") && !p.isOp()) return new Object[]{4003, "Only operators can see this map"};
+        if (a.contains("whitelisted") && !p.isWhitelisted() && !p.isOp()) return new Object[]{4003, "Only whitelisted players can see this map"};
+        if (a.contains("online") && !p.isOnline()) return new Object[]{4013, "Only players who are on the server can see this map: join, and it carries on"};
+        return null;
+    }
+    private void admit(int v, String name, String token) {
+        RelayLink l = relay; if (l == null) return;
+        l.sendText("{\"t\":\"admit\",\"v\":" + v + (name == null ? "" : ",\"who\":" + str(name)) + (token == null ? "" : ",\"token\":" + str(token)) + "}");
+    }
+    private void deny(int v, int code, String why) {
+        RelayLink l = relay; if (l != null) l.sendText("{\"t\":\"deny\",\"v\":" + v + ",\"code\":" + code + ",\"why\":" + str(why) + "}");
+        who.remove(v);
+    }
+    /** (main thread) A page signing in, or one already in asked about again (again: the plugin reconnected). */
+    private void auth(int v, String kh, boolean verify, boolean again) {
+        String mode = access();
+        if (!kh.isEmpty() && !mode.equals("public") && kh.equals(RelayLink.hex(RelayLink.sha256(linkKey)))) { if (!again) admit(v, null, null); return; }   // (the server's link)
+        Token t = kh.isEmpty() ? null : tokens.get(kh);
+        if (t != null && !mode.equals("public")) {
+            org.bukkit.OfflinePlayer p = Bukkit.getOfflinePlayer(t.uuid());
+            Object[] no = refusal(p);
+            if (no != null) { deny(v, (int) no[0], (String) no[1]); return; }
+            who.put(v, t.uuid());
+            if (!again) admit(v, p.getName() != null ? p.getName() : t.name(), null);
+            return;
+        }
+        long[] g = kh.isEmpty() ? null : gone.get(kh);
+        if (g != null && !mode.equals("public")) { deny(v, g[1] == 1 ? 4010 : 4001, g[1] == 1 ? "This link has expired" : "This link was revoked"); return; }
+        if (mode.equals("public")) { if (!again) admit(v, null, null); return; }
+        if (mode.equals("verify") && !again) {
+            codes.values().removeIf(c -> c.v() == v || c.until() < System.currentTimeMillis());
+            if (codes.size() >= 64) { deny(v, 4013, "Too many pages are signing in just now: try again in a minute"); return; }
+            String code;
+            do { StringBuilder b = new StringBuilder(); var rnd = new java.security.SecureRandom(); for (int i = 0; i < 6; i++) b.append(CODE_CHARS.charAt(rnd.nextInt(CODE_CHARS.length()))); code = b.toString(); } while (codes.containsKey(code));
+            codes.put(code, new Code(v, System.currentTimeMillis() + CODE_MS));
+            RelayLink l = relay; if (l != null) l.sendText("{\"t\":\"code\",\"v\":" + v + ",\"code\":\"" + code + "\",\"ttl\":" + CODE_MS / 1000 + "}");
+            return;
+        }
+        deny(v, 4003, mode.equals("key") ? "This map needs a link with its key: ask an operator for one (/seedcraft link)" : "Signed out: sign in again");
+    }
+    /** /seedcraft verify <code>: the page showing that code is signed in as this player (if they're allowed to view). */
+    private void verify(CommandSender sender, String code) {
+        // (the player typing it; or, through "execute as <player> run", that player)
+        Player p = sender instanceof Player pl ? pl : sender instanceof org.bukkit.command.ProxiedCommandSender px && px.getCallee() instanceof Player pl ? pl : null;
+        if (p == null) { sender.sendMessage("Seedcraft: /seedcraft verify is typed in game, by the player signing in."); return; }
+        if (!access().equals("verify")) { p.sendMessage("Seedcraft: this server's map doesn't use codes (access: " + access() + ")."); return; }
+        Code c = codes.remove(code.trim().toUpperCase());
+        if (c == null || c.until() < System.currentTimeMillis()) { p.sendMessage("Seedcraft: that code isn't one the map is showing (or it ran out). The page shows a new one: type that."); return; }
+        Object[] no = refusal(p);
+        if (no != null) { p.sendMessage("Seedcraft: " + no[1] + "."); deny(c.v(), (int) no[0], (String) no[1]); return; }
+        String token = RelayLink.random(24);
+        tokens.put(RelayLink.hex(RelayLink.sha256(token)), new Token(p.getUniqueId(), p.getName(), System.currentTimeMillis(), "verify", null));
+        saveLink();
+        who.put(c.v(), p.getUniqueId());
+        admit(c.v(), p.getName(), token);
+        p.sendMessage("Seedcraft: the map is signed in as you. That browser stays signed in; /seedcraft revoke (operators) ends every sign-in.");
+    }
+    /** Every 5 s (main thread): pages signed in as a player who may no longer view (left, de-opped, off the whitelist) are let go. */
+    private void recheck() {
+        for (var e : who.entrySet()) {
+            Object[] no = refusal(Bukkit.getOfflinePlayer(e.getValue()));
+            if (no != null) deny(e.getKey(), (int) no[0], (String) no[1]);
+        }
+        long now = System.currentTimeMillis();
+        codes.values().removeIf(c -> c.until() < now);
+        if (gone.values().removeIf(g -> now - g[0] > GONE_MS)) saveLink();
     }
 
     // ---- chunks, many at a time ---------------------------------------------------------------------------------------------
@@ -348,7 +471,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private static Map<String, String> fields(String json) {
         Map<String, String> m = new HashMap<>();
         Matcher f = FIELD.matcher(json);
-        while (f.find()) m.put(f.group(1), f.group(2) != null ? f.group(2) : f.group(3));
+        while (f.find()) m.put(f.group(1), f.group(2) != null ? f.group(2) : f.group(3) != null ? f.group(3) : f.group(4));
         return m;
     }
 
