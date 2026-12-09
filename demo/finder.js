@@ -485,11 +485,11 @@ const structUI = {
         ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${i + 1} of ${h.list.length} visited`);
         this.list();
     },
-    /** One of the open results, from its row or its numbered pin on the map: go there (a pin zooms the map in close),
-     *  outline it, and mark its row. */
-    pickResult(i, zoom) {
+    /** One of the open results, from its row or its numbered pin on the map: go there (as close as → goes, which keeps the
+     *  2D map), outline it, and mark its row. */
+    pickResult(i) {
         const st = results[i], s = selected; if (!st || !s) return;
-        go(st.x, st.z, zoom ? (s.under ? 500 : 250) : (s.under ? 1400 : 700));
+        go(st.x, st.z, s.under ? 1400 : 700);
         flashAt(st, s.color, s);
         const rows = this.root?.querySelectorAll('.fl-results > li') ?? [];
         rows.forEach((li, k) => li.classList.toggle('on', k === i));
@@ -545,7 +545,7 @@ const structUI = {
                 <span class="fl-dist">${arrow(b.deg)}${nf.format(Math.round(st.d))} ${b.word}<span class="fl-sub">· ${st.x}, ${st.z}${s.under && s.key !== 'strongholds' ? ` · Y ${st.y}` : ''}</span></span></span></button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="xyz" aria-label="Copy coordinates" data-tip="Copy coordinates">⧉</button>
                 <button class="btn ghost square fl-copy" type="button" data-copy="tp" aria-label="Copy a /tp command" data-tip="Copy: ${esc(tp)}">tp</button>`;
-            li.querySelector('.fl-go').onclick = () => this.pickResult(i, false);
+            li.querySelector('.fl-go').onclick = () => this.pickResult(i);
             li.querySelector('[data-copy=xyz]').onclick = () => copy(`${st.x} ${st.y} ${st.z}`, 'coordinates');
             li.querySelector('[data-copy=tp]').onclick = () => copy(tp, 'command');
             if (s.key === 'strongholds' && i < 10) detailOf(st, SEARCH_PRI + 50, d => {   // the portal room, from the pieces
@@ -760,7 +760,7 @@ function drawStructures(ctx, v) {
     });
     if (focus) {   // the structure in focus: its outline (any zoom), a ring round its marker
         const d = detailOf(focus.st, SEARCH_PRI + 10), p = scr(focus.st.x, focus.st.z);
-        if (d) drawBox(ctx, scr, d, focus.s.color, dpr, zc >= 0.3);
+        if (d && layers.outlines !== false) drawBox(ctx, scr, d, focus.s.color, dpr, zc >= 0.3);
         if (inView(p)) for (const [w, c] of [[5, '#11161b'], [2.5, '#ffffff']]) { ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(p[0], p[1], 13 * dpr, 0, Math.PI * 2); ctx.stroke(); }
     }
     if (flash) {   // a just-found structure: an expanding ring for a few seconds
@@ -855,7 +855,7 @@ function tap(x, y) {
     const k = drawnDpr, R = 14 * k;
     let best = null, bd = R;
     for (const m of resultsDrawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
-    if (best) { structUI.pickResult(best.i, true); return true; }
+    if (best) { structUI.pickResult(best.i); return true; }
     for (const m of drawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
     if (!best) return false;
     structUI.showOne(best.s, best.st);
@@ -864,7 +864,7 @@ function tap(x, y) {
 /** main.js draw3D(): the structure in focus as outlines in 3D (its bounding box and pieces), or a marker column until its
  *  pieces are in. */
 function boxes3D() {
-    if (!focus || !app()?.exact) return null;
+    if (!focus || !app()?.exact || app().mapLayers?.outlines === false) return null;   // only with 'Structure outlines' ticked
     const d = detailOf(focus.st, SEARCH_PRI), st = focus.st, pulse = 0.75 + 0.25 * Math.cos((performance.now() - focus.t0) / 300);
     if (d) return [{boxes: [d.bb, ...(d.boxes.length > 1 ? d.boxes.slice(0, 400) : [])], color: focus.s.color, pulse}];
     const y = st.y ?? 64;
