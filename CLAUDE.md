@@ -167,6 +167,12 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   gives them their own rate limiters; secrets are separate from production's. Real headers and `/api/` Worker, but no edge
   cache and no analytics. For a feature the owner should try, push its branch, share the
   preview link, and merge to `main` only after they've seen it.
+- **Releases (what's new).** Versions are dates: `v<year>.<month>.<day>` (`.2` for a second one that day). A release is a
+  batch of changes visitors would notice, published when it's worth telling people, not one per merge. `src/data/releases.ts`
+  is the one source: the What's new page (`/whats-new/`), the version in footers and the Explorer's About, the "New" /
+  "Updated" tags on tool cards and Explorer panel sections (for `NEW_DAYS`), and the GitHub release notes. To release: add the
+  entry at the top of `RELEASES` in a PR (with the work, or on its own), merge it, then tag main and publish:
+  `gh release create <version> --target main --title "<title>" --notes "$(node tools/release-notes.mjs <version>)"`.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
   - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
@@ -215,7 +221,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
 | Player / skin | The default-skin formula (`src/lib/game-skins.ts`, `floorMod(uuid.hashCode(), 18)`) isn't verified against the game. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
-| World types | Large Biomes, Amplified and Single Biome (`#type=`, `&biome=`; exact.js `packLoader`): checked against server worlds of those types (NOTES.md "World types"). Superflat isn't offered yet. |
+| World types | Large Biomes, Amplified, Single Biome and Superflat (`#type=`, `&biome=`, `&preset=` or `&layers=`; exact.js `packLoader`, `vanilla/flat.js`): checked against server worlds of those types (NOTES.md "World types"). A superflat world's spawn isn't worked out; the Seed finder doesn't search Superflat. |
 | Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
 
 ## Where to find things

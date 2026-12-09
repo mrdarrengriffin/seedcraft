@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'server';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Server status', url: `https://seedcraft.app/${slug}/`,
-  description: 'Check whether a Minecraft server is online: MOTD, version, players, icon and latency, and whether Mojang has blocked it. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Server status for Minecraft: Java Edition: MOTD, players and version · Seedcraft"
-  description="Is a server online? See its MOTD as the multiplayer screen shows it, its version, players, icon and latency, and whether Mojang has blocked it. Free, no ads."
   ogTitle="Server status · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Server status</h1>

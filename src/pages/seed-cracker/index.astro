@@ -9,28 +9,10 @@ import {TYPES} from '@/lib/cracker/core';
 
 const slug = 'seed-cracker';
 const tool = toolBySlug(slug);
-const description = 'Find the seed of a Minecraft: Java Edition world from structures you have seen in it: villages, temples, outposts, shipwrecks and more. Runs in your browser. Free, open source, no ads.';
-const jsonLd = [{
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Seed cracker', url: `https://seedcraft.app/${slug}/`,
-  description: 'Recover the world seed of a Minecraft: Java Edition world from the positions of structures seen in game, in the browser. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-}, {
-  '@context': 'https://schema.org', '@type': 'FAQPage',
-  mainEntity: [
-    {q: 'How can I find the seed of a server I play on?', a: 'Write down where you have seen structures such as villages, desert pyramids, swamp huts, igloos, pillager outposts, shipwrecks and ruined portals, using the coordinates on the F3 screen. Enter six to eight of them here and the seed cracker works out the world seed in your browser.'},
-    {q: 'How many structures do I need?', a: 'Usually six to eight. Each structure tells the cracker about 6 to 9 bits of the seed, and it needs 48 bits for the part of the seed that places structures. Desert pyramids, jungle temples, swamp huts, igloos and pillager outposts help the most, because they make the search much faster.'},
-    {q: 'Why does it ask for biomes?', a: 'Structure positions only depend on the lower 48 bits of the seed. Seeds the game picked itself and seeds typed as text or a short number are found without biomes. For any other seed, a few biomes from the F3 screen pick the right one of the 65,536 seeds that share those 48 bits.'},
-  ].map(x => ({'@type': 'Question', name: x.q, acceptedAnswer: {'@type': 'Answer', text: x.a}})),
-}];
 ---
 <Site
-  title="Seed cracker for Minecraft: Java Edition · Find a world's seed · Seedcraft"
-  description={description}
   ogTitle="Seed cracker · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>

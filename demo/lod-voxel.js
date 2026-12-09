@@ -119,7 +119,7 @@ export function voxelize(world, L, nx, nz, cutY = world.cut) {   // cutY: the ne
     const ax = (n, o, step, cnt) => { const i = new Int32Array(n), f = new Float32Array(n); for (let k = 0; k < n; k++) { const t = o(k) / step, c = Math.max(0, Math.min(Math.floor(t), cnt - 2)); i[k] = c; f[k] = t - c; } return {i, f}; };
     const AX = ax(P, k => x0 + (k - 0.5) * s - gx0, G, gn), AZ = ax(P, k => z0 + (k - 0.5) * s - gz0, G, gn), AY = ax(ny, j => (j + 0.5) * s, Gy, gyn);
     const fl = String(g.settings.default_fluid?.Name ?? g.settings.default_fluid ?? ''), fluid = /lava/.test(fl) ? LAVA : /air/.test(fl) ? AIR : WATER;
-    const sea = fluid === AIR ? -1e9 : g.seaLevel, cut = world.dim === 'nether' ? cutY : Infinity;
+    const sea = fluid === AIR ? -1e9 : g.lodSea ?? g.seaLevel, cut = world.dim === 'nether' ? cutY : Infinity;   // (lodSea: a superflat world's water layers' top, vanilla/flat.js)
     const jCut = Math.min(ny - 1, Math.floor((cut + 1 - y0) / s - 0.5)), jSea = Math.min(ny - 1, Math.ceil((sea - y0) / s) - 1);   // highest voxel below the cut / reaching below the sea level
     const C = P * P, B = new Int32Array(C * 4), FX = new Float32Array(C), FZ = new Float32Array(C);
     for (let k = 0; k < P; k++) for (let i = 0; i < P; i++) {

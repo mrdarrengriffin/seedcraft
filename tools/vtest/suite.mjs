@@ -20,6 +20,8 @@ const T = [
   ['blocks stripped surface', ['surface-diff.mjs', '20261130', 'stripped', 'surface'], /blocks: .*/],
   ['features 196ch', ['feature-diff.mjs'], /blocks: .*|feature blocks.*|time: [^(]*/g],
   ['features+structures', ['feature-diff.mjs', '20261130', 'full', '-4,-4,3,3', '--structures'], /blocks: .*|time: [^(]*/g],
+  ['terrain heights', ['terrain-height-test.mjs'], /terrain heights.*/],
+  ['my-seed vs server', ['my-seed-server-test.mjs'], /my-seed vs server: .*/],
 ].filter(t => !quick || !/^(terrain|blocks areas|blocks stripped)/.test(t[0]));
 
 const failed = [];

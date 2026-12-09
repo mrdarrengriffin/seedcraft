@@ -76,6 +76,7 @@ function tintOf(name) {
     if (n === 'lily_pad') return TINT.lily;
     if (n === 'water' || n === 'bubble_column') return TINT.water;
     if (n === 'leaf_litter') return TINT.dryFoliage;
+    if (/^(cherry|azalea|flowering_azalea|pale_oak)_leaves$/.test(n)) return TINT.none;   // the game doesn't tint these: their textures carry the colour
     if (/_leaves$|vine$/.test(n)) return TINT.foliage;
     if (/stem|redstone_wire/.test(n)) return TINT.fixed;
     return TINT.grass;

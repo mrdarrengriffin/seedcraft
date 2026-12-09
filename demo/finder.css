@@ -77,3 +77,8 @@
 .fl-sub-h { margin: 0; font-weight: 600; color: var(--text-strong); }
 .fl-findlist .fl-find { height: auto; min-height: var(--h); padding-left: var(--s4); }
 .fl-facts .fl-arrow { display: inline-block; vertical-align: -1px; margin-right: var(--s1); }
+.fl-btn-arrow { width: 16px; height: 16px; display: block; }
+.list .btn.go, .list .btn.back { color: var(--text); }
+.list li:hover .btn.go, .list li:hover .btn.back { color: var(--text-strong); }
+.list .btn.back:disabled { color: var(--text-muted); opacity: .4; }
+.fl-results li.on { background: var(--surface-raised); }

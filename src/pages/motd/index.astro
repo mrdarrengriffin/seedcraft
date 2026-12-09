@@ -6,21 +6,11 @@ import Site from '@/layouts/Site.astro';
 import {COLORS, FORMATS} from '@/lib/mctext';
 
 const slug = 'motd';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'MOTD preview', url: `https://seedcraft.app/${slug}/`,
-  description: 'Write a Minecraft server MOTD with colours and formatting and see it exactly as the multiplayer screen shows it. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 const label = (n: string) => n.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 ---
 <Site
-  title="MOTD preview for Minecraft: Java Edition servers: colours and formatting · Seedcraft"
-  description="Write a server MOTD with colour codes or JSON and see it as the multiplayer screen shows it, then copy it into server.properties. Free, no ads."
   ogTitle="MOTD preview · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>MOTD preview</h1>

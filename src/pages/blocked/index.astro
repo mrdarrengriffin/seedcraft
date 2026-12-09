@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'blocked';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Blocked check', url: `https://seedcraft.app/${slug}/`,
-  description: 'Find out whether Mojang has blocked a Minecraft server address, checked the way the game checks it. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Blocked check for Minecraft: Java Edition servers · Seedcraft"
-  description="Has Mojang blocked a server address? Checked the way the game checks it, with every wildcard form and its hash. Free, open source, no ads."
   ogTitle="Blocked check · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Blocked check</h1>

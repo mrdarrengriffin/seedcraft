@@ -1,47 +1,110 @@
 ---
 // src/layouts/Site.astro — every Seedcraft page except the Explorer: <head> (title, description, canonical, Open Graph,
-// Twitter, icons, optional JSON-LD), the top bar (wordmark linking to /, the tools menu, GitHub), <main>, and the footer with
-// the disclaimer. See src/pages/_template.astro for how a tool page uses it.
+// Twitter, icons, JSON-LD), the top bar (the wordmark, which opens the tools menu; What's new; GitHub), <main>, and the footer with the
+// disclaimer. See src/pages/_template.astro for how a tool page uses it.
+// On a tool's own page (/<slug>/), the title, description and JSON-LD (WebApplication, FAQPage, BreadcrumbList) come from
+// src/data/help.ts, and its help (how to use it, questions, related tools: src/components/ToolHelp.astro) goes below the tool.
 import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
 import CoffeeIcon from '../components/CoffeeIcon.astro';
 import Analytics from '../components/Analytics.astro';
-import {toolBySlug, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
+import ToolHelp from '../components/ToolHelp.astro';
+import {toolBySlug, toolUrl, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
+import {helpFor} from '../data/help';
+import {LATEST} from '../data/releases';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
 import OG_CARDS from '../data/og-cards.json';
 
 interface Props {
-  /** The full <title>. Tool pages: "<Tool> for Minecraft: Java Edition · Seedcraft" style ("Minecraft" never leads). */
-  title: string;
-  /** Meta description: one or two plain sentences, British English, under ~160 characters. */
-  description: string;
+  /** The full <title>, under ~60 characters: "<what people search for> for Minecraft: Java Edition · Seedcraft" style
+   *  ("Minecraft" never leads). A tool's own page takes it from src/data/help.ts when this is left out. */
+  title?: string;
+  /** Meta description: one or two plain sentences, British English, under ~155 characters (default: src/data/help.ts). */
+  description?: string;
   /** The tool's slug from src/data/tools.ts (shows its name in the top bar, marks it in the menu). Omit on other pages. */
   tool?: string;
   /** Shorter title for social cards (default: title). */
   ogTitle?: string;
   ogImage?: string;
   ogImageAlt?: string;
-  /** schema.org data, written as JSON-LD. */
-  jsonLd?: object;
+  /** More schema.org data, written as JSON-LD in one @graph after the tool's own (a tool's own page gets WebApplication,
+   *  FAQPage and BreadcrumbList from src/data/help.ts). */
+  jsonLd?: object | object[];
   noindex?: boolean;
   /** Wide pages (a map, a 3D view) can drop the 1080 px column: <main class="wrap"> becomes <main>. */
   fullWidth?: boolean;
 }
+const t = Astro.props.tool ? toolBySlug(Astro.props.tool) : undefined;
+const path = Astro.url.pathname.replace(/\/*$/, '/');
+// the tool's own page (not, say, /finder/village/): its words, structured data and help come from src/data/help.ts
+const help = t && path === toolUrl(t) ? helpFor(t.slug) : undefined;
 // a tool's page (the finder's structure pages too) gets the tool's card when there is one; a page's own ogImage wins
 const card = Astro.props.tool && !Astro.props.ogImage ? (OG_CARDS as Record<string, string>)[Astro.props.tool] : undefined;
-const {title, description, tool, ogTitle = title, ogImage = card ? `${SITE}/og/${tool}.jpg` : `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
+const {title = help?.title, description = help?.description, tool, ogImage = card ? `${SITE}/og/${tool}.jpg` : `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
   ogImageAlt = card ?? "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers"} = Astro.props;
-const canonical = new URL(Astro.url.pathname, SITE).href;
-const t = tool ? toolBySlug(tool) : undefined;
+if (!title || !description) throw new Error(`${Astro.url.pathname}: no title or description (props, or src/data/help.ts)`);
+const ogTitle = Astro.props.ogTitle ?? title;
+const canonical = new URL(path, SITE).href;
+
+// JSON-LD: the tool's own nodes, then the page's (each without its @context), in one @graph
+const website = {'@type': 'WebSite', '@id': `${SITE}/#website`, name: NAME, url: `${SITE}/`};
+const own: object[] = help && t ? [
+  {
+    '@type': 'WebApplication', '@id': `${canonical}#app`, name: help.appName ?? t.name, url: canonical,
+    description: help.app + ' Unofficial; not affiliated with Mojang or Microsoft.',
+    applicationCategory: 'GameApplication', operatingSystem: help.os ?? 'Any', inLanguage: 'en-GB', isAccessibleForFree: true,
+    ...(help.browserRequirements && {browserRequirements: help.browserRequirements}), ...(help.featureList && {featureList: help.featureList}),
+    offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'}, isPartOf: website, codeRepository: REPO,
+  },
+  ...(help.faq.length ? [{'@type': 'FAQPage', '@id': `${canonical}#faq`, url: canonical,
+    mainEntity: help.faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))}] : []),
+  {'@type': 'BreadcrumbList', itemListElement: [
+    {'@type': 'ListItem', position: 1, name: NAME, item: `${SITE}/`},
+    {'@type': 'ListItem', position: 2, name: t.name, item: canonical}]},
+] : [];
+const extra = (jsonLd ? (Array.isArray(jsonLd) ? jsonLd : [jsonLd]) : [])
+  .flatMap((n: any) => n['@graph'] ?? [n]).map(({'@context': _, ...n}: any) => n);
+const graph = [...own, ...extra];
+const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@graph': graph}).replace(/</g, '\\u003c') : undefined;
 ---
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-release={LATEST.version}>
 <head>
 <meta charset="utf-8">
 <slot name="head-first" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script is:inline>
+  // What the last page dressed itself in (src/lib/paint-cache.ts), put on before this page's first paint: the game's GUI
+  // sprites, the pixel fonts, the icons and the wordmark. Without it every page first painted plain, then swapped (and text
+  // moved as the fonts came in). The page still makes them all again and refreshes the copy.
+  (() => { try {
+    const c = JSON.parse(localStorage.getItem('sc-paint') || 'null'); if (!c || c.v !== 1) return;
+    const r = document.documentElement, faces = [], g = c.gui || {}, icons = c.icons || {}, marks = c.marks || {};
+    for (const [f, u] of Object.entries(c.fonts || {})) faces.push('@font-face{font-family:"' + f + '";src:url(' + u + ');font-display:block}');
+    if (faces.length) { const s = document.createElement('style'); s.textContent = faces.join(''); document.head.append(s); }
+    if (c.fonts && c.fonts.GuiGame) r.classList.add('mc-font');
+    if (g.button) { for (const [k, u] of Object.entries(g)) r.style.setProperty('--spr-' + k, 'url("' + u + '")'); r.classList.add('mc-gui'); }
+    const wide = matchMedia('(min-width: 720px)').matches, dpr = devicePixelRatio || 1;
+    const dress = el => {
+      if (el.matches('img[data-icon], img[data-item]')) {
+        const u = (el.dataset.item && icons['g:' + el.dataset.item]) || icons['i:' + el.dataset.icon];
+        if (u && !el.getAttribute('src')) el.src = u;
+      } else if (el.matches('[data-wordmark]')) {
+        const s = Number((wide && el.dataset.scaleWide) || el.dataset.scale || 2), m = marks[(el.dataset.wordmark || 'Seedcraft') + '|' + s + '|' + dpr], cv = el.querySelector('canvas');
+        if (m && cv && !el.classList.contains('drawn')) { cv.style.width = m.w + 'px'; cv.style.height = m.h + 'px'; cv.style.background = 'url(' + m.u + ') 0 0 / 100% 100%'; el.classList.add('drawn'); }
+      }
+    };
+    const SEL = 'img[data-icon], img[data-item], [data-wordmark]';
+    const mo = new MutationObserver(list => { for (const x of list) for (const n of x.addedNodes) if (n.nodeType === 1) {
+      if (n.matches(SEL)) dress(n); n.querySelectorAll(SEL).forEach(dress);
+      const wm = n.parentElement && n.parentElement.closest('[data-wordmark]'); if (wm) dress(wm);   // its canvas came after it
+    } });
+    mo.observe(document, {childList: true, subtree: true});
+    addEventListener('DOMContentLoaded', () => mo.disconnect(), {once: true});
+  } catch {} })();
+</script>
 <title>{title}</title>
 <meta name="description" content={description}>
 <link rel="canonical" href={canonical}>
@@ -69,34 +132,45 @@ const t = tool ? toolBySlug(tool) : undefined;
 <link rel="manifest" href="/site.webmanifest">
 <!-- the game's icons are read from Mojang in the browser after the first paint (demo/game-icons.js): warm the connection -->
 <link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
-{jsonLd && <script type="application/ld+json" is:inline set:html={JSON.stringify(jsonLd)} />}
+{ld && <script type="application/ld+json" is:inline set:html={ld} />}
 <slot name="head" />
+<script is:inline>
+  // a release the visitor hasn't opened What's new for: the top bar's "What's new" button gets its "New" badge (before the first paint)
+  try { if (localStorage.getItem('seedcraft-seen-release') !== document.documentElement.dataset.release) document.documentElement.classList.add('wn-unseen'); } catch {}
+</script>
 <Analytics />
 </head>
 <body data-tool={tool}>
 <header class="site-bar surface">
   <div class="wrap">
-    <a class="site-brand" href="/" aria-label={`${NAME}: all tools`}><img class="brand-mark" src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /></a>
+    <button class="site-brand" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label={`${NAME}: home and all tools`} title="All Seedcraft tools"><img class="brand-mark" src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /><span class="caret" aria-hidden="true"></span></button>
     {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
     <span class="grow"></span>
-    <button class="btn ghost" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu"><span class="burger" aria-hidden="true"></span>Tools</button>
+    <a class="btn ghost wn-btn" href="/whats-new/" aria-label={`What's new: ${LATEST.title}`} title={`What's new: ${LATEST.title}`}><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>
     <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><CoffeeIcon /></a>
     <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">
       <GitHubIcon />
     </a>
   </div>
 </header>
-<main class={fullWidth ? undefined : 'wrap'}><slot /></main>
+<main class={fullWidth ? undefined : 'wrap'}>
+  <slot />
+  {help && (fullWidth ? <div class="wrap"><ToolHelp help={help} /></div> : <ToolHelp help={help} />)}
+</main>
 <footer class="site-foot">
   <div class="wrap">
     <p class="disclaimer">{DISCLAIMER}</p>
     <p>{NAME} is free and open source (MIT licence), with no ads and no sign-up. Game files are never hosted here: tools that need them read them in your browser, from Mojang's servers or your own copy.</p>
     <nav aria-label="Site">
-      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
+      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href="/whats-new/">What's new ({LATEST.version})</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
     </nav>
   </div>
 </footer>
 <ToolsMenu current={tool} />
+<script is:inline>
+  // "New" / "Updated" tags past their date (src/data/releases.ts) go, even when the page was built before it
+  for (const el of document.querySelectorAll('[data-new-until]')) if (new Date().toISOString().slice(0, 10) > el.dataset.newUntil) el.remove();
+</script>
 <script>
   import {drawWordmarks, paintIcons, gameIconsAfterPaint} from '../lib/engine';
   import {startNative} from '../lib/native';

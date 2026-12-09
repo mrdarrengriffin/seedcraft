@@ -9,44 +9,15 @@ import {PRESETS, LIMITS, START_LABEL} from '@/lib/speedrun';
 
 const slug = 'speedrun';
 const tool = toolBySlug(slug);
-const url = `https://seedcraft.app/${slug}/`;
 const groups = [
   {key: 'ranked', label: 'Ranked-style starts'},
   {key: 'fsg', label: 'FSG-style filters'},
   {key: 'more', label: 'More'},
 ] as const;
-const faq = [
-  ['What is a filtered seed?',
-    'A seed picked because it has a fast start: a village, shipwreck or temple by spawn, a ruined portal to light, and a bastion and a fortress close together in the Nether. Filtered Seed Glitchless (FSG) runs and MCSR Ranked matches use filtered seeds, so practising on similar ones builds the right habits.'],
-  ['Can I submit a run on one of these seeds?',
-    'Not to speedrun.com\'s FSG board: it needs seeds from its own filter, on the game version its rules name. These seeds are for practice. A random seed (RSG) run is fine on any seed you didn\'t choose in advance.'],
-  ['Which version are these seeds for?',
-    'Java Edition 26.3 or 26.4, picked above. Structures and spawn depend on the version, so a seed found for one may not suit the other. MCSR Ranked and the FSG board play 1.16.1, where the same seed number is a different world.'],
-  ['How are the distances measured?',
-    'Flat distance (x and z) from the world spawn to the spot /locate reports. Nether distances are Nether blocks from the spawn\'s Nether side (spawn x and z divided by 8), where a portal lit at spawn takes you.'],
-  ['How does an eye of ender pick a stronghold?',
-    'It always flies towards the stronghold nearest to where you throw it. So once you leave the Nether close to the stronghold you want, one throw tells you the direction and a second, from a few hundred blocks to the side, pins it down.'],
-];
-const jsonLd = {
-  '@context': 'https://schema.org',
-  '@graph': [
-    {
-      '@type': 'WebApplication', name: 'Speedrun seeds', url,
-      description: 'Practice seeds for Minecraft: Java Edition 26.x speedruns: filtered-seed presets in the style of MCSR Ranked and FSG, a route with bastion, fortress and stronghold coordinates, and a Nether coordinate converter. Unofficial; not affiliated with Mojang or Microsoft.',
-      applicationCategory: 'GameApplication', operatingSystem: 'Any',
-      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-      isAccessibleForFree: true,
-    },
-    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
-  ],
-};
 ---
 <Site
-  title="Speedrun practice seeds for Minecraft: Java Edition 26.x · Seedcraft"
-  description="Filtered speedrun practice seeds for 26.x: village or shipwreck at spawn, bastion and fortress close by, with the route and stronghold coordinates. Free, no ads."
   ogTitle="Speedrun seeds · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <div class="sr">
@@ -166,13 +137,7 @@ const jsonLd = {
     <p class="note">From MCSR Ranked's public API (mcsrranked.com, a fan project for 1.16.1 matches; not part of Seedcraft). Its seeds
       are 1.16.1 worlds, so they aren't the same worlds in 26.x.</p>
   </section>
-
-  <section class="panel" aria-labelledby="faq-h">
-    <h2 id="faq-h">Questions</h2>
-    <dl class="faq">
-      {faq.map(([q, a]) => (<><dt>{q}</dt><dd>{a}</dd></>))}
-    </dl>
-  </section>
+  <!-- questions: below the page, from src/data/help.ts (Site.astro, ToolHelp.astro) -->
   </div>
 </Site>
 
@@ -223,9 +188,6 @@ const jsonLd = {
   .sr .won { color: var(--focus); } .sr .lost { color: var(--danger); }
   .sr .warn { color: var(--warn); }
   .sr code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-raised); padding: 0 3px; border-radius: 2px; }
-  .sr .faq { margin: 0; display: flex; flex-direction: column; gap: var(--s1); }
-  .sr .faq dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
-  .sr .faq dd { margin: 0; color: var(--text-muted); max-width: 75ch; }
 </style>
 
 <script>

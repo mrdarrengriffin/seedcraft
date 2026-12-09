@@ -14,6 +14,7 @@
 // worker's cache, else generated here. Chunk jobs are routed to workers by 4x4-chunk region, so a worker's cache
 // usually holds the neighbours already.
 import {createChunkGenerator} from './vanilla/chunkgen.js';
+import {flatSettings} from './vanilla/flat.js';
 import {STATES} from './vanilla/surface.js';
 import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
 import {ALL_BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';   // every version's overworld biomes (26.4 adds ice_caves)
@@ -140,8 +141,41 @@ export function generatorId(pack, seed, features, structures, dim = 'overworld')
 }
 /** The world types (world presets) the Explorer offers: 'normal', and those whose overworld uses other noise settings
  *  ('large_biomes', 'amplified'), as the game's world_preset files say. The Nether and the End are the same in each. */
-export const WORLD_TYPES = ['normal', 'large_biomes', 'amplified', 'single_biome'];
-const typeKey = pack => !pack.worldType || pack.worldType === 'normal' ? '' : `wt=${pack.worldType}${pack.worldType === 'single_biome' ? ':' + pack.biome : ''}|`;
+export const WORLD_TYPES = ['normal', 'large_biomes', 'amplified', 'single_biome', 'flat'];
+const typeKey = pack => !pack.worldType || pack.worldType === 'normal' ? '' : `wt=${pack.worldType}${pack.worldType === 'single_biome' ? ':' + pack.biome : pack.worldType === 'flat' ? ':' + flatKey(pack.flat) : ''}|`;
+
+// ---- Superflat (#type=flat, vanilla/flat.js): the world preset's own settings, a flat_level_generator_preset (&preset=desert),
+// or settings of its own (a save's): &layers=bedrock,2*dirt,grass_block (bottom up, the game's count*block) &biome=plains
+// &structures=villages,strongholds (or none; left out: every set) &features=1 &lakes=1
+const FLAT_PRESET_RE = /^[a-z0-9_]{1,40}$/, FLAT_ID_RE = /^(?:minecraft:)?[a-z0-9_]{1,60}$/;
+/** The superflat spec a page's URL asks for: null (the world preset's own), {preset}, or {settings} (flat.js flatSettings's spec). */
+export function flatSpecOf(params) {
+    const p = params.get('preset');
+    if (p && FLAT_PRESET_RE.test(p)) return {preset: p};
+    const layers = params.get('layers');
+    if (!layers) return null;
+    const list = [];
+    for (const part of layers.split(',')) {
+        const m = /^(?:(\d{1,3})\*)?((?:minecraft:)?[a-z0-9_]{1,60})$/.exec(part.trim());
+        if (!m) return null;
+        list.push({block: 'minecraft:' + m[2].replace(/^minecraft:/, ''), height: Math.max(1, Math.min(384, Number(m[1] ?? 1)))});
+    }
+    const b = params.get('biome'), st = params.get('structures');
+    const settings = {layers: list, biome: 'minecraft:' + (b && FLAT_ID_RE.test(b) ? b.replace(/^minecraft:/, '') : 'plains'), features: params.get('features') === '1', lakes: params.get('lakes') === '1'};
+    if (st != null) settings.structure_overrides = st === 'none' || !st ? [] : st.split(',').filter(s => FLAT_ID_RE.test(s)).map(s => 'minecraft:' + s.replace(/^minecraft:/, ''));
+    return {settings};
+}
+/** URL parameters for a superflat spec (the other way from flatSpecOf): '' for the world preset's own settings. */
+export function flatParams(spec) {
+    if (spec?.preset) return '&preset=' + String(spec.preset).replace(/^minecraft:/, '');
+    const s = spec?.settings;
+    if (!s) return '';
+    const short = id => String(id).replace(/^minecraft:/, '');
+    let q = '&layers=' + (s.layers ?? []).map(l => (l.height > 1 ? l.height + '*' : '') + short(l.block)).join(',') + '&biome=' + short(s.biome ?? 'plains');
+    if (s.structure_overrides !== undefined) { const o = [].concat(s.structure_overrides); q += '&structures=' + (o.length ? o.map(short).join(',') : 'none'); }
+    return q + (s.features ? '&features=1' : '') + (s.lakes ? '&lakes=1' : '');
+}
+const flatKey = spec => spec?.preset ? 'p=' + spec.preset : spec?.settings ? flatParams(spec).slice(1) : '';
 
 /** The IndexedDB key prefix of a seed's 2D map tiles: generator version and code, a fingerprint of the world generator's data
  *  only (data/minecraft/worldgen and tags: the same before and after the rest of the game data has arrived), seed. */
@@ -178,12 +212,15 @@ export function packLoader(pack) {
     const swap = pack.worldType && pack.worldType !== 'normal' && at.has(`data/minecraft/worldgen/noise_settings/${pack.worldType}.json`)
         ? `minecraft/worldgen/noise_settings/${pack.worldType}.json` : null;
     const raw = path => { if (swap && path === 'minecraft/worldgen/noise_settings/overworld.json') path = swap; const i = at.get('data/' + path); if (i === undefined) throw new Error(`not found: data/${path}`); return pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]); };
-    return {
+    const loader = {
         json(path) { let v = cache.get(path); if (v === undefined) { v = JSON.parse(dec.decode(raw(path).slice())); cache.set(path, v); } return v; },   // slice: TextDecoder refuses shared memory
         bytes: raw, has: path => at.has('data/' + path),
         // single_biome: the overworld's FixedBiomeSource biome (vanilla/chunkgen.js)
         fixedBiome: pack.worldType === 'single_biome' ? pack.biome : undefined,
     };
+    // flat: the superflat settings (vanilla/flat.js; chunkgen.js makes the overworld a FlatLevelSource with them)
+    if (pack.worldType === 'flat') loader.flat = flatSettings(loader, pack.flat ?? null);
+    return loader;
 }
 
 const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
@@ -238,7 +275,8 @@ export class ExactWorld {
         // ---- dimension adapter: the renderer's frame is the overworld's (y -64..319, page biome ids VB, water at 63)
         this.gid = Uint8Array.from(this.bs.names, n => VB.indexOf(n));   // generator biome id → page biome id
         this.yPad = (this.gen.minY - MINY) * 256;                          // nether / End chunks start at y 0
-        this.sea = dim === 'overworld' ? SEA : -1000;                       // no water level to draw (nether lava sea, End void)
+        this.flat = dim === 'overworld' && this.gen.flat ? this.gen.layers : null;   // a superflat world's layers (vanilla/flat.js)
+        this.sea = this.flat ? this.gen.seaLevel : dim === 'overworld' ? SEA : -1000;   // no water level to draw (nether lava sea, End void; superflat: its own, -63)
         this.initMs = performance.now() - t0;
         this.mapKey = mapKeyOf(pack, seed, dim);
         this.counters = {generated: 0, fromMain: 0, fromCache: 0, neighbourGen: 0};
@@ -459,7 +497,7 @@ export class ExactWorld {
     terrain(cx, cz) {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
-        const c = this.dim === 'overworld' ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const c = this.dim === 'overworld' && !this.flat ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
         const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
@@ -566,6 +604,7 @@ export class ExactWorld {
     // surface placed at the zero crossing. Within ~1 block of the real terrain away from overhangs, ~0.4 ms a column.
     // (preliminary_surface_level is ~3x cheaper per sample but sits up to ~15 blocks below the real ground.)
     heights(x0, z0, nx, nz, step) {
+        if (this.flat) return new Float32Array(nx * nz).fill(this.flat.surface);   // superflat: its top layer's, everywhere
         const Y0 = -40, NY = 42, out = new Float32Array(nx * nz), fd = this.gen.finalDensity;
         // the nether: its floor under the cut (#cut), else the cut itself where the column is solid there: min(floor, cut)
         const jc = this.dim === 'nether' ? Math.max(1, Math.min(NY - 1, Math.floor((this.cut + 1 - Y0) / 8))) : NY - 1;
@@ -612,6 +651,10 @@ export class ExactWorld {
 
     /** The top block a far-terrain voxel shows (lod-voxel.js; material rules aren't run there: a per-biome stand-in). */
     topState(b, h, slope) {
+        if (this.flat) {   // superflat: its top solid layer
+            const t = this.flat.column.lastIndexOf(1);
+            return t < 0 ? this.idOf('minecraft:bedrock') : this.rid(this.flat.all[t]);
+        }
         const n = VB[b].slice(10), I = this.top ??= {
             grass: this.idOf('minecraft:grass_block'), snowyGrass: this.resolveName('minecraft:grass_block[snowy=true]'), sand: this.idOf('minecraft:sand'),
             redSand: this.idOf('minecraft:red_sand'), terracotta: this.idOf('minecraft:terracotta'), orange: this.idOf('minecraft:orange_terracotta'),
@@ -711,7 +754,7 @@ export class ExactWorld {
     async mapTile(tx, tz, bpp, S, tried = false) {   // tried: the page already looked it up in IndexedDB (and missed)
         const key = this.persist ? this.mapKey + bpp + ',' + tx + ',' + tz : null, HG = S / 8 + 1;
         // (that lookup here, a miss, was ~70% of a tile's time in the browser: IndexedDB reads from eight workers queue up)
-        if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.dim, bpp, this.mapWater); if (t) return t; }
+        if (key && !tried) { const t = decodeMapTile(await cacheGet(key), S, this.flat ? 'flat' : this.dim, bpp, this.mapWater); if (t) return t; }
         const r = this.biomeTile(tx, tz, bpp, S);
         if (key) cachePut(key, encodeMapTile(r.ids, r.heights));
         return r;

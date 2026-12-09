@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'enchant-order';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Enchant order calculator', url: `https://seedcraft.app/${slug}/`,
-  description: 'Work out the cheapest order to combine enchanted books on an anvil in Minecraft: Java Edition, with the level cost of every step. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Enchant order calculator for Minecraft: Java Edition · Seedcraft"
-  description="The cheapest order to combine enchanted books on an anvil, step by step, without Too Expensive. Exact search, game data straight from Mojang. Free, no ads."
   ogTitle="Enchant order calculator · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>

@@ -5,39 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'spawn';
-const url = `https://seedcraft.app/${slug}/`;
-const faq = [
-  ['How does Minecraft choose the world spawn?',
-    'It searches the climate noise around 0, 0 for land that is well inland and away from rivers and valleys, preferring spots near 0, 0. In the chunk it picks, it takes the first column a player can stand on that isn\'t under water. That block is the world spawn.'],
-  ['Are spawn chunks still loaded in 26.x?',
-    'No. Since Java Edition 1.21.9 the spawn chunks are gone, and so is the spawnChunkRadius game rule. Nothing stays loaded at spawn when no player is near. To keep chunks loaded, use /forceload or an ender pearl in flight.'],
-  ['Why don\'t I appear exactly on the world spawn?',
-    'Players appear at a random safe spot within the respawn_radius game rule (10 blocks by default) of the world spawn, so anywhere in a 21 by 21 block square around it.'],
-  ['How many strongholds are there?',
-    'There are 128 strongholds in 8 rings around 0, 0. The first ring has 3, then 6, 10, 15, 21, 28 and 36, and the last ring has 9.'],
-  ['How do I find a stronghold with eyes of ender?',
-    'Throw an eye, press F3 + C while you look where it flew, then walk a few hundred blocks to the side and do it again. Paste both lines here. The stronghold is where the two lines cross.'],
-];
-const jsonLd = {
-  '@context': 'https://schema.org',
-  '@graph': [
-    {
-      '@type': 'WebApplication', name: 'Spawn and strongholds', url,
-      description: 'The exact world spawn of a Minecraft: Java Edition 26.x seed, all 128 strongholds, an eye of ender triangulator and the End gateways. Unofficial; not affiliated with Mojang or Microsoft.',
-      applicationCategory: 'GameApplication', operatingSystem: 'Any',
-      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-      isAccessibleForFree: true,
-    },
-    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
-  ],
-};
 ---
 <Site
-  title="World spawn, strongholds and eye of ender calculator for Minecraft: Java Edition · Seedcraft"
-  description="The exact world spawn of any 26.x seed, all 128 strongholds ring by ring, an eye of ender triangulator and the End gateways. Free, open source, no ads."
   ogTitle="Spawn and strongholds · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <div class="sp">
@@ -168,14 +139,7 @@ const jsonLd = {
       </div>
     </div>
   </section>
-
-  <!-- ===== questions ===== -->
-  <section class="panel" aria-labelledby="faq-h">
-    <h2 id="faq-h">Questions</h2>
-    <dl class="faq">
-      {faq.map(([q, a]) => (<><dt>{q}</dt><dd>{a}</dd></>))}
-    </dl>
-  </section>
+  <!-- questions: below the page, from src/data/help.ts (Site.astro, ToolHelp.astro) -->
   </div>
 </Site>
 
@@ -229,9 +193,6 @@ const jsonLd = {
   .sp .result { padding: var(--s3); background: var(--highlight); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; gap: var(--s2); }
   .sp .result .big { font-size: 18px; line-height: 24px; }
   .sp .warn { color: var(--warn); }
-  .sp .faq { margin: 0; display: flex; flex-direction: column; gap: var(--s1); }
-  .sp .faq dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
-  .sp .faq dd { margin: 0; color: var(--text-muted); max-width: 70ch; }
   .sp [aria-pressed="true"] { border-color: var(--focus); color: var(--text-strong); }
   .sp svg text { font-family: var(--font); }
 </style>

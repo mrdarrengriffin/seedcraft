@@ -12,6 +12,7 @@
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
      .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
+     .tool-help       how to use it, questions and related tools, below each tool (ToolHelp.astro, src/data/help.ts)
    Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
@@ -120,7 +121,11 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .site-bar .wrap { height: 100%; display: flex; align-items: center; gap: var(--s2); }
 .site-brand { display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s2) 0 var(--s1); margin-left: calc(-1 * var(--s1));
   color: var(--text-strong); text-decoration: none; border-radius: var(--radius); white-space: nowrap; }
-.site-brand:hover { background: var(--surface-hover); }
+.site-brand:hover, .site-brand[aria-expanded="true"] { background: var(--surface-hover); }
+/* the brand is the tools menu's button (src/components/ToolsMenu.astro), as in the Explorer: a caret says it opens */
+button.site-brand { border: 0; background: none; font: inherit; cursor: pointer; }
+.site-brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.site-brand:hover .caret, .site-brand[aria-expanded="true"] .caret { border-color: var(--text); }
 .wordmark { display: inline-flex; align-items: center; }
 .wordmark canvas { display: block; flex: none; }
 .wordmark .txt { font-weight: 700; }   /* until the pixel font is drawn, and without JavaScript */
@@ -162,6 +167,20 @@ a.card:hover .name { color: var(--focus); }
 /* the card's icon sits in an inventory-style slot (dark, inset), as items do in the game */
 .card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
 .card.soon .icon { border-style: solid; }
+
+/* ---- help below a tool (src/components/ToolHelp.astro): how to use it, questions, related tools ---- */
+.tool-help { margin-top: var(--s8); display: flex; flex-direction: column; gap: var(--s4); }
+.tool-help .panel + .panel { margin-top: 0; }
+.th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+@media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+.th-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
+.th-steps li::marker { color: var(--text-strong); font-weight: 600; }
+.th-faq { margin: 0; max-width: 75ch; }
+.th-faq dt { color: var(--text-strong); font-weight: 600; }
+.th-faq dt + dd { margin: var(--s1) 0 0; color: var(--text-muted); }
+.th-faq dd + dt { margin-top: var(--s3); }
+.th-related { display: flex; flex-direction: column; gap: var(--s2); }
+@media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
@@ -263,3 +282,12 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .tipjar svg { width: 16px; height: 16px; display: block; }
+/* a recent release's tag on a tool card (src/data/releases.ts) */
+.tag.new { color: var(--text-strong); background: #388539; border-color: #388539; }   /* the darker green: white text on it passes contrast */
+
+/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
+.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
+.wn-btn .wn-star { color: #ffd84a; }
+.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+html.wn-unseen .wn-badge { display: inline-block; }
+@media (max-width: 640px) { .wn-btn .wn-txt { display: none; } }

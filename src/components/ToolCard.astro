@@ -1,9 +1,12 @@
 ---
-// One tool as a card: a link when it's live, a dashed "Coming soon" tile when it isn't.
+// One tool as a card: a link when it's live, a dashed "Coming soon" tile when it isn't. A "New" or "Updated" tag while a recent
+// release changed it (src/data/releases.ts; Site.astro hides tags whose date has passed since the build).
 import {toolUrl, type Tool} from '../data/tools';
+import {newTags} from '../data/releases';
 interface Props { tool: Tool; feature?: boolean }
 const {tool: t, feature = false} = Astro.props;
+const fresh = t.live ? newTags().tools.get(t.slug) : undefined;
 ---
 {t.live
-  ? <a class:list={['card', {feature}]} href={toolUrl(t)}><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" /><span class="name">{t.name}</span><span class="blurb">{t.blurb}</span></a>
+  ? <a class:list={['card', {feature}]} href={toolUrl(t)}><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" /><span class="name">{t.name}{fresh && <> <span class="tag new" data-new-until={fresh.until}>{fresh.tag}</span></>}</span><span class="blurb">{t.blurb}</span></a>
   : <div class="card soon"><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" /><span class="name">{t.name} <span class="tag">Coming soon</span></span><span class="blurb">{t.blurb}</span></div>}

@@ -107,7 +107,7 @@ a.btn { text-decoration: none; }
 .seg .btn + .btn { margin-left: -1px; }
 .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
-.seg .btn.on { position: relative; z-index: 1; color: var(--text-strong); background: var(--accent); border-color: var(--accent); }
+.seg .btn.on { position: relative; z-index: 1; color: var(--text-strong); background: #388539; border-color: #388539; }   /* (a shade darker than --accent: white text needs 4.5:1) */
 .seg .btn:focus-visible { position: relative; z-index: 2; }
 .seg.fill { display: flex; }
 .seg.fill .btn { flex: 1; min-width: 0; padding: 0 var(--s2); }
@@ -254,7 +254,7 @@ html.narrow #maploading.big { top: 40%; bottom: auto; }
 body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }
 #toasts { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(50% + var(--off, 0px) / 2); transform: translateX(-50%); z-index: 13;
   display: flex; flex-direction: column; align-items: center; gap: var(--s2); pointer-events: none; width: max-content; max-width: calc(100vw - 2 * var(--edge)); }
-#toasts:not(:empty) ~ #maploading { display: none; }
+#toasts:not(:empty) ~ #maploading:not(.big) { display: none; }   /* the small pill shares the top with messages; the big "Loading 3D" banner sits mid-screen and stays */
 .toast { font-size: var(--fs-body); line-height: var(--lh-body); padding: var(--s1) var(--s3); transition: opacity .8s; }
 .toast.warn { color: var(--danger); }
 .toast.fade { opacity: 0; }
@@ -328,3 +328,10 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .btn.tipjar svg { width: 16px; height: 16px; display: block; }
+/* a panel section a recent release changed (src/data/releases.ts, via the Explorer page) */
+.tag-new { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
+.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
+.wn-btn .wn-star { color: #ffd84a; }
+.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+html.wn-unseen .wn-badge { display: inline-block; }

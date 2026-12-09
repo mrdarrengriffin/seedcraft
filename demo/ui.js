@@ -11,11 +11,15 @@ import {houseLoader, setHouseFiles} from './house-loader.js';
 import {track} from './track.js';
 
 const app = () => globalThis.__app;
+// Superflat's layer choices (#preset): the world type's own (''), then the game's flat_level_generator_presets the Explorer can
+// make (not The Void: its biome isn't one of the overworld's)
+const FLAT_PRESETS = [['', 'Default'], ['classic_flat', 'Classic Flat'], ['tunnelers_dream', 'Tunnelers’ Dream'], ['water_world', 'Water World'],
+    ['overworld', 'Overworld'], ['snowy_kingdom', 'Snowy Kingdom'], ['bottomless_pit', 'Bottomless Pit'], ['desert', 'Desert'], ['redstone_ready', 'Redstone Ready']];
 const $ = id => document.getElementById(id);
 let houseView = null;   // the "Loading 3D…" picture (house-loader.js), made the first time it shows
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-document.title = NAME;
+if (!document.title) document.title = NAME;   // (the site page has its own title, written for search: keep it)
 
 // ---- markup ------------------------------------------------------------------------------------------------------------
 // One small design system (ui.css): a clean UI font at 12/13/15 px, one control height, one button family. The game's look
@@ -24,7 +28,14 @@ const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
 const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
 const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
 const select = (id, label, options = '') => `<label class="sel"><span>${label}</span><select id="${id}">${options}</select></label>`;
-const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}</summary><div class="sec-body">${body}</div></details>`;
+// the site's release (src/data/releases.ts, written into the Explorer's page; absent on the engine's own page): its version, and
+// the panel sections a recent release changed, tagged "New" until their date
+const RELEASE = (() => { try { return JSON.parse(document.getElementById('release')?.textContent ?? 'null'); } catch { return null; } })();
+const today = new Date().toISOString().slice(0, 10);
+// a release not yet seen on the What's new page: the top bar's "New" badge (src/pages/whats-new marks it seen)
+try { if (RELEASE && localStorage.getItem('seedcraft-seen-release') !== RELEASE.version) document.documentElement.classList.add('wn-unseen'); } catch {}
+const fresh = id => RELEASE?.sections?.[id] && today <= RELEASE.sections[id] ? ' <span class="tag-new">New</span>' : '';
+const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}${fresh(id)}</summary><div class="sec-body">${body}</div></details>`;
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
 document.body.insertAdjacentHTML('afterbegin', `
@@ -38,6 +49,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
   <span class="grow only-wide"></span>
+  ${RELEASE ? `<a class="btn ghost only-wide wn-btn" href="/whats-new/" data-tip="What's new in ${esc(NAME)}"><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>` : ''}
   <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
   <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
   <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
@@ -52,8 +64,9 @@ document.body.insertAdjacentHTML('afterbegin', `
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
-    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option>')}
+    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option><option value="flat">Superflat</option>')}
     <div id="biomeRow" hidden>${select('singleBiome', 'Biome', '<option value="plains">Plains</option>')}</div>
+    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}</div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
@@ -107,7 +120,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <button class="btn wide" id="bench" type="button" data-tip="Clears every exact chunk and times a rebuild of the visible radius">Cold-load benchmark</button>
     <p class="note strong" id="benchOut" aria-live="polite"></p>`)}
   ${section('about', 'About', `
-    <p class="note"><b>${esc(NAME)}</b> ${VERSION} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
+    <p class="note"><b>${esc(NAME)}</b> ${RELEASE?.version ?? VERSION}${RELEASE ? ` · <a href="/whats-new/">What's new</a>` : ''} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
     <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>
     <button class="btn wide" id="reportBtn2" type="button">Report a problem…</button>`)}
 </aside>
@@ -152,7 +165,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
-    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${VERSION}</p>
+    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${RELEASE?.version ?? VERSION}</p>
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
@@ -337,21 +350,30 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
 {
     const sel = $('worldType'), now = new URLSearchParams(location.hash.slice(1)).get('type') ?? 'normal';
     sel.value = [...sel.options].some(o => o.value === now) ? now : 'normal';
-    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains; Single Biome is one biome everywhere. The Nether and the End are the same in each.';
+    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains; Single Biome is one biome everywhere; Superflat is flat layers, the same everywhere. The Nether and the End are the same in each.';
     // Single Biome: which biome (the version's overworld biomes, filled once the Explorer has started)
     const bsel = $('singleBiome'), wantBiome = new URLSearchParams(location.hash.slice(1)).get('biome') ?? 'plains';
     bsel.closest('.sel').dataset.tip = 'The one biome a Single Biome world is made of. The terrain is the normal shape; the surface, plants, trees and structures are the biome’s own.';
     const fillBiomes = () => { const list = app()?.singleBiomes?.(); if (!list?.length) return setTimeout(fillBiomes, 300); bsel.innerHTML = list.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); bsel.value = list.some(([v]) => v === wantBiome) ? wantBiome : 'plains'; };
-    const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; };
+    const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; $('flatRow').hidden = sel.value !== 'flat'; };
+    // Superflat: the world type's own layers, one of the game's presets, or a world's own (opened from a save: #layers=…)
+    const fsel = $('flatPreset'), hp = new URLSearchParams(location.hash.slice(1));
+    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds) or one of the game’s presets.';
+    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('This world’s own', 'custom')); fsel.value = 'custom'; }
+    else fsel.value = FLAT_PRESETS.some(([v]) => v === hp.get('preset')) ? hp.get('preset') : '';
     showBiome(); fillBiomes();
+    const FLAT_KEYS = ['preset', 'layers', 'structures', 'features', 'lakes'];
     const go = () => {
         const p = new URLSearchParams(location.hash.slice(1));
         if (sel.value === 'normal') p.delete('type'); else p.set('type', sel.value);
-        if (sel.value === 'single_biome') p.set('biome', bsel.value); else p.delete('biome');
+        if (sel.value === 'single_biome') p.set('biome', bsel.value); else if (sel.value !== 'flat' || fsel.value !== 'custom') p.delete('biome');
+        if (sel.value !== 'flat') FLAT_KEYS.forEach(k => p.delete(k));
+        else if (fsel.value !== 'custom') { FLAT_KEYS.forEach(k => p.delete(k)); if (fsel.value) p.set('preset', fsel.value); }
         location.hash = p.toString();
     };
     sel.addEventListener('change', () => { showBiome(); go(); });
     bsel.addEventListener('change', go);
+    fsel.addEventListener('change', go);
 }
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {
@@ -516,7 +538,7 @@ function tick(now) {
             if (mode === '2d') {
                 const mp = a.mapProgress;
                 if (mp.want > 0 && mp.covered < mp.want) segs.push(mp.covered ? `Map ${pct(mp.covered, mp.want)}` : 'Starting the world generator…');
-                if (lp.structures > 0 && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
+                if (lp.structures > 0 && !lp.entering && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
             } else {
                 // the surface first (no caves), then the exact chunks: trees and plants, buildings and the caves come with them
                 // (the exact pipeline in one stage: a chunk comes complete, terrain, caves, plants and buildings at once)

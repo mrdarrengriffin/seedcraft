@@ -89,7 +89,7 @@ export const STRUCTURES: Structure[] = [
         contains: 'Guardians, three elder guardians (they give you Mining Fatigue), prismarine and sea lanterns, wet sponges in sponge rooms, and eight blocks of gold hidden in the core. There are no chests.'},
     {slug: 'stronghold', name: 'Stronghold', plural: 'strongholds', dim: 'overworld', set: id('strongholds'), icon: 'compass', underground: true,
         ids: ids('stronghold'), locate: 'minecraft:stronghold',
-        description: 'Find the nearest strongholds and their End portals in any seed: coordinates, distance and a /tp command. All 128 strongholds, exactly as the game places them.',
+        description: 'Find the nearest strongholds and their End portals in any seed: coordinates, distance and a /tp command. All 128, exactly as the game places them.',
         lede: 'The nearest strongholds to any spot in your world: where the End portal is, without throwing eyes of ender.',
         where: 'Strongholds are underground mazes of stone brick in the Overworld. Unlike other structures, they are not spread over a grid: the game places 128 of them in rings around the centre of the world, three in the first ring and more in each ring further out.',
         biomes: 'Each ring position is nudged towards a suitable biome before the stronghold is placed, and almost every Overworld biome (oceans, mushroom fields and the deep dark included) can hold one.',

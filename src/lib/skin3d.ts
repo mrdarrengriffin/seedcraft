@@ -11,7 +11,7 @@
 export type Pose = 'stand' | 'walk' | 'run' | 'wave' | 'crouch' | 'sit' | 'fly' | 'swim';
 export type PartName = 'head' | 'body' | 'rightArm' | 'leftArm' | 'rightLeg' | 'leftLeg';
 type V3 = [number, number, number];
-interface Part { pivot: V3; joint: number; tex: 'skin' | 'cape' | 'wing'; count: number; buf: WebGLBuffer; vao: WebGLVertexArrayObject; outer: boolean; show: () => boolean }
+interface Part { pivot: V3; joint: number; zyx?: boolean; tex: 'skin' | 'cape' | 'wing'; count: number; buf: WebGLBuffer; vao: WebGLVertexArrayObject; outer: boolean; show: () => boolean }
 
 /** Where each body part sits on a 64×64 skin: the inner box at `inner`, its second layer at `outer`, size (w, h, d).
  *  Shared by the 3D model and the skin viewer's labelled 2D layout. */
@@ -79,13 +79,15 @@ function rotX(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a
 function rotY(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; }
 function rotZ(a: number): M { const m = ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; }
 const rotYXZ = (r: V3) => mul(rotY(r[1]), mul(rotX(r[0]), rotZ(r[2])));
+const rotZYX = (r: V3) => mul(rotZ(r[2]), mul(rotY(r[1]), rotX(r[0])));   // x first, then y, then z (the game's own order)
 function persp(fov: number, asp: number, n: number, f: number): M {
     const t = 1 / Math.tan(fov / 2), m = new Float32Array(16);
     m[0] = t / asp; m[5] = t; m[10] = (f + n) / (n - f); m[11] = -1; m[14] = 2 * f * n / (n - f); return m;
 }
 
 /** A box's 6 faces as triangles: [x y z u v shade]×36. Box from `a` to `b` (inflated by `inf`), texture at (u, v) with size
- *  (w, h, d) on a `tw`×`th` texture. `mirror` flips it left-right (the game's mirrored parts). */
+ *  (w, h, d) on a `tw`×`th` texture. `mirror` flips its texture left-right as the game's mirrored parts do: every face's
+ *  picture reversed and the two side pictures swapped (the box itself stays where `a` and `b` put it). */
 function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number, tw: number, th: number, inf = 0, mirror = false): number[] {
     const [x0, y0, z0] = [a[0] - inf, a[1] - inf, a[2] - inf], [x1, y1, z1] = [b[0] + inf, b[1] + inf, b[2] + inf];
     // each face: corners top-left, top-right, bottom-right, bottom-left as seen from outside; its texture rectangle; shade
@@ -106,7 +108,7 @@ function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number
         const uv = [[l, t], [r, t], [r, bt], [l, bt]];
         for (const i of [0, 1, 2, 0, 2, 3]) {
             const p = c[i];
-            out.push(mirror ? -p[0] : p[0], p[1], p[2], uv[i][0], uv[i][1], sh);
+            out.push(p[0], p[1], p[2], uv[i][0], uv[i][1], sh);
         }
     }
     return out;
@@ -222,8 +224,8 @@ export class SkinViewer {
         const geo: Record<PartName, {joint: number; pivot: V3; a: V3; b: V3; inf: number}> = {
             head: {joint: 0, pivot: [0, 24, 0], a: [-4, 0, -4], b: [4, 8, 4], inf: 0.5},
             body: {joint: 1, pivot: [0, 24, 0], a: [-4, -12, -2], b: [4, 0, 2], inf: 0.25},
-            rightArm: {joint: 2, pivot: [-5, 22, 0], a: [-aw + 1, -12, -2], b: [1, 0, 2], inf: 0.25},
-            leftArm: {joint: 3, pivot: [5, 22, 0], a: [-1, -12, -2], b: [aw - 1, 0, 2], inf: 0.25},
+            rightArm: {joint: 2, pivot: [-5, 22, 0], a: [-aw + 1, -10, -2], b: [1, 2, 2], inf: 0.25},   // (the shoulder joint is 2 px below the arm's top, as in game)
+            leftArm: {joint: 3, pivot: [5, 22, 0], a: [-1, -10, -2], b: [aw - 1, 2, 2], inf: 0.25},
             rightLeg: {joint: 4, pivot: [-1.9, 12, 0], a: [-2.1, -12, -2], b: [1.9, 0, 2], inf: 0.25},
             leftLeg: {joint: 5, pivot: [1.9, 12, 0], a: [-1.9, -12, -2], b: [2.1, 0, 2], inf: 0.25},
         };
@@ -239,11 +241,16 @@ export class SkinViewer {
             return k === 0 || k === 2 ? -v : v;
         });
         this.parts.push(this.part([0, 24, -2], 6, capeBox, 'cape', false, () => this.opts.cape && !this.wingsShown() && this.hasCape));
-        // elytra: (22, 0) 10×20×2 per wing, the right wing mirrored
-        const wing = (mirror: boolean) => box([-10, -20, 0], [0, 0, 2], 22, 0, 10, 20, 2, 64, 32, 0, mirror);
-        const flip = (a: number[]) => a.map((v, i) => i % 6 === 2 ? -v : v);   // outer side faces backwards
-        this.parts.push(this.part([5, 24, -2], 7, flip(wing(false)), 'wing', false, () => this.wingsShown()));
-        this.parts.push(this.part([-5, 24, -2], 8, flip(wing(true)), 'wing', false, () => this.wingsShown()));
+        // Elytra, as the game builds it. The game's model space is y down, with the front at -z; here y is up and the front is
+        // +z, so a game point (x, y, z) is (x, 24 - y, -z) here (a half turn about x). Its x rotations keep their sign, its y and
+        // z rotations change sign, and it applies them x first, then y, then z (zyx below).
+        // Each wing is a 10×20×2 box at (22, 0) on a 64×32 texture (the cape's, or the elytra's own), grown by 1 px all round,
+        // hanging from a pivot on the shoulder line 5 px out from the middle and 2 px behind the body's centre (the wings layer
+        // is drawn 2 px further back). Each box reaches 10 px inwards, so the two cross over the spine; the right wing is the
+        // left one mirrored.
+        const wing = (a: V3, b: V3, mirror: boolean) => box(a, b, 22, 0, 10, 20, 2, 64, 32, 1, mirror);
+        this.parts.push({...this.part([5, 24, -2], 7, wing([-10, -20, -2], [0, 0, 0], false), 'wing', false, () => this.wingsShown()), zyx: true});
+        this.parts.push({...this.part([-5, 24, -2], 8, wing([0, -20, -2], [10, 0, 0], true), 'wing', false, () => this.wingsShown()), zyx: true});
         // inner parts first, then outer layers (their transparent pixels are discarded)
         this.parts.sort((a, b) => Number(a.outer) - Number(b.outer));
     }
@@ -260,15 +267,17 @@ export class SkinViewer {
         return {pivot, joint, tex, count: verts.length / 6, buf, vao, outer, show};
     }
 
-    /** Joint rotations (x, y, z radians, applied z, x, then y; +x swings a part's lower end backwards) and offsets for the pose
-     *  at time t (s), and the whole body's turn about `root.pivot` (lying flat to fly or swim).
+    /** Joint rotations (x, y, z radians, applied z, x, then y, but x, y, then z for the wings; +x swings a part's lower end
+     *  backwards) and offsets for the pose at time t (s), and the whole body's turn about `root.pivot` (lying flat to fly or swim).
      *  Joints: head, body, right arm, left arm, right leg, left leg, cape, left wing, right wing. */
     private posed(t: number): {joints: {rot: V3; off: V3}[]; root: {pivot: V3; rot: V3; off: V3}} {
         const P = this.opts.pose, breathe = Math.sin(t * 1.6) * 0.04;
         let head: V3 = [Math.sin(t * 0.7) * 0.04, Math.sin(t * 0.5) * 0.15, 0], body: V3 = [0, 0, 0];
         let ra: V3 = [0, 0, -0.06 - breathe], la: V3 = [0, 0, 0.06 + breathe], rl: V3 = [0, 0, 0], ll: V3 = [0, 0, 0], cape: V3 = [0.12 + breathe, 0, 0];
         let upper: V3 = [0, 0, 0], legs: V3 = [0, 0, 0], back: V3 = [0, 0, 0];
-        let wingL: V3 = [0.2, 0, 0.2], wingR: V3 = [0.2, 0, -0.2];
+        // the wings (rotations in this model's terms, applied x, y, then z; see build()): at rest they lean back π/12 and splay
+        // out π/12; the right wing is the left one mirrored (y and z negated)
+        let wingL: V3 = [Math.PI / 12, 0, Math.PI / 12], wingOff: V3 = [0, 0, 0];
         const root = {pivot: [0, 16, 0] as V3, rot: [0, 0, 0] as V3, off: [0, 0, 0] as V3};
         if (P === 'walk' || P === 'run') {
             const run = P === 'run', sw = Math.sin(t * (run ? 11 : 6.5)) * (run ? 1.1 : 0.6);
@@ -280,7 +289,7 @@ export class SkinViewer {
         } else if (P === 'crouch') {   // as the game's sneaking: the body leans 0.5 rad, the upper body drops 3.2 px, the legs move back
             body = [0.5, 0, 0]; ra = [0.4, 0, -0.05]; la = [0.4, 0, 0.05]; head = [0.15, 0, 0]; cape = [0.85, 0, 0];
             upper = [0, -3.2, 0]; legs = [0, 0, -4]; back = [0, -3.2, 0];
-            wingL = [0.7, 0, 0.35]; wingR = [0.7, 0, -0.35];
+            wingL = [2 * Math.PI / 9, -0.0873, Math.PI / 4]; wingOff = [0, -3, 0];   // the game's sneaking wings, 3 px lower
         } else if (P === 'sit') {   // as the game's riding pose: legs forward and splayed by π/10, arms forward
             rl = [-1.4137, 0.3142, 0]; ll = [-1.4137, -0.3142, 0]; ra = [-0.6283, 0, -0.05]; la = [-0.6283, 0, 0.05];
             cape = [0.05, 0, 0]; root.off = [0, -6, 0];
@@ -289,7 +298,9 @@ export class SkinViewer {
             root.rot = [1.35 + bob * 0.04, 0, Math.sin(t * 0.7) * 0.06];
             head = [-1.15, Math.sin(t * 0.5) * 0.1, 0]; ra = [0.12, 0, -0.1]; la = [0.12, 0, 0.1]; rl = [0.05, 0, -0.04]; ll = [0.05, 0, 0.04];
             cape = [0.05 + bob * 0.03, 0, 0];
-            wingL = [0.45, 0, 0.8 + bob * 0.05]; wingR = [0.45, 0, -0.8 - bob * 0.05];
+            // gliding: from the resting angles towards π/9 back and π/2 out (fully spread when level), less when diving
+            const level = 0.92 + bob * 0.08, lerp = (a: number, b: number) => a + (b - a) * level;
+            wingL = [lerp(Math.PI / 12, Math.PI / 9), 0, lerp(Math.PI / 12, Math.PI / 2)];
         } else if (P === 'swim') {   // the game's swimming pose: flat, head up, a breaststroke and a flutter kick
             const p = (t * 0.9) % 1, s = (1 - Math.cos(p * Math.PI * 2)) / 2, k = Math.sin(t * 9) * 0.3;
             root.rot = [Math.PI / 2, 0, 0];
@@ -298,7 +309,7 @@ export class SkinViewer {
             rl = [k, 0, -0.05]; ll = [-k, 0, 0.05]; cape = [0.05, 0, 0];
         }
         return {root, joints: [{rot: head, off: upper}, {rot: body, off: upper}, {rot: ra, off: upper}, {rot: la, off: upper}, {rot: rl, off: legs},
-            {rot: ll, off: legs}, {rot: cape, off: back}, {rot: wingL, off: back}, {rot: wingR, off: back}]};
+            {rot: ll, off: legs}, {rot: cape, off: back}, {rot: wingL, off: wingOff}, {rot: [wingL[0], -wingL[1], -wingL[2]], off: wingOff}]};
     }
 
     private emitView() { this.canvas.dispatchEvent(new CustomEvent('viewchange')); }
@@ -406,7 +417,7 @@ export class SkinViewer {
             const tex = p.tex === 'skin' ? this.skinTex : p.tex === 'cape' ? this.capeTex : this.capeTex ?? this.wingTex;
             if (!tex) continue;
             const j = joints[p.joint];
-            const model = mul(rootM, mul(trans(p.pivot[0] + j.off[0], p.pivot[1] + j.off[1], p.pivot[2] + j.off[2]), rotYXZ(j.rot)));
+            const model = mul(rootM, mul(trans(p.pivot[0] + j.off[0], p.pivot[1] + j.off[1], p.pivot[2] + j.off[2]), p.zyx ? rotZYX(j.rot) : rotYXZ(j.rot)));
             gl.uniformMatrix4fv(this.loc.model, false, model);
             gl.uniform1i(this.loc.outer, p.outer || p.tex !== 'skin' ? 1 : 0);
             gl.bindTexture(gl.TEXTURE_2D, tex);

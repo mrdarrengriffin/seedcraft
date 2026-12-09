@@ -8,6 +8,7 @@
 //
 // Each sprite below is written as `item: '<texture path>'` so tools/icon-index.mjs indexes it (npm run icons).
 import {loadGameIcons, loadGameFiles} from './engine';
+import {savePaint, dataUrl, fontUrl} from './paint-cache';
 
 const SPRITES = [
     {key: 'button', item: 'gui/sprites/widget/button'},
@@ -21,6 +22,16 @@ const SPRITES = [
     {key: 'ench-slot-off', item: 'gui/sprites/container/enchanting_table/enchantment_slot_disabled'},
     {key: 'anvil-error', item: 'gui/sprites/container/anvil/error'},
     {key: 'glint', item: 'misc/enchanted_glint_item'},
+    // the boss bar (182 × 5), for the Seed finder's estimate and progress bar: green likely, yellow possible, red unlikely,
+    // pink while searching
+    {key: 'boss-green-bg', item: 'gui/sprites/boss_bar/green_background'},
+    {key: 'boss-green', item: 'gui/sprites/boss_bar/green_progress'},
+    {key: 'boss-yellow-bg', item: 'gui/sprites/boss_bar/yellow_background'},
+    {key: 'boss-yellow', item: 'gui/sprites/boss_bar/yellow_progress'},
+    {key: 'boss-red-bg', item: 'gui/sprites/boss_bar/red_background'},
+    {key: 'boss-red', item: 'gui/sprites/boss_bar/red_progress'},
+    {key: 'boss-pink-bg', item: 'gui/sprites/boss_bar/pink_background'},
+    {key: 'boss-pink', item: 'gui/sprites/boss_bar/pink_progress'},
 ];
 /** Whole screens, cut into pieces here (the panel's nine-slice from the chest screen; the anvil's plus and arrow). */
 const SCREENS = [{key: 'generic', item: 'gui/container/generic_54'}, {key: 'anvil', item: 'gui/container/anvil'}];
@@ -65,6 +76,9 @@ async function sprites(): Promise<NativeArt | null> {
     }
     for (const [k, u] of Object.entries(out)) root.style.setProperty('--spr-' + k, `url("${u}")`);
     root.classList.add('mc-gui');
+    // kept for the next page, which puts them on before its first paint (src/lib/paint-cache.ts, Site.astro)
+    Promise.all(Object.entries(out).map(async ([k, u]) => [k, await dataUrl(u)] as const))
+        .then(e => savePaint({gui: Object.fromEntries(e.filter(([, u]) => u)) as Record<string, string>}));
     return {sprites: out};
 }
 
@@ -81,8 +95,11 @@ async function font() {
         return {w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data, bmp};
     };
     const glyphs = await pf.gameGlyphs(files, decode);
-    if (!glyphs || !await pf.installFont('GuiGame', glyphs)) return false;
+    if (!glyphs) return false;
+    const bytes = await pf.buildFont(glyphs, 'GuiGame');
+    if (!await pf.installFontBytes('GuiGame', bytes)) return false;
     root.classList.add('mc-font');
+    fontUrl(bytes).then(u => { if (u) savePaint({fonts: {GuiGame: u}}); });   // for the next page's first paint
     return true;
 }
 

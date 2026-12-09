@@ -15,7 +15,7 @@ const MIME = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text
 // (wb-*.js: in demo/ itself, so new URL('./…', import.meta.url) inside them still resolves as in the modules they came from).
 // The page and every other module stay as they are (demo/ is the source; the generator's code fingerprint reads those).
 // SEEDCRAFT_NO_WORKER_BUNDLE=1 (or esbuild missing) ships the workers unbundled, as in development.
-export const WORKER_ENTRIES = ['worker.js', 'asset-worker.js', 'map-tile-worker.js', 'finder-worker.js', 'spawn-worker.js', 'loot-worker.js', 'schematic-worker.js', 'seedfinder/worker.js'];
+export const WORKER_ENTRIES = ['worker.js', 'asset-worker.js', 'map-tile-worker.js', 'finder-worker.js', 'finds-worker.js', 'spawn-worker.js', 'loot-worker.js', 'schematic-worker.js', 'seedfinder/worker.js'];
 async function bundleWorkers(root, out, logger) {
     if (process.env.SEEDCRAFT_NO_WORKER_BUNDLE) return logger.info('workers left unbundled (SEEDCRAFT_NO_WORKER_BUNDLE)');
     let esbuild;

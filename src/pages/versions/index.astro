@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'versions';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Java Edition versions and patch notes', url: `https://seedcraft.app/${slug}/`,
-  description: 'Every Minecraft: Java Edition release and snapshot, with its release date, jar details and patch notes, straight from Mojang. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Versions and patch notes for Minecraft: Java Edition · Seedcraft"
-  description="Every Java Edition release and snapshot with its date, jar details and patch notes, straight from Mojang. Search and filter, then open any version in the Explorer."
   ogTitle="Java Edition versions and patch notes · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <link slot="head" rel="preconnect" href="https://launchercontent.mojang.com" crossorigin>
@@ -49,7 +39,8 @@ const jsonLd = {
   <article id="oneView" hidden>
     <div class="page-head">
       <p><a href="/versions/" id="back">← All versions</a></p>
-      <h1 id="vTitle">…</h1>
+      <!-- one version's heading: added by the script, so the page as served has one h1 -->
+      <span id="vTitleSlot" hidden></span>
       <p class="lede" id="vLede"></p>
     </div>
     <div class="one">
@@ -150,6 +141,7 @@ const jsonLd = {
   interface Note { title: string; version: string; type: string; image?: {title: string; url: string}; contentPath: string; id: string; date: string; shortText?: string }
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+  { const h1 = document.createElement('h1'); h1.id = 'vTitle'; h1.textContent = '…'; $('vTitleSlot').replaceWith(h1); }
   const listEl = $('list'), status = $('listStatus'), q = $<HTMLInputElement>('q'), more = $('more'), notesOnly = $<HTMLInputElement>('notesOnly');
   const dateFmt = new Intl.DateTimeFormat('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
   const day = (s: string) => { const d = new Date(s); return isNaN(+d) ? '' : dateFmt.format(d); };

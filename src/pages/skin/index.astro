@@ -9,29 +9,10 @@ import {toolBySlug} from '@/data/tools';
 
 const slug = 'skin';
 const tool = toolBySlug(slug);
-const faq = [
-  ['What size is a skin file?', 'A skin is a 64×64 PNG. Older skins are 64×32: the game copies their right arm and leg to the left, and this viewer does the same, so they look as they do in the game.'],
-  ['What is the difference between classic and slim arms?', 'Classic (Steve) arms are 4 pixels wide; slim (Alex) arms are 3. The skin file looks almost the same either way, so the model is chosen when the skin is uploaded. Here it is picked automatically from the player\'s profile or the unused pixels, and you can switch it.'],
-  ['What is the second layer?', 'Every body part has an outer layer just above the first: the hat, jacket, sleeves and trouser legs. Transparent pixels in it show the layer underneath. You can turn each part\'s outer layer off, as in the game\'s skin customisation settings.'],
-  ['Is my skin uploaded anywhere?', 'No. A file you open is read in your browser and never sent to Seedcraft. Player skins load straight from Mojang\'s texture server.'],
-] as const;
-const jsonLd = [{
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: '3D skin viewer', url: `https://seedcraft.app/${slug}/`,
-  description: 'View any Minecraft: Java Edition skin in 3D from a file, a player name or a texture link: poses, classic or slim arms, layers, screenshots, head avatars and a labelled skin layout with a pixel editor. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-}, {
-  '@context': 'https://schema.org', '@type': 'FAQPage',
-  mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}})),
-}];
 ---
 <Site
-  title="3D skin viewer for Minecraft: Java Edition: preview, pose and export skins · Seedcraft"
-  description="Preview a Java skin in 3D from a PNG, a player name or a texture link. Poses, slim or classic arms, layers, screenshots, head avatars and a skin editor. Free, no ads."
   ogTitle="3D skin viewer · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://textures.minecraft.net" crossorigin>
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
@@ -215,7 +196,6 @@ const jsonLd = [{
   <section class="panel about" aria-labelledby="aboutTitle">
     <h2 id="aboutTitle">About skins</h2>
     <dl>
-      {faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}
       <dt>Where do Steve and Alex come from?</dt>
       <dd>The game's own default skins (Steve, Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri) are read in your browser from Mojang's game files, the same way the <a href="/explorer/">Explorer</a> reads its textures. Seedcraft never stores or hosts them.</dd>
       <dt>Can I look up a player's UUID too?</dt>
@@ -311,7 +291,14 @@ const jsonLd = [{
   type Arms = 'classic' | 'slim';
   interface Source { kind: 'name' | 'tex' | 'file' | 'default'; key: string; title: string; base: string; blob: Blob; arms: Arms | null }
 
-  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+  // progress that's over within a moment (a skin already in this browser's cache) never shows, so the page doesn't jump down and
+  // back for it; errors, and progress that takes a while, show as before
+  let sayTimer = 0;
+  function say(text: string, kind: 'info' | 'error' = 'info') {
+    clearTimeout(sayTimer);
+    const show = () => { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; };
+    if (text && kind === 'info' && status.hidden) sayTimer = window.setTimeout(show, 400); else show();
+  }
 
   // ---- the 3D view ----
   let viewer: SkinViewer | null = null;

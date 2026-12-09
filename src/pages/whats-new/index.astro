@@ -1,0 +1,115 @@
+---
+// /whats-new/: every release, newest first, from src/data/releases.ts, written for players: each new thing with a picture, a
+// few sentences, how to use it and a "Try it" link; then the fixes; then the technical list, folded away. Opening this page
+// marks the latest release as seen (the top bar's "New" badge goes, Site.astro).
+import Site from '../../layouts/Site.astro';
+import {RELEASES} from '../../data/releases';
+import {toolBySlug, toolUrl, REPO, NAME} from '../../data/tools';
+
+const when = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'});
+const toolOf = (slug?: string) => slug ? toolBySlug(slug) : undefined;
+---
+<Site title={`What's new in ${NAME}`} description={`The latest in ${NAME}: new tools and features with how to use them, and fixes, newest first.`}>
+  <div class="page-head">
+    <h1>What's new</h1>
+    <p class="lede">New tools, new features and fixes, newest first. Each release is named after the day it went live.</p>
+  </div>
+
+  {RELEASES.map((r, ri) => {
+    const featured = r.highlights.filter(h => h.image), rest = r.highlights.filter(h => !h.image);
+    return <article class="rel" id={r.version}>
+      <header class="rel-head">
+        <p class="rel-meta"><span class="rel-ver">{r.version}</span><span>{when(r.date)}</span>{ri === 0 && <span class="tag new">Latest</span>}</p>
+        <h2>{r.title}</h2>
+        <p class="lede">{r.summary}</p>
+      </header>
+
+      {featured.length > 0 && <div class="feats">
+        {/* in pairs; one left on its own at the end goes full width */}
+        {featured.map((h, i) => { const t = toolOf(h.tool); return <section class:list={['feat', 'panel', {wide: i === featured.length - 1 && i % 2 === 0}]}>
+          <img class="feat-img" src={h.image!.src} alt={h.image!.alt} width="1200" height="675" loading={ri === 0 && i === 0 ? 'eager' : 'lazy'} decoding="async" />
+          <div class="feat-body">
+            <p class="feat-tool">{t && <><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</>}{h.refs?.length ? <span class="feat-gh">On GitHub: {h.refs.map((n, i) => <>{i ? ', ' : ''}<a href={`${REPO}/issues/${n}`} target="_blank" rel="noopener">#{n}</a></>)}</span> : null}</p>
+            <h3>{h.title}</h3>
+            <p>{h.text}</p>
+            {h.steps?.length ? <div class="how"><p class="how-h">How to use it</p><ol>{h.steps.map(s => <li>{s}</li>)}</ol></div> : null}
+            {t && <p class="feat-go"><a class="btn primary" href={h.tryUrl ?? toolUrl(t)} aria-label={`Try it in the ${t.name}`}>Try it</a></p>}
+          </div>
+        </section>; })}
+      </div>}
+
+      {rest.length > 0 && <div class="minis">
+        {rest.map(h => { const t = toolOf(h.tool); return <section class="mini panel">
+          <p class="feat-tool">{t && <><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</>}{h.refs?.length ? <span class="feat-gh">On GitHub: {h.refs.map((n, i) => <>{i ? ', ' : ''}<a href={`${REPO}/issues/${n}`} target="_blank" rel="noopener">#{n}</a></>)}</span> : null}</p>
+          <h3>{h.title}</h3>
+          <p>{h.text}</p>
+          {t && <p class="mini-go"><a href={h.tryUrl ?? toolUrl(t)}>Try it →</a></p>}
+        </section>; })}
+      </div>}
+
+      {r.fixes.length > 0 && <section class="fixes panel">
+        <h3>Also fixed</h3>
+        <ul>{r.fixes.map(f => { const t = toolOf(f.tool); return <li>{f.text}{t && <span class="muted"> · {t.name}</span>}</li>; })}</ul>
+      </section>}
+
+      <details class="tech">
+        <summary>All changes <span class="muted">(technical)</span></summary>
+        <ul>{r.technical.map(c => <li>{c.text}{c.refs?.length ? <span class="muted"> · {c.refs.map((n, i) => <>{i ? ', ' : ''}<a href={`${REPO}/issues/${n}`} target="_blank" rel="noopener">#{n}</a></>)}</span> : null}</li>)}</ul>
+        <p class="note"><a href={`${REPO}/releases/tag/${r.version}`} target="_blank" rel="noopener">This release on GitHub</a> · <a href={`${REPO}/pulls?q=is%3Apr+is%3Amerged`} target="_blank" rel="noopener">every merged change</a></p>
+      </details>
+    </article>;
+  })}
+</Site>
+<script is:inline>
+  // the latest release has been seen: the top bar's "New" badge goes (Site.astro), until the next one
+  try { localStorage.setItem('seedcraft-seen-release', document.documentElement.dataset.release); } catch {}
+  document.documentElement.classList.remove('wn-unseen');
+</script>
+<style>
+  /* one padding for every card's content, the same on all four sides */
+  .rel { --pad: 20px; }
+  .rel { display: flex; flex-direction: column; gap: var(--pad); padding-bottom: var(--s8); }
+  .rel + .rel { border-top: 1px solid var(--border); padding-top: var(--s8); }
+  .rel-head { display: flex; flex-direction: column; gap: var(--s2); }
+  .rel-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); font-size: var(--fs-meta); color: var(--text-muted); }
+  .rel-ver { font-family: var(--mono); color: var(--text); }
+  .rel-head h2 { font-size: var(--fs-h1); line-height: var(--lh-h1); }
+
+  .feats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--pad); }
+  .feat { padding: 0; gap: 0; overflow: hidden; display: flex; flex-direction: column; }   /* the picture meets its text */
+  .rel .panel + .panel { margin-top: 0; }   /* (the grid's gap spaces them) */
+  .feat-img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: var(--surface-raised); border-bottom: 1px solid var(--border); }
+  .feat-body { display: flex; flex-direction: column; gap: var(--s2); padding: var(--pad); flex: 1; }
+  .feat.wide { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+  .feat.wide .feat-img { height: 100%; border-bottom: 0; border-right: 1px solid var(--border); }
+  .feat-tool { display: flex; align-items: center; gap: var(--s1); font-size: var(--fs-meta); color: var(--text-muted); }
+  .feat-gh { margin-left: auto; padding-left: var(--s3); }
+  .feat-gh a { color: var(--text-muted); }
+  .feat-gh a:hover { color: var(--text-strong); }
+  .feat h3, .mini h3 { font-size: var(--fs-title); line-height: var(--lh-title); }
+  .how { margin-top: var(--s1); padding: var(--s3); background: var(--surface-raised); border-radius: var(--radius); }
+  .how-h { font-size: var(--fs-meta); font-weight: 600; color: var(--text-strong); margin-bottom: var(--s1); }
+  .how ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: var(--s1); }
+  .feat-go { margin-top: auto; padding-top: var(--s2); }
+
+  .minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--pad); }
+  .mini { display: flex; flex-direction: column; gap: var(--s2); padding: var(--pad); }
+  .mini-go { margin-top: auto; font-size: var(--fs-meta); }
+
+  .fixes { display: flex; flex-direction: column; gap: var(--s2); padding: var(--pad); }
+  .fixes ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s2); }
+  .fixes li { position: relative; padding-left: 20px; }
+  .fixes li::before { content: ''; position: absolute; left: 2px; top: 0.35em; width: 8px; height: 4px; border: solid var(--accent-hover); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+
+  .tech { border: 1px solid var(--border); border-radius: var(--radius); padding: 0 var(--pad); }
+  .tech summary { cursor: pointer; padding: var(--pad) 0; font-weight: 600; color: var(--text-strong); }
+  .tech[open] summary { border-bottom: 1px solid var(--border); margin-bottom: var(--pad); }
+  .tech ul { margin: 0 0 var(--pad); padding-left: 20px; display: flex; flex-direction: column; gap: var(--s2); }
+  .tech .note { padding-bottom: var(--pad); }
+
+  @media (max-width: 760px) {
+    .feats { grid-template-columns: minmax(0, 1fr); }
+    .feat.wide { display: flex; }
+    .feat.wide .feat-img { height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  }
+</style>
