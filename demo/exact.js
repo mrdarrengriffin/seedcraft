@@ -20,6 +20,7 @@ import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.
 import {ALL_BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';   // every version's overworld biomes (26.4 adds ice_caves)
 import {detectWorldgenVersion, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
 import {NETHER_TABLE, END_BIOMES} from './vanilla/biomes.js';
+import {resPath, registryOrder} from './vanilla/ids.js';
 // the page's biome ids: the overworld's (ids as in its chunks), then the nether's and the End's (#dim; ExactWorld maps them)
 const VB = [...OW_BIOMES, ...NETHER_TABLE.BIOMES, ...END_BIOMES];
 import {defaultState} from './vanilla/block-defaults.js';
@@ -36,7 +37,9 @@ export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-08b';
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
 export const VBIOMES = VB;
-export const biomeLabel = n => n.replace(/^minecraft:/, '').split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+// "minecraft:snowy_plains" → "Snowy Plains"; a data pack's "terralith:cave/mantle_caves" → "Terralith: Mantle Caves"
+const words = s => s.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+export const biomeLabel = n => { const i = n.indexOf(':'), ns = i < 0 ? 'minecraft' : n.slice(0, i), p = n.slice(i + 1).split('/').at(-1); return ns === 'minecraft' ? words(p) : `${words(ns)}: ${words(p)}`; };
 
 // Map colours: the demo's own where the names match, the rest after Amidst / cubiomes conventions.
 const COLORS = {
@@ -57,6 +60,33 @@ const COLORS = {
     the_end: [128, 128, 255], end_highlands: [181, 181, 255], end_midlands: [150, 150, 230], small_end_islands: [100, 100, 200], end_barrens: [110, 110, 170],
 };
 export const BIOME_COLORS = VB.map(n => COLORS[n.slice(10)] ?? [128, 128, 128]);
+// a data pack's own biome: the colour of the vanilla biome its name suggests, else of one with a like climate, a little
+// shifted per name so that neighbouring pack biomes of the same kind stay apart on the map
+const LIKE = [[/ocean|sea\b|lagoon|reef/, 'ocean'], [/beach|shore|coast/, 'beach'], [/river|stream|creek/, 'river'], [/desert|dune|sand/, 'desert'],
+    [/badlands|mesa|canyon/, 'badlands'], [/jungle|tropic|rainforest/, 'jungle'], [/savanna|steppe|shrub|scrub/, 'savanna'],
+    [/swamp|marsh|bog|wetland|mire/, 'swamp'], [/cherry|sakura|blossom/, 'cherry_grove'], [/birch/, 'birch_forest'], [/taiga|spruce|pine|boreal|conifer/, 'taiga'],
+    [/ice|frozen|glacier|glacial/, 'ice_spikes'], [/snow|tundra|alpine|arctic/, 'snowy_plains'], [/peak|mountain|cliff|crag|highland|rock|stony|summit/, 'stony_peaks'],
+    [/cave|cavern|underground|mantle|deep/, 'dripstone_caves'], [/mushroom|fungal/, 'mushroom_fields'], [/dark|shadow|gloom/, 'dark_forest'],
+    [/forest|wood|grove|orchard/, 'forest'], [/meadow|plain|field|prairie|grassland|valley|hill/, 'plains'],
+    [/nether|ash|basalt|crimson|warped|infern/, 'nether_wastes'], [/\bend\b|void/, 'the_end']];
+function packBiomeColour(name, j) {
+    const n = name.slice(name.indexOf(':') + 1).split('/').at(-1), t = j?.temperature ?? 0.5, d = j?.downfall ?? 0.5;
+    const like = LIKE.find(([re]) => re.test(n))?.[1] ?? (t >= 1.5 ? 'desert' : t < 0.15 ? 'snowy_plains' : d >= 0.85 ? 'jungle' : 'plains');
+    let h = 0; for (const ch of name) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    return COLORS[like].map((v, i) => Math.max(0, Math.min(255, v + ((h >>> (i * 8)) & 31) - 16)));
+}
+const VB_VANILLA = VB.length;
+/** The page's biome list for a data pack: vanilla's, then the pack's own biomes (data/<ns>/worldgen/biome/*.json in its own
+ *  namespaces) in registry order, with their map colours. Made afresh from the pack, so the page and every worker number
+ *  them alike. names: the pack's file names (packWorldgen); json(path under the jar) → object|null. */
+export function setPackBiomes(names, json) {
+    const own = registryOrder(names.map(n => /^data\/([^/]+)\/worldgen\/biome\/(.+)\.json$/.exec(n)).filter(Boolean).map(m => `${m[1]}:${m[2]}`))
+        .filter(n => !n.startsWith('minecraft:'));   // the game's own (e.g. the_void) leave the vanilla list as it is
+    VB.length = VB_VANILLA; BIOME_COLORS.length = VB_VANILLA;
+    for (const n of own.slice(0, 255 - VB_VANILLA)) { VB.push(n); BIOME_COLORS.push(packBiomeColour(n, json('data/' + resPath(n, 'worldgen/biome')))); }
+    MAP_PALETTE.icy = Uint8Array.from(VB, (n, i) => i < VB_VANILLA ? (ICY.test(n) ? 1 : 0) : (json('data/' + resPath(n, 'worldgen/biome'))?.temperature ?? 0.5) < 0.15 ? 1 : 0);
+    return own.length;
+}
 export {mapShade};
 const END_VOID = [16, 12, 22];
 
@@ -93,6 +123,9 @@ export function packWorldgen(files) {
     // one SharedArrayBuffer when the page is cross-origin isolated: every worker reads the same ~15 MB instead of a copy each
     const shared = typeof SharedArrayBuffer === 'function' && globalThis.crossOriginIsolated;
     const bytes = new Uint8Array(shared ? new SharedArrayBuffer(total) : new ArrayBuffer(total)); names.forEach((n, i) => bytes.set(files.get(n), offs[i]));
+    // data packs' own biomes get page ids after vanilla's (the workers do the same in packLoader)
+    const dec = new TextDecoder();
+    setPackBiomes(names, p => { const b = files.get(p); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } });
     return {names, offs, bytes};
 }
 /** The block states the exact generator can place, for the asset compiler: every block's default state, plus every
@@ -196,7 +229,8 @@ export function decodeMapTile(b, S, dim = 'overworld', bpp = 0, water = false) {
 // water (single-biome worlds): ground below sea level in the ocean colours (map-pixels.js)
 const WATER_COL = ['ocean', 'deep_ocean', 'frozen_ocean', 'deep_frozen_ocean'].map(n => BIOME_COLORS[VB.indexOf('minecraft:' + n)]);
 /** The 2D map's palette (map-pixels.js), also handed to the saved-tile worker. */
-export const MAP_PALETTE = {colors: BIOME_COLORS, icy: Uint8Array.from(VB, n => /snowy|frozen|ice|grove|jagged_peaks/.test(n) ? 1 : 0), waterCol: WATER_COL, endVoid: END_VOID};
+const ICY = /snowy|frozen|ice|grove|jagged_peaks/;
+export const MAP_PALETTE = {colors: BIOME_COLORS, icy: Uint8Array.from(VB, n => ICY.test(n) ? 1 : 0), waterCol: WATER_COL, endVoid: END_VOID};
 /** A 2D map tile's pixels from its biome ids and coarse height grid (map-pixels.js mapPixelsWith). */
 export function mapPixels(ids, Hc, HG, S, dim = 'overworld', sea = SEA, bpp = 0, water = false) {   // bpp: kept for callers; every level draws alike
     return mapPixelsWith(MAP_PALETTE, ids, Hc, HG, S, dim, sea, water);
@@ -226,6 +260,8 @@ export function packLoader(pack) {
     };
     // flat: the superflat settings (vanilla/flat.js; chunkgen.js makes the overworld a FlatLevelSource with them)
     if (pack.worldType === 'flat') loader.flat = flatSettings(loader, pack.flat ?? null);
+    // data packs' own biomes get page ids after vanilla's, here in each worker as on the page (packWorldgen)
+    setPackBiomes(pack.names, p => { try { return loader.json(p.slice(5)); } catch { return null; } });
     return loader;
 }
 
