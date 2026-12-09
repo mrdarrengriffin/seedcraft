@@ -75,6 +75,36 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
 <meta charset="utf-8">
 <slot name="head-first" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script is:inline>
+  // What the last page dressed itself in (src/lib/paint-cache.ts), put on before this page's first paint: the game's GUI
+  // sprites, the pixel fonts, the icons and the wordmark. Without it every page first painted plain, then swapped (and text
+  // moved as the fonts came in). The page still makes them all again and refreshes the copy.
+  (() => { try {
+    const c = JSON.parse(localStorage.getItem('sc-paint') || 'null'); if (!c || c.v !== 1) return;
+    const r = document.documentElement, faces = [], g = c.gui || {}, icons = c.icons || {}, marks = c.marks || {};
+    for (const [f, u] of Object.entries(c.fonts || {})) faces.push('@font-face{font-family:"' + f + '";src:url(' + u + ');font-display:block}');
+    if (faces.length) { const s = document.createElement('style'); s.textContent = faces.join(''); document.head.append(s); }
+    if (c.fonts && c.fonts.GuiGame) r.classList.add('mc-font');
+    if (g.button) { for (const [k, u] of Object.entries(g)) r.style.setProperty('--spr-' + k, 'url("' + u + '")'); r.classList.add('mc-gui'); }
+    const wide = matchMedia('(min-width: 720px)').matches, dpr = devicePixelRatio || 1;
+    const dress = el => {
+      if (el.matches('img[data-icon], img[data-item]')) {
+        const u = (el.dataset.item && icons['g:' + el.dataset.item]) || icons['i:' + el.dataset.icon];
+        if (u && !el.getAttribute('src')) el.src = u;
+      } else if (el.matches('[data-wordmark]')) {
+        const s = Number((wide && el.dataset.scaleWide) || el.dataset.scale || 2), m = marks[(el.dataset.wordmark || 'Seedcraft') + '|' + s + '|' + dpr], cv = el.querySelector('canvas');
+        if (m && cv && !el.classList.contains('drawn')) { cv.style.width = m.w + 'px'; cv.style.height = m.h + 'px'; cv.style.background = 'url(' + m.u + ') 0 0 / 100% 100%'; el.classList.add('drawn'); }
+      }
+    };
+    const SEL = 'img[data-icon], img[data-item], [data-wordmark]';
+    const mo = new MutationObserver(list => { for (const x of list) for (const n of x.addedNodes) if (n.nodeType === 1) {
+      if (n.matches(SEL)) dress(n); n.querySelectorAll(SEL).forEach(dress);
+      const wm = n.parentElement && n.parentElement.closest('[data-wordmark]'); if (wm) dress(wm);   // its canvas came after it
+    } });
+    mo.observe(document, {childList: true, subtree: true});
+    addEventListener('DOMContentLoaded', () => mo.disconnect(), {once: true});
+  } catch {} })();
+</script>
 <title>{title}</title>
 <meta name="description" content={description}>
 <link rel="canonical" href={canonical}>

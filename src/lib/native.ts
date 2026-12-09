@@ -8,6 +8,7 @@
 //
 // Each sprite below is written as `item: '<texture path>'` so tools/icon-index.mjs indexes it (npm run icons).
 import {loadGameIcons, loadGameFiles} from './engine';
+import {savePaint, dataUrl, fontUrl} from './paint-cache';
 
 const SPRITES = [
     {key: 'button', item: 'gui/sprites/widget/button'},
@@ -65,6 +66,9 @@ async function sprites(): Promise<NativeArt | null> {
     }
     for (const [k, u] of Object.entries(out)) root.style.setProperty('--spr-' + k, `url("${u}")`);
     root.classList.add('mc-gui');
+    // kept for the next page, which puts them on before its first paint (src/lib/paint-cache.ts, Site.astro)
+    Promise.all(Object.entries(out).map(async ([k, u]) => [k, await dataUrl(u)] as const))
+        .then(e => savePaint({gui: Object.fromEntries(e.filter(([, u]) => u)) as Record<string, string>}));
     return {sprites: out};
 }
 
@@ -81,8 +85,11 @@ async function font() {
         return {w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data, bmp};
     };
     const glyphs = await pf.gameGlyphs(files, decode);
-    if (!glyphs || !await pf.installFont('GuiGame', glyphs)) return false;
+    if (!glyphs) return false;
+    const bytes = await pf.buildFont(glyphs, 'GuiGame');
+    if (!await pf.installFontBytes('GuiGame', bytes)) return false;
     root.classList.add('mc-font');
+    fontUrl(bytes).then(u => { if (u) savePaint({fonts: {GuiGame: u}}); });   // for the next page's first paint
     return true;
 }
 

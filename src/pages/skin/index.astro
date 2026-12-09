@@ -291,7 +291,14 @@ const tool = toolBySlug(slug);
   type Arms = 'classic' | 'slim';
   interface Source { kind: 'name' | 'tex' | 'file' | 'default'; key: string; title: string; base: string; blob: Blob; arms: Arms | null }
 
-  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+  // progress that's over within a moment (a skin already in this browser's cache) never shows, so the page doesn't jump down and
+  // back for it; errors, and progress that takes a while, show as before
+  let sayTimer = 0;
+  function say(text: string, kind: 'info' | 'error' = 'info') {
+    clearTimeout(sayTimer);
+    const show = () => { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; };
+    if (text && kind === 'info' && status.hidden) sayTimer = window.setTimeout(show, 400); else show();
+  }
 
   // ---- the 3D view ----
   let viewer: SkinViewer | null = null;

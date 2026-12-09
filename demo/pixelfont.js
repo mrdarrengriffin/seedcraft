@@ -57,7 +57,7 @@ const G = {
     '≤': '...# ..#. .#.. ..#. ...# .... ####', '≥': '#... .#.. ..#. .#.. #... .... ####', 'é': '...#. ..#.. .###. #...# ##### #.... .####',
 };
 /** The fallback font as glyph bitmaps: Map(codepoint -> {w, rows: [bool[]], scale: 1, asc: 7}). */
-function fallbackGlyphs() {
+export function fallbackGlyphs() {
     const out = new Map();
     for (const [ch, src] of Object.entries(G)) {
         const rows = src.split(' ').map(r => [...r].map(c => c === '#'));
@@ -198,8 +198,13 @@ export async function buildFont(glyphs, family) {
 
 /** Register a pixel font under `family` (replacing an earlier one). Resolves true when the browser accepted it. */
 export async function installFont(family, glyphs) {
+    try { return await installFontBytes(family, await buildFont(glyphs, family)); }
+    catch (e) { console.warn('pixel font rejected', e); return false; }
+}
+/** Install a font file buildFont() made (the site keeps the bytes for the next page: src/lib/paint-cache.ts). */
+export async function installFontBytes(family, bytes) {
     try {
-        const face = new FontFace(family, await buildFont(glyphs, family));
+        const face = new FontFace(family, bytes);
         await face.load();
         for (const f of [...document.fonts]) if (f.family.replace(/"/g, '') === family) document.fonts.delete(f);
         document.fonts.add(face);
