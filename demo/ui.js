@@ -69,7 +69,6 @@ document.body.insertAdjacentHTML('afterbegin', `
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
-    ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
