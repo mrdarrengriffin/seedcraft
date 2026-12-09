@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'player';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Player lookup', url: `https://seedcraft.app/${slug}/`,
-  description: 'Look up a Minecraft: Java Edition player: UUID, skin in 3D, cape, and a /give command for their head. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Player lookup for Minecraft: Java Edition: UUID, skin and cape · Seedcraft"
-  description="Look up any Java player by name or UUID: their UUID, skin in 3D, cape, downloads and a /give command for their head. Free, open source, no ads."
   ogTitle="Player lookup · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://textures.minecraft.net" crossorigin>
   <div class="page-head">

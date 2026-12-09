@@ -6,19 +6,10 @@ import Site from '@/layouts/Site.astro';
 import {SITE} from '@/data/tools';
 
 const slug = 'slime-chunks';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Slime chunks', url: `${SITE}/${slug}/`,
-  description: 'A map of the slime chunks in any seed, the best spots for a slime farm and seeds with big slime chunk clusters. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any', isAccessibleForFree: true,
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: `${SITE}/`}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-};
 ---
 <Site
-  title="Slime chunk finder for Minecraft: Java Edition · Seedcraft"
-  description="Every slime chunk around you in any seed, on a map you can pan and zoom, plus the best spots for a slime farm and seeds with big slime clusters."
   ogTitle="Slime chunks · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Slime chunks</h1>

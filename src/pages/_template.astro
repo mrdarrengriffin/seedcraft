@@ -4,8 +4,10 @@
 //
 //  1. <slug> is the tool's entry in src/data/tools.ts. Set `live: true` there once the page works: the landing page, the
 //     tools menu, the search box and sitemap.xml pick it up. (The build fails if a tool is live without its page.)
-//  2. Fill in title and description below. Title: "<Tool name> for Minecraft: Java Edition · Seedcraft" style; "Minecraft"
-//     never leads a tool's name. Description: one or two plain sentences, British English, under ~160 characters.
+//  2. Add the tool's entry to src/data/help.ts: its <title> (under ~60 characters, around what people search for, "Slime
+//     chunk finder for Minecraft: Java Edition · Seedcraft" style; "Minecraft" never leads), meta description (under ~155),
+//     how to use it, a few honest questions and answers, and related tools. Site.astro writes the head and the JSON-LD
+//     (WebApplication, FAQPage, BreadcrumbList) from it and shows the help below the tool; `npm test` checks it.
 //  3. State lives in the URL: what the user chose goes in the hash (#seed=…&x=…) or the query (?q=…), read back on load, so
 //     every result can be shared and bookmarked. history.replaceState while typing, not pushState.
 //  4. Use the building blocks in src/styles/site.css (.page-head .lede .panel .stack .row .btn .field .grid .card .note .tag)
@@ -28,19 +30,11 @@ import {toolBySlug} from '@/data/tools';
 
 const slug = 'SLUG';   // ← your tool's slug from src/data/tools.ts
 const tool = toolBySlug(slug);
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'TOOL NAME', url: `https://seedcraft.app/${slug}/`,
-  description: 'DESCRIPTION. Unofficial; not affiliated with Mojang or Microsoft.', applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
+<!-- title, description and JSON-LD: src/data/help.ts -->
 <Site
-  title="TOOL NAME for Minecraft: Java Edition · Seedcraft"
-  description="DESCRIPTION: what the tool does, in one or two plain sentences. Free, open source, no ads."
   ogTitle="TOOL NAME · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}TOOL NAME</h1>

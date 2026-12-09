@@ -5,20 +5,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'seed-finder';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Seed finder', url: `https://seedcraft.app/${slug}/`,
-  description: 'Search seeds for villages, witch huts, biomes, fortresses and more, with exact 26.x world generation. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Seed finder for Minecraft: Java Edition · Seedcraft"
-  description="Find seeds with the structures and biomes you want: villages at spawn, quad witch huts, fortresses near 0, 0. Exact 26.x generation, free, no ads."
   ogTitle="Seed finder · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Seed finder</h1>

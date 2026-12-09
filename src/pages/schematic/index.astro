@@ -9,31 +9,10 @@ import {toolBySlug} from '@/data/tools';
 
 const slug = 'schematic';
 const tool = toolBySlug(slug);
-const description = 'Open .schem, .litematic and structure .nbt files in 3D with the game\'s own textures, layer by layer, with a materials list. Reads level.dat and worlds too. Nothing is uploaded.';
-const faq = [
-  ['Which files can it open?', 'Sponge schematics (.schem, versions 1 to 3, from WorldEdit, FAWE and Amulet), Litematica files (.litematic, every region), structure block files (.nbt), a world\'s level.dat, region files (.mca), a world folder and a zipped world. Old MCEdit .schematic files from before 1.13 use numeric block IDs and aren\'t supported: open them in WorldEdit or Amulet on a newer version and save them as .schem.'],
-  ['Is my file uploaded?', 'No. The file is read by your browser on your device and never leaves it. The game\'s textures and models are read from Mojang\'s own servers (or a .jar you pick) and kept in your browser for next time.'],
-  ['How do I get a materials list?', 'Open the file and scroll to Materials. It counts every block, with stacks of 64 (doors and beds count once, double slabs twice). Copy it, or download it as a CSV file for a spreadsheet.'],
-  ['Can I see inside a build?', 'Yes. Use the layer slider: “Up to” shows every layer up to the one you pick, “One layer” shows just that layer, like a floor plan in 3D.'],
-  ['Where is the seed in level.dat?', 'Before 26.1 it\'s in level.dat. Since 26.1 the game keeps it in data/minecraft/world_gen_settings.dat in the world folder: open the whole folder (or a zip of it), or pick level.dat and that file together.'],
-];
-const jsonLd = [{
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Schematic viewer', url: `https://seedcraft.app/${slug}/`,
-  description: description + ' Unofficial; not affiliated with Mojang or Microsoft.', applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true, browserRequirements: 'Requires WebGL 2',
-  featureList: ['Sponge .schem v1–v3', 'Litematica .litematic', 'Structure .nbt', 'level.dat', 'Region .mca and worlds', 'Layer slider', 'Materials list as CSV', 'Screenshots'],
-}, {
-  '@context': 'https://schema.org', '@type': 'FAQPage',
-  mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}})),
-}];
 ---
 <Site
-  title="Schematic viewer for Minecraft: Java Edition · Seedcraft"
-  description={description}
   ogTitle="Schematic viewer · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Schematic viewer</h1>
@@ -131,10 +110,6 @@ const jsonLd = [{
     <p>Open a world's <b>level.dat</b> to see its seed, spawn point, game mode, version, data packs and game rules, with a button
       to open the seed in the <a href="/explorer/">Explorer</a>. Open a whole world folder, a zipped world or a region file to see
       the chunks around the player or the spawn in 3D.</p>
-    <h3>Questions</h3>
-    <dl class="faq">
-      {faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}
-    </dl>
   </section>
 </Site>
 
@@ -195,8 +170,6 @@ const jsonLd = [{
   .mats :global(td small) { display: block; color: var(--text-muted); font-family: var(--mono); font-size: 11px; }
   .about p, .about dd { max-width: 75ch; }
   .about h3 { margin-top: var(--s4); font-size: var(--fs-title); }
-  .faq dt { margin-top: var(--s3); color: var(--text-strong); font-weight: 600; }
-  .faq dd { margin: var(--s1) 0 0; color: var(--text-muted); }
   @media (max-width: 560px) {
     .head .btn { flex: 1 1 auto; }
     .stage { height: 62vh; }

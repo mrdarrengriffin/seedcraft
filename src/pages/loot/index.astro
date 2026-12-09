@@ -8,41 +8,10 @@ import {toolBySlug} from '@/data/tools';
 
 const slug = 'loot';
 const tool = toolBySlug(slug);
-const url = `https://seedcraft.app/${slug}/`;
-const faq = [
-  ['Is chest loot decided by the seed?',
-    'Yes. When a structure is generated, the game gives each of its chests a loot table and a 64-bit loot seed taken from the world generation. The items are rolled from that seed the first time anyone opens the chest, so the contents are fixed by the world seed before you ever get there.'],
-  ['Why does a chest I opened show something else?',
-    'Check the seed, version and dimension first. A chest that was broken, opened by a hopper, or placed by a mod or data pack can differ, and a data pack that changes loot tables changes everything. Chests in worlds made before 26.x used older loot tables.'],
-  ['Why does a chest say it depends on chunk order?',
-    'The game builds a chunk’s structures and features once the chunks around it have terrain, in whatever order its threads get there. Usually that changes nothing, but sometimes a tree, lake or cave from the chunk next door decides how high a temple sits or where a dungeon fits. This tool builds those chunks both ways, and when the answers differ it shows both.'],
-  ['Does luck or Looting change chest loot?',
-    'No. The Luck effect only changes tables that use quality or bonus rolls, and no chest table does. Looting and Fortune do nothing to chests.'],
-  ['Which chests does it cover?',
-    'Desert pyramids, jungle temples, buried treasure, shipwrecks, igloos, villages, pillager outposts, ruined portals, strongholds, mineshaft chest minecarts, dungeons, ancient cities, woodland mansions, trail ruins and ocean ruins (their suspicious sand and gravel too), bastions, fortresses and End cities.'],
-  ['Where do the treasure maps point?',
-    'A buried treasure map points at the buried treasure the game finds from the chest, searching up to 50 chunks away the way /locate does. If it finds none, the game leaves the map out of the chest, and so does this tool. Explorer maps in abandoned camps work the same way.'],
-];
-const jsonLd = {
-  '@context': 'https://schema.org',
-  '@graph': [
-    {
-      '@type': 'WebApplication', name: 'Seed-aware loot', url,
-      description: 'The exact contents of every chest in a Minecraft: Java Edition 26.x seed: desert pyramids, shipwrecks, buried treasure, villages, bastions, End cities and more, with a finder for enchanted golden apples, Mending books and other loot. Unofficial; not affiliated with Mojang or Microsoft.',
-      applicationCategory: 'GameApplication', operatingSystem: 'Any',
-      isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-      isAccessibleForFree: true,
-    },
-    {'@type': 'FAQPage', mainEntity: faq.map(([q, a]) => ({'@type': 'Question', name: q, acceptedAnswer: {'@type': 'Answer', text: a}}))},
-  ],
-};
 ---
 <Site
-  title="Chest loot finder for Minecraft: Java Edition seeds · Seedcraft"
-  description="What's in every chest of a 26.x seed, before you open it: desert pyramids, shipwrecks, villages, bastions, End cities and more. Find enchanted golden apples and Mending books near you."
   ogTitle="Seed-aware loot · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <div class="lt">
@@ -112,13 +81,6 @@ const jsonLd = {
         notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
         Suspicious sand and gravel get their item the same way, when brushed.</p>
       <p>It was checked against the official 26.3 server: chests in a reference world were opened and their items compared slot by slot.</p>
-    </div>
-  </section>
-
-  <section class="panel" aria-labelledby="faq-h">
-    <h2 id="faq-h">Questions</h2>
-    <div class="stack">
-      {faq.map(([q, a]) => (<details><summary>{q}</summary><p>{a}</p></details>))}
     </div>
   </section>
   </div>

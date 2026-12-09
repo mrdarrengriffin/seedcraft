@@ -27,12 +27,16 @@ const jsonLd = {
       applicationCategory: 'GameApplication', operatingSystem: 'Any (a browser with WebGL 2)', codeRepository: REPO,
       offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'}, isAccessibleForFree: true,
     },
+    {
+      '@type': 'ItemList', name: 'Seedcraft tools',
+      itemListElement: TOOLS.filter(t => t.live).map((t, i) => ({'@type': 'ListItem', position: i + 1, name: t.name, url: `${SITE}/${t.slug}/`})),
+    },
   ],
 };
 ---
 <Site
-  title="Seedcraft: free tools for Minecraft: Java Edition seeds, worlds, players and servers"
-  description="Free, open-source tools for Minecraft: Java Edition: explore any seed in 3D, find structures and slime chunks, look up players and check servers. Exact 26.x world generation in your browser. No ads. Unofficial."
+  title="Seedcraft: free seed map and tools for Minecraft Java"
+  description="A free 3D seed map for Minecraft: Java Edition 26.x, plus a seed finder, slime chunks, strongholds, seed cracker, server status and skin viewer. No ads."
   ogTitle="Seedcraft: free tools for Minecraft: Java Edition"
   jsonLd={jsonLd}
   fullWidth

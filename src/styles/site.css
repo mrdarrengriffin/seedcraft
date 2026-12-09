@@ -12,6 +12,7 @@
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
      .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
+     .tool-help       how to use it, questions and related tools, below each tool (ToolHelp.astro, src/data/help.ts)
    Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
@@ -162,6 +163,20 @@ a.card:hover .name { color: var(--focus); }
 /* the card's icon sits in an inventory-style slot (dark, inset), as items do in the game */
 .card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
 .card.soon .icon { border-style: solid; }
+
+/* ---- help below a tool (src/components/ToolHelp.astro): how to use it, questions, related tools ---- */
+.tool-help { margin-top: var(--s8); display: flex; flex-direction: column; gap: var(--s4); }
+.tool-help .panel + .panel { margin-top: 0; }
+.th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
+@media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+.th-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
+.th-steps li::marker { color: var(--text-strong); font-weight: 600; }
+.th-faq { margin: 0; max-width: 75ch; }
+.th-faq dt { color: var(--text-strong); font-weight: 600; }
+.th-faq dt + dd { margin: var(--s1) 0 0; color: var(--text-muted); }
+.th-faq dd + dt { margin-top: var(--s3); }
+.th-related { display: flex; flex-direction: column; gap: var(--s2); }
+@media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.

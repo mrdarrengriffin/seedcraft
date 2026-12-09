@@ -3,22 +3,45 @@
 // integrations/passthrough.mjs) builds everything from demo/app.js. Scripts here are is:inline so Astro leaves them alone.
 // The modulepreload list between the markers is written by `node tools/modulepreload.mjs`.
 // The only Astro part is the tools menu, which the wordmark in the Explorer's top bar opens ([data-tools-menu], demo/ui.js).
+// Title, description and JSON-LD: src/data/help.ts (as every tool page's). The short description at the end of <body> is for
+// search engines and screen readers: the app covers the whole window, so it's visually hidden.
 import ToolsMenu from '../../components/ToolsMenu.astro';
 import Analytics from '../../components/Analytics.astro';
+import {HELP} from '../../data/help';
+import {toolBySlug, NAME, SITE, REPO} from '../../data/tools';
 // the Explorer's social card (tools/og-cards.mjs), or the site's own if it hasn't been made
 import OG_CARDS from '../../data/og-cards.json';
 const cardAlt = (OG_CARDS as Record<string, string>).explorer;
-const ogImage = cardAlt ? 'https://seedcraft.app/og/explorer.jpg' : 'https://seedcraft.app/og.jpg';
+const ogImage = cardAlt ? `${SITE}/og/explorer.jpg` : `${SITE}/og.jpg`;
 const ogImageAlt = cardAlt ?? "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers";
+const help = HELP.explorer, url = `${SITE}/explorer/`;
+const ogTitle = 'Seedcraft Explorer: a seed map for Minecraft: Java Edition';
+const related = help.related.map(toolBySlug).filter(t => t?.live);
+const ld = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'WebApplication', '@id': `${url}#app`, name: help.appName, url,
+      description: help.app + ' Unofficial; not affiliated with Mojang or Microsoft.',
+      applicationCategory: 'GameApplication', operatingSystem: help.os, browserRequirements: help.browserRequirements, featureList: help.featureList,
+      inLanguage: 'en-GB', isAccessibleForFree: true, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'}, image: ogImage,
+      license: 'https://opensource.org/licenses/MIT', codeRepository: REPO,
+      isPartOf: {'@type': 'WebSite', '@id': `${SITE}/#website`, name: NAME, url: `${SITE}/`},
+    },
+    {'@type': 'BreadcrumbList', itemListElement: [
+      {'@type': 'ListItem', position: 1, name: NAME, item: `${SITE}/`},
+      {'@type': 'ListItem', position: 2, name: 'Explorer', item: url}]},
+  ],
+}).replace(/</g, '\\u003c');
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Seedcraft Explorer: explore any Minecraft seed in your browser</title>
-<meta name="description" content="Explore any Minecraft: Java Edition seed in your browser: a map of the whole world, 3D down to single blocks, caves, the Nether and the End, and every structure and biome, from an exact port of the 26.3 world generator. Free, open source and unofficial.">
-<link rel="canonical" href="https://seedcraft.app/explorer/">
+<title>{help.title}</title>
+<meta name="description" content={help.description}>
+<link rel="canonical" href={url}>
 <meta name="application-name" content="Seedcraft Explorer">
 <meta name="theme-color" content="#16181d">
 <meta name="color-scheme" content="dark">
@@ -26,10 +49,10 @@ const ogImageAlt = cardAlt ?? "The Seedcraft icon and name over a plains village
 
 <!-- Open Graph (Facebook, Discord, Slack, LinkedIn, iMessage…) -->
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Seedcraft Explorer">
-<meta property="og:url" content="https://seedcraft.app/explorer/">
-<meta property="og:title" content="Seedcraft Explorer: explore any Minecraft seed in your browser">
-<meta property="og:description" content="The whole world on one map, 3D down to single blocks, caves, the Nether and the End, and every structure and biome, from an exact port of the game's world generator. Free and open source.">
+<meta property="og:site_name" content={NAME}>
+<meta property="og:url" content={url}>
+<meta property="og:title" content={ogTitle}>
+<meta property="og:description" content={help.description}>
 <meta property="og:image" content={ogImage}>
 <meta property="og:image:type" content="image/jpeg">
 <meta property="og:image:width" content="1200">
@@ -39,8 +62,8 @@ const ogImageAlt = cardAlt ?? "The Seedcraft icon and name over a plains village
 
 <!-- X / Twitter, Bluesky, Mastodon -->
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Seedcraft Explorer: explore any Minecraft seed in your browser">
-<meta name="twitter:description" content="The whole world on one map, 3D blocks, caves, the Nether and the End, and every structure and biome. Free and open source.">
+<meta name="twitter:title" content={ogTitle}>
+<meta name="twitter:description" content={help.description}>
 <meta name="twitter:image" content={ogImage}>
 <meta name="twitter:image:alt" content={ogImageAlt}>
 
@@ -49,23 +72,7 @@ const ogImageAlt = cardAlt ?? "The Seedcraft icon and name over a plains village
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 
-<script type="application/ld+json" is:inline>
-{
-  "@context": "https://schema.org",
-  "@type": "WebApplication",
-  "name": "Seedcraft Explorer",
-  "url": "https://seedcraft.app/explorer/",
-  "description": "Explore any Minecraft: Java Edition seed in your browser: a whole-world map, 3D blocks, caves, the Nether and the End, and a structure and biome finder. Unofficial; not affiliated with Mojang or Microsoft.",
-  "applicationCategory": "GameApplication",
-  "operatingSystem": "Any (a browser with WebGL 2)",
-  "browserRequirements": "Requires JavaScript and WebGL 2",
-  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-  "image": "https://seedcraft.app/og.jpg",
-  "license": "https://opensource.org/licenses/MIT",
-  "codeRepository": "https://github.com/mrdarrengriffin/seedcraft",
-  "isAccessibleForFree": true
-}
-</script>
+<script type="application/ld+json" is:inline set:html={ld} />
 
 <link rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
 <link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
@@ -136,6 +143,22 @@ generatorFingerprint(); prefetchFirstVisit();
 <body data-mode="2d">
 <noscript>Seedcraft Explorer needs JavaScript and WebGL 2. It's an unofficial, open-source explorer for Minecraft: Java Edition seeds; source code: https://github.com/mrdarrengriffin/seedcraft</noscript>
 <script type="module" src="/demo/app.js" is:inline></script>
+<!-- what the Explorer is, for search engines and screen readers (the app covers the window, so this is visually hidden) -->
+<section id="explorer-about" aria-labelledby="explorer-h1" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0">
+  <h1 id="explorer-h1">Seedcraft Explorer: a seed map for Minecraft: Java Edition</h1>
+  <p>Type a seed and see the whole world on one map: every biome and structure for Minecraft: Java Edition 26.3 and 26.4,
+    from an exact port of the game's world generator, checked block by block against the official server. Zoom in and the
+    map becomes a 3D view down to single blocks, with caves, the Nether and the End, and a fly camera to go anywhere.</p>
+  <ul>
+    <li>A 2D biome and structure map of the Overworld, the Nether and the End, with /locate-style search for the nearest structure or biome.</li>
+    <li>3D terrain with the game's own textures, read from Mojang's servers or your own game files in your browser.</li>
+    <li>Default, Large Biomes, Amplified and Single Biome worlds.</li>
+    <li>Open your own world's save to see its spawn and players on the map.</li>
+    <li>Every view has a link you can share.</li>
+  </ul>
+  <p>Free, open source and unofficial: not an official Minecraft product, and not approved by or associated with Mojang or Microsoft.</p>
+  <nav aria-label="Related tools"><ul>{related.map(t => <li><a href={`/${t!.slug}/`}>{t!.name}</a>: {t!.blurb}</li>)}</ul></nav>
+</section>
 <ToolsMenu current="explorer" />
 </body>
 </html>

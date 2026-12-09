@@ -1,0 +1,27 @@
+---
+// Below every tool (Site.astro adds it on the tool's own page): "How to use it", the questions (the same text as the page's
+// FAQPage JSON-LD, so it must stay visible) and a row of related tools. Content: src/data/help.ts.
+import ToolCard from './ToolCard.astro';
+import {toolBySlug, type Tool} from '../data/tools';
+import type {ToolHelp} from '../data/help';
+
+interface Props { help: ToolHelp }
+const {help} = Astro.props;
+const related = help.related.map(toolBySlug).filter((t): t is Tool => !!t && t.live);
+---
+<div class="tool-help">
+  {(help.howTo.length > 0 || help.faq.length > 0) && <div class="th-cols">
+    {help.howTo.length > 0 && <section class="panel" aria-labelledby="howto-h">
+      <h2 id="howto-h">How to use it</h2>
+      <ol class="th-steps">{help.howTo.map(s => <li>{s}</li>)}</ol>
+    </section>}
+    {help.faq.length > 0 && <section class="panel" aria-labelledby="faq-h">
+      <h2 id="faq-h">Questions</h2>
+      <dl class="th-faq">{help.faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}</dl>
+    </section>}
+  </div>}
+  {related.length > 0 && <nav class="th-related" aria-labelledby="related-h">
+    <h2 id="related-h">Related tools</h2>
+    <div class="grid">{related.map(t => <ToolCard tool={t} />)}</div>
+  </nav>}
+</div>

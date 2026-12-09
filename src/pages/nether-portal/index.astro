@@ -4,20 +4,10 @@
 import Site from '@/layouts/Site.astro';
 
 const slug = 'nether-portal';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Nether portal calculator', url: `https://seedcraft.app/${slug}/`,
-  description: 'Convert Overworld and Nether coordinates, and see which nether portal links to which in Minecraft: Java Edition, using the game\'s own portal search. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 ---
 <Site
-  title="Nether portal calculator for Minecraft: Java Edition · Seedcraft"
-  description="Convert Overworld and Nether coordinates, and check which portal links to which before you build, with the game's real portal search. Free, no ads."
   ogTitle="Nether portal calculator · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Nether portal calculator</h1>

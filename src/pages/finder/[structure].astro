@@ -28,7 +28,7 @@ const jsonLd = {
 };
 ---
 <Site
-  title={`${s.name} finder for Minecraft: Java Edition · Seedcraft`}
+  title={[`${s.name} finder for Minecraft: Java Edition · Seedcraft`, `${s.name} finder for Minecraft Java · Seedcraft`].find(x => x.length <= 60) ?? `${s.name} finder · Seedcraft`}
   description={s.description}
   ogTitle={`${s.name} finder · Seedcraft`}
   tool="finder"

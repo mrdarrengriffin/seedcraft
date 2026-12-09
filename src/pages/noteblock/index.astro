@@ -12,21 +12,11 @@ import {DEMOS} from '@/lib/noteblock-demos';
 
 const slug = 'noteblock';
 const tool = toolBySlug(slug);
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Note block music maker', url: `https://seedcraft.app/${slug}/`,
-  description: 'Write music for note blocks, play it in the browser, and see the right-clicks and blocks each note needs. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitches' : `F♯${3 + i.octave} to F♯${5 + i.octave}`;
 ---
 <Site
-  title="Note block music maker for Minecraft: Java Edition · Seedcraft"
-  description="Write tunes for note blocks on a piano roll, hear them in your browser, and get the right-clicks and the block beneath for every note. Free, no ads."
   ogTitle="Note block music maker · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Note block music</h1>

@@ -28,8 +28,11 @@ Every tool is one Astro page at `/<slug>/`, listed in one registry. Tools run in
 1. **Registry entry.** In [`src/data/tools.ts`](src/data/tools.ts) find or add the tool: `slug`, `name` (sentence case, never
    "Minecraft"), `category`, `blurb` (one plain British-English sentence), `icon` (a drawn icon), optional `item` (a game
    texture, see [below](#add-an-icon-item)) and `keywords`, and `live: false` while you build it.
-2. **Page.** Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`. Fill in the title, description, `slug` and
-   JSON-LD, and replace the example with the tool. The template's numbered comments are the checklist.
+2. **Page.** Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`. Fill in the `slug` and replace the example with
+   the tool. The template's numbered comments are the checklist. Add the tool to
+   [`src/data/help.ts`](src/data/help.ts): its title and meta description, written around what people search for, plus a
+   short "How to use it", a few honest questions and answers, and related tools. The layout builds the head and the JSON-LD
+   from it and shows the help below the tool; `npm test` checks the lengths and the brand rule.
 3. **Logic.** Put anything sizeable in `src/lib/<name>.ts` (no DOM where possible, so it can be tested). To use the engine,
    load it at run time from `/demo/…` (`src/lib/engine.ts`, or a `demo/*-api.js` module such as `finder-api.js`,
    `spawn-api.js`, `loot-api.js`); never import `demo/` through Vite.
@@ -113,7 +116,8 @@ to `main` is a release.
 ## Conventions
 
 - **Layout:** `src/layouts/Site.astro` gives every page the head (title, description, canonical, Open Graph, JSON-LD), the top
-  bar (wordmark, tools menu, GitHub) and the footer with the disclaimer. Pass `tool="<slug>"`.
+  bar (wordmark, tools menu, GitHub) and the footer with the disclaimer. Pass `tool="<slug>"`; on the tool's own page the
+  title, description, JSON-LD and the help below the tool come from `src/data/help.ts`.
 - **Look:** `src/styles/site.css` holds the tokens and building blocks (`.page-head`, `.panel`, `.stack`, `.row`, `.btn`,
   `.field`, `.grid`, `.card`, `.note`, `.tag`). Page-only CSS goes in the page's `<style>`.
 - **State in the URL:** everything a result depends on goes in the hash or query, read back on load

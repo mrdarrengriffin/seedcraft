@@ -7,22 +7,12 @@ import Site from '@/layouts/Site.astro';
 import {BLOCKS} from '@/lib/blocks';
 
 const slug = 'circles';
-const jsonLd = {
-  '@context': 'https://schema.org', '@type': 'WebApplication', name: 'Circle and sphere generator', url: `https://seedcraft.app/${slug}/`,
-  description: 'Block-by-block plans for circles, ovals, spheres, domes and tori, layer by layer, with block counts in stacks. Unofficial; not affiliated with Mojang or Microsoft.',
-  applicationCategory: 'GameApplication', operatingSystem: 'Any',
-  isPartOf: {'@type': 'WebSite', name: 'Seedcraft', url: 'https://seedcraft.app/'}, offers: {'@type': 'Offer', price: '0', priceCurrency: 'GBP'},
-  isAccessibleForFree: true,
-};
 const kinds = [['circle', 'Circle'], ['ellipse', 'Ellipse'], ['sphere', 'Sphere'], ['dome', 'Dome'], ['torus', 'Torus']];
 const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wall']];
 ---
 <Site
-  title="Circle and sphere generator for Minecraft: Java Edition · Seedcraft"
-  description="Pixel circles, ovals, spheres, domes and tori block by block: filled or hollow, layer by layer, with block counts in stacks of 64. Free, no ads."
   ogTitle="Circle and sphere generator · Seedcraft"
   tool={slug}
-  jsonLd={jsonLd}
 >
   <div class="page-head">
     <h1>Circles and spheres</h1>
