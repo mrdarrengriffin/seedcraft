@@ -11,6 +11,9 @@
 //   {t: 'chunk', dim, x, z}     one finished chunk, as a binary message (u32 r, then zlib NBT shaped like a saved chunk: the
 //                               same bytes a region file holds for it, so the workers' 'saved' job (world.js) decodes it
 //                               unchanged), or {r, missing: true}; {r, busy: true} means ask again later
+//   {t: 'sums', dim, c, top}    map summaries of up to SUM_BATCH chunks (each column's top block, height, biome and water
+//                               depth, ~0.5 KB a chunk): asked for first, so the 2D map paints at once (a worker colours
+//                               them, world.js 'summary'), then the full chunks fill in
 //   {t: 'info'}                 version, height range, dimensions, the seed if the server shares it
 // and live messages for every page: {ev: 'players'}, {ev: 'swing'}, {ev: 'blocks'}. If the server doesn't share its seed,
 // main.js generates nothing (setNoGenerator): the map is blank and 3D empty wherever the server has no chunks.
@@ -18,6 +21,7 @@ import {SaveBlocks, NONE} from './save-blocks.js';
 
 const MAX_BYTES = 6000, REGION_TTL = 60000, MAX_REGIONS = 144, TIMEOUT = 20000;
 const BATCH = 16, BATCHES = 8, PREFETCH = 1024;   // chunks a request (the plugin's most), requests in flight at once, chunks in view asked for ahead
+const SUM_BATCH = 32, SUM_BATCHES = 4, MAX_SUMS = 20000;   // the same for map summaries (the plugin's most), and how many are kept
 
 // ---- this browser's copy of the server's chunks (IndexedDB seedcraft-server-map): key "<link id>:<dim>:<x>,<z>" → {ver, body}.
 // A chunk kept here is asked for with its version, and the plugin answers "unchanged" (no bytes) if it still is: panning back
@@ -187,19 +191,50 @@ export class RemoteBlocks extends SaveBlocks {
         w.set(wk, want);
         cacheGet(this.cacheKey(dim, cx, cz)).then(c => { if (c) { want.ver = c.ver; want.body = c.body; } }).finally(() => { want.ready = true; this.pumpSoon(); });
     }
+    /** A chunk's map summary is wanted (one not painted yet): a copy kept in this browser is painted at once and asked for
+     *  with its version ("unchanged?"), else asked for; summaries go ahead of full chunks. */
+    loadSum(D, dim, cx, cz, k) {
+        if (D.sums?.has(k) || D.painted?.has(k) || (D.sumLoading ??= new Set()).has(k)) return;
+        const w = (this.sumWanted ??= new Map()), wk = dim + ':' + k, now = performance.now();
+        const e = w.get(wk);
+        if (e) { e.at = now; return; }
+        const want = {dim, cx, cz, k, at: now, ver: -1, ready: false, sum: true};
+        w.set(wk, want);
+        cacheGet('s:' + this.cacheKey(dim, cx, cz) + this.topKey(dim)).then(c => {
+            if (c) { want.ver = c.ver; this.sum(D, k, c.body); this.changed(); }
+        }).finally(() => { want.ready = true; this.pumpSoon(); });
+    }
+    sum(D, k, body) { (D.sums ??= new Map()).set(k, body); if (D.sums.size > MAX_SUMS) D.sums.delete(D.sums.keys().next().value); }
+    /** Where the map of a dimension starts from: the nether's cut (main.js), else the top of the world. */
+    top(dim) { return dim === 'nether' ? this.netherCut?.() ?? null : null; }
+    topKey(dim) { const t = this.top(dim); return t === null ? '' : '@' + t; }
     cacheKey(dim, cx, cz) { return this.conn.id + ':' + dim + ':' + cx + ',' + cz; }
     keep(dim, cx, cz, ver, body) { cachePut(this.cacheKey(dim, cx, cz), {ver, body}); }
     pumpSoon() { this.pumpTimer ||= setTimeout(() => { this.pumpTimer = 0; this.pump(); }, 8); }   // (a moment, so requests fill up)
     pump() {
-        const w = this.wanted; if (!w?.size || !this.live) return;
+        if (!this.live) return;
         const now = performance.now();
         if (now < (this.backoff ?? 0)) { setTimeout(() => this.pumpSoon(), this.backoff - now); return; }
-        const [x, z] = this.centre?.() ?? [0, 0], ready = [];
+        const [x, z] = this.centre?.() ?? [0, 0], near = (a, b) => Math.hypot(a.cx * 16 + 8 - x, a.cz * 16 + 8 - z) - Math.hypot(b.cx * 16 + 8 - x, b.cz * 16 + 8 - z);
+        // the map's summaries first
+        const sw = this.sumWanted, sready = [];
+        if (sw?.size) for (const [wk, e] of sw) {
+            if (!e.sent && now - e.at > 1000) { sw.delete(wk); continue; }
+            if (e.ready && !e.sent) sready.push(e);
+        }
+        sready.sort(near);
+        while (sready.length && (this.sumBatches ?? 0) < SUM_BATCHES) {
+            const dim = sready[0].dim, batch = [];
+            for (let i = 0; i < sready.length && batch.length < SUM_BATCH;) { if (sready[i].dim === dim) batch.push(...sready.splice(i, 1)); else i++; }
+            this.sendSums(dim, batch);
+        }
+        const w = this.wanted; if (!w?.size) return;
+        const ready = [];
         for (const [wk, e] of w) {
             if (!e.sent && now - e.at > 1000) { w.delete(wk); continue; }   // (off the view now)
             if (e.ready && !e.sent) ready.push(e);
         }
-        ready.sort((a, b) => Math.hypot(a.cx * 16 + 8 - x, a.cz * 16 + 8 - z) - Math.hypot(b.cx * 16 + 8 - x, b.cz * 16 + 8 - z));
+        ready.sort(near);
         while (ready.length && (this.batches ?? 0) < BATCHES) {
             const dim = ready[0].dim, batch = [];
             for (let i = 0; i < ready.length && batch.length < BATCH;) { if (ready[i].dim === dim) batch.push(...ready.splice(i, 1)); else i++; }
@@ -228,6 +263,52 @@ export class RemoteBlocks extends SaveBlocks {
             this.batches--; this.changed(); this.pumpSoon();
         });
     }
+    sendSums(dim, batch) {
+        const D = this.dims.get(dim), top = this.top(dim), tk = this.topKey(dim);
+        this.sumBatches = (this.sumBatches ?? 0) + 1;
+        for (const e of batch) { e.sent = true; D.sumLoading.add(e.k); }
+        this.conn.request({t: 'sums', dim, c: batch.flatMap(e => [e.cx, e.cz, e.ver]), ...(top === null ? {} : {top})}).then(a => {
+            if (!(a instanceof Uint8Array)) throw new Error(a.busy ? 'busy' : 'error');
+            const dv = new DataView(a.buffer, a.byteOffset, a.byteLength);
+            for (let o = 0; o + 16 <= a.length;) {
+                const cx = dv.getInt32(o), cz = dv.getInt32(o + 4), ver = dv.getInt32(o + 8), len = dv.getInt32(o + 12), k = cx + ',' + cz; o += 16;
+                if (len > 0) { const body = a.slice(o, o + len); o += len; this.sum(D, k, body); D.sumPainted?.delete(k); cachePut('s:' + this.cacheKey(dim, cx, cz) + tk, {ver, body}); }
+                else if (!len) D.result.set(k, false);   // (never generated)
+            }
+            for (const e of batch) this.sumWanted.delete(e.dim + ':' + e.k);
+        }).catch(err => {
+            for (const e of batch) e.sent = false;
+            this.backoff = performance.now() + (err?.message === 'busy' ? 300 : 2000);
+        }).finally(() => {
+            for (const e of batch) D.sumLoading.delete(e.k);
+            this.sumBatches--; this.changed(); this.pumpSoon();
+        });
+    }
+    /** Chunks in a block rectangle whose summary is here but not painted yet (main.js colours them in a worker), nearest
+     *  first: [[cx, cz, distance], …]. */
+    summaries(dim, x0, z0, x1, z1, max = 256) {
+        const D = this.dims.get(dim); if (!D?.sums) return [];
+        const out = [], mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+        for (const k of D.sums.keys()) {
+            if (D.sumPainted?.has(k) || D.painted?.has(k) || D.summing?.has(k)) continue;
+            const [cx, cz] = k.split(',').map(Number);
+            if (cx * 16 + 16 < x0 || cx * 16 > x1 || cz * 16 + 16 < z0 || cz * 16 > z1) continue;
+            out.push([cx, cz, Math.hypot(cx * 16 + 8 - mx, cz * 16 + 8 - mz)]);
+        }
+        out.sort((a, b) => a[2] - b[2]);
+        return out.slice(0, max);
+    }
+    /** A summary's bytes, for the worker that colours it ('summary' job), and where it starts (the nether's cut). */
+    sumPayload(dim, cx, cz) { const b = this.dims.get(dim)?.sums?.get(cx + ',' + cz); return b ? {body: b, top: this.top(dim)} : null; }
+    /** A worker coloured a summary: painted on the map unless the full chunk already is. */
+    sumResult(dim, cx, cz, rgba) {
+        const D = this.dims.get(dim); if (!D) return;
+        const k = cx + ',' + cz;
+        (D.sumPainted ??= new Set()).add(k);
+        if (rgba && !D.painted?.has(k)) { this.paint(D, cx, cz, rgba); D.painted.delete(k); }   // (painted, but the full chunk still to come)
+        this.changed();
+    }
+    shown(dim) { const D = this.dims.get(dim); if (!D) return 0; let n = D.shown.size; for (const k of D.sumPainted ?? []) if (!D.shown.has(k)) n++; return n; }
     state(dim, cx, cz) {
         const D = this.dims.get(dim); if (!D) return NONE;
         this.region(D, dim, cx >> 5, cz >> 5);
@@ -239,8 +320,12 @@ export class RemoteBlocks extends SaveBlocks {
         if ((r1 - r0 + 1) * (s1 - s0 + 1) <= MAX_REGIONS) for (let rz = s0; rz <= s1; rz++) for (let rx = r0; rx <= r1; rx++) this.region(D, dim, rx, rz);
         const out = super.mapWants(dim, x0, z0, x1, z1, PREFETCH);
         // the network runs ahead of the decoding: every chunk in view (the nearest PREFETCH) is asked for now, not only those
-        // main.js decodes this frame
-        for (const [cx, cz] of out) { const k = cx + ',' + cz; if (!D.bytes.has(k)) this.load(D, D.regions.get((cx >> 5) + ',' + (cz >> 5)), cx, cz, k); }
+        // main.js decodes this frame; its map summary first, so the map paints before the full chunks are in
+        for (const [cx, cz] of out) {
+            const k = cx + ',' + cz;
+            if (!D.sumPainted?.has(k)) this.loadSum(D, dim, cx, cz, k);
+            if (!D.bytes.has(k)) this.load(D, D.regions.get((cx >> 5) + ',' + (cz >> 5)), cx, cz, k);
+        }
         return out.slice(0, max);
     }
     /** A chunk changed on the server: its new bytes, then it's decoded again for the map (painted over in place) and meshed
@@ -255,7 +340,7 @@ export class RemoteBlocks extends SaveBlocks {
         busy.set(k, false);
         const t0 = performance.now();
         this.fetchChunk(dim, cx, cz).then(p => {
-            D.bytes.set(k, p); D.painted?.delete(k);
+            D.bytes.set(k, p); D.painted?.delete(k); D.sums?.delete(k); D.sumPainted?.delete(k);
             if (!D.result.get(k)) D.result.delete(k);
             this.onRefresh?.(dim, cx, cz); this.changed();
         }).catch(e => { if (e?.message === 'busy' || e?.message === 'timeout') busy.set(k, true); }).finally(() => setTimeout(() => {
@@ -316,6 +401,7 @@ export function openRemote(app, conn, onState) {
             document.body.classList.toggle('seed-shared', shared);
             b.seed = app.seed;
             b.onRefresh = (dim, cx, cz) => { if (dim === app.dimension) app.refreshSaved(cx, cz); };
+            b.netherCut = () => app.netherCut;   // (the nether's map starts below its roof, at the cut, as the Explorer's)
             b.centre = () => { const f = app.fly, c = globalThis.__demo?.cam; return f ? [f.x, f.z] : c ? [c.x, c.z] : [0, 0]; };   // (nearest first)
             // while the game's block data is still loading (main.js asks for nothing until then), the chunks around the view are
             // fetched already, so they're here when it can draw them

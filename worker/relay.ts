@@ -17,7 +17,7 @@
 //                    <n>:<json>                                        to viewer n, or to every viewer if n is 0
 //                    binary: u32 viewer n (big-endian, 0 = all), then the bytes for that viewer
 //   relay → plugin   {"t":"viewers","n":<count>}  {"t":"gone","v":<n>}  <n>:<json> a viewer's request
-//   page → relay     {"t":"view","k":<key>}  first; then requests {"t":"info"|"region"|"chunks",…} only (read-only)
+//   page → relay     {"t":"view","k":<key>}  first; then requests {"t":"info"|"region"|"chunks"|"sums",…} only (read-only)
 //   relay → page     {"t":"relay","host":true|false,"n":<its number>}  and whatever the plugin sends it
 // "ping" is answered "pong" by the runtime itself, without waking the object (keepalives from both sides).
 //
@@ -41,7 +41,7 @@ export async function linkIdOf(secret: string): Promise<string> { return b64url(
 /** A key's hash as the plugin sends it: SHA-256, lower-case hex. */
 export async function keyHashOf(key: string): Promise<string> { return [...await sha256(key)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 export const LINK_ID = /^[A-Za-z0-9_-]{22}$/;
-export const REQUESTS = new Set(['info', 'region', 'chunks']);
+export const REQUESTS = new Set(['info', 'region', 'chunks', 'sums']);
 
 /** A plugin's text message: [viewer number, the JSON] for "<n>:<json>", or null for a control message (JSON). */
 export function splitRouted(msg: string): [number, string] | null {

@@ -1297,6 +1297,8 @@ function schedule(c, W, H) {
         const R = Math.hypot(W, H) / 2 / zoomOf(H);
         for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
             if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.painted(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
+        // a live server's map summaries (remote-blocks.js): coloured ahead of everything, so its map paints at once
+        if (svm.summaries) for (const [cx, cz, d] of svm.summaries(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 256)) wantSummary(jobs, svm, cx, cz, -2e6 + d);
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
@@ -1451,6 +1453,16 @@ function wantSaved(jobs, sv, cx, cz, pri, adopt) {
             sv.result(dim, cx, cz, dd.full, dd.rgba);
             if (adopt && dd.full && e === epoch && dim === DIMENSION) storeEdges(dd);
         }});
+}
+/** One of a live server's map summaries (remote-blocks.js) coloured in a worker (world.js 'summary') and painted on the map. */
+function wantSummary(jobs, sv, cx, cz, pri) {
+    const key = 's' + cx + ',' + cz;
+    if (pendingSaved.has(key) || (jobs.savedSeen ??= new Set()).has(key)) return;
+    const p = sv.sumPayload(DIMENSION, cx, cz); if (!p) return;
+    jobs.savedSeen.add(key);
+    const dim = DIMENSION, g = saveGen;
+    jobs.push({pri, key, set: pendingSaved, msg: {type: 'summary', cx, cz, body: p.body, top: p.top},
+        done: dd => { pendingSaved.delete(key); if (g === saveGen && sv === saveBlocks) sv.sumResult(dim, cx, cz, dd.rgba ?? null); }});
 }
 /** The save's blocks on (a SaveBlocks) or off (null): the 3D chunks are made again (the map's tiles stay; the save's chunks
  *  are drawn over them). */

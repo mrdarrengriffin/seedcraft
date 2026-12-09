@@ -61,6 +61,9 @@ import java.util.zip.DeflaterOutputStream;
  * What a page can ask for (read-only; each request carries a number r, answered with the same r):
  *   {"t":"info"}                          version, height range, dimensions, the seed only if the config shares it
  *   {"t":"region","dim","rx","rz"}        which chunks of a 32x32-chunk region exist (region file header + loaded chunks)
+ *   {"t":"sums","dim","c":[x,z,v,…][,"top"]}  up to 32 chunks' map summaries in one binary message, as "chunks" below: each
+ *                                         column's top block, height, biome and water depth (summary()), ~0.5 KB a chunk,
+ *                                         so a page paints its map at once and the full chunks fill in after
  *   {"t":"chunks","dim","c":[x,z,v,…]}    up to 16 finished chunks' blocks and biomes in one binary message (wantChunks):
  *                                         each a zlib-compressed NBT compound shaped like a saved chunk ("Status" and
  *                                         "sections" with block_states and biomes only: no block entities, entities, player
@@ -182,7 +185,11 @@ public final class SeedcraftLive extends JavaPlugin {
         String t = q.getOrDefault("t", ""), r = q.getOrDefault("r", "0");
         if (!r.matches("\\d{1,9}") || v == 0) return;
         RelayLink link = relay; if (link == null) return;
-        if (t.equals("chunks")) { wantChunks(link, v, Integer.parseInt(r), q.get("dim"), m.group(2)); return; }
+        if (t.equals("chunks") || t.equals("sums")) {
+            int top = q.containsKey("top") ? Integer.parseInt(q.get("top")) : Integer.MAX_VALUE;
+            wantChunks(link, v, Integer.parseInt(r), q.get("dim"), m.group(2), t.equals("sums"), top);
+            return;
+        }
         if (!allowed(v, 1)) { reply(link, v, r, "\"busy\":true"); return; }
         try {
             work.execute(() -> {
@@ -224,9 +231,17 @@ public final class SeedcraftLive extends JavaPlugin {
     // (at most 8 ms a tick: loaded ones at once, others loaded without generating), and CHUNK_THREADS threads compress them, so
     // one round trip brings many chunks and the server's tick isn't held up. A page that kept a chunk, in memory or in its
     // cache, isn't sent it again while it's the same (crc).
-    private static final Pattern COORDS = Pattern.compile("\"c\"\\s*:\\s*\\[([-\\d,\\s]{0,600})\\]");
+    private static final Pattern COORDS = Pattern.compile("\"c\"\\s*:\\s*\\[([-\\d,\\s]{0,1000})\\]");
+    private static final int SUMS_MAX = 32;   // summaries in one request
     private static final int CHUNK_THREADS = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
-    private record Want(Batch b, int i, World w, String dim, int x, int z, int have) { }
+    private record Want(Batch b, int i, World w, String dim, int x, int z, int have, boolean sum, int top) { }
+    /** A chunk's map summary, for the top it was made from (the nether's cut, or none). */
+    private record Sum(int top, byte[] body) { }
+    private final Map<String, Sum> sums = java.util.Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Sum> e) { return size() > 20000; }   // (~10 MB)
+    });
+    /** "dim,x,z" -> {crc, when, top} of its summary, as crcs for the chunks. */
+    private final Map<String, long[]> sumCrcs = new ConcurrentHashMap<>();
     private static final class Batch {
         final RelayLink link; final int v, r; final int[] xz, ver; final byte[][] bodies; int left;
         Batch(RelayLink link, int v, int r, int[] xz) { this.link = link; this.v = v; this.r = r; this.xz = xz; bodies = new byte[xz.length / 2][]; ver = new int[bodies.length]; left = bodies.length; }
@@ -257,14 +272,14 @@ public final class SeedcraftLive extends JavaPlugin {
     private static final long CRC_TTL = 600_000;
     private java.util.concurrent.ExecutorService encoders;
 
-    private void wantChunks(RelayLink link, int v, int r, String dim, String json) {
+    private void wantChunks(RelayLink link, int v, int r, String dim, String json, boolean sum, int top) {
         Matcher c = COORDS.matcher(json);
         World w = world(dim);
         if (!c.find() || w == null) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
         String[] parts = c.group(1).trim().isEmpty() ? new String[0] : c.group(1).trim().split("\\s*,\\s*");
-        int n = Math.min(BATCH_MAX, parts.length / 3);
+        int n = Math.min(sum ? SUMS_MAX : BATCH_MAX, parts.length / 3);
         if (n == 0) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
-        if (!allowed(v, n) || link.queued() > MAX_QUEUED || wanting.get() + n > MAX_WANTS) { reply(link, v, String.valueOf(r), "\"busy\":true"); return; }
+        if (!allowed(v, sum ? (n + 3) / 4 : n) || link.queued() > MAX_QUEUED || wanting.get() + n > MAX_WANTS) { reply(link, v, String.valueOf(r), "\"busy\":true"); return; }
         int[] xz = new int[2 * n], have = new int[n];
         try {
             for (int i = 0; i < n; i++) {
@@ -274,7 +289,7 @@ public final class SeedcraftLive extends JavaPlugin {
         } catch (NumberFormatException e) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
         Batch b = new Batch(link, v, r, xz);
         wanting.addAndGet(n);
-        for (int i = 0; i < n; i++) incoming.add(new Want(b, i, w, dim, xz[2 * i], xz[2 * i + 1], have[i]));
+        for (int i = 0; i < n; i++) incoming.add(new Want(b, i, w, dim, xz[2 * i], xz[2 * i + 1], have[i], sum, top));
     }
     private void finish(Want q, int version, byte[] body) { wanting.decrementAndGet(); q.b().done(q.i(), version, body); }
     /** Each tick (main thread): copy the chunks asked for, for up to 4 ms; compressing them happens on other threads. */
@@ -284,25 +299,27 @@ public final class SeedcraftLive extends JavaPlugin {
         while (!waiting.isEmpty() && System.nanoTime() < until) {
             Want q = waiting.peekFirst();
             String ck = q.dim() + "," + q.x() + "," + q.z();
-            long[] known = crcs.get(ck);
-            if (known != null && now - known[1] < CRC_TTL && (int) known[0] == q.have()) { waiting.pollFirst(); finish(q, q.have(), UNCHANGED); continue; }
-            byte[] hit = cache.get(ck);
+            long[] known = (q.sum() ? sumCrcs : crcs).get(ck);
+            if (known != null && now - known[1] < CRC_TTL && (int) known[0] == q.have() && (!q.sum() || known[2] == q.top())) { waiting.pollFirst(); finish(q, q.have(), UNCHANGED); continue; }
+            Sum s = q.sum() ? sums.get(ck) : null;
+            byte[] hit = q.sum() ? (s != null && s.top() == q.top() ? s.body() : null) : cache.get(ck);
             if (hit != null) { waiting.pollFirst(); answer(q, hit); continue; }
-            if (q.w().isChunkLoaded(q.x(), q.z())) { waiting.pollFirst(); encodeLater(q, ck, q.w().getChunkAt(q.x(), q.z()).getChunkSnapshot(false, true, false)); continue; }
+            if (q.w().isChunkLoaded(q.x(), q.z())) { waiting.pollFirst(); encodeLater(q, ck, q.w().getChunkAt(q.x(), q.z()).getChunkSnapshot(true, true, false)); continue; }
             if (loading.get() >= 64) break;   // (loads from disk in flight: the rest wait for the next tick)
             waiting.pollFirst(); loading.incrementAndGet();
             // urgently (ahead of the server's own background loading), and never waited on for more than 5 s
             q.w().getChunkAtAsync(q.x(), q.z(), false, true).orTimeout(5, TimeUnit.SECONDS).whenComplete((ch, e) -> {
                 loading.decrementAndGet();
                 if (e != null || ch == null) finish(q, 0, null);
-                else encodeLater(q, ck, ch.getChunkSnapshot(false, true, false));
+                else encodeLater(q, ck, ch.getChunkSnapshot(true, true, false));
             });
         }
     }
     /** The chunk's bytes for the page, or "unchanged" if the page's copy is these same bytes. */
     private void answer(Want q, byte[] body) {
         int v = crc(body);
-        crcs.put(q.dim() + "," + q.x() + "," + q.z(), new long[]{v, System.currentTimeMillis()});
+        if (q.sum()) sumCrcs.put(q.dim() + "," + q.x() + "," + q.z(), new long[]{v, System.currentTimeMillis(), q.top()});
+        else crcs.put(q.dim() + "," + q.x() + "," + q.z(), new long[]{v, System.currentTimeMillis()});
         finish(q, v, q.have() == v ? UNCHANGED : body);
     }
     private void encodeLater(Want q, String ck, ChunkSnapshot snap) {
@@ -310,7 +327,13 @@ public final class SeedcraftLive extends JavaPlugin {
         try {
             encoders.execute(() -> {
                 byte[] body = null;
-                try { body = encode(snap, min, max); cache.put(ck, body); }
+                try {
+                    if (q.sum()) {
+                        body = summary(snap, min, max, q.top()); sums.put(ck, new Sum(q.top(), body));
+                        // (its full chunk is asked for next: made now from the same copy, so it isn't loaded from disk twice)
+                        if (!cache.containsKey(ck)) cache.put(ck, encode(snap, min, max));
+                    } else { body = encode(snap, min, max); cache.put(ck, body); }
+                }
                 catch (Exception e) { if (!encoders.isShutdown()) getLogger().warning("Seedcraft: " + e); }
                 if (body == null) finish(q, 0, null); else answer(q, body);
             });
@@ -456,7 +479,7 @@ public final class SeedcraftLive extends JavaPlugin {
             for (Block b : changed) {
                 String dim = dimOf(b.getWorld());
                 String ck = dim + "," + (b.getX() >> 4) + "," + (b.getZ() >> 4);
-                cache.remove(ck); crcs.remove(ck);   // (its bytes, and so its version, are worked out again)
+                cache.remove(ck); crcs.remove(ck); sums.remove(ck); sumCrcs.remove(ck);   // (its bytes, and so its version, are worked out again)
                 s.append(first ? "" : ",").append("{\"dim\":").append(str(dim)).append(",\"x\":").append(b.getX()).append(",\"y\":").append(b.getY())
                     .append(",\"z\":").append(b.getZ()).append(",\"state\":").append(str(b.getBlockData().getAsString())).append('}');
                 first = false;
@@ -648,6 +671,50 @@ public final class SeedcraftLive extends JavaPlugin {
                 o.writeByte(0);   // end of section
             }
             o.writeByte(0);   // end of root
+        }
+        return bytes.toByteArray();
+    }
+    /** A chunk's map summary, zlib-compressed: for each column the block the map shows and its height, biome and water depth.
+     *  u8 1; u16 n, n block states (UTF); u16 m, m biomes (UTF); 256 columns (z, then x) of u8 state (255: none), i16 y,
+     *  u8 biome, u8 water depth (0-12); u16 k, then k second choices: u8 column, u8 state, i16 y. The first choice is the
+     *  highest block; where that's neither solid nor a liquid (grass, flowers, torches: the page may have no colour for
+     *  their top), the second is the highest solid or liquid block below it, and the page picks. top: the nether's cut,
+     *  where the map starts from the first floor below it (Integer.MAX_VALUE: from the top of the world). */
+    private static byte[] summary(ChunkSnapshot s, int minY, int maxY, int top) throws IOException {
+        Map<BlockData, Integer> ids = new HashMap<>(); List<String> pal = new ArrayList<>();
+        Map<String, Integer> bids = new HashMap<>(); List<String> bpal = new ArrayList<>();
+        Map<Biome, String> biomeNames = new HashMap<>();
+        int[] st = new int[256], ys = new int[256], bi = new int[256], dep = new int[256];
+        List<int[]> alt = new ArrayList<>();
+        java.util.function.Function<BlockData, Integer> id = b -> ids.computeIfAbsent(b, k -> { pal.add(k.getAsString()); return pal.size() - 1; });
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            int i = z * 16 + x, y;
+            if (top == Integer.MAX_VALUE) y = Math.min(maxY - 1, s.getHighestBlockYAt(x, z) + 1);
+            else {   // the cut: down through what's solid there to the first air, then to the floor below it
+                y = Math.max(minY, Math.min(maxY - 1, top));
+                while (y > minY && !s.getBlockType(x, y, z).isAir()) y--;
+            }
+            while (y > minY && s.getBlockType(x, y, z).isAir()) y--;
+            org.bukkit.Material m = s.getBlockType(x, y, z);
+            if (m.isAir()) { st[i] = 255; ys[i] = y; continue; }
+            st[i] = id.apply(s.getBlockData(x, y, z)); ys[i] = y;
+            String bn = biomeNames.computeIfAbsent(s.getBiome(x, y, z), SeedcraftLive::biomeName);
+            bi[i] = bids.computeIfAbsent(bn, k -> { bpal.add(k); return bpal.size() - 1; });
+            if (m == org.bukkit.Material.WATER) { int d = 0; while (d < 12 && y - d >= minY && s.getBlockType(x, y - d, z) == org.bukkit.Material.WATER) d++; dep[i] = d; }
+            if (!m.isSolid() && m != org.bukkit.Material.WATER && m != org.bukkit.Material.LAVA) {
+                int y2 = y - 1;
+                while (y2 > minY) { org.bukkit.Material m2 = s.getBlockType(x, y2, z); if (m2.isSolid() || m2 == org.bukkit.Material.WATER || m2 == org.bukkit.Material.LAVA) break; y2--; }
+                alt.add(new int[]{i, id.apply(s.getBlockData(x, y2, z)), y2});
+            }
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (DataOutputStream o = new DataOutputStream(new DeflaterOutputStream(bytes))) {
+            o.writeByte(1);
+            o.writeShort(pal.size()); for (String p : pal) o.writeUTF(p);
+            o.writeShort(bpal.size()); for (String p : bpal) o.writeUTF(p);
+            for (int i = 0; i < 256; i++) { o.writeByte(st[i] > 254 ? 255 : st[i]); o.writeShort(ys[i]); o.writeByte(bi[i]); o.writeByte(dep[i]); }
+            o.writeShort(alt.size());
+            for (int[] a : alt) { o.writeByte(a[0]); o.writeByte(a[1] > 254 ? 255 : a[1]); o.writeShort(a[2]); }
         }
         return bytes.toByteArray();
     }

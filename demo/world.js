@@ -803,6 +803,40 @@ async function ensureSaved(world, m) {
     return !!r;
 }
 
+/** 'summary' job: a live server's map summary of a chunk (the plugin's summary(), remote-blocks.js) → its 16 x 16 map
+ *  colours, drawn as savedChunk draws a whole chunk's: the top block with a colour (the plugin's second choice where its
+ *  first has none here), tinted for its biome, lighter or darker where it steps up or down, water darker with depth. */
+async function summaryJob(world, m) {
+    if (!world.exact || !world.A || !A?.stateTopColor) return {msg: {id: m.id, failed: true, error: 'summary: no block assets yet'}, transfer: []};
+    let raw;
+    try { raw = new Uint8Array(await new Response(new Blob([m.body]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()); }
+    catch { return {msg: {id: m.id, rgba: null}, transfer: []}; }
+    const dv = new DataView(raw.buffer), td = new TextDecoder();
+    let o = 1;   // (byte 0: the format, 1)
+    const u8 = () => raw[o++], u16 = () => { const v = dv.getUint16(o); o += 2; return v; }, i16 = () => { const v = dv.getInt16(o); o += 2; return v; };
+    const utf = () => { const n = u16(), s = td.decode(raw.subarray(o, o + n)); o += n; return s; };
+    const known = world.savedNames ??= new Map(), water = new Set();
+    const states = Array.from({length: u16()}, () => {
+        const k = utf(); let v = known.get(k);
+        if (v === undefined) known.set(k, v = world.resolveName(k));
+        if (k.startsWith('minecraft:water')) water.add(v);
+        return v;
+    });
+    const biomes = Array.from({length: u16()}, () => vbIndex.get(utf()) ?? 0);
+    const st = new Uint16Array(256), hgt = new Int16Array(256), bio = new Uint8Array(256), dep = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) { const s = u8(); st[i] = s === 255 ? 0 : states[s] ?? 0; hgt[i] = i16(); bio[i] = biomes[u8()] ?? 0; dep[i] = u8(); }
+    const tc = A.stateTopColor, bare = s => !s || !(tc[s * 3] | tc[s * 3 + 1] | tc[s * 3 + 2]);
+    for (let n = u16(); n-- > 0;) { const i = u8(), s = u8(), y = i16(); if (bare(st[i]) && s !== 255) { st[i] = states[s] ?? 0; hgt[i] = y; } }
+    const rgba = new Uint8ClampedArray(1024);
+    for (let i = 0; i < 256; i++) {
+        const x = i & 15, y = hgt[i], c = colorOf(st[i], bio[i]), nb = i >= 16 ? hgt[i - 16] : x ? hgt[i - 1] : y;
+        let sh = y > nb ? 1.12 : y < nb ? 0.84 : 1;
+        if (water.has(st[i])) sh = Math.max(0.55, 1.05 - dep[i] * 0.045);
+        rgba[i * 4] = c[0] * sh; rgba[i * 4 + 1] = c[1] * sh; rgba[i * 4 + 2] = c[2] * sh; rgba[i * 4 + 3] = 255;
+    }
+    return {msg: {id: m.id, rgba}, transfer: [rgba.buffer]};
+}
+
 // ---- far LOD: a sampled heightfield tile ------------------------------------------------------------
 function colorOf(state, biome) {
     const c = [A.stateTopColor[state * 3], A.stateTopColor[state * 3 + 1], A.stateTopColor[state * 3 + 2]], t = A.stateTopTint[state];
@@ -931,6 +965,7 @@ async function runJob0(world, m) {
     // stage's set-up (world.ready: decorator, structures) is only awaited when something has to be generated.
     let need = true;
     if (m.type === 'saved') return savedJob(world, m);
+    if (m.type === 'summary') return summaryJob(world, m);
     // a chunk of the visitor's save (save-blocks.js): adopted again here if this worker no longer has it
     const ownSaved = m.type === 'chunk' && world.exact && !!m.savedKey && await ensureSaved(world, m);
     // (neither kept here nor sent: never the generated chunk in its place; the page sends it again with its bytes)
