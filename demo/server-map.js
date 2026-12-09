@@ -98,13 +98,18 @@ $('holdForm').addEventListener('submit', e => {
 // the link: from the address bar (where it's then removed), else this tab's last one
 const LINK_STORE = 'seedcraft-server-link';
 const parseLink = text => { const q = new URLSearchParams(String(text).replace(/^[^#]*#/, '')), s = q.get('s'), k = q.get('k'); return s && k ? {s, k} : null; };
-let link = parseLink(location.hash);
-if (link) {
+/** A link in the address bar: taken out of it at once (the rest of the address stays) and kept for this tab; null if none. */
+function linkFromAddress() {
+    const l = parseLink(location.hash); if (!l) return null;
     const h = new URLSearchParams(location.hash.slice(1)); h.delete('s'); h.delete('k');
     try { history.replaceState(null, '', h.size ? '#' + h : location.pathname); } catch { /* sandbox */ }
-    try { sessionStorage.setItem(LINK_STORE, JSON.stringify(link)); } catch { /* storage off */ }
-} else { try { link = JSON.parse(sessionStorage.getItem(LINK_STORE) ?? 'null'); } catch { link = null; } }
-if (link) $('serverLink').value = `${location.origin}/server-map/#s=${link.s}&k=${link.k}`;
+    try { sessionStorage.setItem(LINK_STORE, JSON.stringify(l)); } catch { /* storage off */ }
+    return l;
+}
+const linkText = l => `${location.origin}/server-map/#s=${l.s}&k=${l.k}`;
+let link = linkFromAddress();
+if (!link) { try { link = JSON.parse(sessionStorage.getItem(LINK_STORE) ?? 'null'); } catch { link = null; } }
+if (link) $('serverLink').value = linkText(link);
 
 let remote = null, conn = null, statusTimer = 0, connState = '';
 const status = t => { $('serverStatus').textContent = t; button(); hold(); };
@@ -457,14 +462,17 @@ function drawFace(bmp, c) {
 // ---- connecting -------------------------------------------------------------------------------------------------------------
 // Through Seedcraft's relay at this site's own /api/relay/ (same origin). It reconnects by itself; while the server is away
 // the holding screen hides the world and the players are cleared.
+let connects = 0;   // (a newer connect() wins over one still starting)
 async function connect() {
-    const l = parseLink($('serverLink').value.trim());
+    const my = ++connects, l = parseLink($('serverLink').value.trim());
     if (!l || !/^[A-Za-z0-9_-]{22}$/.test(l.s)) { status('Paste the whole link that /seedcraft link gives on your server.'); return; }
     try { sessionStorage.setItem(LINK_STORE, JSON.stringify(l)); } catch { /* storage off */ }
     while (!app()) await new Promise(r => setTimeout(r, 100));
+    if (my !== connects) return;
     conn?.close(); remote?.stop(); app().setSaveBlocks(null); players([]); remote = null; connState = 'connecting';
     status('Connecting…');
     const {openRemote, RelayConn} = await import('./remote-blocks.js');
+    if (my !== connects) return;
     const mine = conn = new RelayConn(l.s, l.k);
     globalThis.__serverMap.conn = mine;   // (traffic: bytesIn, msgsIn)
     let b;
@@ -486,6 +494,7 @@ async function connect() {
 }
 /** Disconnect: the relay connection closed and live updates stopped; the world is hidden (the holding screen) until connected again. */
 function disconnect() {
+    connects++;   // (and a connect() still starting stops)
     conn?.close(); conn = null; connState = 'off';
     if (following) follow(null);
     players([]);
@@ -494,3 +503,12 @@ function disconnect() {
 $('serverForm').addEventListener('submit', e => { e.preventDefault(); if (conn && !conn.closed) disconnect(); else connect(); });
 hold();
 if (link) connect();
+// a new link pasted into the address bar while the page is open (only the part after # changes, so the page doesn't load
+// again): the old link is let go and the new one connected, as if the page had opened with it. (The page's own changes to
+// the address, the view's x, z and distance, use replaceState, which fires no hashchange, and carry no link anyway.)
+addEventListener('hashchange', () => {
+    const l = linkFromAddress(); if (!l) return;
+    const same = conn && !conn.closed && conn.id === l.s && conn.key === l.k;
+    $('serverLink').value = linkText(l);
+    if (!same) connect();
+});
