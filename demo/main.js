@@ -1,6 +1,6 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
 import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
-import {compileAssets, jarSource, canonical, QUAD_GLSL} from './assets.js';
+import {compileAssets, jarSource, canonical, QUAD_GLSL, QUAD_LOW} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
@@ -586,7 +586,7 @@ void main() {
   float layer = ti.x;
   if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
   vUV = vec3(u / 512.0, v / 512.0, layer);
-  vHi = (fl & 8) != 0 ? 1 : 0;
+  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn)
   int tint = int(info.y + 0.5);
   vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
@@ -608,7 +608,8 @@ float curve(float l) {   // Minecraft's light curve, then its brightness setting
   return mix(b, 1.0 - g * g * g * g, 0.5);
 }
 void main() {
-  vec4 t = vHi == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
+  vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
+  if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
   if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
@@ -921,6 +922,51 @@ function faceBuffer(data) {
     const bytes = rows * FACE_W * 12; gpuBytes += bytes;
     return {tex: t, count: n, bytes};
 }
+/** A chunk's translucent faces (water, ice, stained glass…): on the GPU, and kept here too so they can be drawn back to front
+ *  (sortTranslucent). Blended in the mesher's order, a face further away that happened to be drawn later covered a nearer
+ *  one: on sea ice the water and ice bottoms of the next row showed over each block's top, a stripe along every row (#15). */
+function translucentFaces(data) {
+    const m = faceBuffer(data);
+    if (m) { m.data = data; m.out = null; m.cen = null; m.sortKey = ''; }
+    return m;
+}
+const QUAD_SPAN = 32768 - QUAD_LOW;
+/** Each face's centre in its chunk (x, y above MINY, z): its block plus the middle of its quad's corners (the quad table). */
+function faceCentres(m) {
+    const d = m.data, n = m.count, cen = new Float32Array(n * 3), qt = assets?.gpu?.quadTex;
+    for (let k = 0; k < n; k++) {
+        const a = d[k * 3], b = d[k * 3 + 1], ql = b & 0x7fff, q = ql < QUAD_LOW ? ql : ql + ((b >>> 20) & 4095) * QUAD_SPAN, o = q * 20;
+        let x = 0.5, y = 0.5, z = 0.5;
+        if (qt && o + 16 <= qt.length) { x = (qt[o] + qt[o + 4] + qt[o + 8] + qt[o + 12]) / 4; y = (qt[o + 1] + qt[o + 5] + qt[o + 9] + qt[o + 13]) / 4; z = (qt[o + 2] + qt[o + 6] + qt[o + 10] + qt[o + 14]) / 4; }
+        cen[k * 3] = (a & 15) + x; cen[k * 3 + 1] = (((a >>> 8) & 255) | ((b >>> 15) & 1) << 8) + y; cen[k * 3 + 2] = ((a >>> 4) & 15) + z;
+    }
+    return cen;
+}
+let sortKeys = new Float64Array(0);
+/** Order a chunk's translucent faces back to front from the camera (chunk-local x, y above MINY, z), as the game sorts its
+ *  translucent layer, and upload them again. Returns how many faces it sorted (0 when the last order still holds). */
+function sortTranslucent(m, lx, ly, lz) {
+    // the order only changes as the camera crosses face centres: sort again when it moves a block (further away, a few)
+    const dist = Math.hypot(lx - 8, lz - 8), step = dist < 48 ? 1 : dist < 160 ? 4 : 16;
+    const key = Math.floor(lx / step) + ',' + Math.floor(ly / step) + ',' + Math.floor(lz / step);
+    if (key === m.sortKey) return 0;
+    m.sortKey = key;
+    const n = m.count, d = m.data, cen = m.cen ??= faceCentres(m);
+    if (sortKeys.length < n) sortKeys = new Float64Array(Math.max(n, sortKeys.length * 2));
+    const keys = sortKeys.subarray(0, n);
+    for (let k = 0; k < n; k++) {   // squared distance (in 1/16ths) and the face's index in one number: a plain numeric sort
+        const dx = cen[k * 3] - lx, dy = cen[k * 3 + 1] - ly, dz = cen[k * 3 + 2] - lz;
+        keys[k] = Math.min(Math.round((dx * dx + dy * dy + dz * dz) * 16), 2 ** 32) * 1048576 + k;
+    }
+    keys.sort();
+    const out = m.out ??= new Uint32Array(n * 3);
+    for (let r = 0; r < n; r++) { const s = (keys[n - 1 - r] % 1048576) * 3, o = r * 3; out[o] = d[s]; out[o + 1] = d[s + 1]; out[o + 2] = d[s + 2]; }
+    const full = Math.floor(n / FACE_W), rest = n - full * FACE_W;
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, m.tex);
+    if (full) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FACE_W, full, gl.RGB_INTEGER, gl.UNSIGNED_INT, out, 0);
+    if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, full, rest, 1, gl.RGB_INTEGER, gl.UNSIGNED_INT, out, full * FACE_W * 3);
+    return n;
+}
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
 function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
@@ -947,7 +993,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: faceBuffer(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -2054,11 +2100,16 @@ function draw3D(c) {
         }
     }
     gpuEnd(); gpuBegin('translucent');
-    if (visible.length) {   // translucent: water, stained glass, ice — blended, no depth writes (holes: drawn solid)
-        gl.useProgram(faceProg.p); if (!holeTest) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+    if (visible.length) {
+        // translucent: water, stained glass, ice. As the game draws its translucent layer: chunks far to near, each chunk's faces
+        // back to front (sortTranslucent; the nearest chunks first while the frame's budget lasts), blended, writing depth, the
+        // back of a block's face culled (fluids keep both sides, to be seen from under water). Holes: drawn solid.
+        let budget = 60000;
+        for (const [ch, ox, oz] of visible) if (ch.water && ch.vis && budget > 0) budget -= sortTranslucent(ch.water, -ox, c.pos[1] - MINY, -oz);
+        gl.useProgram(faceProg.p); if (!holeTest) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
         gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
         gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
-        visible.sort((a, b) => (b[1] ** 2 + b[2] ** 2) - (a[1] ** 2 + a[2] ** 2));
+        visible.sort((a, b) => (b[1] + 8) ** 2 + (b[2] + 8) ** 2 - (a[1] + 8) ** 2 - (a[2] + 8) ** 2);
         for (const [ch, ox, oz] of visible) {
             if (!ch.water || !ch.vis) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal); gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
@@ -2289,6 +2340,29 @@ function switchDim(to) {
 }
 /** Controls that depend on the dimension: clouds (overworld only). */
 function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
+// the view in the link (x, z, dist, yaw, tilt, or fly=x,y,z,yaw,pitch: what the page reads at start), so a refresh or a copied
+// link comes back to the same place; written at most every 0.4 s, and only when it changed
+let viewLink = '', viewAt = 0;
+function linkView(now) {
+    if (now - viewAt < 400) return;
+    viewAt = now;
+    const p = new URLSearchParams(location.hash.slice(1)), set = (k, v, keep) => { if (keep) p.set(k, String(v)); else p.delete(k); };
+    if (fly) {
+        p.set('fly', [fly.x.toFixed(1), fly.y.toFixed(1), fly.z.toFixed(1), fly.yaw.toFixed(3), fly.pitch.toFixed(3)].map(Number).join(','));
+        for (const k of ['x', 'z', 'dist', 'yaw', 'tilt']) p.delete(k);
+    } else {
+        p.delete('fly');
+        // in 3D zoomed out past the switch-over height (it stays 3D until further out), a refresh at that height would open the
+        // map: just inside the 3D range instead, so it opens in 3D at almost the same zoom
+        const d = mode === '3d' ? Math.min(cam.dist, enterDist() - 2) : cam.dist;
+        p.set('x', String(Math.round(cam.x))); p.set('z', String(Math.round(cam.z))); p.set('dist', String(Math.round(d)));
+        set('yaw', +cam.yaw.toFixed(3), Math.abs(cam.yaw) > 1e-3); set('tilt', +cam.tiltBias.toFixed(3), cam.tiltBias > 1e-3);
+    }
+    const s = p.toString().replace(/%2C/g, ',');   // (plain commas in fly=…: easier to read and share)
+    if (s === viewLink) return;
+    viewLink = s;
+    try { history.replaceState(null, '', '#' + s); } catch { /* sandbox */ }
+}
 const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : WORLD_TYPE === 'flat' ? flatParams(FLAT_SPEC) : ''))); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
@@ -2564,6 +2638,7 @@ function frame(now) {
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
     drawMinimap(now, W, H, dpr);
+    linkView(now);
     globalThis.__markers?.frame({seed, dimension: DIMENSION, project: markerProjector(c, W, H)});   // markers.js: spawn, players
     if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
