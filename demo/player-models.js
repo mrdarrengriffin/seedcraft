@@ -10,8 +10,15 @@ layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) 
 uniform mat4 uVP, uModel; out vec2 vUv; out float vShade;
 void main() { vUv = uv; vShade = shade; gl_Position = uVP * uModel * vec4(p, 1.0); }`;
 const FS = `#version 300 es
-precision mediump float; in vec2 vUv; in float vShade; uniform sampler2D uTex; uniform bool uOuter; uniform float uLight; out vec4 o;
-void main() { vec4 c = texture(uTex, vUv); if (uOuter && c.a < 0.5) discard; o = vec4(c.rgb * vShade * uLight, 1.0); }`;
+precision mediump float; in vec2 vUv; in float vShade; uniform sampler2D uTex; uniform bool uOuter; uniform vec2 uSL; uniform float uDay; out vec4 o;
+float curve(float l) { float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b; return mix(b, 1.0 - g * g * g * g, 0.5); }
+void main() {
+  vec4 c = texture(uTex, vUv); if (uOuter && c.a < 0.5) discard;
+  // lit as the world's blocks are (main.js FACE_FS): the sky light and block light where the player's eyes are, through the
+  // game's light curve; torchlight warm, the sky by the time of day; never quite black
+  vec3 sky = vec3(curve(uSL.x)) * mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay), blk = vec3(curve(uSL.y)) * vec3(1.0, 0.85, 0.62);
+  o = vec4(c.rgb * vShade * max(max(sky, blk), vec3(0.09)), 1.0);
+}`;
 const UNIT = 8;   // (a texture unit main.js doesn't use)
 
 // ---- column-major 4x4 matrices -------------------------------------------------------------------------------------------
@@ -64,7 +71,7 @@ export function playerRenderer(gl) {
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
     const prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
-    const U = {}; for (const n of ['uVP', 'uModel', 'uTex', 'uOuter', 'uLight']) U[n] = gl.getUniformLocation(prog, n);
+    const U = {}; for (const n of ['uVP', 'uModel', 'uTex', 'uOuter', 'uSL', 'uDay']) U[n] = gl.getUniformLocation(prog, n);
     const mesh = data => {
         const vao = gl.createVertexArray(), buf = gl.createBuffer();
         gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
@@ -98,10 +105,11 @@ export function playerRenderer(gl) {
     };
 
     /** list: [{x, y (the feet), z, yaw, pitch (degrees, as the game), walk (0-1: how much they're walking), phase (the stride's,
-     *  radians), swing (0-1 through an arm swing, or 0), sneak, lie (0-1: lying flat), glide, swim, skin: {img, slim, cape}}] */
-    return function draw(c, list, light = 1) {
+     *  radians), swing (0-1 through an arm swing, or 0), sneak, lie (0-1: lying flat), glide, swim, sky and block (the light
+     *  levels 0-15 where they are; full daylight if not known), skin: {img, slim, cape}}]; day: the sun (0-1, main.js uDay) */
+    return function draw(c, list, day = 1) {
         if (!list.length) return;
-        gl.useProgram(prog); gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform1i(U.uTex, UNIT); gl.uniform1f(U.uLight, light);
+        gl.useProgram(prog); gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform1i(U.uTex, UNIT); gl.uniform1f(U.uDay, day);
         gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND); gl.depthMask(true); gl.activeTexture(gl.TEXTURE0 + UNIT);
         for (const P of list) {
             if (!P.skin?.img) continue;
@@ -122,6 +130,7 @@ export function playerRenderer(gl) {
                 rightArm: mul(rotZ(-out), rotX(rx)), leftArm: mul(rotZ(out), rotX(lx)),
                 rightLeg: mul(rotZ(-spread), rotX(legs)), leftLeg: mul(rotZ(spread), rotX(-legs))};
             const off = sn ? {head: [0, -4.2, 0], body: [0, -3.2, 0], rightArm: [0, -3.2, 0], leftArm: [0, -3.2, 0], rightLeg: [0, -0.2, -4], leftLeg: [0, -0.2, -4]} : {};
+            gl.uniform2f(U.uSL, P.sky ?? 15, P.block ?? 0);
             gl.bindTexture(gl.TEXTURE_2D, tex(P.skin.img));
             for (const {p, inner, outer} of modelOf(!!P.skin.slim)) {
                 const r = rot[p.name], o = off[p.name];

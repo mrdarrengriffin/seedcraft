@@ -559,6 +559,9 @@ public final class SeedcraftLive extends JavaPlugin {
             if (p.isGliding()) s.append(",\"glide\":true");
             if (p.isSwimming()) s.append(",\"swim\":true");
             if (p.isSprinting()) s.append(",\"sprint\":true");
+            // the light where their eyes are (sky, block; 0-15), so the page lights the model as the game does: by torches in a cave
+            Block eye = p.getEyeLocation().getBlock();
+            s.append(",\"light\":[").append(eye.getLightFromSky()).append(',').append(eye.getLightFromBlocks()).append(']');
             var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
             if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
             if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));

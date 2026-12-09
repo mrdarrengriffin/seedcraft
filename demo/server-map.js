@@ -188,6 +188,7 @@ function players(list, t) {
         else if (last && st - last.t > 300) s.push({...last, t: st - 100});   // (moving again after a pause: from where they stood)
         if (!last || st > last.t) s.push(smp);
         P.dim = p.dim;
+        if (p.light) P.light = p.light;   // [sky, block]: the light where their eyes are (the plugin's), for the 3D model
         while (s.length > 2 && s[1].t < st - 2000) s.shift();
         P.rowInfo.textContent = where(smp, p.dim);
     }
@@ -309,10 +310,10 @@ globalThis.__draw3dExtra = (gl, c, dim) => {
     for (const P of people.values()) {
         const q = P.now; if (!q || P.dim !== dim || !P.skin) continue;
         const swing = P.swingAt && now >= P.swingAt && now < P.swingAt + 300 ? (now - P.swingAt) / 300 : 0;   // (0-1 through a swing)
-        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk ?? 0, phase: P.phase ?? 0, swing, sneak: !!q.sneak, lie: P.lie ?? 0, glide: !!q.glide, swim: !!q.swim,
+        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk ?? 0, phase: P.phase ?? 0, swing, sneak: !!q.sneak, lie: P.lie ?? 0, glide: !!q.glide, swim: !!q.swim, sky: P.light?.[0], block: P.light?.[1],
             skin: {img: P.skin.bmp, slim: P.skin.slim, cape: P.skin.cape}});
     }
-    drawPlayers(c, list, Math.max(0.35, app()?.sun ?? 1));
+    drawPlayers(c, list, app()?.sun ?? 1);
 };
 // the face: the skin's 8 x 8 face and its hat layer, from the server's profile (textures.minecraft.net sends CORS), or the
 // game's default skin for the player's UUID (read from Mojang's jar in this browser, as the player tool does)
