@@ -91,8 +91,8 @@ const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, d
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
-let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
-const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
+let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
+const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0', auto3d: store.get('seedx-auto3d') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
 // small devices (fewer workers and less memory there)
 const FAR_STEPS = [0, 32, 64, 128, 256, 512];
@@ -1178,7 +1178,7 @@ function schedule(c, W, H) {
     desiredChunkKeys = []; nearExact = {have: 0, want: 0};
     const conducting = useConductor(), targets = [], targetSeen = new Set();
     // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
-    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST;
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (opts.auto3d || ask3d);
     // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
     // chunks (the renderer's block ids) wait for the block assets
     const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
@@ -2372,6 +2372,10 @@ $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed'
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
 $('clouds').checked = opts.clouds; syncDimUI();   // only the overworld has clouds
  $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
+// automatic 3D (on by default): zooming in close on the map opens the 3D view. Off, the map stays 2D at every zoom (down to
+// MIN_DIST); the 3D and Fly buttons still open 3D
+$('auto3d').checked = opts.auto3d;
+$('auto3d').onchange = () => { opts.auto3d = $('auto3d').checked; store.set('seedx-auto3d', opts.auto3d ? '1' : '0'); };
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
@@ -2382,8 +2386,8 @@ const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 
 setFov(fovDeg);
 $('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
 $('ssaa').checked = opts.ssaa; $('ssaa').onchange = () => { opts.ssaa = $('ssaa').checked; };
-$('flyin').onclick = () => { exitFly(); flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
-$('flyout').onclick = () => { exitFly(); flight = {from: cam.dist, to: 4000, t0: performance.now(), ms: 2500}; cam.tiltBias = 0; };
+$('flyin').onclick = () => { exitFly(); ask3d = true; flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
+$('flyout').onclick = () => { exitFly(); ask3d = false; enterAskedAt = 0; flight = {from: cam.dist, to: 4000, t0: performance.now(), ms: 2500}; cam.tiltBias = 0; };
 $('flyMode').onclick = () => { fly ? exitFly() : enterFly(); };
 $('bench').onclick = () => {
     if (mode !== '3d' || (!fly && cam.dist > EXACT_DIST)) { stats.benchResult = 'Zoom into 3D first (Fly in), then run the benchmark.'; return; }
@@ -2603,7 +2607,7 @@ function frame(now) {
         ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
-        if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
+        if (mode === '2d' && cam.dist < enterDist() && (opts.auto3d || ask3d) && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
             if (!assets) enterAskedAt = now;   // (the safety timeout below counts from when the block assets are in)
             // exact: every chunk near the target in, so the 3D view never opens on coarse voxels near the camera; the far view's
@@ -2615,12 +2619,12 @@ function frame(now) {
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
             if (assets && ready) {
                 globalThis.__enterWhy = {conductor: useConductor(), exact, reg: !!pool?.reg, exactIn, nearTilesReady, waited: Math.round(now - enterAskedAt), near: {...nearExact}};   // (load-timing / diagnostics)
-                mode = '3d'; enterAskedAt = 0; mark('enter3d');
+                mode = '3d'; enterAskedAt = 0; ask3d = false; mark('enter3d');
                 if (entryWant < cam.dist - 1) flight = {t0: now, ms: 900, from: cam.dist, to: entryWant};
                 entryWant = null;
             } else if (cam.dist < enterDist() - 1) { flight = null; cam.dist = enterDist() - 1; }
         }
-        else { enterAskedAt = 0; entryWant = null; }
+        else { enterAskedAt = 0; entryWant = null; if (!flight) ask3d = false; }   // (the 3D button's request lasts its flight)
         if (mode === '3d' && cam.dist > exitDist() && !cam.yaw && !cam.tiltBias) mode = '2d';   // (once north-up and top-down)
     }
     fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));
