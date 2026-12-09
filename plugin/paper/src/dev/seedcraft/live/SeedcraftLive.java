@@ -136,9 +136,20 @@ public final class SeedcraftLive extends JavaPlugin {
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         String sub = args.length > 0 ? args[0].toLowerCase() : "status";
         if (sub.equals("verify")) { verify(sender, args.length > 1 ? args[1] : ""); return true; }
-        if (!sender.isOp()) { sender.sendMessage("Only operators can use /seedcraft " + sub + ". /seedcraft verify <code> signs the map in as you."); return true; }
+        // a player's own link (if they're allowed to view: the allow setting), and revoking their own
+        if (sender instanceof Player pl && (sub.equals("link") || (sub.equals("revoke") && args.length < 2))) {
+            if (sub.equals("link")) playerLink(pl); else revokePlayer(sender, pl.getUniqueId(), pl.getName(), true);
+            return true;
+        }
+        if (!sender.isOp()) { sender.sendMessage("Only operators can use /seedcraft " + sub + ". /seedcraft link gives you your own link; /seedcraft verify <code> signs the map in as you."); return true; }
+        if (sub.equals("revoke") && args.length > 1 && !args[1].equalsIgnoreCase("all")) {
+            org.bukkit.OfflinePlayer t = Bukkit.getOfflinePlayerIfCached(args[1]);
+            if (t == null) { sender.sendMessage("Seedcraft: no player called " + args[1] + " has been on this server."); return true; }
+            revokePlayer(sender, t.getUniqueId(), t.getName(), false);
+            return true;
+        }
         switch (sub) {
-            case "link" -> {
+            case "link" -> {   // (the console: the server's own link, which doesn't expire)
                 if (linkSecret.isEmpty()) {
                     linkSecret = RelayLink.random(32); linkKey = RelayLink.random(18);
                     saveLink();
@@ -170,12 +181,16 @@ public final class SeedcraftLive extends JavaPlugin {
                 else if (relay != null && relay.connected()) sender.sendMessage("Seedcraft: connected to " + origin() + ", " + viewers + " viewing (access: " + access() + ", allow: " + String.join(", ", allowList()) + ").");
                 else sender.sendMessage("Seedcraft: not connected" + (relay != null && relay.problem() != null ? ": " + relay.problem() : "") + ". Retrying by itself.");
             }
-            default -> sender.sendMessage("Usage: /seedcraft link | revoke | status | verify <code>");
+            default -> sender.sendMessage("Usage: /seedcraft link | revoke [player | all] | status | verify <code>");
         }
         return true;
     }
     @Override public List<String> onTabComplete(CommandSender sender, Command cmd, String label, String[] args) {
-        List<String> subs = sender.isOp() ? List.of("link", "revoke", "status", "verify") : List.of("verify");
+        List<String> subs = sender.isOp() ? List.of("link", "revoke", "status", "verify") : List.of("link", "revoke", "verify");
+        if (args.length == 2 && args[0].equalsIgnoreCase("revoke") && sender.isOp()) {
+            List<String> names = new ArrayList<>(List.of("all")); for (Token t : tokens.values()) if (!names.contains(t.name())) names.add(t.name());
+            return names.stream().filter(s -> s.toLowerCase().startsWith(args[1].toLowerCase())).toList();
+        }
         return args.length == 1 ? subs.stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList() : List.of();
     }
     private void saveLink() {
@@ -268,6 +283,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private final Map<Integer, java.util.UUID> who = new ConcurrentHashMap<>();   // page -> the player it's signed in as
     private final Map<String, Code> codes = new ConcurrentHashMap<>();      // a code shown on a page -> that page
     private static final long CODE_MS = 120_000, GONE_MS = 30L * 86_400_000;
+    private int rechecks;
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // (no 0/O or 1/I)
 
     private String access() { String a = getConfig().getString("access", "key").trim().toLowerCase(); return a.equals("public") || a.equals("verify") ? a : "key"; }
@@ -297,6 +313,7 @@ public final class SeedcraftLive extends JavaPlugin {
         String mode = access();
         if (!kh.isEmpty() && !mode.equals("public") && kh.equals(RelayLink.hex(RelayLink.sha256(linkKey)))) { if (!again) admit(v, null, null); return; }   // (the server's link)
         Token t = kh.isEmpty() ? null : tokens.get(kh);
+        if (t != null && !mode.equals("public") && expired(t)) { endTokens(t.uuid(), true); deny(v, 4010, "This link has expired"); return; }
         if (t != null && !mode.equals("public")) {
             org.bukkit.OfflinePlayer p = Bukkit.getOfflinePlayer(t.uuid());
             Object[] no = refusal(p);
@@ -318,6 +335,64 @@ public final class SeedcraftLive extends JavaPlugin {
             return;
         }
         deny(v, 4003, mode.equals("key") ? "This map needs a link with its key: ask an operator for one (/seedcraft link)" : "Signed out: sign in again");
+    }
+    // ---- a player's own link, and links that expire --------------------------------------------------------------------
+    // /seedcraft link in game gives that player a link of their own (access: key; with public or verify the server's link
+    // is the same for everyone), if the allow setting lets them view. Every key given to a player (their link, or a browser
+    // they verified) stops working once they haven't been on the server for link-expiry-days (30 by default; 0: never):
+    // it's revoked by itself, and a page opening it is told it has expired.
+    private void playerLink(Player p) {
+        Object[] no = refusal(p);
+        if (no != null) { p.sendMessage("Seedcraft: " + no[1] + ", so there's no link for you."); return; }
+        if (linkSecret.isEmpty()) {   // (not shared yet: an operator's /seedcraft link shares it, and gives them their own link)
+            if (!p.isOp()) { p.sendMessage("Seedcraft: the map isn't shared yet: an operator runs /seedcraft link first."); return; }
+            linkSecret = RelayLink.random(32); linkKey = RelayLink.random(18); saveLink(); connect();
+        }
+        if (relay == null || !relay.connected()) connect();
+        String url;
+        if (access().equals("key")) {
+            Token mine = null; for (Token t : tokens.values()) if (t.uuid().equals(p.getUniqueId()) && "link".equals(t.kind()) && t.key() != null) mine = t;
+            if (mine == null) {
+                String key = RelayLink.random(18);
+                tokens.put(RelayLink.hex(RelayLink.sha256(key)), mine = new Token(p.getUniqueId(), p.getName(), System.currentTimeMillis(), "link", key));
+                saveLink();
+            }
+            url = origin() + "/server-map/#s=" + RelayLink.linkId(linkSecret) + "&k=" + mine.key();
+        } else url = linkUrl();
+        int days = expiryDays();
+        p.sendMessage(net.kyori.adventure.text.Component.text("Seedcraft: ")
+            .append(net.kyori.adventure.text.Component.text("[Open the map]", net.kyori.adventure.text.format.NamedTextColor.GREEN)
+                .clickEvent(net.kyori.adventure.text.event.ClickEvent.openUrl(url))
+                .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(net.kyori.adventure.text.Component.text(
+                    "Your own link to this world on the Seedcraft Server map. Anyone you give it to can see the map as you can. "
+                    + (days > 0 ? "It stops working once you haven't been on the server for " + days + " days. " : "") + "/seedcraft revoke ends it.")))));
+    }
+    private int expiryDays() { return Math.max(0, getConfig().getInt("link-expiry-days", 30)); }
+    /** Every key given to a player ends (revoked, or expired); their pages are let go. */
+    private void revokePlayer(CommandSender sender, java.util.UUID uuid, String name, boolean own) {
+        int n = endTokens(uuid, false);
+        if (sender != null) sender.sendMessage("Seedcraft: " + (n == 0 ? (own ? "you have" : name + " has") + " no links or sign-ins to revoke."
+            : (own ? "your" : name + "'s") + " link" + (n == 1 ? " is" : "s and sign-ins are") + " revoked; anyone viewing with " + (n == 1 ? "it" : "them") + " was disconnected."));
+    }
+    private int endTokens(java.util.UUID uuid, boolean expired) {
+        int n = 0; long now = System.currentTimeMillis();
+        for (var it = tokens.entrySet().iterator(); it.hasNext(); ) {
+            var e = it.next();
+            if (!e.getValue().uuid().equals(uuid)) continue;
+            it.remove(); gone.put(e.getKey(), new long[]{now, expired ? 1 : 0}); n++;
+        }
+        for (var e : who.entrySet()) if (e.getValue().equals(uuid)) deny(e.getKey(), expired ? 4010 : 4001, expired ? "This link has expired" : "This link was revoked");
+        if (n > 0) saveLink();
+        return n;
+    }
+    /** Whether a player's keys have expired: not on the server for link-expiry-days (counted from their last visit, or from
+     *  when the key was made if that's later). */
+    private boolean expired(Token t) {
+        int days = expiryDays(); if (days == 0) return false;
+        org.bukkit.OfflinePlayer p = Bukkit.getOfflinePlayer(t.uuid());
+        if (p.isOnline()) return false;
+        long last = Math.max(p.getLastSeen(), t.made());
+        return System.currentTimeMillis() - last > days * 86_400_000L;
     }
     /** /seedcraft verify <code>: the page showing that code is signed in as this player (if they're allowed to view). */
     private void verify(CommandSender sender, String code) {
@@ -344,6 +419,11 @@ public final class SeedcraftLive extends JavaPlugin {
         }
         long now = System.currentTimeMillis();
         codes.values().removeIf(c -> c.until() < now);
+        if (++rechecks % 12 == 0) {   // (each minute: keys of players who haven't been on for link-expiry-days)
+            java.util.Set<java.util.UUID> old = new java.util.HashSet<>();
+            for (Token t : tokens.values()) if (expired(t)) old.add(t.uuid());
+            for (var u : old) { endTokens(u, true); getLogger().info("Seedcraft: the map links of " + Bukkit.getOfflinePlayer(u).getName() + " expired (not on the server for " + expiryDays() + " days)"); }
+        }
         if (gone.values().removeIf(g -> now - g[0] > GONE_MS)) saveLink();
     }
 

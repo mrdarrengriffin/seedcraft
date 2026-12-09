@@ -13,6 +13,9 @@ players: true
 #   verify  the map shows a short code; typing /seedcraft verify <code> in game signs that browser in as that player.
 #           Nothing about the player's connection or address is kept or compared.
 access: key
-# with access: verify, which players may sign in (several, comma-separated: all must hold): everyone, whitelisted,
-# online (only while they're on the server), op
+# which players may have their own link (/seedcraft link in game) or sign in (access: verify); several, comma-separated,
+# must all hold: everyone, whitelisted, online (only while they're on the server), op
 allow: op
+# a player's own link, and any browser they signed in, stops working once they haven't been on the server for this many
+# days (0: never). The link /seedcraft link gives in the console doesn't expire
+link-expiry-days: 30
