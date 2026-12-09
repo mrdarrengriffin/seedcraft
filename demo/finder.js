@@ -352,6 +352,10 @@ const flashAt = (st, color, s = structById.get(st.id)?.set ?? setById.get(st.set
 let drawn = [], drawnDpr = 1;        // the markers on the map last frame: {x, y (device px), st, s} — for picking one with a tap
 let selected = null;   // the set whose results are open
 let results = [];      // the open set's nearest starts, drawn numbered on the map
+// → on a row steps to the nearest structure not yet visited, and ← back: one trail per seed, dimension, set and variant filter
+const trails = new Map();   // key → {list: [start], at: index of the one shown}
+const trailOf = s => { const a = app(), k = `${a?.seed}|${a?.dimension}|${s.key}|${filterOf(s)}`; if (!trails.has(k)) trails.set(k, {list: [], at: -1}); return trails.get(k); };
+const sameStart = (a, b) => a.cx === b.cx && a.cz === b.cz && a.id === b.id;
 const structUI = {
     root: null,
     mount() {
@@ -393,7 +397,8 @@ const structUI = {
             li.innerHTML = `<label class="check"><input type="checkbox"${H.has(uidOf(s)) ? '' : ' checked'} aria-label="Show ${esc(s.label)} on the map"><span class="box" aria-hidden="true"></span></label>
                 <img alt="" class="icon"><button class="fl-name" type="button" aria-expanded="${selected === s}" data-tip="${esc(s.label)}${s.under ? '\nUnderground' : ''}\nShow the nearest, /locate and variants">${esc(s.label)}${fl ? `<span class="fl-tag">${esc(fl)}</span>` : ''}</button>
                 <span class="dot${s.under ? ' under' : ''}" aria-hidden="true"></span>
-                <button class="btn ghost square go" type="button" aria-label="Go to the nearest ${esc(s.label)}" data-tip="Go to the nearest">→</button>`;
+                ${trailOf(s).at > 0 ? `<button class="btn ghost square back" type="button" aria-label="Back to the previous ${esc(s.label)}" data-tip="Back to the previous one">←</button>` : ''}
+                <button class="btn ghost square go" type="button" aria-label="Go to the next nearest ${esc(s.label)}" data-tip="${trailOf(s).list.length ? 'Go to the next nearest' : 'Go to the nearest'}">→</button>`;
             li.querySelector('img').src = iconFor(s.icon, s.color);
             li.style.setProperty('--dot', s.color);
             li.querySelector('input').addEventListener('change', e => {
@@ -402,6 +407,7 @@ const structUI = {
             });
             li.querySelector('.fl-name').addEventListener('click', () => { if (selected === s) this.close(); else this.open(s); });
             li.querySelector('.go').addEventListener('click', e => this.goNearest(s, e.currentTarget));
+            li.querySelector('.back')?.addEventListener('click', () => this.goBack(s));
             return li;
         }));
     },
@@ -442,20 +448,35 @@ const structUI = {
         });
         ui()?.showSection?.('structs');   // the panel sits above the list: in view with the section's top (phones: the sheet)
     },
-    /** → on a row: the nearest one, fast (one worker job). A spinner while it searches; click again to cancel. */
+    /** → on a row: forward along the trail if ← went back, otherwise the nearest one not yet visited (fast, one worker job).
+     *  A spinner while it searches; click again to cancel. */
     async goNearest(s, btn) {
         if (btn.classList.contains('busy')) { searchToken++; return; }   // the second click cancels
+        const h = trailOf(s);
+        if (h.at < h.list.length - 1) { this.step(s, h, h.at + 1); return; }
         btn.classList.add('busy'); btn.innerHTML = '<span class="fl-spin" aria-hidden="true"></span>'; btn.setAttribute('aria-label', 'Searching… click to cancel'); btn.dataset.tip = 'Searching… click to cancel';
         const token = ++searchToken, o = origin();
         try {
-            const r = await nearestFast(s, o.x, o.z, 1, token);
+            const r = await nearestFast(s, o.x, o.z, h.list.length + 1, token);   // one more than visited: at least one is new
             if (!r) return;
-            if (!r.starts.length) { ui()?.say(`No ${s.label} within ${nf.format(Math.round(r.reach))} blocks.`, 'warn'); return; }
-            const st = r.starts[0];
+            const st = r.starts.find(v => !h.list.some(w => sameStart(v, w)));
+            if (!st) { ui()?.say(`No ${h.list.length ? 'other ' : ''}${s.label} within ${nf.format(Math.round(r.reach))} blocks.`, 'warn'); return; }
+            h.list.push(st); h.at = h.list.length - 1;
             go(st.x, st.z, s.under ? 1400 : 700);
             flashAt(st, s.color);
-            ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.x, st.z).word}`);
-        } finally { btn.classList.remove('busy'); btn.textContent = '→'; btn.setAttribute('aria-label', `Go to the nearest ${s.label}`); btn.dataset.tip = 'Go to the nearest'; }
+            ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${nf.format(Math.round(st.d))} blocks ${bearing(o.x, o.z, st.x, st.z).word}${h.at ? ` · ${h.at + 1} visited, ← goes back` : ''}`);
+        } finally { btn.classList.remove('busy'); btn.textContent = '→'; this.list(); }
+    },
+    /** ← on a row: the previous structure on its trail. */
+    goBack(s) { const h = trailOf(s); if (h.at > 0) this.step(s, h, h.at - 1); },
+    step(s, h, i) {
+        searchToken++;
+        h.at = i;
+        const st = h.list[i];
+        go(st.x, st.z, s.under ? 1400 : 700);
+        flashAt(st, s.color);
+        ui()?.say(`${label(st)} at ${st.x}, ${st.z} · ${i + 1} of ${h.list.length} visited`);
+        this.list();
     },
     /** The results panel for one set: variant filter, the game's /locate answer, the nearest N. */
     async open(s, o = origin(), N = 10) {
