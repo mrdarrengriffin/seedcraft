@@ -18,7 +18,7 @@ outer: while (performance.now() < end) {
   for (; U < 65536; U++) {
     if ((U & 63) === 0 && performance.now() > end) break outer;
     const r = S.evalSeed(lay, U); covered++; full++;
-    if (r) { found.push(r); console.log('MATCH', r.seed, 'spawn', r.spawn.join(' '), r.stage, r.items.map(i => `${i.label} ${i.x},${i.z} d${i.d ?? ''}${i.area ? ' area ' + i.area : ''}`).join(' | ')); }
+    if (r) { found.push(r); console.log('MATCH', r.seed, r.score ? `score ${r.score.got}/${r.score.of}` : '', 'spawn', r.spawn.join(' '), r.stage, r.items.map(i => `${i.label} ${i.x},${i.z} d${i.d ?? ''}${i.area ? ' area ' + i.area : ''}`).join(' | ')); }
   }
   L++; U = 0;
 }
