@@ -173,7 +173,7 @@ export function mineshaft(ctx, def) {
     const target = surface <= ctx.seaLevel ? ctx.seaLevel : r.nextIntBound(surface - ctx.seaLevel + 1) + ctx.seaLevel;
     dy = target - c[1];
     builder.offsetY(dy);
-  } else dy = builder.moveBelowSeaLevel(ctx.seaLevel, ctx.minY, r, 10);
+  } else dy = builder.moveBelowSeaLevel(ctx.seaLevel, ctx.genMinY, r, 10);   // ChunkGenerator.getMinY (a superflat world: 0)
   return { pos: [ctx.minX + 8, 50 + dy, ctx.minZ], pieces: builder.pieces };
 }
 export { MSPiece, Corridor, Crossing, Stairs, Room };

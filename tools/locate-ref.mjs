@@ -31,11 +31,14 @@ const BY_DIM = {
 const queries = qFile ? fs.readFileSync(qFile, 'utf8').split('\n').map(l => l.trim()).filter(Boolean)
   : BY_DIM[DIM][0].flatMap(([x, y, z]) => BY_DIM[DIM][1].map(w => `${x} ${y} ${z} ${w}`));
 
-const dir = path.join(TOOLS, `server-locate-${seed}`);
+// LEVEL_TYPE=flat (large_biomes, amplified…): a world of that type, in its own folder (server-locate-<seed>-<type>)
+const LEVEL_TYPE = process.env.LEVEL_TYPE ?? null;
+const dir = path.join(TOOLS, `server-locate-${seed}${LEVEL_TYPE ? '-' + LEVEL_TYPE : ''}`);
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by the user for local reference generation
 fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=2', 'simulation-distance=2',
-  'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
+  'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1',
+  ...(LEVEL_TYPE ? [`level-type=minecraft\\:${LEVEL_TYPE}`] : [])].join('\n') + '\n');
 const jdk = fs.readdirSync(TOOLS).find(n => n.startsWith('jdk-25'));
 const p = spawn(path.join(TOOLS, jdk, 'bin/java.exe'), ['-Xmx2G', '-jar', path.join(TOOLS, 'server-26.3.jar'), '--nogui'], { cwd: dir });
 const out = [], t0 = Date.now();

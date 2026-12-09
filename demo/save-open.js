@@ -7,6 +7,7 @@
 // the page (main.js starts again with the new #version / #type); what was read crosses that one reload in sessionStorage and
 // is deleted as soon as it's read back.
 import {setMarkers} from './markers.js';
+import {flatParams, flatSpecOf} from './exact.js';
 import {track} from './track.js';
 import {currentSpawn} from './spawn-layer.js';
 
@@ -14,7 +15,7 @@ const $ = id => document.getElementById(id);
 const app = () => globalThis.__app;
 const HANDOFF = 'seedcraft-open-save';
 const DIMS = {overworld: 'Overworld', nether: 'Nether', end: 'The End'};
-const TYPES = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
+const TYPES = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome', flat: 'Superflat'};
 const fmt = v => (v < 0 ? '−' : '') + Math.abs(Math.floor(v)).toLocaleString('en-GB');
 const label = b => b.replace(/^minecraft:/, '').split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
 const playersBucket = n => n === 0 ? '0' : n === 1 ? '1' : n <= 5 ? '2–5' : n <= 20 ? '6–20' : '21+';
@@ -57,7 +58,10 @@ async function open(s, from) {
     const version = !exactVersion(s.version) || sameGen ? null : s.version;
     // the world type, when it's one the Explorer makes
     const type = TYPES[s.worldType] ? s.worldType : 'normal', biome = type === 'single_biome' ? s.biome.replace(/^minecraft:/, '') : null;
-    const typeChanges = type !== (params.get('type') ?? 'normal') || (biome && biome !== (params.get('biome') ?? 'plains'));
+    // superflat: the save's own layers, biome and structures (exact.js flatParams: &layers=…)
+    const flat = type === 'flat' && s.flat ? flatParams({settings: s.flat}) : '';
+    const typeChanges = type !== (params.get('type') ?? 'normal') || (biome && biome !== (params.get('biome') ?? 'plains'))
+        || (type === 'flat' && flat !== flatParams(flatSpecOf(params)));
     // where to look: the singleplayer player, else the first player in the Overworld (else anywhere), else the spawn
     const p = s.players.find(p => p.host && DIMS[p.dim]) ?? s.players.find(p => p.dim === 'overworld') ?? s.players.find(p => DIMS[p.dim]) ?? null;
     const at = p ?? (s.spawn ? {...s.spawn, dim: DIMS[s.spawn.dim] ? s.spawn.dim : 'overworld'} : {x: 0, z: 0, dim: 'overworld'});
@@ -72,7 +76,7 @@ async function open(s, from) {
         if (type !== 'normal') q.set('type', type);
         if (biome) q.set('biome', biome);
         status('Opening your world…');
-        location.hash = q.toString();
+        location.hash = q.toString() + flat;
         return;
     }
     if (a.seed !== s.seed) a.setSeed(s.seed);

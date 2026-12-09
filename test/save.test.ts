@@ -43,7 +43,12 @@ test('UUIDs, dimensions and world types as the game writes them', () => {
     assert.equal(dimOf(undefined), 'overworld');
     assert.deepEqual(worldTypeOf({type: 'minecraft:noise', settings: 'minecraft:large_biomes', biome_source: {type: 'minecraft:multi_noise', preset: 'minecraft:overworld'}}), {worldType: 'large_biomes'});
     assert.deepEqual(worldTypeOf({type: 'minecraft:noise', settings: 'minecraft:overworld', biome_source: {type: 'minecraft:fixed', biome: 'minecraft:desert'}}), {worldType: 'single_biome', biome: 'minecraft:desert'});
-    assert.equal(worldTypeOf({type: 'minecraft:flat'})?.worldType, 'other');
+    // superflat: its settings come along (NBT booleans are bytes; a single structure set may be a plain string)
+    assert.deepEqual(worldTypeOf({type: 'minecraft:flat', settings: {biome: 'minecraft:plains', features: 0, lakes: 1, structure_overrides: 'minecraft:villages',
+        layers: [{block: 'minecraft:bedrock', height: 1}, {block: 'dirt', height: 2}, {block: 'minecraft:grass_block', height: 1}]}}),
+        {worldType: 'flat', flat: {biome: 'minecraft:plains', features: false, lakes: true, structure_overrides: ['minecraft:villages'],
+            layers: [{block: 'minecraft:bedrock', height: 1}, {block: 'minecraft:dirt', height: 2}, {block: 'minecraft:grass_block', height: 1}]}});
+    assert.equal(worldTypeOf({type: 'minecraft:debug'})?.worldType, 'other');
 });
 
 test('a 26.x server world: seed and type in world_gen_settings.dat, players in players/data, names from usercache.json', async () => {

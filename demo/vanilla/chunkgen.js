@@ -21,9 +21,12 @@ import { createSurfaceSystem, STATES } from './surface.js';
 import { createCarvers } from './carvers.js';
 import { dimensionOf } from './dimensions.js';
 import { atLeast } from './version.js';
+import { createFlatChunkGenerator } from './flat.js';
 
 export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
   const dim = dimensionOf(dimension);
+  // a superflat world (world preset flat): the loader carries its settings (exact.js packLoader; flat.js flatSettings)
+  if (dim.id === 'overworld' && loader.flat) return createFlatChunkGenerator(seed, loader, loader.flat);
   const gen = createGenerator(BigInt(seed), loader, { settings: dim.settings, dimensionType: dim.dimensionType });
   // a single-biome world (world preset single_biome_surface): the loader names the overworld's fixed biome (exact.js packLoader)
   const fixed = dim.id === 'overworld' ? loader.fixedBiome ?? null : null;

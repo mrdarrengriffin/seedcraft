@@ -115,6 +115,8 @@ export async function findJob(world, m) {
         st.info = {...st.info, ship: pieces.some(q => /end_city\/ship/.test(q.templateId ?? '')) ? 'ship' : ''};
         return st;
     };
+    // a set this world doesn't place (a superflat world places only its own few): nothing anywhere
+    if (m.set && !L.sg.sets.has(m.set)) return done(m.op === 'rings' ? {rings: [], count: 0} : m.op === 'detail' ? {detail: null} : m.op === 'nearest' ? {starts: [], reach: m.maxDist ?? 0} : {starts: []});
     if (m.op === 'cells') return done({starts: L.cells(m.set, m.gx, m.gz, m.n).map(ann)});
     if (m.op === 'nearest') {   // filter: {ids: [structure ids]} and/or {field, re} (variants: a village's start piece, a portal's template, a ship)
         const f = m.filter, re = f?.re ? new RegExp(f.re) : null;

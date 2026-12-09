@@ -6,26 +6,33 @@
 import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib';
 import {TOOLS} from './tools-dir.mjs';
 import {fileLoader} from './loader.mjs';
+import {flatSettings} from '../../demo/vanilla/flat.js';
 import {parseNBT} from '../../demo/nbt.js';
 import {createChunkGenerator} from '../../demo/vanilla/chunkgen.js';
 import {createStructureGenerator} from '../../demo/vanilla/structures/index.js';
 import {createLocator} from '../../demo/vanilla/structures/locate.js';
 
-const loader = fileLoader();
+const loader = fileLoader(), flatLoader = fileLoader();
+flatLoader.flat = flatSettings(flatLoader);   // a server made with level-type=flat (locate-ref.mjs LEVEL_TYPE=flat): Superflat's rings
 const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(path.join(TOOLS, 'vanilla/data', ns, 'structure', p + '.nbt')))); };
-function strongholds(seed) {
-    const cg = createChunkGenerator(seed, loader), sg = createStructureGenerator({seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates});
+function strongholds(seed, flat = false) {
+    const L = flat ? flatLoader : loader;
+    const cg = createChunkGenerator(seed, L), sg = createStructureGenerator({seed: BigInt(seed), loader: L, generator: cg.gen, biomeSource: cg.biomes, templates});
     return createLocator(sg).rings('minecraft:strongholds').map(r => ({cx: r.cx, cz: r.cz, lx: r.start?.lx, lz: r.start?.lz, ok: !!r.start}));
 }
 const RE = /The nearest minecraft:stronghold is at \[(-?\d+), ~, (-?\d+)\]/;
 let bad = 0, n = 0;
 const bySeed = new Map();
-const get = seed => { if (!bySeed.has(seed)) { const t = performance.now(), s = strongholds(seed); console.log(`seed ${seed}: ${s.length} strongholds (${s.filter(x => x.ok).length} with a start), ${(performance.now() - t).toFixed(0)} ms`); bySeed.set(seed, s); } return bySeed.get(seed); };
+const get = (seed, flat = false) => {
+    const k = seed + (flat ? '|flat' : '');
+    if (!bySeed.has(k)) { const t = performance.now(), s = strongholds(seed, flat); console.log(`seed ${seed}${flat ? ' (Superflat)' : ''}: ${s.length} strongholds (${s.filter(x => x.ok).length} with a start), ${(performance.now() - t).toFixed(0)} ms`); bySeed.set(k, s); }
+    return bySeed.get(k);
+};
 // 1. server logs: every answer is one of ours
 for (const d of fs.readdirSync(TOOLS).filter(d => /^server-locate-/.test(d))) {
-    const seed = /level-seed=(.*)/.exec(fs.readFileSync(path.join(TOOLS, d, 'server.properties'), 'utf8'))[1].trim(), log = path.join(TOOLS, d, 'logs/latest.log');
+    const props = fs.readFileSync(path.join(TOOLS, d, 'server.properties'), 'utf8'), seed = /level-seed=(.*)/.exec(props)[1].trim(), log = path.join(TOOLS, d, 'logs/latest.log');
     if (!fs.existsSync(log)) continue;
-    const S = get(seed);
+    const S = get(seed, /level-type=minecraft\\?:flat/.test(props));
     for (const l of fs.readFileSync(log, 'utf8').split('\n')) {
         const m = RE.exec(l); if (!m) continue;
         n++; const x = +m[1], z = +m[2];

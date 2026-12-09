@@ -209,7 +209,7 @@ export function stronghold(ctx) {
         b.add(start);
         start.addChildren(start, b, r);
         while (start.pending.length) { const p = start.pending.splice(r.nextIntBound(start.pending.length), 1)[0]; p.addChildren(start, b, r); }
-        b.moveBelowSeaLevel(ctx.seaLevel, ctx.minY, r, 10);
+        b.moveBelowSeaLevel(ctx.seaLevel, ctx.genMinY, r, 10);   // ChunkGenerator.getMinY (a superflat world: 0)
       } while (!b.pieces.length || !start.portalRoomPiece);
       return b.pieces;
     },

@@ -10,6 +10,10 @@ import {houseLoader, setHouseFiles} from './house-loader.js';
 import {track} from './track.js';
 
 const app = () => globalThis.__app;
+// Superflat's layer choices (#preset): the world type's own (''), then the game's flat_level_generator_presets the Explorer can
+// make (not The Void: its biome isn't one of the overworld's)
+const FLAT_PRESETS = [['', 'Default'], ['classic_flat', 'Classic Flat'], ['tunnelers_dream', 'Tunnelers’ Dream'], ['water_world', 'Water World'],
+    ['overworld', 'Overworld'], ['snowy_kingdom', 'Snowy Kingdom'], ['bottomless_pit', 'Bottomless Pit'], ['desert', 'Desert'], ['redstone_ready', 'Redstone Ready']];
 const $ = id => document.getElementById(id);
 let houseView = null;   // the "Loading 3D…" picture (house-loader.js), made the first time it shows
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
@@ -59,8 +63,9 @@ document.body.insertAdjacentHTML('afterbegin', `
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
-    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option>')}
+    ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option><option value="flat">Superflat</option>')}
     <div id="biomeRow" hidden>${select('singleBiome', 'Biome', '<option value="plains">Plains</option>')}</div>
+    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}</div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
@@ -344,21 +349,30 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
 {
     const sel = $('worldType'), now = new URLSearchParams(location.hash.slice(1)).get('type') ?? 'normal';
     sel.value = [...sel.options].some(o => o.value === now) ? now : 'normal';
-    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains; Single Biome is one biome everywhere. The Nether and the End are the same in each.';
+    sel.closest('.sel').dataset.tip = 'The world type picked when the world was made: Large Biomes makes every biome 4 times wider; Amplified makes towering mountains; Single Biome is one biome everywhere; Superflat is flat layers, the same everywhere. The Nether and the End are the same in each.';
     // Single Biome: which biome (the version's overworld biomes, filled once the Explorer has started)
     const bsel = $('singleBiome'), wantBiome = new URLSearchParams(location.hash.slice(1)).get('biome') ?? 'plains';
     bsel.closest('.sel').dataset.tip = 'The one biome a Single Biome world is made of. The terrain is the normal shape; the surface, plants, trees and structures are the biome’s own.';
     const fillBiomes = () => { const list = app()?.singleBiomes?.(); if (!list?.length) return setTimeout(fillBiomes, 300); bsel.innerHTML = list.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''); bsel.value = list.some(([v]) => v === wantBiome) ? wantBiome : 'plains'; };
-    const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; };
+    const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; $('flatRow').hidden = sel.value !== 'flat'; };
+    // Superflat: the world type's own layers, one of the game's presets, or a world's own (opened from a save: #layers=…)
+    const fsel = $('flatPreset'), hp = new URLSearchParams(location.hash.slice(1));
+    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds) or one of the game’s presets.';
+    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('This world’s own', 'custom')); fsel.value = 'custom'; }
+    else fsel.value = FLAT_PRESETS.some(([v]) => v === hp.get('preset')) ? hp.get('preset') : '';
     showBiome(); fillBiomes();
+    const FLAT_KEYS = ['preset', 'layers', 'structures', 'features', 'lakes'];
     const go = () => {
         const p = new URLSearchParams(location.hash.slice(1));
         if (sel.value === 'normal') p.delete('type'); else p.set('type', sel.value);
-        if (sel.value === 'single_biome') p.set('biome', bsel.value); else p.delete('biome');
+        if (sel.value === 'single_biome') p.set('biome', bsel.value); else if (sel.value !== 'flat' || fsel.value !== 'custom') p.delete('biome');
+        if (sel.value !== 'flat') FLAT_KEYS.forEach(k => p.delete(k));
+        else if (fsel.value !== 'custom') { FLAT_KEYS.forEach(k => p.delete(k)); if (fsel.value) p.set('preset', fsel.value); }
         location.hash = p.toString();
     };
     sel.addEventListener('change', () => { showBiome(); go(); });
     bsel.addEventListener('change', go);
+    fsel.addEventListener('change', go);
 }
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {

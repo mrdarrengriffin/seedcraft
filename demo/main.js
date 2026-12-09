@@ -5,7 +5,7 @@ import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES, flatSpecOf, flatParams} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -53,11 +53,28 @@ const params = new URLSearchParams(location.hash.slice(1));
 const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
 const SINGLE_BIOME = 'minecraft:' + (params.get('biome') ?? 'plains').replace(/^minecraft:/, '').replace(/[^a-z0-9_]/g, '');
 /** The world generator's data with this page's world type (normal when the data has no noise settings for it). */
-const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
-const typeName = p => !p?.worldType ? '' : ' ' + TYPE_NAME[p.worldType] + (p.worldType === 'single_biome' ? ` (${biomeLabel(p.biome)})` : '');
+const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome', flat: 'Superflat'};
+const typeName = p => !p?.worldType ? '' : ' ' + TYPE_NAME[p.worldType] + (p.worldType === 'single_biome' ? ` (${biomeLabel(p.biome)})` : p.worldType === 'flat' && p.flat ? ` (${p.flat.preset ? biomeLabel(p.flat.preset) : 'custom'})` : '');
 if (WORLD_TYPE !== 'normal') trackOnce('Explorer world type', {type: WORLD_TYPE});
+// #type=flat (&preset=desert, or &layers=…: exact.js flatSpecOf): Superflat, made by vanilla/flat.js from the data's world preset
+// or a flat_level_generator_preset; a preset or biome the port can't make (the void's biome) falls back to the world preset's own
+const FLAT_SPEC = WORLD_TYPE === 'flat' ? flatSpecOf(params) : null;
+function flatSpecFor(pack, files) {
+    const biomes = overworldTable(pack.version).BIOMES, dec = new TextDecoder();
+    if (FLAT_SPEC?.preset) {
+        const f = files?.get(`data/minecraft/worldgen/flat_level_generator_preset/${FLAT_SPEC.preset}.json`);
+        try { if (f && biomes.includes('minecraft:' + String(JSON.parse(dec.decode(f)).settings?.biome ?? 'plains').replace(/^minecraft:/, ''))) return FLAT_SPEC; } catch { /* not JSON */ }
+        return null;
+    }
+    return FLAT_SPEC?.settings && biomes.includes(FLAT_SPEC.settings.biome) ? FLAT_SPEC : null;
+}
 const typed = (pack, files) => WORLD_TYPE === 'single_biome' ? (overworldTable(pack.version).BIOMES.includes(SINGLE_BIOME) ? {...pack, worldType: WORLD_TYPE, biome: SINGLE_BIOME} : pack)
+    : WORLD_TYPE === 'flat' ? (files?.has('data/minecraft/worldgen/world_preset/flat.json') ? {...pack, worldType: 'flat', flat: flatSpecFor(pack, files)} : pack)
     : WORLD_TYPE !== 'normal' && files?.has(`data/minecraft/worldgen/noise_settings/${WORLD_TYPE}.json`) ? {...pack, worldType: WORLD_TYPE} : pack;
+/** The overworld's water level as the page sees it (camera, under-water look): a superflat world's own (-63) */
+const PAGE_SEA = WORLD_TYPE === 'flat' ? -63 : SEA;
+/** The dimension a saved map tile is drawn for (map-pixels.js): 'flat' draws a superflat overworld's ground unshaded */
+const mapDim = () => WORLD_TYPE === 'flat' && DIMENSION === 'overworld' ? 'flat' : DIMENSION;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
 let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
@@ -466,11 +483,11 @@ function readSavedTiles(prefix, keys) {
         // batches of 32: the first tiles show while the rest decode; the worker gets copies (the tier keeps its bytes)
         await Promise.all(Array.from({length: Math.ceil(found.length / 32)}, async (_, b) => {
             const part = found.slice(b * 32, b * 32 + 32);
-            const out = await tileWorkerCall({type: 'decode', S: MAP_TILE, dim: DIMENSION, water, list: part.map(k => [k, got.get(k).slice()])});
+            const out = await tileWorkerCall({type: 'decode', S: MAP_TILE, dim: mapDim(), water, list: part.map(k => [k, got.get(k).slice()])});
             if (out) for (const {key, bitmap, ids, heights, hg} of out) { if (bitmap) put(key, bitmap, {ids, heights, hg}); else savedMissed(); }
             else await Promise.all(part.map(async k => {   // no worker: on this thread, as before
                 try {
-                    const t = decodeMapTile(await inflateEntry(got.get(k)), MAP_TILE, DIMENSION, Number(k.split(',')[0]), water);
+                    const t = decodeMapTile(await inflateEntry(got.get(k)), MAP_TILE, mapDim(), Number(k.split(',')[0]), water);
                     if (!t) { savedMissed(); return; }
                     if (live()) put(k, await createImageBitmap(new ImageData(t.px, MAP_TILE, MAP_TILE)), t);
                 } catch { /* unreadable: the workers make it */ }
@@ -2346,7 +2363,7 @@ function linkView(now) {
     viewLink = s;
     try { history.replaceState(null, '', '#' + s); } catch { /* sandbox */ }
 }
-const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : ''))); } catch { /* sandbox */ } };
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : WORLD_TYPE === 'flat' ? flatParams(FLAT_SPEC) : ''))); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
 $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed', {how: 'random'}); };   // a random 64-bit seed, as the game picks one
@@ -2377,7 +2394,7 @@ $('loadMojang').onclick = () => loadJar(null);
 if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
 // a link to another version opened over this page (only the #hash changes, so the browser doesn't reload): start again with it
-addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type', 'biome'].some(k => h.get(k) !== params.get(k))) location.reload(); });
+addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type', 'biome', 'preset', 'layers', 'structures', 'features', 'lakes'].some(k => h.get(k) !== params.get(k))) location.reload(); });
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
@@ -2419,7 +2436,7 @@ async function locate(id) {
             const blocks = [];
             for (let dz = -ring; dz <= ring; dz++) for (let dx = -ring; dx <= ring; dx++) if (Math.max(Math.abs(dx), Math.abs(dz)) === ring) blocks.push([bx0 + dx, bz0 + dz]);
             for (const list of await Promise.all(blocks.map(([bx, bz]) => exactStartsBlock(st, bx, bz))))
-                for (const s of list) { const d = Math.hypot(s.x - at[0], s.z - at[1]); if (!f || d < f.d) f = {x: s.x, z: s.z, y: s.y ?? SEA, d, id: s.id}; }
+                for (const s of list) { const d = Math.hypot(s.x - at[0], s.z - at[1]); if (!f || d < f.d) f = {x: s.x, z: s.z, y: s.y ?? PAGE_SEA, d, id: s.id}; }
             if (f && extra-- <= 0) break;
         }
     } else {
@@ -2427,7 +2444,7 @@ async function locate(id) {
         if (n) f = {...n, id};
     }
     if (!f) return null;
-    if (fly) { fly.x = f.x - 30; fly.z = f.z + 30; fly.y = (f.y ?? SEA) + 26; fly.yaw = Math.atan2(30, 30) - Math.PI / 2 + Math.PI / 4; fly.pitch = -0.5; }
+    if (fly) { fly.x = f.x - 30; fly.z = f.z + 30; fly.y = (f.y ?? PAGE_SEA) + 26; fly.yaw = Math.atan2(30, 30) - Math.PI / 2 + Math.PI / 4; fly.pitch = -0.5; }
     else { cam.x = f.x; cam.z = f.z; flight = {from: Math.max(cam.dist, 600), to: 110, t0: performance.now(), ms: 2200}; cam.tiltBias = 0.25; }
     return f;
 }
@@ -2548,7 +2565,7 @@ function frame(now) {
         fly.x = clampB(fly.x); fly.z = clampB(fly.z);
         cam.x = fly.x; cam.z = fly.z; cam.dist = 60; mode = '3d';
         const surf = exact ? exactInfo(fly.x, fly.z)?.h ?? -1e9 : world.sample(fly.x, fly.z);
-        underground = fly.y < surf - 3; underwater = !underground && fly.y < SEA - 0.1 && surf < fly.y;
+        underground = fly.y < surf - 3; underwater = !underground && fly.y < PAGE_SEA - 0.1 && surf < fly.y;
     } else {
         underground = false; underwater = false;
         const pan = cam.dist * 0.0012 * dt, fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
@@ -2581,7 +2598,7 @@ function frame(now) {
             }
         }
         outFrom = cam.dist;
-        const gh = Math.max(SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
+        const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
