@@ -69,6 +69,7 @@ pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; dis
   #markers .mk-live canvas { width: 24px; height: 24px; image-rendering: pixelated; border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); background: #555; }
   #markers .mk-live .nm { font: 600 var(--fs-meta) / var(--lh-meta) var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); }
   #markers .mk-live .at { font: var(--fs-meta) / 1.2 var(--font); padding: 0 var(--s1); border-radius: var(--radius); background: color-mix(in srgb, var(--surface) 80%, transparent); color: var(--text-muted); }
+  #markers .mk-live.sneak .nm, #markers .mk-live.sneak .at { display: none; }
   .live-players canvas { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }
   .live-players li { flex-wrap: wrap; } .live-players .who { flex: 1 1 calc(100% - 32px); }
   .live-players .btn { flex: 1; } .live-players .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }`;
@@ -96,7 +97,7 @@ function players(list, t) {
             people.set(p.name, P);
             loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); });
         }
-        const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0};
+        const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0, sneak: !!p.sneak};
         if (P.dim !== p.dim) { s.length = 0; P.shown = null; }   // (another dimension: no gliding there)
         else if (last && st - last.t > 300) s.push({...last, t: st - 100});   // (moving again after a pause: from where they stood)
         if (!last || st > last.t) s.push(smp);
@@ -126,23 +127,24 @@ function drawTime(dt) {
     offset += (target - offset) * Math.min(1, dt / 500);
     return performance.now() - offset - DELAY;
 }
-/** Where a player is drawn at time t (the page's clock): between the samples either side; past the newest, carried on at
- *  its speed for up to 200 ms (then held), never back. */
+/** Where a player is drawn at time t (the server's clock): between the samples either side. Past the newest, carried on
+ *  across the ground at its speed for up to 80 ms, never in height (a landing carried on drew them sunk into the ground, and
+ *  held there until the next update), then held. Never back. */
 function at(P, t) {
     const s = P.samples; if (!s.length) return null;
     if (t <= s[0].t) return s[0];
     const n = s.length - 1;
     if (t >= s[n].t) {
         if (!n) return s[n];
-        const a = s[n - 1], b = s[n], k = Math.min(200, t - b.t) / Math.max(1, b.t - a.t);
+        const a = s[n - 1], b = s[n];
         if (b.t - a.t > 400) return b;
-        return {...b, x: b.x + (b.x - a.x) * k, y: b.y + (b.y - a.y) * k, z: b.z + (b.z - a.z) * k, moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.02};
+        const k = Math.min(80, t - b.t) / Math.max(1, b.t - a.t);
+        return {...b, x: b.x + (b.x - a.x) * k, z: b.z + (b.z - a.z) * k};
     }
     for (let i = n; i > 0; i--) if (s[i - 1].t <= t) {
         const a = s[i - 1], b = s[i];
         const k = (t - a.t) / (b.t - a.t), dy = ((b.yaw - a.yaw + 540) % 360) - 180;   // (yaw: the short way round)
-        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k,
-            moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.02};
+        return {x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k, yaw: a.yaw + dy * k, pitch: a.pitch + (b.pitch - a.pitch) * k, sneak: b.sneak};
     }
     return s[n];
 }
@@ -152,7 +154,13 @@ function smooth(P, q, dt) {
     const d = P.shown;
     if (!d || Math.hypot(q.x - d.x, q.y - d.y, q.z - d.z) > 8) return (P.shown = {...q});
     const k = 1 - Math.exp(-dt / 40), dy = ((q.yaw - d.yaw + 540) % 360) - 180;
-    d.x += (q.x - d.x) * k; d.y += (q.y - d.y) * k; d.z += (q.z - d.z) * k; d.yaw += dy * k; d.pitch += (q.pitch - d.pitch) * k; d.moving = q.moving;
+    const x0 = d.x, z0 = d.z;
+    d.x += (q.x - d.x) * k; d.y += (q.y - d.y) * k; d.z += (q.z - d.z) * k; d.yaw += dy * k; d.pitch += (q.pitch - d.pitch) * k; d.sneak = q.sneak;
+    // the walk: from the speed it's drawn moving at (a dead zone, so standing still is standing still); quick to stop, and
+    // its stride starts again from the legs together
+    const v = Math.hypot(d.x - x0, d.z - z0) / Math.max(1, dt) * 1000, want = v > 0.6 ? Math.min(1, v / 4.3) : 0;
+    P.walk = (P.walk ?? 0) + (want - (P.walk ?? 0)) * Math.min(1, dt / (want > (P.walk ?? 0) ? 120 : 60));
+    P.phase = P.walk < 0.03 ? 0 : (P.phase ?? 0) + v * dt / 1000 * 2.4;
     return d;
 }
 let lastInfo = 0, lastFrame = performance.now();
@@ -166,13 +174,15 @@ mk.frame = v => {
         const r = P.dim === v.dimension ? at(P, ts) : null, q = r && smooth(P, r, dt);
         if (P.trace) P.trace.push([now, q?.x, q?.z]);   // (globalThis.__serverMap: measuring the motion)
         P.now = q;
-        if (q && following === name && a) a.frameOn(q.x, q.y, q.z);   // (Follow: framed every frame where the model is drawn)
-        // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js)
+        if (q && following === name && a) a.frameOn(q.x, q.y - (q.sneak ? 0.3 : 0), q.z);   // (Follow: framed every frame where the model is drawn)
+        // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js).
+        // Sneaking hides the name, as in the game (in 2D the face stays)
         const p = q && v.project(q.x, q.y + (in3d ? 2.05 : 0), q.z);
-        const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60;
+        const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60 && !(in3d && q.sneak);
         if (P.el.hidden === show) P.el.hidden = !show;
         if (!show) continue;
         if (P.faces[0].hidden !== in3d) P.faces[0].hidden = in3d;
+        if (P.el.classList.contains('sneak') !== !!q.sneak) P.el.classList.toggle('sneak', !!q.sneak);
         P.el.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, ${in3d ? '-100%' : '-14px'})`;
         if (info) P.info.textContent = where(q, P.dim);
     }
@@ -206,11 +216,12 @@ let drawPlayers = null;
 globalThis.__draw3dExtra = (gl, c, dim) => {
     if (!people.size) return;
     if (!drawPlayers) { try { drawPlayers = playerRenderer(gl); } catch (e) { console.warn('players: no 3D models', e); globalThis.__draw3dExtra = null; return; } }
-    const t = performance.now() / 1000, list = [];
+    const now = performance.now(), list = [];
     for (const P of people.values()) {
         const q = P.now; if (!q || P.dim !== dim || !P.skin) continue;
-        P.walk = (P.walk ?? 0) + ((q.moving ? 1 : 0) - (P.walk ?? 0)) * 0.15;   // (eases in and out of the walk)
-        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk, t, skin: {img: P.skin.bmp, slim: P.skin.slim, cape: P.skin.cape}});
+        const swing = P.swingAt && now >= P.swingAt && now < P.swingAt + 300 ? (now - P.swingAt) / 300 : 0;   // (0-1 through a swing)
+        list.push({x: q.x, y: q.y, z: q.z, yaw: q.yaw, pitch: q.pitch ?? 0, walk: P.walk ?? 0, phase: P.phase ?? 0, swing, sneak: !!q.sneak,
+            skin: {img: P.skin.bmp, slim: P.skin.slim, cape: P.skin.cape}});
     }
     drawPlayers(c, list, Math.max(0.35, app()?.sun ?? 1));
 };
@@ -279,6 +290,8 @@ async function connect() {
         remote = await openRemote(app(), server, key);
     } catch (e) { status(e?.message ?? String(e)); return; }
     remote.onPlayers = players;
+    // an arm swing (hitting, using, placing, breaking): drawn when the player's movement around then is (DELAY behind)
+    remote.onSwing = names => { for (const n of names) { const P = people.get(n); if (P) P.swingAt = performance.now() + DELAY * 0.6; } };
     remote.onChange = () => { statusTimer ||= setTimeout(() => { statusTimer = 0; status(statusText()); }, 300); };
     status(statusText());
 }

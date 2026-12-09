@@ -122,6 +122,7 @@ export class RemoteBlocks extends SaveBlocks {
         if (!data) return;
         let j; try { j = JSON.parse(data); } catch { return; }
         if (type === 'players') { this.players = j.players ?? []; this.onPlayers?.(this.players, j.t); }
+        else if (type === 'swing') this.onSwing?.(j.names ?? [], j.t);
         else if (type === 'blocks') {
             const seen = new Set(), add = (dim, cx, cz) => { const k = dim + ',' + cx + ',' + cz; if (!seen.has(k)) { seen.add(k); this.refresh(dim, cx, cz); } };
             for (const b of j.changes ?? []) {

@@ -1445,7 +1445,10 @@ function pump() {
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') {
-            msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+            // a neighbour not made (beyond the view's radius, or not on a live server): air, so the loaded world ends in solid
+            // block faces, a cut-out, rather than repeating the chunk's own edge (which left its sides open, as if x-rayed).
+            // Only where the worker would not make it itself (ownEdges); the chunk is meshed again once the neighbour is made.
+            msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz).map(e => e ?? (msg.ownEdges || noGen ? {L: 0, s: new Uint16Array(0)} : null))};
             // one of the save's chunks: the worker meshes the save's (its bytes go along, in case that worker no longer has it)
             const sv = savedOn();
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }

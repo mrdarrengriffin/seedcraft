@@ -73,6 +73,7 @@ import java.util.zip.DeflaterOutputStream;
  */
 public final class SeedcraftLive extends JavaPlugin {
     private HttpServer http;
+    private java.util.concurrent.ExecutorService pool;
     private volatile String key;
     private final Map<String, int[]> rate = new ConcurrentHashMap<>();   // ip -> {window start (s), requests}
     private final Map<String, byte[]> cache = java.util.Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
@@ -94,7 +95,7 @@ public final class SeedcraftLive extends JavaPlugin {
         try {
             http = HttpServer.create(new InetSocketAddress(bind, port), 0);
             http.createContext("/seedcraft/", this::handle);
-            http.setExecutor(Executors.newFixedThreadPool(4));
+            http.setExecutor(pool = Executors.newFixedThreadPool(4));
             http.start();
             getServer().getPluginManager().registerEvents(new Changes(), this);
             Bukkit.getScheduler().runTaskTimer(this, this::tick, 1, 1);
@@ -108,6 +109,7 @@ public final class SeedcraftLive extends JavaPlugin {
         for (Client c : clients) c.drop();
         writer.shutdownNow();
         if (http != null) http.stop(0);
+        if (pool != null) pool.shutdownNow();   // (its threads would outlive a /reload)
     }
 
     // ---- /seedcraft link | revoke -----------------------------------------------------------------------------------------
@@ -277,13 +279,23 @@ public final class SeedcraftLive extends JavaPlugin {
         }
         return out;
     }
+    private final Set<String> swung = new java.util.LinkedHashSet<>();   // (main thread only)
     private void tick() {
         ticks++;
         // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),
         // which the page interpolates on (arrival times are uneven)
         if (ticks % 2 == 0 && !clients.isEmpty() && getConfig().getBoolean("players", false)) {
             String p = playersJson();
-            if (!p.equals(lastPlayers)) { lastPlayers = p; broadcast("players", "{\"t\":" + System.currentTimeMillis() + "," + p.substring(1)); }
+            // (and once a second unchanged: the page knows a player who stopped has stopped, and its clock stays fresh)
+            if (!p.equals(lastPlayers) || ticks % 20 == 0) { lastPlayers = p; broadcast("players", "{\"t\":" + System.currentTimeMillis() + "," + p.substring(1)); }
+            // arm swings since the last update (hitting, using, placing, breaking): the page swings the model's arm
+            if (!swung.isEmpty()) {
+                StringBuilder s = new StringBuilder("{\"t\":").append(System.currentTimeMillis()).append(",\"names\":[");
+                boolean first = true;
+                for (String n : swung) { s.append(first ? "" : ",").append(str(n)); first = false; }
+                swung.clear();
+                broadcast("swing", s.append("]}").toString());
+            }
         }
         if (ticks % 4 == 0 && !changed.isEmpty()) {
             StringBuilder s = new StringBuilder("{\"changes\":[");
@@ -308,8 +320,9 @@ public final class SeedcraftLive extends JavaPlugin {
     }
 
     private final class Changes implements Listener {
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPlaceEvent e) { mark(e.getBlockPlaced()); }
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBreakEvent e) { mark(e.getBlock()); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPlaceEvent e) { mark(e.getBlockPlaced()); swung.add(e.getPlayer().getName()); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBreakEvent e) { mark(e.getBlock()); swung.add(e.getPlayer().getName()); }
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(org.bukkit.event.player.PlayerAnimationEvent e) { swung.add(e.getPlayer().getName()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockExplodeEvent e) { mark(e.getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(EntityExplodeEvent e) { e.blockList().forEach(SeedcraftLive.this::mark); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFromToEvent e) { mark(e.getToBlock()); }
@@ -327,6 +340,10 @@ public final class SeedcraftLive extends JavaPlugin {
             Location at = e.getSender() instanceof BlockCommandSender b ? b.getBlock().getLocation()
                 : e.getSender() instanceof Player p ? p.getLocation() : Bukkit.getWorlds().get(0).getSpawnLocation();
             commandChanged(e.getCommand(), at);
+        }
+        // (RCON's commands are an event of their own: a ServerCommandEvent listener doesn't hear them)
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(org.bukkit.event.server.RemoteServerCommandEvent e) {
+            commandChanged(e.getCommand(), Bukkit.getWorlds().get(0).getSpawnLocation());
         }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockPistonExtendEvent e) {
             mark(e.getBlock()); mark(e.getBlock().getRelative(e.getDirection()));
@@ -393,6 +410,7 @@ public final class SeedcraftLive extends JavaPlugin {
                 s.append(first ? "" : ",").append("{\"name\":").append(str(p.getName())).append(",\"dim\":").append(str(dimOf(p.getWorld())))
                     .append(",\"x\":").append(r2(l.getX())).append(",\"y\":").append(r2(l.getY())).append(",\"z\":").append(r2(l.getZ()))
                     .append(",\"yaw\":").append(r1(l.getYaw())).append(",\"pitch\":").append(r1(l.getPitch())).append(",\"uuid\":").append(str(p.getUniqueId().toString()));
+                if (p.isSneaking()) s.append(",\"sneak\":true");
                 var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)
                 if (skin.getSkin() != null) s.append(",\"skin\":").append(str(skin.getSkin().toString())).append(",\"slim\":").append(skin.getSkinModel() == org.bukkit.profile.PlayerTextures.SkinModel.SLIM);
                 if (skin.getCape() != null) s.append(",\"cape\":").append(str(skin.getCape().toString()));

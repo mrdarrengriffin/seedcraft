@@ -97,7 +97,8 @@ export function playerRenderer(gl) {
         return t;
     };
 
-    /** list: [{x, y, z, yaw, pitch (degrees, as the game), walk (0-1: how much they're walking), t (s), skin: {img, slim, cape}}] */
+    /** list: [{x, y (the feet), z, yaw, pitch (degrees, as the game), walk (0-1: how much they're walking), phase (the stride's,
+     *  radians), swing (0-1 through an arm swing, or 0), sneak, skin: {img, slim, cape}}] */
     return function draw(c, list, light = 1) {
         if (!list.length) return;
         gl.useProgram(prog); gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform1i(U.uTex, UNIT); gl.uniform1f(U.uLight, light);
@@ -105,18 +106,25 @@ export function playerRenderer(gl) {
         for (const P of list) {
             if (!P.skin?.img) continue;
             const root = mul(trans(P.x - c.pos[0], P.y - c.pos[1], P.z - c.pos[2]), mul(scale(0.9375 / 16), rotY(-P.yaw * Math.PI / 180)));
-            const swing = Math.sin(P.t * 7) * 0.7 * P.walk;
-            const rot = {head: rotX(Math.max(-1.5, Math.min(1.5, P.pitch * Math.PI / 180))), rightArm: rotX(-swing), leftArm: rotX(swing), rightLeg: rotX(swing), leftLeg: rotX(-swing)};
+            // the walk (its stride from phase, how far into it from walk), an arm swing (hitting, using, placing: 0-1 through it)
+            // and sneaking (as the game's model: body leant 0.5 rad, head and arms lower, legs back)
+            const stride = Math.sin(P.phase ?? 0) * 0.7 * P.walk, hit = P.swing ? Math.sin(P.swing * Math.PI) : 0, sn = P.sneak;
+            const rot = {head: rotX(Math.max(-1.5, Math.min(1.5, P.pitch * Math.PI / 180))), body: sn ? rotX(0.5) : null,
+                rightArm: rotX(-stride - 1.4 * hit + (sn ? 0.4 : 0)), leftArm: rotX(stride + (sn ? 0.4 : 0)), rightLeg: rotX(stride), leftLeg: rotX(-stride)};
+            const off = sn ? {head: [0, -4.2, 0], body: [0, -3.2, 0], rightArm: [0, -3.2, 0], leftArm: [0, -3.2, 0], rightLeg: [0, -0.2, -4], leftLeg: [0, -0.2, -4]} : {};
             gl.bindTexture(gl.TEXTURE_2D, tex(P.skin.img));
             for (const {p, inner, outer} of modelOf(!!P.skin.slim)) {
-                const r = rot[p.name], m = r ? mul(root, mul(trans(...p.pivot), mul(r, trans(-p.pivot[0], -p.pivot[1], -p.pivot[2])))) : root;
+                const r = rot[p.name], o = off[p.name];
+                let m = r ? mul(trans(...p.pivot), mul(r, trans(-p.pivot[0], -p.pivot[1], -p.pivot[2]))) : null;
+                if (o) m = mul(trans(...o), m ?? ident());
+                m = m ? mul(root, m) : root;
                 gl.uniformMatrix4fv(U.uModel, false, m);
                 gl.uniform1i(U.uOuter, 0); gl.bindVertexArray(inner.vao); gl.drawArrays(gl.TRIANGLES, 0, inner.count);
                 gl.uniform1i(U.uOuter, 1); gl.bindVertexArray(outer.vao); gl.drawArrays(gl.TRIANGLES, 0, outer.count);
             }
             if (P.skin.cape) {   // hanging from the shoulders, swung back a little more while walking
                 gl.bindTexture(gl.TEXTURE_2D, tex(P.skin.cape));
-                const m = mul(root, mul(trans(0, 24, -2), mul(rotX(0.1 + 0.35 * P.walk), mul(rotY(Math.PI), trans(0, -24, 0)))));
+                const m = mul(root, mul(trans(0, 24 - (sn ? 3.2 : 0), -2), mul(rotX(0.1 + 0.35 * P.walk + (sn ? 0.5 : 0)), mul(rotY(Math.PI), trans(0, -24, 0)))));
                 gl.uniformMatrix4fv(U.uModel, false, m); gl.uniform1i(U.uOuter, 0);
                 gl.bindVertexArray(cape.vao); gl.drawArrays(gl.TRIANGLES, 0, cape.count);
             }
