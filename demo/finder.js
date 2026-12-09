@@ -342,8 +342,8 @@ function go(x, z, dist) {
 // the row buttons' arrows: bold chevrons, next and previous
 const chevron = d => `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const ARROW_GO = chevron('M6 3.5 10.5 8 6 12.5'), ARROW_BACK = chevron('M10 3.5 5.5 8 10 12.5');
-// the first jump, before a structure type has a trail to step through: a target
-const TARGET = chevron('M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M8 4.5a3.5 3.5 0 1 0 0.01 0');
+// the first jump, before a structure type has a trail to step through: a map pin
+const TARGET = `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.6s-4.8-4.6-4.8-8.3a4.8 4.8 0 0 1 9.6 0c0 3.7-4.8 8.3-4.8 8.3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="8" cy="6.3" r="1.7" fill="currentColor"/></svg>`;
 const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
 
 // ---- the Structures section ---------------------------------------------------------------------------------------------------
