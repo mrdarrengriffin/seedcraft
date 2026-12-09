@@ -268,7 +268,7 @@ export class ChainSearch {
         const S = this.Q.STRUCTURE_BY_KEY[step.s!], set = 'minecraft:' + S.set;
         const v = VARIANTS[step.s!]?.find(x => x.key === step.v);
         const filter = {...(S.ids ? {ids: S.ids.map((x: string) => 'minecraft:' + x)} : {}), ...(S.ship ? {field: 'ship', re: 'ship'} : {}), ...(v ? {field: v.field, re: v.re} : {})};
-        return {S, set, filter: Object.keys(filter).length ? filter : null, label: (v ? v.label.split(' ')[0] + ' ' : '') + S.label};
+        return {S, set, filter: Object.keys(filter).length ? filter : null, label: v ? `${v.label.split(' ')[0]} ${S.label[0].toLowerCase() + S.label.slice(1)}` : S.label};
     }
 
     /** The nearest structures within r of a, at the position /locate reports. */
@@ -347,7 +347,9 @@ export class ChainSearch {
 const biomeLabel = (b: string) => b.split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
 const labelOf = (label: string, st: any) => {
     const t = String(st.id ?? '').replace('minecraft:', '').replace(/^village_/, '');
-    return /^(minecraft:)?village_/.test(String(st.id)) ? `${t[0].toUpperCase() + t.slice(1)} village` : label;
+    if (!/^(minecraft:)?village_/.test(String(st.id))) return label;
+    const pre = label.replace(/\s*[Vv]illage$/, '');   // a variant: 'Zombie village' → 'Zombie savanna village'
+    return pre ? `${pre} ${t} village` : `${t[0].toUpperCase() + t.slice(1)} village`;
 };
 
 const fromOf = (f: any, i: number): From | undefined =>
