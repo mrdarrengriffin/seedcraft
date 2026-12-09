@@ -46,12 +46,27 @@ if (link) {
 } else { try { link = JSON.parse(sessionStorage.getItem(LINK_STORE) ?? 'null'); } catch { link = null; } }
 if (link) $('serverLink').value = `${location.origin}/server-map/#s=${link.s}&k=${link.k}`;
 
-let remote = null, statusTimer = 0, connState = '';
-const status = t => { $('serverStatus').textContent = t; };
+let remote = null, conn = null, statusTimer = 0, connState = '';
+const status = t => { $('serverStatus').textContent = t; button(); };
+/** The button follows the connection: Connect (none, or after Disconnect or a revoked link), Connecting… (the first time,
+ *  can't be pressed), Disconnect (connected), Reconnecting… (trying again by itself; pressing it stops). */
+function button() {
+    const b = $('serverGo'), live = conn && !conn.closed;
+    const [text, off, tip] = !live ? ['Connect', false, '']
+        : connState === 'online' && remote ? ['Disconnect', false, 'Stop live updates; the map stays as it is']
+        : connState === 'waiting' ? ['Stop waiting', false, 'The server is not connected to Seedcraft just now']
+        : !remote ? ['Connecting…', true, '']
+        : ['Reconnecting…', false, 'Press to stop trying'];
+    if (b.textContent !== text) b.textContent = text;
+    b.disabled = off;
+    if (tip) b.dataset.tip = tip; else delete b.dataset.tip;
+    b.classList.toggle('primary', !live);
+}
 function statusText() {
     const b = remote, a = app();
     if (connState === 'revoked') return 'This link was revoked on the server: ask an operator for a new one (/seedcraft link).';
     if (connState === 'refused') return 'The server doesn\'t accept this link any more: ask an operator for a new one (/seedcraft link).';
+    if (connState === 'off') return 'Disconnected: the map shows the world as it was. Connect to carry on.';
     if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';
     if (!b) return connState === 'connecting' ? 'Connecting…' : '';
     if (connState === 'connecting') return 'Reconnecting…';
@@ -295,7 +310,6 @@ function drawFace(bmp, c) {
 // ---- connecting -------------------------------------------------------------------------------------------------------------
 // Through Seedcraft's relay at this site's own /api/relay/ (same origin). It reconnects by itself; while the server is away
 // the map stays as it was and the players are cleared.
-let conn = null;
 async function connect() {
     const l = parseLink($('serverLink').value.trim());
     if (!l || !/^[A-Za-z0-9_-]{22}$/.test(l.s)) { status('Paste the whole link that /seedcraft link gives on your server.'); return; }
@@ -323,5 +337,12 @@ async function connect() {
     remote.onChange = () => { statusTimer ||= setTimeout(() => { statusTimer = 0; status(statusText()); }, 300); };
     status(statusText());
 }
-$('serverForm').addEventListener('submit', e => { e.preventDefault(); connect(); });
+/** Disconnect: the relay connection closed and live updates stopped; the world stays on the map as it was last seen. */
+function disconnect() {
+    conn?.close(); conn = null; connState = 'off';
+    if (following) follow(null);
+    players([]);
+    status(statusText());
+}
+$('serverForm').addEventListener('submit', e => { e.preventDefault(); if (conn && !conn.closed) disconnect(); else connect(); });
 if (link) connect();
