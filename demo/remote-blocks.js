@@ -308,6 +308,10 @@ export function openRemote(app, conn, onState) {
             // the seed only if the server shares it; else nothing is generated (and no seed is used or shown: main.js noGen)
             const shared = !!(info.seedShared && info.seed);
             if (shared) app.setSeed(info.seed);
+            else try {   // (a seed another server shared, left in the address: not this one's)
+                const q = new URLSearchParams(location.hash.slice(1));
+                if (q.has('seed')) { q.delete('seed'); history.replaceState(null, '', q.size ? '#' + q : location.pathname); }
+            } catch { /* sandbox */ }
             app.setNoGenerator(!shared);
             document.body.classList.toggle('seed-shared', shared);
             b.seed = app.seed;
