@@ -38,6 +38,7 @@ const slug = 'seed-finder';
         <div class="row"><button class="btn" type="button" id="myAdd">Add a step</button></div>
         <p class="note">Distances are flat (x and z) to the spot <code>/locate</code> reports; biome patches measure to the patch's middle; a cluster to its AFK spot. Nether steps use Nether coordinates (the Overworld ÷ 8).</p>
         <p class="note">Slime chunks use the game's own formula, so they are exact (slimes don't spawn in mushroom fields); a farm counts the slime chunks wholly within 128 blocks of one spot, up to 8,000 blocks away. Terrain height is the game's own terrain before caves, trees and buildings, exact at every column it checks, up to 4,000 blocks away; it checks every 16 to 64 blocks (more widely the farther it looks), so a narrow peak or a tiny island in between can be missed. Use a short distance from an earlier step to check the ground near it.</p>
+        <p class="note">Dungeons (and their spawner's mob), desert wells, fossils and amethyst geodes are slower: every chunk around is generated in full, as the Explorer does, so they can only be looked for within 300 blocks of an earlier step. The first one also reads the rest of the game's structure files.</p>
       </section>
     </div>
     <div class="stack">

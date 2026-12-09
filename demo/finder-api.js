@@ -32,12 +32,14 @@ export async function resolveVersion(v) {
     throw new Error(`Mojang lists no version ${v} yet`);
 }
 
-const loaded = new Map();   // version → Promise of its data
+const loaded = new Map();   // version|stage → Promise of its data
 /** The world generator's data of a game version, from this browser's cache or read from Mojang (only what's needed first:
  *  the worldgen JSON and the templates structure starts need; the rest carries on in the background and is kept for the
- *  Explorer). Resolves to {pack, version: '26.3' | '26.4', id, source}. */
-export function loadFinderData({version = '26.3', onProgress = () => {}} = {}) {
-    let p = loaded.get(version);
+ *  Explorer). Resolves to {pack, version: '26.3' | '26.4', id, source}. stage 'structures': every structure template too
+ *  (decoration needs them: fossils, and the structures' pieces). */
+export function loadFinderData({version = '26.3', onProgress = () => {}, stage = 'starts'} = {}) {
+    const key = version + '|' + stage;
+    let p = loaded.get(key);
     if (!p) {
         p = (async () => {
             onProgress('Asking Mojang which jar that is…');
@@ -46,7 +48,7 @@ export function loadFinderData({version = '26.3', onProgress = () => {}} = {}) {
                 let done = false;
                 const finish = f => { if (!done) { done = true; resolve(f); } };
                 loadGameFiles({wantVersion: id, onProgress: t => { if (!done) onProgress(t); },
-                    onEarly: (f, _v, _k, stage) => { if (stage === 'starts') finish(f); }})
+                    onEarly: (f, _v, _k, st) => { if (st === stage) finish(f); }})
                     .then(r => finish(r.files), e => { if (!done) { done = true; reject(e); } });
             });
             const dec = new TextDecoder(), json = n => { const b = files.get(n); if (!b) return null; try { return JSON.parse(dec.decode(b)); } catch { return null; } };
@@ -54,18 +56,21 @@ export function loadFinderData({version = '26.3', onProgress = () => {}} = {}) {
             if (bad) throw new Error(`Minecraft ${id}'s world generation isn't supported yet (${bad})`);
             return {pack: packWorldgen(files), version: worldgenVersionOf(json), id};
         })();
-        p.catch(() => loaded.delete(version));
-        loaded.set(version, p);
+        p.catch(() => loaded.delete(key));
+        loaded.set(key, p);
     }
     return p;
 }
 
+/** The decoration-finds worker (finds-worker.js), for FinderPool's url. */
+export const FINDS_WORKER = new URL('./finds-worker.js', import.meta.url);
+
 /** A few finder workers sharing one copy of the game data. Jobs go to the first idle worker (each keeps the world of the
- *  last seed and dimension it was asked about). */
+ *  last seed and dimension it was asked about). url: another worker with the same messages (finds-worker.js). */
 export class FinderPool {
-    constructor(pack, size = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1))) {
+    constructor(pack, size = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1)), url = new URL('./finder-worker.js', import.meta.url)) {
         this.workers = Array.from({length: size}, () => {
-            const w = new Worker(new URL('./finder-worker.js', import.meta.url), {type: 'module'});
+            const w = new Worker(url, {type: 'module'});
             w.postMessage({type: 'data', pack});
             const slot = {w, busy: null};
             w.onmessage = e => { const job = slot.busy; slot.busy = null; job?.resolve(e.data); this.#next(); };

@@ -54,9 +54,22 @@ export function spawnOf(seed) {
     const o = findSpawnOrigin(cg.gen);
     return {x: o.x, z: o.z};
 }
+/** The decoration-finds worker's job (demo/finds-job.js) in this process, on every data file (templates included). */
+let findsPack = null;
+export async function nodeFindsPool() {
+    const job = await import('../../demo/finds-job.js');
+    if (!findsPack) {
+        const root = toolsPath('vanilla/data'), all = new Map();
+        const walk = d => { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else all.set('data/' + path.relative(root, p).split(path.sep).join('/'), new Uint8Array(fs.readFileSync(p))); } };
+        walk(root);
+        job.setPack(findsPack = packWorldgen(all));
+    }
+    let queue = Promise.resolve();
+    return {workers: [1], run: msg => (queue = queue.then(() => job.findsJob(msg))), terminate() {}};
+}
 /** A ready ChainSearch for a seed (a number as text), on this process's worker. */
 export async function mySeedSearch(seed, onStatus = () => {}) {
     const pool = await nodePool(), s = new ChainSearch(String(seed), 'node', onStatus);
-    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed)});
+    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool});
     return s;
 }
