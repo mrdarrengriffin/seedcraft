@@ -293,13 +293,19 @@ export class RemoteBlocks extends SaveBlocks {
         const D = this.dims.get(dim); if (!D?.sums) return [];
         const out = [], mx = (x0 + x1) / 2, mz = (z0 + z1) / 2;
         for (const k of D.sums.keys()) {
-            if (D.sumPainted?.has(k) || D.painted?.has(k) || D.summing?.has(k)) continue;
+            if (D.sumPainted?.has(k) || D.painted?.has(k) || performance.now() - (D.summing?.get(k) ?? -1e9) < 10000) continue;   // (being coloured)
             const [cx, cz] = k.split(',').map(Number);
             if (cx * 16 + 16 < x0 || cx * 16 > x1 || cz * 16 + 16 < z0 || cz * 16 > z1) continue;
             out.push([cx, cz, Math.hypot(cx * 16 + 8 - mx, cz * 16 + 8 - mz)]);
         }
         out.sort((a, b) => a[2] - b[2]);
         return out.slice(0, max);
+    }
+    /** Summaries sent to a worker to be coloured (on) or back (off): not handed out again meanwhile (for 10 s at most). */
+    summing(dim, items, on) {
+        const D = this.dims.get(dim); if (!D) return;
+        const S = D.summing ??= new Map(), now = performance.now();
+        for (const {cx, cz} of items) { if (on) S.set(cx + ',' + cz, now); else S.delete(cx + ',' + cz); }
     }
     /** A summary's bytes, for the worker that colours it ('summary' job), and where it starts (the nether's cut). */
     sumPayload(dim, cx, cz) { const b = this.dims.get(dim)?.sums?.get(cx + ',' + cz); return b ? {body: b, top: this.top(dim)} : null; }

@@ -806,11 +806,13 @@ async function ensureSaved(world, m) {
 /** 'summary' job: a live server's map summary of a chunk (the plugin's summary(), remote-blocks.js) → its 16 x 16 map
  *  colours, drawn as savedChunk draws a whole chunk's: the top block with a colour (the plugin's second choice where its
  *  first has none here), tinted for its biome, lighter or darker where it steps up or down, water darker with depth. */
-async function summaryJob(world, m) {
+async function summaryJob(world, m) {   // (m.list: [{cx, cz, body}], many a job: one round trip for many chunks)
     if (!world.exact || !world.A || !A?.stateTopColor) return {msg: {id: m.id, failed: true, error: 'summary: no block assets yet'}, transfer: []};
-    let raw;
-    try { raw = new Uint8Array(await new Response(new Blob([m.body]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer()); }
-    catch { return {msg: {id: m.id, rgba: null}, transfer: []}; }
+    const rgbas = await Promise.all(m.list.map(c => summaryRgba(world, c.body).catch(() => null)));
+    return {msg: {id: m.id, rgbas}, transfer: rgbas.filter(Boolean).map(r => r.buffer)};
+}
+async function summaryRgba(world, body) {
+    const raw = new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
     const dv = new DataView(raw.buffer), td = new TextDecoder();
     let o = 1;   // (byte 0: the format, 1)
     const u8 = () => raw[o++], u16 = () => { const v = dv.getUint16(o); o += 2; return v; }, i16 = () => { const v = dv.getInt16(o); o += 2; return v; };
@@ -834,7 +836,7 @@ async function summaryJob(world, m) {
         if (water.has(st[i])) sh = Math.max(0.55, 1.05 - dep[i] * 0.045);
         rgba[i * 4] = c[0] * sh; rgba[i * 4 + 1] = c[1] * sh; rgba[i * 4 + 2] = c[2] * sh; rgba[i * 4 + 3] = 255;
     }
-    return {msg: {id: m.id, rgba}, transfer: [rgba.buffer]};
+    return rgba;
 }
 
 // ---- far LOD: a sampled heightfield tile ------------------------------------------------------------
