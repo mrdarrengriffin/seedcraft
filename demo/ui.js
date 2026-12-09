@@ -97,6 +97,16 @@ document.body.insertAdjacentHTML('afterbegin', `
         <p class="note" id="saveBlocksNote" aria-live="polite"></p></div>
       <ul class="save-list" id="saveList" aria-label="Your world's spawn and players"></ul>
     </div>
+    <div class="save" id="packBox">
+      <p class="note strong">Data packs</p>
+      <div class="row"><button class="btn" id="packAdd" type="button" data-tip="One or more data packs as .zip files">Add a data pack…</button>
+        <button class="btn" id="packAddDir" type="button" data-tip="A data pack's folder, or a world's datapacks folder (every pack in it)">A folder…</button></div>
+      <input type="file" id="packFile" accept=".zip,application/zip" multiple hidden><input type="file" id="packDir" webkitdirectory multiple hidden>
+      <p class="note">World-generation data packs, such as new biomes, terrain and structures, change the world as they do in the game. They're read here and kept in this browser: nothing is uploaded. Mods, and packs that need a mod, can't be generated.</p>
+      <p class="note strong" id="packStatus" aria-live="polite" hidden></p>
+      <p class="note" id="packUsing" hidden>In use, the top one first (it wins where packs change the same thing):</p>
+      <ol class="save-list" id="packList" aria-label="Data packs in use, the top one first"></ol>
+    </div>
     <div id="attachBox" class="attach" hidden>
       <p class="note strong">Attach to this page</p>
       <p class="note" id="attachStatus"></p>

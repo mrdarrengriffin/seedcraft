@@ -9,6 +9,7 @@
 import {gunzip, parseNBT, compactTemplate, stateKeyOf} from './nbt.js';
 import {blockEntityModel, DYE_RGB} from './entities.js';
 import {defaultState} from './vanilla/block-defaults.js';
+import {resPath} from './vanilla/ids.js';
 
 export const T = {   // the terrain generator's blocks, by Minecraft state key
     air: 'minecraft:air', stone: 'minecraft:stone', deepslate: 'minecraft:deepslate[axis=y]', bedrock: 'minecraft:bedrock', dirt: 'minecraft:dirt',
@@ -521,7 +522,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     const atClimate = (map, t, d, fb) => { if (!map) return fb; const tc = Math.min(1, Math.max(0, t)), dc = Math.min(1, Math.max(0, d)) * tc;
         const i = (Math.floor((1 - dc) * (map.h - 1)) * map.w + Math.floor((1 - tc) * (map.w - 1))) * 4; return [map.data[i], map.data[i + 1], map.data[i + 2]]; };
     biomes.forEach((bn, i) => {   // BiomeSpecialEffects: fixed colours, colormap by temperature/downfall, grass modifiers
-        const j = src.json(`data/minecraft/worldgen/biome/${bn.replace(/^minecraft:/, '')}.json`) ?? {}, fx = j.effects ?? {}, T0 = j.temperature ?? 0.5, D0 = j.downfall ?? 0.5;
+        const j = src.json('data/' + resPath(bn, 'worldgen/biome')) ?? {}, fx = j.effects ?? {}, T0 = j.temperature ?? 0.5, D0 = j.downfall ?? 0.5;
         const set = (t, c) => tintTable.set([c[0], c[1], c[2], 255], (t * tintW + 16 + i) * 4);
         let grass = hex(fx.grass_color) ?? atClimate(grassMap, T0, D0, FB_GRASS[3]);
         if (fx.grass_color_modifier === 'swamp') grass = [0x6a, 0x70, 0x39];

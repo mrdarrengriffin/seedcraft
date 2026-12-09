@@ -14,6 +14,7 @@ import {createLodView} from './lod-view.js';
 import {DEFS, findNearest, startOf} from './structures.js';
 import {canonicalSeed, parseSeed} from './seed.js';
 import {track, trackOnce, secondsBucket} from './track.js';
+import {packIdsOf} from './pack-ids.js';
 import {overworldTable} from './vanilla/biomes.js';
 import {slimeChecker} from './slime.js';
 
@@ -52,6 +53,18 @@ const params = new URLSearchParams(location.hash.slice(1));
 // other noise settings, from the data; Single Biome is one biome everywhere (exact.js packLoader, vanilla/chunkgen.js)
 const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
 const SINGLE_BIOME = 'minecraft:' + (params.get('biome') ?? 'plains').replace(/^minecraft:/, '').replace(/[^a-z0-9_]/g, '');
+// #packs=<id>,<id>: data packs (pack-store.js) over the game's data, in load order (the last on top); the same ids name the
+// caches (map, compiled blocks), and every chunk key already hashes the merged data (exact.js generatorId)
+const PACK_IDS = packIdsOf(params), PACK_KEY = PACK_IDS.length ? '|packs=' + PACK_IDS.join(',') : '';
+const packsP = PACK_IDS.length ? import('./pack-store.js').then(m => m.getPacks(PACK_IDS)).catch(() => PACK_IDS.map(() => null)) : Promise.resolve([]);
+/** The game's files with the link's data packs over them (datapack.js mergePacks), or the files as they are. */
+async function withPacks(files) {
+    const packs = (await packsP).filter(Boolean);
+    if (!packs.length || !files) return files;
+    const {mergePacks} = await import('./datapack.js'), dec = new TextDecoder();
+    const version = worldgenVersionOf(n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } });
+    return mergePacks(files, packs, version);
+}
 /** The world generator's data with this page's world type (normal when the data has no noise settings for it). */
 const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome', flat: 'Superflat'};
 const typeName = p => !p?.worldType ? '' : ' ' + TYPE_NAME[p.worldType] + (p.worldType === 'single_biome' ? ` (${biomeLabel(p.biome)})` : p.worldType === 'flat' && p.flat ? ` (${p.flat.preset ? biomeLabel(p.flat.preset) : 'custom'})` : '');
@@ -399,7 +412,7 @@ let pool = null;
 const versionsP = cachedVersions();
 /** The saved game data the page reads: Minecraft 26.3 (the version the exact generator ports) first, then any other. */
 const pickCached = versions => { const v = versions.filter(k => String(k).startsWith('mojang:') || String(k).startsWith('file:')); return v.find(k => String(k).startsWith('mojang:' + EXACT_SHA1)) ?? v[0]; };
-const mapFpKey = dataKey => 'seedx-mapfp:' + dataKey;
+const mapFpKey = dataKey => 'seedx-mapfp:' + dataKey + PACK_KEY;
 let bootMap = null, dataKey = null;   // bootMap: {code, mapFp} of the saved data; dataKey: the IndexedDB key of the game data in use
 const savedTried = new Set();         // map tile keys (with their prefix) already looked up in IndexedDB
 // Map tiles kept in memory, least recently drawn first out: ~21 KB each (64x64 RGBA bitmap + biome ids + height grid), within a
@@ -763,6 +776,7 @@ async function decodePng(bytes) {
 /** The world generator's data, ahead of the rest of the game data: the workers start drawing the exact 2D map right away
  *  (the same tiles the full data gives: they stay when it arrives). files: Map name -> bytes (at least data/minecraft/worldgen). */
 async function installWorldgen(files, version, stage) {
+    files = await withPacks(files);
     dispatchEvent(new CustomEvent('app-early-icons', {detail: {files}}));   // ui.js: the map's icons, before the rest
     // called again as the structure templates arrive (jar.js: those structure starts need, then all): each stage that brings
     // more of them replaces the map-only generator (the map stays: the same world), so the map's structure icons start early
@@ -791,7 +805,7 @@ async function compiledKey(src, {maxLayers, wg}) {
     try {
         let bytes = 0; for (const b of src.files.values()) bytes += b.length;
         const code = await sourceFingerprint(new URL('./assets.js', import.meta.url).href) + await sourceFingerprint(new URL('./legacy-assets.js', import.meta.url).href);
-        return [ASSET_CACHE_VERSION, dataKey, src.files.size, bytes, code, maxLayers, showcase ? 1 : 0, wg ? 1 : 0, VBIOMES.length].join('|');
+        return [ASSET_CACHE_VERSION, dataKey + PACK_KEY, src.files.size, bytes, code, maxLayers, showcase ? 1 : 0, wg ? 1 : 0, VBIOMES.length].join('|');
     } catch { return null; }
 }
 /** The loading line while the block assets compile: the step and how far the whole compile is (the 3D banner shows it). */
@@ -877,7 +891,8 @@ async function loadJar(file, want = $('gameVersion').value) {
         const label = `Minecraft ${r.version} (${r.source === 'cache' ? 'from this browser\'s cache' : r.source === 'file' ? 'your jar' : `read ${(r.stats.readBytes / 1e6).toFixed(1)} of ${(r.stats.jarBytes / 1e6).toFixed(0)} MB from Mojang in ${r.stats.requests} range requests`})`;
         $('dataStatus').textContent = 'Compiling block models, textures and structures…';
         await mapFirst();
-        await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng, r.version), label, {fresh: r.source === 'mojang'});
+        const files = await withPacks(r.files);
+        await install(versionedSource(jarSource(files, decodePng), files, decodePng, r.version), label, {fresh: r.source === 'mojang'});
         trackOnce('Explorer game data', {version: r.source === 'file' ? 'own jar' : r.version, world: genPack ? 'exact' : 'stand-in', from: r.source});
         trackOnce('Explorer ready', {seconds: secondsBucket(performance.now() / 1000), from: r.source});
     } catch (e) {
@@ -2363,7 +2378,7 @@ function linkView(now) {
     viewLink = s;
     try { history.replaceState(null, '', '#' + s); } catch { /* sandbox */ }
 }
-const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : WORLD_TYPE === 'flat' ? flatParams(FLAT_SPEC) : ''))); } catch { /* sandbox */ } };
+const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : WORLD_TYPE === 'flat' ? flatParams(FLAT_SPEC) : '')) + (PACK_IDS.length ? '&packs=' + PACK_IDS.join(',') : '')); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
 $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed', {how: 'random'}); };   // a random 64-bit seed, as the game picks one
@@ -2394,7 +2409,7 @@ $('loadMojang').onclick = () => loadJar(null);
 if (/^(release|snapshot|[\w.-]{2,40})$/.test(params.get('version') ?? '')) { const v = params.get('version'); if (![...$('gameVersion').options].some(o => o.value === v)) $('gameVersion').add(new Option(v, v)); $('gameVersion').value = v; }
 $('gameVersion').onchange = () => loadJar(null);
 // a link to another version opened over this page (only the #hash changes, so the browser doesn't reload): start again with it
-addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type', 'biome', 'preset', 'layers', 'structures', 'features', 'lakes'].some(k => h.get(k) !== params.get(k))) location.reload(); });
+addEventListener('hashchange', () => { const h = new URLSearchParams(location.hash.slice(1)); if (['version', 'type', 'biome', 'preset', 'layers', 'structures', 'features', 'lakes', 'packs'].some(k => h.get(k) !== params.get(k))) location.reload(); });
 $('jarFile').onchange = () => { const f = $('jarFile').files[0]; if (f) loadJar(f); };
 // or drop the jar anywhere on the page
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dropping'); });
@@ -2793,7 +2808,8 @@ async function standIn() {
             const b = await loadBundle(dataId, m => { $('dataStatus').textContent = m; });
             await installWorldgen(b.files);
             $('dataStatus').textContent = 'Compiling block models, textures and structures…';
-            await install(versionedSource(jarSource(b.files, decodePng), b.files, decodePng, b.version), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
+            const files = await withPacks(b.files);
+            await install(versionedSource(jarSource(files, decodePng), files, decodePng, b.version), `Minecraft ${b.version} (attached to this page${b.source === 'cache' ? ', from this browser\x27s cache' : ''})`);
             return;
         } catch (e) { console.warn('attached game data', e); }
     }
@@ -2806,7 +2822,7 @@ async function standIn() {
     if (r) { dataKey = cached; await installWorldgen(r.files).catch(e => console.warn('saved world generator data', e)); }   // the 2D map starts now, from the saved world generator data
     // saved by an older version of this page (no entity textures): top it up from Mojang (only the missing files)
     if (r && !isComplete(r.files) && String(cached).startsWith('mojang:') && !params.has('procedural')) { try { await loadJar(null); if (assets?.stats.hiLayers) return; } catch { /* use what's cached */ } }
-    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await mapFirst(); await install(versionedSource(jarSource(r.files, decodePng), r.files, decodePng), `Minecraft (from this browser's cache)`); }
+    if (r) { $('dataStatus').textContent = 'Reading the game data saved in this browser…'; await mapFirst(); const files = await withPacks(r.files); await install(versionedSource(jarSource(files, decodePng), files, decodePng), `Minecraft (from this browser's cache)`); }
     else if (!params.has('procedural')) await loadJar(null);
     await standIn();   // nothing could be loaded
 })();

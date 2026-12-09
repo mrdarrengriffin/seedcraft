@@ -10,6 +10,7 @@ import {setMarkers} from './markers.js';
 import {flatParams, flatSpecOf} from './exact.js';
 import {track} from './track.js';
 import {currentSpawn} from './spawn-layer.js';
+import {packIdsOf} from './pack-ids.js';
 
 const $ = id => document.getElementById(id);
 const app = () => globalThis.__app;
@@ -48,10 +49,39 @@ async function read(files, from) {
     } finally { busy(false); }
 }
 
+/** The save's own data packs, read, checked and kept in this browser (pack-store.js): their ids in load order, and notes on
+ *  any that can't be used (a mod's, say). The world's packs are its world: these replace whatever packs were in use. */
+async function savePacks(s) {
+    if (!s.packs?.length) return {ids: [], notes: []};
+    status('Reading your world\'s data packs…');
+    const D = await import('./datapack.js'), S = await import('./pack-store.js');
+    const version = major(s.version) ?? app()?.genVersion ?? '26.3', ids = [], notes = [];
+    for (const p of s.packs) {
+        try {
+            let src;
+            if (p.zip) src = new Blob([await p.zip.bytes()]);
+            else {
+                const at = f => f.name.indexOf('datapacks/' + p.name + '/') + ('datapacks/' + p.name + '/').length;
+                src = new Map(await Promise.all(p.files.map(async f => [f.name.slice(at(f)), await f.bytes()])));
+            }
+            const pack = await D.readPack(src, p.name), errors = D.checkPack(pack, version).filter(i => i.level === 'error');
+            if (errors.length) { notes.push(`Data pack ${pack.name} isn't used: ${errors.map(i => i.text).join(' ')}`); continue; }
+            ids.push(await S.putPack(pack));
+        } catch (e) { notes.push(`Data pack ${p.name} couldn't be read: ${e?.message ?? e}`); }
+    }
+    return {ids, notes};
+}
+
 /** Switch the Explorer to the save's world, then mark its players. */
 async function open(s, from) {
     const a = app();
     const params = new URLSearchParams(location.hash.slice(1));
+    // its data packs: the link names them, so a change of packs starts the world again (main.js), as a new version does
+    const {ids: packIds, notes: packNotes} = await savePacks(s);
+    s.warnings.push(...packNotes);
+    if (packIds.length) s.warnings.push(`Using ${packIds.length === 1 ? 'its data pack' : `its ${packIds.length} data packs`} (Game data → Data packs).`);
+    const packsChange = packIds.join(',') !== packIdsOf(params).join(',');
+    delete s.packs;   // (file handles: not for the handoff below)
     // the version: the save's own when the Explorer generates it (else the one in use, with a word about it)
     const curVersion = params.get('version') ?? 'release';
     const sameGen = exactVersion(s.version) && major(s.version) === a.genVersion && (curVersion === s.version || /^(release|snapshot)$/.test(curVersion));
@@ -67,7 +97,7 @@ async function open(s, from) {
     const at = p ?? (s.spawn ? {...s.spawn, dim: DIMS[s.spawn.dim] ? s.spawn.dim : 'overworld'} : {x: 0, z: 0, dim: 'overworld'});
     track('Explorer open save', {result: 'opened', from, players: playersBucket(s.players.length),
         version: !exactVersion(s.version) ? 'other' : version ? 'switched' : 'same', type: s.worldType});
-    if (version || typeChanges) {
+    if (version || typeChanges || packsChange) {
         // main.js reloads for a new #version or #type; the save crosses that reload in this tab's sessionStorage (read once)
         try { sessionStorage.setItem(HANDOFF, JSON.stringify(s)); } catch { /* private mode: the markers are lost, the world still opens */ }
         const q = new URLSearchParams({seed: s.seed, x: String(Math.floor(at.x)), z: String(Math.floor(at.z))});
@@ -75,6 +105,7 @@ async function open(s, from) {
         if (version) q.set('version', version); else if (params.has('version')) q.set('version', params.get('version'));
         if (type !== 'normal') q.set('type', type);
         if (biome) q.set('biome', biome);
+        if (packIds.length) q.set('packs', packIds.join(','));
         status('Opening your world…');
         location.hash = q.toString() + flat;
         return;

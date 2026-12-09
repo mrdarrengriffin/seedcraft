@@ -12,6 +12,7 @@
 import { STATES } from '../surface.js';
 import { INFO } from './block-info.js';
 import { defaultState } from '../block-defaults.js';
+import { resPath } from '../ids.js';
 
 export const DIRS = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];   // Direction.values()
 export const DOWN = 0, UP = 1, NORTH = 2, SOUTH = 3, WEST = 4, EAST = 5;
@@ -116,7 +117,7 @@ export function createBlocks(loader) {
     if (s) return s;
     s = new Set(); tagSets.set(t, s);
     let j;
-    try { j = loader.json(`minecraft/tags/block/${t.slice(10)}.json`); } catch { j = { values: [] }; }
+    try { j = loader.json(resPath(t, 'tags/block')); } catch { j = { values: [] }; }
     for (let v of j.values) {
       const req = typeof v === 'object' ? v.required !== false : true; v = typeof v === 'object' ? v.id : v;
       if (v.startsWith('#')) for (const x of tagSet(v)) s.add(x); else s.add(v);
@@ -138,15 +139,17 @@ export function createBlocks(loader) {
   return B;
 }
 
-// Parse a BlockState JSON ({Name, Properties}) or "name[k=v]" string into a STATES id (properties merged over the default state).
+// Parse a BlockState JSON ({id, properties} as the game writes it, or the older {Name, Properties}) or "name[k=v]" string
+// into a STATES id (properties merged over the default state).
 export function stateFromJson(s) {
   if (typeof s === 'string') return STATES.id(s.includes(':') || s.includes('[') ? s : 'minecraft:' + s);
-  const name = s.Name.includes(':') ? s.Name : 'minecraft:' + s.Name;
-  if (!s.Properties) return STATES.id(name);
+  const n = s.Name ?? s.id, P = s.Properties ?? s.properties;
+  const name = n.includes(':') ? n : 'minecraft:' + n;
+  if (!P) return STATES.id(name);
   const def = defaultState(name), i = def.indexOf('[');
   const props = {};
   if (i >= 0) for (const kv of def.slice(i + 1, -1).split(',')) { const j = kv.indexOf('='); props[kv.slice(0, j)] = kv.slice(j + 1); }
-  Object.assign(props, s.Properties);
+  Object.assign(props, P);
   const keys = Object.keys(props).sort();
   return STATES.id(keys.length ? name + '[' + keys.map(k => k + '=' + props[k]).join(',') + ']' : name);
 }
