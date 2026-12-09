@@ -169,6 +169,13 @@ async function readEntries(readRange, entries, onProgress) {
     return {files, requests: groups.length, bytes: total};
 }
 
+/** Every file of a zip (a File or Blob: a data pack, say) whose name passes match, as Map name → bytes. */
+export async function readZip(blob, match = () => true, onProgress) {
+    const readRange = async (a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
+    const {entries} = await listZip(readRange, blob.size);
+    return (await readEntries(readRange, entries.filter(e => !e.name.endsWith('/') && match(e.name)), onProgress)).files;
+}
+
 /** The files the 2D map needs (the world generator's data): read first, handed to onEarly before the rest arrives. */
 export const EARLY = /^(data\/minecraft\/(worldgen|tags)\/|assets\/minecraft\/textures\/(map\/decorations|item)\/)/;   // + the map's structure icons (a few KB)
 /** Structure templates: read right after EARLY (onEarly is called again with them), for the map's structure icons and boxes. */
