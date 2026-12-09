@@ -328,3 +328,10 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .btn.tipjar svg { width: 16px; height: 16px; display: block; }
+/* a panel section a recent release changed (src/data/releases.ts, via the Explorer page) */
+.tag-new { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
+.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
+.wn-btn .wn-star { color: #ffd84a; }
+.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
+html.wn-unseen .wn-badge { display: inline-block; }

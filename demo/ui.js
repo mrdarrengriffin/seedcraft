@@ -23,7 +23,14 @@ const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
 const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
 const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
 const select = (id, label, options = '') => `<label class="sel"><span>${label}</span><select id="${id}">${options}</select></label>`;
-const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}</summary><div class="sec-body">${body}</div></details>`;
+// the site's release (src/data/releases.ts, written into the Explorer's page; absent on the engine's own page): its version, and
+// the panel sections a recent release changed, tagged "New" until their date
+const RELEASE = (() => { try { return JSON.parse(document.getElementById('release')?.textContent ?? 'null'); } catch { return null; } })();
+const today = new Date().toISOString().slice(0, 10);
+// a release not yet seen on the What's new page: the top bar's "New" badge (src/pages/whats-new marks it seen)
+try { if (RELEASE && localStorage.getItem('seedcraft-seen-release') !== RELEASE.version) document.documentElement.classList.add('wn-unseen'); } catch {}
+const fresh = id => RELEASE?.sections?.[id] && today <= RELEASE.sections[id] ? ' <span class="tag-new">New</span>' : '';
+const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}${fresh(id)}</summary><div class="sec-body">${body}</div></details>`;
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
 document.body.insertAdjacentHTML('afterbegin', `
@@ -37,6 +44,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
   <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
   <span class="grow only-wide"></span>
+  ${RELEASE ? `<a class="btn ghost only-wide wn-btn" href="/whats-new/" data-tip="What's new in ${esc(NAME)}"><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>` : ''}
   <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
   <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
   <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
@@ -106,7 +114,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <button class="btn wide" id="bench" type="button" data-tip="Clears every exact chunk and times a rebuild of the visible radius">Cold-load benchmark</button>
     <p class="note strong" id="benchOut" aria-live="polite"></p>`)}
   ${section('about', 'About', `
-    <p class="note"><b>${esc(NAME)}</b> ${VERSION} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
+    <p class="note"><b>${esc(NAME)}</b> ${RELEASE?.version ?? VERSION}${RELEASE ? ` · <a href="/whats-new/">What's new</a>` : ''} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
     <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>
     <button class="btn wide" id="reportBtn2" type="button">Report a problem…</button>`)}
 </aside>
@@ -151,7 +159,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
-    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${VERSION}</p>
+    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${RELEASE?.version ?? VERSION}</p>
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>

@@ -167,6 +167,12 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   gives them their own rate limiters; secrets are separate from production's. Real headers and `/api/` Worker, but no edge
   cache and no analytics. For a feature the owner should try, push its branch, share the
   preview link, and merge to `main` only after they've seen it.
+- **Releases (what's new).** Versions are dates: `v<year>.<month>.<day>` (`.2` for a second one that day). A release is a
+  batch of changes visitors would notice, published when it's worth telling people, not one per merge. `src/data/releases.ts`
+  is the one source: the What's new page (`/whats-new/`), the version in footers and the Explorer's About, the "New" /
+  "Updated" tags on tool cards and Explorer panel sections (for `NEW_DAYS`), and the GitHub release notes. To release: add the
+  entry at the top of `RELEASES` in a PR (with the work, or on its own), merge it, then tag main and publish:
+  `gh release create <version> --target main --title "<title>" --notes "$(node tools/release-notes.mjs <version>)"`.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
   - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
