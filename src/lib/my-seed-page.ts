@@ -1,7 +1,7 @@
 // src/lib/my-seed-page.ts — the Seed finder page's "Search my seed" mode (#10): the switch between the two modes, the chain
-// editor (a start and steps), and the places found (src/lib/my-seed.ts searches). State in the link:
+// editor (a start and steps), the estimate bar, and the places found (src/lib/my-seed.ts searches). State in the link:
 // #mode=my&seed=<seed>&c=<chain>&v=<version>. The other mode keeps its own link while this one is closed.
-import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, encodeChain, decodeChain, type Chain, type Step, type Found} from './my-seed';
+import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
 import {loadParseSeed} from './engine';
 import {track} from './track';
 
@@ -20,19 +20,31 @@ const h = (tag: string, attrs: Record<string, any> = {}, ...kids: any[]) => {
 const NOT_SURFACE = /nether|basalt|crimson|warped|soul_sand|^the_end|end_|_end$|the_void|dripstone_caves|lush_caves|deep_dark|sulfur_caves|ice_caves/;
 const pretty = (b: string) => b.split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
 
+/** The estimate in words: how likely, about how long. */
+function chanceWords(p: number) {
+    const pct = p >= 0.995 ? 'over 99%' : p < 0.01 ? 'under 1%' : `about ${Math.round(p * 100)}%`;
+    const word = p >= 0.9 ? 'Very likely' : p >= 0.6 ? 'Likely' : p >= 0.3 ? 'Possible' : p >= 0.1 ? 'Unlikely' : 'Very unlikely';
+    return {text: `${word} to find a place (${pct})`, tone: p >= 0.6 ? 'good' : p >= 0.3 ? 'mid' : 'low'};
+}
+function timeWords(s: number) {
+    if (s < 5) return 'under 5 s';
+    if (s < 90) return `about ${Math.round(s / 5) * 5} s`;
+    return `about ${Math.round(s / 60)} min`;
+}
+
 export function startMySeed() {
     const params = new URLSearchParams(location.hash.slice(1));
     let manyHash = params.get('mode') === 'my' ? '' : location.hash;
     let chain: Omit<Chain, 'seed'> = (params.get('c') && decodeChain(params.get('c')!)) || structuredClone(PRESETS[4].chain);
     $<HTMLInputElement>('mySeedIn').value = params.get('seed') ?? '';
     if (/^26\.[34]$/.test(params.get('v') ?? '')) $<HTMLSelectElement>('myVersion').value = params.get('v')!;
-    let STRUCTURES: any[] = [], BIOMES: string[] = [], search: ChainSearch | null = null;
+    let STRUCTURES: any[] = [], BIOMES: string[] = [];
     let listed: Promise<void> | null = null;   // the lists below, loaded once this mode opens
 
     const setMode = (my: boolean, write = true) => {
         $('mySeed').hidden = !my; $('manySeeds').hidden = my;
         $('modeMy').setAttribute('aria-pressed', String(my)); $('modeMany').setAttribute('aria-pressed', String(!my));
-        if (my) lists();
+        if (my) { lists(); changed(); }
         if (!write) return;
         if (my) { manyHash = location.hash; writeLink(); } else history.replaceState(null, '', manyHash || location.pathname);
     };
@@ -43,6 +55,8 @@ export function startMySeed() {
         if ($<HTMLSelectElement>('myVersion').value !== '26.4') p.set('v', $<HTMLSelectElement>('myVersion').value);
         history.replaceState(null, '', '#' + p);
     }
+    /** After any change to the seed, version or chain: the link, and a new estimate soon. */
+    const changed = () => { writeLink(); scheduleEstimate(); };
     $('modeMy').addEventListener('click', () => setMode(true));
     $('modeMany').addEventListener('click', () => setMode(false));
 
@@ -53,18 +67,21 @@ export function startMySeed() {
         $('myPointWrap').hidden = !Array.isArray(chain.start);
         if (Array.isArray(chain.start)) point.value = chain.start.join(', ');
     };
-    startSel.addEventListener('change', () => { chain.start = startSel.value === 'p' ? [0, 0] : startSel.value as 's' | 'o'; showStart(); writeLink(); });
-    point.addEventListener('change', () => { const m = point.value.match(/(-?\d+)\D+(-?\d+)/); chain.start = m ? [+m[1], +m[2]] : [0, 0]; showStart(); writeLink(); });
-    $('mySeedIn').addEventListener('change', writeLink);
-    $('myVersion').addEventListener('change', writeLink);
+    const parsePoint = (t: string): [number, number] | null => { const m = t.match(/(-?\d+)\D+(-?\d+)/); return m ? [+m[1], +m[2]] : null; };
+    startSel.addEventListener('change', () => { chain.start = startSel.value === 'p' ? [0, 0] : startSel.value as 's' | 'o'; showStart(); changed(); });
+    point.addEventListener('input', () => { const p = parsePoint(point.value); if (p) { chain.start = p; changed(); } });
+    point.addEventListener('change', () => { chain.start = parsePoint(point.value) ?? [0, 0]; showStart(); changed(); });
+    $('mySeedIn').addEventListener('input', changed);
+    $('myVersion').addEventListener('change', changed);
 
     const select = (opts: [string, string][], value: string | undefined, on: (v: string) => void, label: string) =>
         h('label', {class: 'field'}, h('span', {class: 'label', text: label}),
             h('select', {onchange: (e: Event) => on((e.target as HTMLSelectElement).value)}, ...opts.map(([v, t]) => h('option', {value: v, selected: v === value, text: t}))));
+    const clampR = (v: string) => Math.min(30000, Math.max(16, Math.round(+v || 500)));
     function renderSteps() {
         const ol = $('mySteps'); ol.replaceChildren();
         chain.steps.forEach((s, i) => {
-            const set = (patch: Partial<Step>) => { Object.assign(s, patch); renderSteps(); writeLink(); };
+            const set = (patch: Partial<Step>) => { Object.assign(s, patch); renderSteps(); changed(); };
             const what = s.k === 'biome'
                 ? select(BIOMES.map(b => [b, pretty(b)]), s.b, v => set({b: v}), 'Biome')
                 : s.k === 'cluster'
@@ -73,8 +90,11 @@ export function startMySeed() {
             const extra = s.k === 'cluster'
                 ? select([['4', 'Four (quad)'], ['3', 'Three (triple)'], ['2', 'Two (double)']], String(s.n ?? 2), v => set({n: +v}), 'How many')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
+            // the distance: typing changes the chain (and the estimate) without rebuilding the editor; leaving the box tidies it
             const r = h('label', {class: 'field'}, h('span', {class: 'label', text: 'Within (blocks)'}),
-                h('input', {type: 'number', min: 16, max: 30000, step: 50, value: s.r, onchange: (e: Event) => set({r: Math.min(30000, Math.max(16, Math.round(+(e.target as HTMLInputElement).value || 500)))})}));
+                h('input', {type: 'number', min: 0, max: 30000, step: 50, value: s.r,
+                    oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (+v >= 16) { s.r = clampR(v); changed(); } },
+                    onchange: (e: Event) => set({r: clampR((e.target as HTMLInputElement).value)})}));
             // what the distance is measured from: the step before (relative), an earlier step, the start, or a fixed place (absolute)
             const fromVal = s.f === undefined ? '' : typeof s.f === 'number' ? 'n' + s.f : Array.isArray(s.f) ? 'p' : s.f;
             const from = select([['', i ? `Step ${i} (the step before)` : 'The start'],
@@ -83,25 +103,83 @@ export function startMySeed() {
                 ['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']], fromVal,
                 v => set({f: v === '' ? undefined : v[0] === 'n' ? +v.slice(1) : v === 'p' ? [0, 0] : v as 'start' | 's' | 'o'}), 'From');
             const pt = Array.isArray(s.f) ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'X, Z'}),
-                h('input', {type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800', onchange: (e: Event) => { const m = (e.target as HTMLInputElement).value.match(/(-?\d+)\D+(-?\d+)/); set({f: m ? [+m[1], +m[2]] : [0, 0]}); }})) : null;
+                h('input', {type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800',
+                    oninput: (e: Event) => { const p = parsePoint((e.target as HTMLInputElement).value); if (p) { s.f = p; changed(); } },
+                    onchange: (e: Event) => set({f: parsePoint((e.target as HTMLInputElement).value) ?? [0, 0]})})) : null;
             ol.append(h('li', {class: 'step'},
                 h('div', {class: 'head full'}, h('span', {text: `Step ${i + 1}`}),
                     chain.steps.length > 1 ? h('button', {class: 'btn ghost', type: 'button', text: 'Remove', onclick: () => {
                         chain.steps.splice(i, 1);
                         for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
-                        renderSteps(); writeLink(); }}) : null),
+                        renderSteps(); changed(); }}) : null),
                 select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)']], s.k,
                     v => set(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields', s: undefined, v: undefined} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4, v: undefined} : {k: 'structure', s: 'village', v: undefined}), 'Find'),
-                what, extra, r, from, pt));
+                what, extra, r, from, pt,
+                h('p', {class: 'est full', 'data-est': i, 'aria-live': 'polite'})));
         });
         $<HTMLButtonElement>('myAdd').disabled = chain.steps.length >= 8;
     }
-    $('myAdd').addEventListener('click', () => { chain.steps.push({k: 'structure', s: 'village', r: 500}); renderSteps(); writeLink(); });
+    $('myAdd').addEventListener('click', () => { chain.steps.push({k: 'structure', s: 'village', r: 500}); renderSteps(); changed(); });
     $('myPresets').replaceChildren(...PRESETS.map(p => h('button', {class: 'btn preset-btn', type: 'button', text: p.label,
-        onclick: () => { chain = structuredClone(p.chain); showStart(); renderSteps(); writeLink(); track('My seed preset', {preset: p.key}); }})));
+        onclick: () => { chain = structuredClone(p.chain); showStart(); renderSteps(); changed(); track('My seed preset', {preset: p.key}); }})));
+
+    // ---- one search engine (a pool of workers) per seed and version, shared by the estimate and the search; Stop ends it and
+    // the next estimate or search starts a new one
+    let engine: ChainSearch | null = null, engineKey = '', running = false;
+    const status = (t: string) => { $('myStatus').textContent = t; };
+    const estText = (t: string) => { $('myEstimateText').textContent = t; };
+    const bar = (tone: 'good' | 'mid' | 'low' | 'running' | 'none', f = 0) => {
+        $('myEstimate').dataset.tone = tone;
+        $('myEstimate').style.setProperty('--f', `${Math.max(tone === 'running' ? 0 : 3, Math.min(100, f * 100)).toFixed(1)}%`);
+        $('myEstimateNote').hidden = tone === 'none' || tone === 'running';
+    };
+    async function engineFor() {
+        const raw = $<HTMLInputElement>('mySeedIn').value.trim();
+        if (!raw) return null;
+        const seed = (await loadParseSeed())(raw).seed, version = $<HTMLSelectElement>('myVersion').value, key = seed + '|' + version;
+        if (!engine || engineKey !== key) {
+            engine?.stop();
+            engine = new ChainSearch(seed, version, t => (running ? status : estText)(t));
+            engineKey = key;
+        }
+        return {seed, s: engine};
+    }
+
+    // ---- the estimate: ~500 ms after a change; the step notes are written into the rows in place
+    let estTimer = 0, estSeq = 0;
+    function scheduleEstimate() {
+        clearTimeout(estTimer);
+        if (running || $('mySeed').hidden) return;
+        $('myEstimate').classList.add('stale');   // the last estimate, greyed until the new one is in
+        estTimer = window.setTimeout(estimate, 500);
+    }
+    const stepNotes = (e: Estimate | null) => document.querySelectorAll<HTMLElement>('#mySteps [data-est]').forEach(el => {
+        const st = e?.steps[+el.dataset.est!];
+        el.textContent = st ? st.note : '';
+        el.classList.toggle('rare', !!st && st.expected < 0.05);
+    });
+    async function estimate() {
+        if (running) return;
+        const seq = ++estSeq, fresh = () => $('myEstimate').classList.remove('stale');
+        try {
+            const got = await engineFor();
+            if (!got) { fresh(); bar('none'); stepNotes(null); estText('Type your seed to see how likely a search is to find a place.'); return; }
+            if (seq !== estSeq || running) return;
+            if ($('myEstimate').dataset.tone === 'none') estText('Estimating…');
+            await got.s.ready();
+            const e = await got.s.estimate(structuredClone(chain));
+            if (seq !== estSeq || running || got.s.stopped) return;
+            const c = chanceWords(e.chance);
+            fresh();
+            bar(c.tone as 'good' | 'mid' | 'low', e.chance);
+            estText(`${c.text} · ${timeWords(e.seconds)}`);
+            stepNotes(e);
+        } catch (err) {
+            if (seq === estSeq && !running && !engine?.stopped) { fresh(); bar('none'); estText(`No estimate: ${err instanceof Error ? err.message : 'it failed'}.`); }
+        }
+    }
 
     // ---- search
-    const status = (t: string) => { $('myStatus').textContent = t; };
     const tp = (f: Found) => f.dim === 'overworld' ? `/tp @s ${f.x} ~ ${f.z}` : `/execute in minecraft:${f.dim === 'nether' ? 'the_nether' : 'the_end'} run tp @s ${f.x} ~ ${f.z}`;
     const explorer = (seed: string, f: Found) => `/explorer/#seed=${encodeURIComponent(seed)}&x=${f.x}&z=${f.z}&dist=${f.label.match(/cluster|huts|monuments|outposts/) ? 900 : 600}${f.dim !== 'overworld' ? '&dim=' + f.dim : ''}`;
     let shown = 0;
@@ -118,28 +196,40 @@ export function startMySeed() {
                 h('span', {class: 'acts'}, h('a', {href: explorer(seed, f), text: 'Open in Explorer'}),
                     h('button', {class: 'btn ghost', type: 'button', text: 'Copy /tp', onclick: () => navigator.clipboard?.writeText(tp(f)).then(() => status(`Copied: ${tp(f)}`))})))))));
     }
+    const buttons = (searching: boolean) => { $<HTMLButtonElement>('myGo').disabled = searching; $<HTMLButtonElement>('myStop').disabled = !searching; };
     $('myGo').addEventListener('click', async () => {
-        const raw = $<HTMLInputElement>('mySeedIn').value.trim();
-        if (!raw) { status('Type your world\'s seed first (in the game: /seed).'); $('mySeedIn').focus(); return; }
-        const seed = (await loadParseSeed())(raw).seed;
-        search?.stop();
-        const s = search = new ChainSearch(seed, $<HTMLSelectElement>('myVersion').value, status);
+        if (running) return;
+        const got = await engineFor();
+        if (!got) { status('Type your world\'s seed first (in the game: /seed).'); $('mySeedIn').focus(); return; }
+        const {seed, s} = got;
+        running = true; clearTimeout(estTimer); estSeq++;
         $('myResults').replaceChildren(); shown = 0; $('myNone').hidden = false;
-        $<HTMLButtonElement>('myGo').disabled = true; $<HTMLButtonElement>('myStop').disabled = false;
+        buttons(true);
+        $('myEstimate').classList.remove('stale'); bar('running', 0); estText('Searching… 0%');
         const t0 = performance.now();
         track('My seed search', {steps: String(chain.steps.length), kinds: chain.steps.map(x => x.k).join(' ')});
         try {
             await s.ready();
             status('Searching…');
-            const n = await s.run({seed, ...chain}, path => place(seed, path));
+            const n = await s.run({seed, ...chain}, path => place(seed, path), {onProgress: f => {
+                if (s.stopped) return;
+                bar('running', f); estText(`Searching… ${Math.floor(f * 100)}%`);
+            }});
             if (!s.stopped) status(n ? `Found ${n} place${n === 1 ? '' : 's'} in ${((performance.now() - t0) / 1000).toFixed(1)} s${n >= 20 ? ' (the first 20)' : ''}.` : 'Nothing matches in that seed. Try larger distances, or fewer steps.');
         } catch (e) {
             if (!s.stopped) status(e instanceof Error ? e.message : 'The search failed.');
         } finally {
-            if (search === s) { s.stopped || s.stop(); $<HTMLButtonElement>('myGo').disabled = false; $<HTMLButtonElement>('myStop').disabled = true; }
+            running = false;
+            if (engine === s && !s.stopped) { buttons(false); estimate(); }   // the bar shows the estimate again (from the kept samples)
         }
     });
-    $('myStop').addEventListener('click', () => { search?.stop(); status(`Stopped after ${shown} place${shown === 1 ? '' : 's'}.`); $<HTMLButtonElement>('myGo').disabled = false; $<HTMLButtonElement>('myStop').disabled = true; });
+    $('myStop').addEventListener('click', () => {
+        engine?.stop(); engine = null; engineKey = '';
+        running = false; estSeq++;
+        status(`Stopped after ${shown} place${shown === 1 ? '' : 's'}.`);
+        bar('none'); estText('Stopped. The estimate comes back after your next change.');
+        buttons(false);
+    });
     $('myShare').addEventListener('click', () => { writeLink(); navigator.clipboard?.writeText(location.href).then(() => status('Link copied.')); });
 
     if (params.get('mode') === 'my') setMode(true, false);
@@ -151,6 +241,7 @@ export function startMySeed() {
             STRUCTURES = Q.STRUCTURES;
             BIOMES = (E.VBIOMES as string[]).map(b => b.replace('minecraft:', '')).filter(b => !NOT_SURFACE.test(b)).sort();
             renderSteps();
+            scheduleEstimate();
         });
     }
 }

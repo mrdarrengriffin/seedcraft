@@ -43,6 +43,11 @@ const slug = 'seed-finder';
       <section class="panel stack" aria-labelledby="h-mysearch">
         <h2 id="h-mysearch">Search</h2>
         <label class="field" for="myVersion"><span class="label">Game version</span><select id="myVersion"><option value="26.4">26.4</option><option value="26.3">26.3</option></select></label>
+        <div class="estimate" id="myEstimate" data-tone="none">
+          <p class="label" id="myEstimateText" aria-live="polite">Type your seed to see how likely a search is to find a place.</p>
+          <div class="track" aria-hidden="true"><span class="fill"></span></div>
+          <p class="note" id="myEstimateNote" hidden>An estimate from samples of this seed.</p>
+        </div>
         <div class="row">
           <button class="btn primary" type="button" id="myGo">Search</button>
           <button class="btn" type="button" id="myStop" disabled>Stop</button>
@@ -155,6 +160,34 @@ const slug = 'seed-finder';
   .place ol { margin: 0; padding-left: var(--s5, 20px); display: flex; flex-direction: column; gap: var(--s1); }
   .place .pt { font-family: var(--mono); }
   .place .acts { display: inline-flex; gap: var(--s2); margin-left: var(--s2); font-size: var(--fs-meta); }
+  /* the estimate bar: the chance of finding a place before a search, the search's progress while it runs */
+  .estimate { display: grid; gap: var(--s1); --f: 0%; }
+  .estimate .label { margin: 0; }
+  .estimate .track { height: 8px; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .estimate .fill { display: block; height: 100%; width: var(--f); background: var(--border-strong); transition: width 0.3s ease, background-color 0.3s ease; }
+  .estimate[data-tone="good"] .fill { background: var(--accent); }
+  .estimate[data-tone="mid"] .fill { background: #d39a2c; }
+  .estimate[data-tone="low"] .fill { background: #b0574f; }
+  .estimate[data-tone="running"] .fill { background: var(--focus); transition: width 0.15s linear; }
+  .estimate[data-tone="none"] .track { display: none; }
+  .estimate .note { margin: 0; }
+  .estimate.stale { opacity: 0.6; }
+  /* with the game's art: its boss bar (182 × 5, drawn at 2× where it fits, else 1×), the text above it like a boss's name */
+  html.mc-gui .estimate { container-type: inline-size; justify-items: center; text-align: center; }
+  html.mc-gui .estimate .label { color: #fff; text-shadow: 2px 2px 0 #1e1e1e; }
+  html.mc-gui.mc-font .estimate .label { font-family: var(--mc-font); font-size: 16px; line-height: 20px; font-weight: 400; font-synthesis: none; }
+  html.mc-gui .estimate .track { width: 182px; height: 5px; border: 0; border-radius: 0; background: var(--boss-bg) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; }
+  @container (min-width: 364px) { html.mc-gui .estimate .track { width: 364px; height: 10px; } }
+  html.mc-gui .estimate .fill { width: 100%; background: var(--boss-fg) 0 0 / 100% 100% no-repeat; image-rendering: pixelated;
+    clip-path: inset(0 calc(100% - var(--f)) 0 0); transition: clip-path 0.3s ease; }
+  html.mc-gui .estimate[data-tone="good"] { --boss-bg: var(--spr-boss-green-bg); --boss-fg: var(--spr-boss-green); }
+  html.mc-gui .estimate[data-tone="mid"] { --boss-bg: var(--spr-boss-yellow-bg); --boss-fg: var(--spr-boss-yellow); }
+  html.mc-gui .estimate[data-tone="low"] { --boss-bg: var(--spr-boss-red-bg); --boss-fg: var(--spr-boss-red); }
+  html.mc-gui .estimate[data-tone="running"] { --boss-bg: var(--spr-boss-pink-bg); --boss-fg: var(--spr-boss-pink); }
+  html.mc-gui .estimate[data-tone="running"] .fill { transition: clip-path 0.15s linear; }
+  .step .est { margin: 0; color: var(--text-muted); font-size: var(--fs-meta); }
+  .step .est.rare { color: var(--warn); }
+  @media (prefers-reduced-motion: reduce) { .estimate .fill, html.mc-gui .estimate .fill { transition: none; } }
   .preset-btn { white-space: normal; height: auto; min-height: var(--h); padding: var(--s1) var(--s3); text-align: left; }
 </style>
 
