@@ -22,7 +22,7 @@ import { msin, mcos } from './version.js';
 import { STATES, setBlock, getBlock, AIR_ID, WATER_ID, LAVA_ID } from './surface.js';
 import { resPath } from './ids.js';
 import { floatProvider, intProvider } from './features/providers.js';
-import { withGaussian } from './features/rand.js';
+import { gaussian } from './features/rand.js';
 
 const fr = Math.fround;
 const PI_F = fr(Math.PI), TWO_PI_F = fr(Math.PI * 2), HALF_PI_F = fr(Math.PI / 2);
@@ -71,10 +71,15 @@ export function createCarvers(gen, biomeSource, surface, loader) {
   }
   // setLargeFeatureSeed scale pairs depend only on seed + index
   const scales = [];
-  function largeFeatureRandom(index, sx, sz) {
+  // G: the carving pass's gaussian state. The pass has one WorldgenRandom, whose setSeed re-seeds only the random it wraps, so
+  // its spare gaussian (MarsagliaPolarGaussian) survives setLargeFeatureSeed: a carver's spare goes to the pass's next one
+  // (clamped_normal providers; vanilla's carvers draw none)
+  function largeFeatureRandom(index, sx, sz, G) {
     let s = scales[index];
     if (!s) { const r = Legacy.fromSeed(seed + BigInt(index)); s = scales[index] = [r.nextLong(), r.nextLong(), BigInt.asIntN(64, seed + BigInt(index))]; }
-    return withGaussian(Legacy.fromSeed(BigInt.asIntN(64, (BigInt(sx) * s[0]) ^ (BigInt(sz) * s[1]) ^ s[2])));   // gaussian: clamped_normal providers
+    const r = Legacy.fromSeed(BigInt.asIntN(64, (BigInt(sx) * s[0]) ^ (BigInt(sz) * s[1]) ^ s[2]));
+    G.nextDouble = () => r.nextDouble(); r.nextGaussian = () => gaussian(G);
+    return r;
   }
 
   const maskMinY = minY + 1, maskMaxY = minY + genDepth - 1 - 7, maskH = maskMaxY - maskMinY + 1;
@@ -202,10 +207,11 @@ export function createCarvers(gen, biomeSource, surface, loader) {
       }
     }
 
+    const G = { haveG: false, nextG: 0, nextDouble: null };
     for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++) {
       const sx = cx + dx, sz = cz + dz, list = sourceCarvers(sx, sz);
       for (let i = 0; i < list.length; i++) {
-        const c = list[i], r = largeFeatureRandom(i, sx, sz);
+        const c = list[i], r = largeFeatureRandom(i, sx, sz, G);
         if (!(r.nextFloat() <= c.prob)) continue;
         if (c.t === 'cave') carveCave(c, r, sx, sz); else carveCanyon(c, r, sx, sz);
       }
