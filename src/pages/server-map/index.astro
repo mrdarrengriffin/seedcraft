@@ -1,0 +1,35 @@
+---
+// The Server map (/server-map/, GitHub issue #8): a live server's own world, through the Seedcraft Paper plugin (plugin/paper/).
+// Like the Explorer's page, a shell: the engine at /demo/ builds everything from demo/app.js; <body data-app="server-map">
+// makes it the Server map (demo/server-map.js: the connection panel and players; demo/remote-blocks.js: the server's chunks).
+// Not live yet (src/data/tools.ts): a local proof of concept.
+import ToolsMenu from '../../components/ToolsMenu.astro';
+---
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Seedcraft Server map: your server's world, live</title>
+<meta name="description" content="Your Minecraft: Java Edition server's own world in your browser, live: a map and 3D of the land players have explored, with players moving and blocks changing as they play. Through a small Paper plugin. Free, open source and unofficial.">
+<meta name="application-name" content="Seedcraft Server map">
+<meta name="theme-color" content="#16181d">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
+<link rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+<link rel="stylesheet" href="/demo/ui.css">
+<script type="module" async is:inline>
+import {prefetchFirstVisit} from '/demo/jar.js';
+prefetchFirstVisit();
+</script>
+</head>
+<body data-mode="2d" data-app="server-map">
+<noscript>Seedcraft Server map needs JavaScript and WebGL 2. Source code: https://github.com/mrdarrengriffin/seedcraft</noscript>
+<script type="module" src="/demo/app.js" is:inline></script>
+<ToolsMenu current="server-map" />
+</body>
+</html>

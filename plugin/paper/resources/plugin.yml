@@ -1,0 +1,13 @@
+name: SeedcraftLive
+version: 0.2.0
+main: dev.seedcraft.live.SeedcraftLive
+api-version: '26.4'
+description: Shows this server's world, live, on the Seedcraft Server map (seedcraft.app). Connects out; opens no port.
+commands:
+  seedcraft:
+    description: /seedcraft link gives a link to this server's map; /seedcraft revoke ends it; /seedcraft status says if it's connected.
+    usage: /seedcraft link | revoke | status
+    permission: seedcraft.admin
+permissions:
+  seedcraft.admin:
+    default: op

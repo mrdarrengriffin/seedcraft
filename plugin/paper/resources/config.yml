@@ -1,0 +1,9 @@
+# Seedcraft Server map. Nothing is shared until an operator runs /seedcraft link; /seedcraft revoke ends the link.
+# The plugin connects out to Seedcraft's relay, so this server needs no open port, certificate or domain.
+
+# where the map lives (its relay is <relay>/api/relay/…); change it only to test a preview of Seedcraft
+relay: https://seedcraft.app
+# send the world's seed (then the map also generates the land nobody has explored). Off: only explored land is shown
+share-seed: false
+# online players' positions, skins and arm swings on the map
+players: true

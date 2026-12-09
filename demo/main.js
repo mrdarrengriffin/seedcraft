@@ -48,6 +48,7 @@ if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
 const params = new URLSearchParams(location.hash.slice(1));
+const SERVER_MAP = document.body.dataset.app === 'server-map';   // the Server map tool's page (server-map.js), not the Explorer
 // #type=large_biomes | amplified | single_biome (&biome=desert): the world type (world preset). Large Biomes and Amplified are
 // other noise settings, from the data; Single Biome is one biome everywhere (exact.js packLoader, vanilla/chunkgen.js)
 const WORLD_TYPE = WORLD_TYPES.includes(params.get('type')) ? params.get('type') : 'normal';
@@ -76,7 +77,9 @@ const PAGE_SEA = WORLD_TYPE === 'flat' ? -63 : SEA;
 /** The dimension a saved map tile is drawn for (map-pixels.js): 'flat' draws a superflat overworld's ground unshaded */
 const mapDim = () => WORLD_TYPE === 'flat' && DIMENSION === 'overworld' ? 'flat' : DIMENSION;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
-let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
+// the field of view: 45° (the panel's slider is gone; a #fov= link still sets it, for screenshots). A value saved by the old
+// slider is ignored, so nobody is left on one they can't change back
+let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 // #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
@@ -85,7 +88,7 @@ let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
 let world = new World(seed);
-const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
+const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || (SERVER_MAP ? 1500 : 3200), yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
@@ -652,7 +655,7 @@ const faceProg = program(FACE_VS, FACE_FS), surfProg = program(SURF_VS, SURF_FS)
 const lod = createLodView(gl, program, 1, {px: phoneLike ? 16 : 12, faceUnit: 7});   // a node splits while its voxels would cover more than px pixels (phones: fewer nodes)
 let lodFp; lodFingerprint().then(f => { lodFp = f ?? 'nofp'; });
 /** Whether the far terrain is the voxel LOD (exact world, game data in, workers): else the heightfield tiles (approximate world). */
-const lodOn = () => exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
+const lodOn = () => !noGen && exact && !!assets && opts.surface && opts.far > 0 && lodFp !== undefined;
 const farBlocks = () => opts.far * 16;
 const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
 const tex = {array: gl.createTexture(), hi: gl.createTexture(), quads: gl.createTexture(), info: gl.createTexture(), tint: gl.createTexture(), cov: gl.createTexture()};
@@ -894,8 +897,12 @@ const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // e
 // (relightSeeds) only ever looks at final chunks
 const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' + cz); return c?.terrain ? undefined : c; }, hasFinal = k => { const c = chunks.get(k); return !!c && !c.terrain; };
 const pendingTerrain = new Set(), terrainSkip = new Set();
+// the Server map (/server-map/, server-map.js, issue #8): a live server's chunks (remote-blocks.js). While its seed is private,
+// nothing is generated (no map tiles, no far view, every other chunk empty): on from the start, until the server shares its seed.
+let noGen = SERVER_MAP;
 let saveBlocks = null, saveGen = 0;   // the visitor's save whose blocks are shown (setSaveBlocks)
 const pendingSaved = new Set();
+const remeshWanted = new Set();   // chunks whose blocks changed (a live server): meshed again with the relights, old mesh shown till then
 const pendingRelight = new Set(), relightWanted = new Set(), pendingChunks = new Set(), tiles = new Map(), pendingTiles = new Set(), mapTiles = new Map(), pendingMap = new Set(), uploads = [];
 let gpuBytes = 0, mapEpoch = 0;   // mapEpoch: the 2D map's own epoch (it can outlive a change of game data)
 const stats = {jobMs: {}, conducted: 0, condFinals: 0, savedTiles: 0, exactCounters: [], genMs: [], relit: 0, relitCached: 0, relitMs: [], chunksBuilt: 0, recent: [], done: [], tilesBuilt: 0, mapBuilt: 0, bench: null, benchResult: ''};
@@ -1094,11 +1101,12 @@ function schedule(c, W, H) {
         const prefix = savedMapPrefix(), saved = new Map();   // bpp → tile keys to look up in IndexedDB
         const wanted = new Set();
         const want = (bpp, tiles, pri) => { for (const [tx, tz] of tiles) {
+            if (noGen) return;   // (no generated tiles, nor ones an earlier visit saved: only the server's chunks, drawMap)
             const key = bpp + ',' + tx + ',' + tz;
             wanted.add(key);
             if (mapTiles.has(key) || pendingMap.has(key)) continue;
             if (prefix && !savedTried.has(prefix + key)) { if (!saved.has(bpp)) saved.set(bpp, []); saved.get(bpp).push(key); continue; }
-            if (!assets && !genPack) continue;
+            if ((!assets && !genPack) || noGen) continue;
             const cx = (tx + 0.5) * MAP_TILE * bpp, cz = (tz + 0.5) * MAP_TILE * bpp;
             const me = mapEpoch;
             jobs.push({pri: pri + Math.hypot(cx - cam.x, cz - cam.z) / bpp, key, set: pendingMap, msg: {type: 'biome', tx, tz, bpp, tried: !!prefix},
@@ -1145,7 +1153,7 @@ function schedule(c, W, H) {
         }
     }
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
-    if (exact && !holding) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
+    if (exact && !holding && !noGen) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
     nearTilesReady = !lodOn(); desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so
     if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
@@ -1154,7 +1162,7 @@ function schedule(c, W, H) {
             nearTilesReady = lod.nearReady;
             stats.lodPickMs = (stats.lodPickMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
         }
-    } else if (exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
+    } else if (!noGen && exact && !assets && genPack && opts.surface && opts.far > 0 && lodFp !== undefined && (cam.dist < enterDist() * 1.25 || fly)) {
         lod.schedule(jobs, {...lodPick(c, H), far: Math.max(c.radius, farBlocks()), prefetch: Math.max(2, pool.size >> 2)});   // a view opening in 3D: the far terrain's voxels while the game data loads
     } else if (!exact && (cam.dist < ARM || fly) && opts.surface && assets) {   // the approximate world's heightfield tiles
         const R = c.radius, t0x = Math.floor((cam.x - R) / SURF_TILE), t1x = Math.floor((cam.x + R) / SURF_TILE), t0z = Math.floor((cam.z - R) / SURF_TILE), t1z = Math.floor((cam.z + R) / SURF_TILE);
@@ -1216,7 +1224,7 @@ function schedule(c, W, H) {
             else if (!boxVisible(cpl, cx * 16 - c.pos[0], -64 - c.pos[1], cz * 16 - c.pos[2], cx * 16 + 16 - c.pos[0], 200 - c.pos[1], cz * 16 + 16 - c.pos[2])) d = d * 1.5 + 48;
             // progressive 3D: the chunk's terrain stage first (noise, surface, caves: ~1/8 of the work of a decorated chunk),
             // shown until the final chunk (features, structures) replaces it
-            if (exact && FEATURES && !conducting && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
+            if (!noGen && exact && FEATURES && !conducting && !cur && !pendingTerrain.has(key) && !terrainSkip.has(key) && !edgeStore.has(key)) {
                 // spread over every worker by 2x2-chunk blocks (no shared state to reuse: the regions of the feature stage would
                 // leave workers idle), neighbours mostly on the same worker (its terrain chunks pad the mesh)
                 const owner = ((Math.imul(cx >> 1, 73856093) ^ Math.imul(cz >> 1, 19349663)) >>> 0) % pool.size;
@@ -1230,9 +1238,13 @@ function schedule(c, W, H) {
             // there (a sixth less work for a view: two fewer rings of proto chunks and one of decorations)
             const standIn = [];
             if (exact) {
+                // no generator: a chunk the server doesn't have is empty (not made; a neighbour's own edge stands in for it)
+                const none = (x, z) => noGen && (!sv || sv.state(DIMENSION, x, z) === sv.NONE);
+                if (none(cx, cz)) continue;
                 let ready = wantFinal(cx, cz, d);
                 for (const [dx, dz] of NB_OFFSETS) {
                     const nk = (cx + dx) + ',' + (cz + dz);
+                    if (none(cx + dx, cz + dz)) { standIn.push(nk); continue; }
                     if (conducting && (dx + cx - ccx) ** 2 + (dz + cz - ccz) ** 2 > R * R) { if (!edgeStore.has(nk)) standIn.push(nk); continue; }
                     if (!wantFinal(cx + dx, cz + dz, d + 8)) ready = false;
                 }
@@ -1258,8 +1270,8 @@ function schedule(c, W, H) {
             const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
                 relightWanted.delete(key);
-                const sd = relightSeeds(cx, cz, chunkAt);
-                return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
+                const sd = relightSeeds(cx, cz, chunkAt), re = remeshWanted.delete(key);   // (re: its blocks changed, refreshSaved)
+                return (sd || re) && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
         if (conducting) {
@@ -1281,10 +1293,10 @@ function schedule(c, W, H) {
     // the save's chunks on the 2D map: the ones in view decoded (their top blocks), nearest the middle first, zoomed in enough
     // to see them (64 blocks a sample or finer)
     const svm = savedOn();
-    if (svm && assets && mapOn && !holding && mapBpp(W, H) <= 64) {
+    if (svm && assets && mapOn && !holding && (noGen || mapBpp(W, H) <= 64)) {   // (no generator: the server's chunks are the whole map, at any zoom)
         const R = Math.hypot(W, H) / 2 / zoomOf(H);
         for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
-            if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.full(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
+            if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.painted(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
     }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
@@ -1498,10 +1510,16 @@ function pump() {
         let msg = typeof job.msg === 'function' ? job.msg() : job.msg;
         if (!msg) { jobQueue.splice(k, 1); continue; }
         if (exact && msg.type === 'chunk') {
-            msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz)};
+            // a neighbour not made (beyond the view's radius, or not on a live server): air, so the loaded world ends in solid
+            // block faces, a cut-out, rather than repeating the chunk's own edge (which left its sides open, as if x-rayed).
+            // Only where the worker would not make it itself (ownEdges); the chunk is meshed again once the neighbour is made.
+            msg = {...msg, nb: neighbourEdges(msg.cx, msg.cz).map(e => e ?? (msg.ownEdges || noGen ? {L: 0, s: new Uint16Array(0)} : null))};
             // one of the save's chunks: the worker meshes the save's (its bytes go along, in case that worker no longer has it)
             const sv = savedOn();
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
+            // no generator (a live server's own chunks only): a chunk that isn't one of the server's would wait in the worker for
+            // a generator that never comes, holding its place (it's asked for again once the server's chunk is in)
+            else if (noGen) { jobQueue.splice(k, 1); continue; }
         }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
@@ -1558,8 +1576,8 @@ function drawMap(W, H, dpr) {
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
     // zoomed far out a pixel stands for kilometres and the biomes turn to speckle: the map steps back a little so the grid,
     // the border and the size of the world read first
-    ctx.globalAlpha = Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
-    for (const [tx, tz] of visibleMapTiles(W, H, bpp)) {
+    ctx.globalAlpha = noGen ? 1 : Math.max(0.4, Math.min(1, 1 - Math.log2(bpp / 256) * 0.1));
+    for (const [tx, tz] of noGen ? [] : visibleMapTiles(W, H, bpp)) {   // (no generator: no tiles; the server's chunks below)
         const x = tx * span - cam.x, y = tz * span - cam.z;
         const key = bpp + ',' + tx + ',' + tz;
         let bmp = mapTiles.get(key);
@@ -1597,7 +1615,8 @@ function drawMap(W, H, dpr) {
     }
     // the visitor's save: its decoded chunks' top blocks over the generated map (save-blocks.js)
     const sv = savedOn();
-    if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R); }
+    if (noGen) { const R = Math.hypot(W, H) / 2 / zc; ctx.fillStyle = '#4a4e55'; ctx.fillRect(-R, -R, 2 * R, 2 * R); }   // (unexplored: plain grey)
+    if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R, pad); }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
     ctx.globalAlpha = 1;
@@ -2099,6 +2118,9 @@ function draw3D(c) {
             calls++; tris += t.tris;
         }
     }
+    // other opaque things in the world, on the same depth buffer (the Server map's players: player-models.js), then the state
+    // the translucent pass expects
+    if (globalThis.__draw3dExtra && !holeTest) { globalThis.__draw3dExtra(gl, c, DIMENSION); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6); gl.enable(gl.CULL_FACE); }
     gpuEnd(); gpuBegin('translucent');
     if (visible.length) {
         // translucent: water, stained glass, ice. As the game draws its translucent layer: chunks far to near, each chunk's faces
@@ -2173,6 +2195,7 @@ function drawBoxes3D(c, list) {
 // ---- input ----------------------------------------------------------------------------------------
 const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
+let heldY = null;   // the orbit's target height while the Server map frames a player (frameOn), else the ground's (eased to it)
 // a wheel zoom in 3D still to go: {left (log of the factor), px, py}, eased out over ~0.3 s by the frame loop (instant in 2D
 // and with reduced motion)
 let wheelZoom = null;
@@ -2188,7 +2211,7 @@ const touches = new Map();   // pointerId -> {x, y}
 let gesture = null;
 const TWIST = -1;            // yaw per radian of finger twist: the world turns with the fingers
 const twoPts = () => { const [a, b] = [...touches.values()]; return {a: {...a}, b: {...b}, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d: Math.hypot(b.x - a.x, b.y - a.y), ang: Math.atan2(b.y - a.y, b.x - a.x)}; };
-function startDrag(x, y, rotate) { const [W, H] = sizeOf(); drag = {x, y, rotate, anchor: groundAt(lastCam ?? camera(W, H), x, y, W, H)}; }
+function startDrag(x, y, rotate) { const [W, H] = sizeOf(); heldY = null; drag = {x, y, rotate, anchor: groundAt(lastCam ?? camera(W, H), x, y, W, H)}; }
 function startGesture() {
     const [W, H] = sizeOf(), g = twoPts();
     gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
@@ -2376,9 +2399,8 @@ $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
 for (const v of FAR_STEPS) $('farView').add(new Option(v ? `${v} chunks` : 'Off', String(v)));
 $('farView').value = String(opts.far);
 $('farView').onchange = () => { opts.far = Number($('farView').value); store.set('seedx-far', String(opts.far)); if (!opts.far) lod.clear(); };
-const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
+const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); };
 setFov(fovDeg);
-$('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
 $('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
 $('ssaa').checked = opts.ssaa; $('ssaa').onchange = () => { opts.ssaa = $('ssaa').checked; };
 $('flyin').onclick = () => { exitFly(); flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
@@ -2473,6 +2495,15 @@ globalThis.__app = {
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
     setSaveBlocks, get saveBlocks() { return saveBlocks; },
+    /** A live server with a private seed (remote-blocks.js): true shows only its chunks, false generates the rest as usual. */
+    setNoGenerator(on) { if (noGen === !!on) return; noGen = !!on; const sb = saveBlocks; setSaveBlocks(null); setSaveBlocks(sb); lod.clear(); },
+    /** One of the shown server's chunks changed (its new bytes are in the SaveBlocks): the workers forget their copy, and the
+     *  chunk is meshed again from the new bytes like a relight. Its old mesh stays on screen until the new one replaces it. */
+    refreshSaved(cx, cz) {
+        const key = cx + ',' + cz;
+        pool?.broadcast({type: 'saved-drop', cx, cz});
+        if (chunks.has(key) && !chunks.get(key).terrain) { remeshWanted.add(key); relightWanted.add(key); }
+    },
     /** The biomes a Single Biome world can have: the overworld biomes of the version in use. */
     singleBiomes: () => overworldTable(genVersion()).BIOMES.map(n => [n.slice(10), biomeLabel(n)]),   // #dim (demo/dimension.js), in place
     /** x, z of another dimension ('overworld' | 'nether'), converted to this one (overworld = nether × 8). */
@@ -2493,8 +2524,23 @@ globalThis.__app = {
     get mapEpoch() { return mapEpoch; },
     /** How much of the structure templates the workers' generator has (finder.js: starts need 1, pieces 2). */
     get templateLevel() { return exact ? genPack?.templates ?? 0 : 0; },
-    setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
-    goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
+    setSeed, setFov,
+    goto(x, z) { x = clampB(x); z = clampB(z); heldY = null; if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
+    /** Frame a point at height y (the Server map's Go to and Follow; every frame while following): the orbit camera looks at
+     *  it (its target held at that height, not the ground's) from dist if given; the fly camera sits `back` blocks behind it,
+     *  a little above, facing the way it faces. Held until the visitor drags or another goto. */
+    frameOn(x, y, z, {dist = null, back = 7} = {}) {
+        x = clampB(x); z = clampB(z);
+        if (fly) {
+            const cp = Math.cos(fly.pitch);
+            fly.x = x - Math.sin(fly.yaw) * cp * back; fly.z = z + Math.cos(fly.yaw) * cp * back; fly.y = y + 1.6 - Math.sin(fly.pitch) * back;
+            return;
+        }
+        cam.x = x; cam.z = z; heldY = y + 1; ground = heldY; flight = null;
+        if (dist) cam.dist = dist;
+    },
+    /** Back to the ground under the view as the orbit's target (frameOn's hold ends). */
+    releaseFrame() { heldY = null; },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },
     structureList, locate, screenshot, mapLayers,
     /** The ground point (x, z) under a view pixel. */
@@ -2513,7 +2559,7 @@ globalThis.__app = {
         return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && (enterAskedAt > 0 || (flight && flight.to < enterDist())),   // (from the moment a zoom heads for 3D)
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
-    get mapProgress() { return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
+    get mapProgress() { if (noGen) return {have: 0, covered: 0, want: 0}; return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
     biomeAt(x, z) { if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
 };
 function buildWorkerSelect() {
@@ -2599,7 +2645,7 @@ function frame(now) {
         }
         outFrom = cam.dist;
         const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
-        ground += (gh - ground) * Math.min(1, dt / 250);
+        if (heldY !== null) ground = heldY; else ground += (gh - ground) * Math.min(1, dt / 250);
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {

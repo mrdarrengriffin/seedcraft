@@ -6,6 +6,7 @@
 //   GET /api/server/<host[:port]>[?edition=bedrock]   Java server list ping over TCP (or Bedrock via mcstatus.io)
 //   GET /api/blocked                         Mojang's blocklist of server-address hashes
 //   GET /api/sound/note/<name>               one of the game's note block sounds (.ogg), passed through from Mojang
+//   WS  /api/relay/<link id>/(host|view)     the Server map's relay between a server's plugin and its pages (relay.ts)
 //
 // Each answer is cached at the edge with the Cache API (and sent with Cache-Control), and lookups that reach Mojang or a
 // server are rate-limited per IP (the LIMIT_* bindings in wrangler.jsonc, with an in-memory fallback). Server lookups only
@@ -19,9 +20,12 @@ import {parseTarget, portAllowed, isBlockedName, isBlockedIP, resolveSrv, resolv
 import {javaPing} from './ping.ts';
 import {craftyNames, type PastName} from './names.ts';
 import {componentToPlain} from '../src/lib/mctext.ts';
+import {LINK_ID} from './relay.ts';
+export {Relay} from './relay.ts';
 
 interface RateLimit { limit(o: {key: string}): Promise<{success: boolean}> }
-export interface Env { ASSETS: {fetch(r: Request | string): Promise<Response>}; LIMIT_API?: RateLimit; LIMIT_PING?: RateLimit; CRAFTY_TOKEN?: string }
+interface Relays { idFromName(name: string): unknown; get(id: unknown): {fetch(r: Request): Promise<Response>} }
+export interface Env { ASSETS: {fetch(r: Request | string): Promise<Response>}; LIMIT_API?: RateLimit; LIMIT_PING?: RateLimit; CRAFTY_TOKEN?: string; RELAY?: Relays }
 interface Ctx { waitUntil(p: Promise<unknown>): void }
 
 const UA = 'Seedcraft (+https://seedcraft.app)';
@@ -285,6 +289,16 @@ export default {
         if (!path.startsWith('/api/')) return env.ASSETS.fetch(req);
         if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, 'method', 'Only GET.');
         const ip = req.headers.get('cf-connecting-ip') ?? 'local';
+        // the Server map's relay: a WebSocket to the link's Durable Object (one per link, named by its id). New connections are
+        // limited per IP (a page or plugin reconnecting after a drop makes a few a minute)
+        const relay = path.match(/^\/api\/relay\/([^/]+)\/(host|view)$/);
+        if (relay) {
+            if (!env.RELAY) return fail(503, 'no_relay', 'The relay isn\'t available here.');
+            if (!LINK_ID.test(relay[1])) return fail(404, 'no_such_link', 'No such link.');
+            if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket') return fail(426, 'websocket', 'Connect with a WebSocket.');
+            if (!await allowed(env.LIMIT_API, `relay:${ip}`, 30)) return tooMany();
+            return env.RELAY.get(env.RELAY.idFromName(relay[1])).fetch(req);
+        }
         if (!await allowed(env.LIMIT_API, `all:${ip}`, 120)) return tooMany();
         let m: RegExpMatchArray | null;
         try {

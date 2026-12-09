@@ -5,6 +5,9 @@ import './spawn-layer.js';   // the world spawn on the map (markers.js, moved by
 import './save-open.js';   // Open your world: a save's seed, version, world type and players
 import {attachedDataId} from './attach.js';
 
+// the Server map tool (/server-map/): the same shell, with its connection panel instead of the seed controls
+if (document.body.dataset.app === 'server-map') import('./server-map.js');
+
 // Game data attached to this page (claude.ai artifact with db + assets): handed to main.js as #data=<asset id>, as a link would.
 if (window.claude?.use && !new URLSearchParams(location.hash.slice(1)).has('data')) {
     const id = await Promise.race([attachedDataId(), new Promise(r => setTimeout(() => r(null), 2500))]);

@@ -41,3 +41,7 @@ dist/
 # Wrangler's local secrets (CRAFTY_TOKEN for npm run dev:worker): never committed
 .dev.vars
 .dev.vars.*
+
+# local Paper server for the live-server plugin (issue #8): jars, world, config
+tools/paper-mvp/
+plugin/paper/build/

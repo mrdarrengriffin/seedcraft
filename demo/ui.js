@@ -2,7 +2,8 @@
 // Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
-import {NAME, VERSION, REPO, COFFEE} from './brand.js';
+import {NAME as EXPLORER_NAME, VERSION, REPO, COFFEE} from './brand.js';
+const NAME = document.body.dataset.app === 'server-map' ? 'Seedcraft Server map' : EXPLORER_NAME;   // (the same shell: server-map.js)
 import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
@@ -69,7 +70,6 @@ document.body.insertAdjacentHTML('afterbegin', `
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
-    ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -418,10 +418,20 @@ const layerSlime = $('layerSlime');
 layerSlime.checked = store.get('seedx-slime') === '1';   // off by default
 const layerMini = $('layerMini');
 layerMini.checked = store.get('seedx-minimap') !== '0';
+// the Server map: a server's own world has no seed to find structures, slime chunks or a minimap of (its choices for the
+// Explorer are left as they are)
+if (document.body.dataset.app === 'server-map') { for (const el of [layerStructs, layerLabels, layerOutlines, layerMini, layerSlime]) el.checked = false; }
+// the Server map has no use for the sun slider, the game data choices (it loads the server's version itself; your own jar,
+// world or the stand-in world don't apply) or the engine's advanced and testing options
+if (document.body.dataset.app === 'server-map') {
+    $('sun').closest('.slider').hidden = true;
+    for (const id of ['sec-data', 'sec-adv', 'dataChip']) $(id).hidden = true;
+}
 function applyLayers() {
     document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
     L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked;
+    if (document.body.dataset.app === 'server-map') return;
     store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
     store.set('seedx-minimap', layerMini.checked ? '1' : '0');
     store.set('seedx-slime', layerSlime.checked ? '1' : '0');
@@ -492,7 +502,8 @@ addEventListener('app-gamedata', async e => {
 });
 let needsJarSaid = false;
 new MutationObserver(() => {
-    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn'); }
+    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn');
+        $('dataChip').hidden = $('sec-data').hidden = false; }   // (the Server map hides them: shown again when the game data has to be loaded by hand)
 }).observe(document.body, {attributes: true, attributeFilter: ['class']});
 initAttach({box: $('attachBox'), status: $('attachStatus'), pick: $('attachPick'), file: $('attachFile'), remove: $('attachRemove')});
 
