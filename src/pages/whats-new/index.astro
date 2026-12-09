@@ -1,0 +1,36 @@
+---
+// /whats-new/: every release, newest first, from src/data/releases.ts. Each release's new things, then its fixes, with links to
+// the tool and to GitHub. Linked from every footer and from the Explorer's About.
+import Site from '../../layouts/Site.astro';
+import {RELEASES} from '../../data/releases';
+import {toolBySlug, toolUrl, REPO, NAME} from '../../data/tools';
+
+const when = (d: string) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC'});
+const toolOf = (slug?: string) => slug ? toolBySlug(slug) : undefined;
+---
+<Site title={`What's new in ${NAME}`} description={`The latest changes to ${NAME}: new tools and features, and fixes, newest first.`}>
+  <div class="page-head">
+    <h1>What's new</h1>
+    <p class="lede">New tools, new features and fixes, newest first. Each release is named after the day it went live.</p>
+  </div>
+  <div class="releases">
+    {RELEASES.map(r => {
+      const added = r.changes.filter(c => !c.fix), fixes = r.changes.filter(c => c.fix);
+      const item = (c: typeof r.changes[number]) => { const t = toolOf(c.tool); return <li>{t && <><a class="rel-tool" href={toolUrl(t)}>{t.name}</a>{' '}</>}{c.text}{c.refs?.length ? <span class="muted"> {c.refs.map((n, i) => <>{i ? ', ' : ''}<a href={`${REPO}/issues/${n}`} target="_blank" rel="noopener">#{n}</a></>)}</span> : null}</li>; };
+      return <section class="release panel" id={r.version}>
+        <header class="rel-head"><h2>{r.title}</h2><p class="note"><a href={`#${r.version}`}>{r.version}</a> · {when(r.date)} · <a href={`${REPO}/releases/tag/${r.version}`} target="_blank" rel="noopener">On GitHub</a></p></header>
+        {added.length > 0 && <ul class="rel-list">{added.map(item)}</ul>}
+        {fixes.length > 0 && <><h3>Fixes</h3><ul class="rel-list">{fixes.map(item)}</ul></>}
+      </section>;
+    })}
+  </div>
+  <p class="note">Everything that changes is on <a href={`${REPO}/pulls?q=is%3Apr+is%3Amerged`} target="_blank" rel="noopener">GitHub</a>, including the changes too small to list here.</p>
+</Site>
+<style>
+  .releases { display: flex; flex-direction: column; gap: var(--s6); margin-bottom: var(--s6); }
+  .release { display: flex; flex-direction: column; gap: var(--s3); }
+  .rel-head { display: flex; flex-direction: column; gap: var(--s1); }
+  .rel-list { margin: 0; padding-left: var(--s5); display: flex; flex-direction: column; gap: var(--s2); }
+  .rel-tool { font-weight: 600; }
+  .rel-tool::after { content: ':'; }
+</style>

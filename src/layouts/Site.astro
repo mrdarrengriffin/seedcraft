@@ -13,6 +13,7 @@ import Analytics from '../components/Analytics.astro';
 import ToolHelp from '../components/ToolHelp.astro';
 import {toolBySlug, toolUrl, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
 import {helpFor} from '../data/help';
+import {LATEST} from '../data/releases';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
 import OG_CARDS from '../data/og-cards.json';
 
@@ -127,11 +128,15 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
     <p class="disclaimer">{DISCLAIMER}</p>
     <p>{NAME} is free and open source (MIT licence), with no ads and no sign-up. Game files are never hosted here: tools that need them read them in your browser, from Mojang's servers or your own copy.</p>
     <nav aria-label="Site">
-      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
+      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href="/whats-new/">What's new ({LATEST.version})</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
     </nav>
   </div>
 </footer>
 <ToolsMenu current={tool} />
+<script is:inline>
+  // "New" / "Updated" tags past their date (src/data/releases.ts) go, even when the page was built before it
+  for (const el of document.querySelectorAll('[data-new-until]')) if (new Date().toISOString().slice(0, 10) > el.dataset.newUntil) el.remove();
+</script>
 <script>
   import {drawWordmarks, paintIcons, gameIconsAfterPaint} from '../lib/engine';
   import {startNative} from '../lib/native';

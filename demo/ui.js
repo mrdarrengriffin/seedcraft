@@ -23,7 +23,12 @@ const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
 const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
 const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
 const select = (id, label, options = '') => `<label class="sel"><span>${label}</span><select id="${id}">${options}</select></label>`;
-const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}</summary><div class="sec-body">${body}</div></details>`;
+// the site's release (src/data/releases.ts, written into the Explorer's page; absent on the engine's own page): its version, and
+// the panel sections a recent release changed, tagged "New" until their date
+const RELEASE = (() => { try { return JSON.parse(document.getElementById('release')?.textContent ?? 'null'); } catch { return null; } })();
+const today = new Date().toISOString().slice(0, 10);
+const fresh = id => RELEASE?.sections?.[id] && today <= RELEASE.sections[id] ? ' <span class="tag-new">New</span>' : '';
+const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}${fresh(id)}</summary><div class="sec-body">${body}</div></details>`;
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
 document.body.insertAdjacentHTML('afterbegin', `
@@ -106,7 +111,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <button class="btn wide" id="bench" type="button" data-tip="Clears every exact chunk and times a rebuild of the visible radius">Cold-load benchmark</button>
     <p class="note strong" id="benchOut" aria-live="polite"></p>`)}
   ${section('about', 'About', `
-    <p class="note"><b>${esc(NAME)}</b> ${VERSION} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
+    <p class="note"><b>${esc(NAME)}</b> ${RELEASE?.version ?? VERSION}${RELEASE ? ` · <a href="/whats-new/">What's new</a>` : ''} · open source (MIT). An unofficial seed explorer for Minecraft: Java Edition, not affiliated with Mojang or Microsoft.</p>
     <button class="btn wide" id="aboutBtn2" type="button">Credits, disclaimer and shortcuts…</button>
     <button class="btn wide" id="reportBtn2" type="button">Report a problem…</button>`)}
 </aside>
@@ -151,7 +156,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
-    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${VERSION}</p>
+    <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${RELEASE?.version ?? VERSION}</p>
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>

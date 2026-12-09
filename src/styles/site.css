@@ -278,3 +278,5 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .tipjar svg { width: 16px; height: 16px; display: block; }
+/* a recent release's tag on a tool card (src/data/releases.ts) */
+.tag.new { color: var(--text-strong); background: #388539; border-color: #388539; }   /* the darker green: white text on it passes contrast */
