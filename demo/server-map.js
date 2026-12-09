@@ -14,9 +14,10 @@ const app = () => globalThis.__app;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const DIMS = {overworld: 'Overworld', nether: 'Nether', end: 'the End'};
 
-// the seed's controls and layers don't apply to a server's own world
+// the seed's controls and layers don't apply to a server's own world; its Structures and Biomes sections show only if the
+// server shares its seed (share-seed: true in the plugin's config). Otherwise nothing uses or shows a seed (main.js noGen)
 const css = document.createElement('style');
-css.textContent = `#seedForm, #random, #random2, #findSeeds, #sec-structs, #sec-biomes, #saveBox, #biomeRow, .sel:has(#worldType),
+css.textContent = `body:not(.seed-shared) :is(#sec-structs, #sec-biomes), #seedForm, #random, #random2, #findSeeds, #saveBox, #biomeRow, .sel:has(#worldType),
   [data-tip^="Distant terrain"], .check:has(#layerStructs), .check:has(#layerLabels), .check:has(#layerOutlines), .check:has(#layerSpawn),
   .check:has(#layerSlime), .check:has(#layerMini), #minimapBox, .mk-spawn { display: none !important; }
   .live-players { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }

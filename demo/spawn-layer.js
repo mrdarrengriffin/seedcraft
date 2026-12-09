@@ -46,7 +46,8 @@ async function update() {
     const on = !!box?.checked, pack = a?.genPack;
     showGroup('spawn', on);
     // nothing to do: off, the stand-in world (no exact generator), or not in the overworld (the marker hides itself there)
-    if (!on || !a?.exact || !pack || a.dimension !== 'overworld') return;
+    // (and a live server's private seed: nothing uses a seed it doesn't share, server-map.js)
+    if (!on || !a?.exact || !pack || a.dimension !== 'overworld' || a.noGenerator) return;
     // a superflat world: its spawn isn't worked out here (the port's spawn search is the noise worlds')
     if (pack.worldType === 'flat') { if (want !== 'flat') { want = 'flat'; result = null; setMarkers('spawn', []); } return; }
     const templates = (pack.templates ?? 0) >= 2, key = a.seed + '|' + (pack.worldType ?? 'normal') + '|' + (pack.biome ?? '') + '|' + (pack.code ?? '') + '|' + pack.version + '|' + (templates ? 2 : 0);

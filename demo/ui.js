@@ -290,12 +290,12 @@ async function report() {
     let copied = false, saved = '';
     if (blob) {
         try { await navigator.clipboard.write([new ClipboardItem({'image/png': blob})]); copied = true; } catch { /* not allowed here: the download still has it */ }
-        saved = `${NAME.toLowerCase().replace(/\s+/g, '-')}_report_${a.seed}_${Math.round(p.x)}_${Math.round(p.z)}.png`;
+        saved = `${NAME.toLowerCase().replace(/\s+/g, '-')}_report_${shownSeed(a, '_')}${Math.round(p.x)}_${Math.round(p.z)}.png`;
         const l = document.createElement('a'); l.href = URL.createObjectURL(blob); l.download = saved;
         document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(l.href), 5000);
     }
     const where = `${a?.dimension ?? 'overworld'} · x ${Math.round(p.x)}${p.y != null && a?.fly ? `, y ${Math.round(p.y)}` : ''}, z ${Math.round(p.z)} · ${view} view`;
-    const q = new URLSearchParams({template: 'explorer-problem.yml', title: '[Explorer] ', link: location.href, seed: String(a?.seed ?? ''), where,
+    const q = new URLSearchParams({template: 'explorer-problem.yml', title: '[Explorer] ', link: location.href, seed: a?.noGenerator ? '' : String(a?.seed ?? ''), where,
         version: $('dataChipTxt')?.textContent?.trim() ?? '', device: `${navigator.userAgent}\nGPU: ${gpuName() || 'unknown'}\nWindow: ${innerWidth}×${innerHeight} at ${devicePixelRatio}×`});
     go.href = `${REPO}/issues/new?${q}`; go.hidden = false;
     status.textContent = !blob ? "There's nothing on screen to capture yet, so the issue opens without a screenshot."
@@ -459,7 +459,7 @@ findSeeds.addEventListener('click', () => { findSeeds.href = seedFinderHref(); t
 async function takeShot() {
     const a = app(); if (!a?.ready) return say('Nothing to capture yet.', 'warn');
     const blob = await a.screenshot(); if (!blob) return;
-    const p = a.fly ?? a.cam, name = `${NAME.toLowerCase().replace(/\s+/g, '-')}_${a.seed}_${Math.round(p.x)}_${Math.round(p.z)}.png`;
+    const p = a.fly ?? a.cam, name = `${NAME.toLowerCase().replace(/\s+/g, '-')}_${shownSeed(a, '_')}${Math.round(p.x)}_${Math.round(p.z)}.png`;
     const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = name;
     document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
     say(`Saved ${name}`);
@@ -517,6 +517,8 @@ const niceLen = b => { const p = 10 ** Math.floor(Math.log10(b)), m = b / p; ret
 // a block is a metre: past 1,000 the scale bar reads in km
 const fmtLen = b => b >= 1000 ? `${(b / 1000).toLocaleString('en-US')} km` : `${b} block${b === 1 ? '' : 's'}`;
 let slow = 0, lastMode = '';
+/** The seed for a file name (with sep after it), or nothing for a live server's private seed (server-map.js). */
+const shownSeed = (a, sep) => a?.noGenerator ? '' : a.seed + sep;
 function tick(now) {
     const a = app();
     if (a && now - slow > 120) {
@@ -533,8 +535,8 @@ function tick(now) {
         const other = (x, z) => { const o = a.otherXZ?.(x, z); return o ? ` · ${o.label} ${o.x}, ${o.z}` : ''; };
         if (parts.length >= 2) {
             const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
-            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome + other(Number(x), Number(z));
-        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
+            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = (biome + other(Number(x), Number(z))).replace(/^ · /, '');
+        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = ((a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z)).replace(/^ · /, ''); }
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
         let big = false, turn = -1;
@@ -582,7 +584,7 @@ function tick(now) {
             const lines = [`${NAME} ${VERSION} (${a.exact ? `exact ${a.genVersion ?? '26.3'} terrain` : 'approximate terrain'})`, a.assetLabel, '',
                 `XYZ: ${p.x.toFixed(1)} / ${p.y.toFixed(1)} / ${p.z.toFixed(1)}`, `Chunk: ${Math.floor(p.x / 16)} ${Math.floor(p.z / 16)}`,
                 `Facing: ${dir} (${(((yaw * 180 / Math.PI) % 360) + 360) % 360 | 0}°)`, `Biome: ${a.biomeAt(p.x, p.z) ?? '…'}`, '',
-                `Seed: ${a.seed}`, `Camera: ${mode === 'fly' ? 'flying' : mode === '3d' ? '3D orbit' : '2D map'} · distance ${a.cam.dist.toFixed(0)} · FOV ${a.fovDeg}°`,
+                `Seed: ${a.noGenerator ? 'private (the server doesn’t share it)' : a.seed}`, `Camera: ${mode === 'fly' ? 'flying' : mode === '3d' ? '3D orbit' : '2D map'} · distance ${a.cam.dist.toFixed(0)} · FOV ${a.fovDeg}°`,
                 `Window ${innerWidth}×${innerHeight} · device pixel ratio ${+dpr.toFixed(2)}`];
             $('f3L').replaceChildren(...lines.map(t => { const d = document.createElement('div'); d.textContent = t; if (!t) d.className = 'gap'; return d; }));
         }

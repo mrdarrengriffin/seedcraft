@@ -1638,7 +1638,7 @@ function drawMap(W, H, dpr) {
         }
     }
     // slime chunks: a green square per slime chunk, once a chunk is at least 2 px across
-    if (mapLayers.slime && DIMENSION === 'overworld' && 16 * zc >= 2) {
+    if (mapLayers.slime && !noGen && DIMENSION === 'overworld' && 16 * zc >= 2) {
         if (slimeFor.seed !== seed) slimeFor = {seed, test: slimeChecker(seed)};
         const c0 = Math.floor(Math.max(x0, cam.x - R) / 16), c1 = Math.floor(Math.min(x1, cam.x + R) / 16), r0 = Math.floor(Math.max(z0, cam.z - R) / 16), r1 = Math.floor(Math.min(z1, cam.z + R) / 16);
         ctx.fillStyle = 'rgba(111,207,90,0.55)';
@@ -2332,7 +2332,8 @@ function hover(px, py, W, H) {
     const p = groundAt(lastCam, px, py, W, H); if (!p) return;
     if (exact) {
         const info = exactInfo(p[0], p[1]);
-        $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
+        // (no generator, a live server's private seed: no biome or height from it, the position only)
+        $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : noGen ? ' · ' : ' · …');
         return;
     }
     const h = world.sample(p[0], p[1]);
@@ -2496,7 +2497,8 @@ globalThis.__app = {
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
     setSaveBlocks, get saveBlocks() { return saveBlocks; },
     /** A live server with a private seed (remote-blocks.js): true shows only its chunks, false generates the rest as usual. */
-    setNoGenerator(on) { if (noGen === !!on) return; noGen = !!on; const sb = saveBlocks; setSaveBlocks(null); setSaveBlocks(sb); lod.clear(); },
+    setNoGenerator(on) { if (noGen === !!on) return; noGen = !!on; const sb = saveBlocks; setSaveBlocks(null); setSaveBlocks(sb); lod.clear(); dispatchEvent(new CustomEvent('app-nogen', {detail: {on: noGen}})); },
+
     /** One of the shown server's chunks changed (its new bytes are in the SaveBlocks): the workers forget their copy, and the
      *  chunk is meshed again from the new bytes like a relight. Its old mesh stays on screen until the new one replaces it. */
     refreshSaved(cx, cz) {
@@ -2560,7 +2562,9 @@ globalThis.__app = {
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
     },
     get mapProgress() { if (noGen) return {have: 0, covered: 0, want: 0}; return {have: stats.mapHave ?? 0, covered: (stats.mapHave ?? 0) + (stats.mapFallback ?? 0), want: stats.mapWant ?? 0}; },
-    biomeAt(x, z) { if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
+    /** A live server's private seed (setNoGenerator): nothing may use or show a seed (spawn-layer.js, ui.js). */
+    get noGenerator() { return noGen; },
+    biomeAt(x, z) { if (noGen) return null; if (exact) { const i = exactInfo(x, z); return i ? biomeLabel(VBIOMES[i.b]) : null; } world.sample(x, z); return BIOMES[world.b].name; },
 };
 function buildWorkerSelect() {
     const sel = $('workers'); sel.innerHTML = '';

@@ -305,7 +305,11 @@ export function openRemote(app, conn, onState) {
             try { info = await conn.request({t: 'info'}); } catch { return; }   // (it went again: the next 'online' tries again)
             if (blocks || !info?.dimensions) return;
             const b = blocks = new RemoteBlocks(conn, info);
-            if (info.seedShared && info.seed) { app.setSeed(info.seed); app.setNoGenerator(false); }
+            // the seed only if the server shares it; else nothing is generated (and no seed is used or shown: main.js noGen)
+            const shared = !!(info.seedShared && info.seed);
+            if (shared) app.setSeed(info.seed);
+            app.setNoGenerator(!shared);
+            document.body.classList.toggle('seed-shared', shared);
             b.seed = app.seed;
             b.onRefresh = (dim, cx, cz) => { if (dim === app.dimension) app.refreshSaved(cx, cz); };
             b.centre = () => { const f = app.fly, c = globalThis.__demo?.cam; return f ? [f.x, f.z] : c ? [c.x, c.z] : [0, 0]; };   // (nearest first)
