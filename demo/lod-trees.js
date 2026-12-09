@@ -11,6 +11,7 @@
 // Per chunk this costs about as much as the trees have blocks, so only the finer levels run it (lod-voxel.js); coarser levels
 // use the biome's canopy as the top block.
 import {DecoRandom} from './vanilla/features/rand.js';
+import {resPath} from './vanilla/ids.js';
 
 /** Wood and leaves the far terrain knows (voxel class 16 + index). */
 export const TREE_BLOCKS = ['oak_leaves', 'spruce_leaves', 'birch_leaves', 'jungle_leaves', 'acacia_leaves', 'dark_oak_leaves', 'mangrove_leaves', 'cherry_leaves',
@@ -48,9 +49,9 @@ async function context(world) {
         const cg = world.cg, G = cg.gen, loader = world.loader;
         const genCtx = {minY: Math.max(G.minY, G.settings.noise.min_y), height: Math.min(G.height, G.genDepth ?? G.height), seaLevel: G.seaLevel};
         const K = createFeatureContext(loader, cg.biomes, {seaLevel: G.seaLevel, worldSeed: BigInt.asIntN(64, BigInt(G.seed)), gen: genCtx, genDepth: G.genDepth ?? G.height});
-        const B = K.B, json = id => loader.json(`minecraft/worldgen/feature/${id.slice(10)}.json`);
+        const B = K.B, json = id => loader.json(resPath(id, 'worldgen/feature'));
         // does a configured feature (JSON or id) grow trees, directly or through a selector
-        const placedJson = p => typeof p === 'string' ? loader.json(`minecraft/worldgen/placed_feature/${(p.includes(':') ? p : 'minecraft:' + p).slice(10)}.json`) : p;
+        const placedJson = p => typeof p === 'string' ? loader.json(resPath(p, 'worldgen/placed_feature')) : p;
         const grows = (f, depth = 0) => {
             const j = typeof f === 'string' ? json(f.includes(':') ? f : 'minecraft:' + f) : f, t = j?.type?.replace('minecraft:', '');
             if (!t || depth > 5) return false;

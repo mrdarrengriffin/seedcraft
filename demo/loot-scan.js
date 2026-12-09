@@ -16,6 +16,7 @@ import {LOOT} from './vanilla/loot-hook.js';
 import {createLoot} from './loot.js';
 import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
+import {resPath} from './vanilla/ids.js';
 
 const T = n => 'minecraft:chests/' + n;
 // StructurePiece.createChest / createDispenser callers: the piece type → the table the game passes
@@ -81,7 +82,7 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         if (el.elements) return el.elements.some(elementLoot);
         const j = el.json ?? {};
         if (JSON.stringify(j.processors ?? '').includes('append_loot')) return true;
-        if (typeof j.processors === 'string') { try { if (JSON.stringify(loader.json(`minecraft/worldgen/processor_list/${j.processors.replace('minecraft:', '')}.json`)).includes('append_loot')) return true; } catch { /* none */ } }
+        if (typeof j.processors === 'string') { try { if (JSON.stringify(loader.json(resPath(j.processors, 'worldgen/processor_list'))).includes('append_loot')) return true; } catch { /* none */ } }
         return !!el.location && templateLoot(el.location);
     }
     const pieceLoot = p => CODE_LOOT.has(p.type) || TEMPLATE_LOOT.has(p.type) || (p.type === 'minecraft:jigsaw' && elementLoot(p.element));
