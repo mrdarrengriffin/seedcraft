@@ -32,10 +32,10 @@ test('routed messages and page requests are parsed strictly', () => {
     assert.deepEqual(splitRouted('0:{}'), [0, '{}']);
     assert.equal(splitRouted('{"t":"revoke"}'), null);
     assert.equal(splitRouted('-1:{}'), null);
-    assert.deepEqual(parseViewer('{"t":"chunk","dim":"overworld","x":1,"z":2,"r":5}')?.t, 'chunk');
+    assert.deepEqual(parseViewer('{"t":"chunks","dim":"overworld","c":[1,2,-1],"r":5}')?.t, 'chunks');
     assert.equal(parseViewer('{"t":"setblock"}'), null);   // (read-only: only info, region and chunk pass)
     assert.equal(parseViewer('{"t":"view"}'), null);
-    assert.equal(parseViewer('x'.repeat(600)), null);
+    assert.equal(parseViewer('x'.repeat(1100)), null);
     assert.equal(parseViewer(new ArrayBuffer(4)), null);
 });
 
@@ -58,8 +58,8 @@ test('host signs in with its secret; a page with the right key gets requests thr
     await r.webSocketMessage(page as never, JSON.stringify({t: 'view', k: KEY}));
     assert.deepEqual(JSON.parse(page.last() as string), {t: 'relay', host: true, n: 1});
     assert.deepEqual(JSON.parse(host.last() as string), {t: 'viewers', n: 1});
-    await r.webSocketMessage(page as never, '{"t":"chunk","dim":"overworld","x":0,"z":0,"r":7}');
-    assert.equal(host.last(), '1:{"t":"chunk","dim":"overworld","x":0,"z":0,"r":7}');
+    await r.webSocketMessage(page as never, '{"t":"chunks","dim":"overworld","c":[0,0,-1],"r":7}');
+    assert.equal(host.last(), '1:{"t":"chunks","dim":"overworld","c":[0,0,-1],"r":7}');
     await r.webSocketMessage(host as never, '1:{"r":7,"missing":true}');
     assert.equal(page.last(), '{"r":7,"missing":true}');
     const bin = new Uint8Array([0, 0, 0, 1, 9, 8, 7]).buffer;
@@ -84,7 +84,7 @@ test('wrong secret, wrong key, no server and revoke all close the connection', a
     assert.equal(bad.closed?.[0], 4003);
     const page = add('view', id);
     await r.webSocketMessage(page as never, JSON.stringify({t: 'view', k: KEY}));
-    await r.webSocketMessage(page as never, '{"t":"chunk","r":1}');
+    await r.webSocketMessage(page as never, '{"t":"chunks","r":1}');
     await r.webSocketMessage(host as never, '{"t":"revoke"}');
     assert.equal(page.closed?.[0], 4001);
 });
@@ -96,7 +96,7 @@ test('a page sending too much has the excess dropped', async () => {
     const page = add('view', id);
     await r.webSocketMessage(page as never, JSON.stringify({t: 'view', k: KEY}));
     const before = host.sent.length;
-    for (let i = 0; i < VIEW_PER_SECOND * 2; i++) await r.webSocketMessage(page as never, `{"t":"chunk","r":${i}}`);
+    for (let i = 0; i < VIEW_PER_SECOND * 2; i++) await r.webSocketMessage(page as never, `{"t":"chunks","r":${i}}`);
     assert.ok(host.sent.length - before < VIEW_PER_SECOND, `${host.sent.length - before} passed`);
 });
 

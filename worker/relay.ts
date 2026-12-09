@@ -15,17 +15,17 @@
 //                    <n>:<json>                                        to viewer n, or to every viewer if n is 0
 //                    binary: u32 viewer n (big-endian, 0 = all), then the bytes for that viewer
 //   relay → plugin   {"t":"viewers","n":<count>}  {"t":"gone","v":<n>}  <n>:<json> a viewer's request
-//   page → relay     {"t":"view","k":<key>}  first; then requests {"t":"info"|"region"|"chunk",…} only (read-only)
+//   page → relay     {"t":"view","k":<key>}  first; then requests {"t":"info"|"region"|"chunks",…} only (read-only)
 //   relay → page     {"t":"relay","host":true|false,"n":<its number>}  and whatever the plugin sends it
 // "ping" is answered "pong" by the runtime itself, without waking the object (keepalives from both sides).
 //
 // Close codes: 4001 the link was revoked, 4003 wrong key, 4004 the server isn't connected, 4008 too much, 4009 replaced.
 
 export const MAX_VIEWERS = 16;
-export const VIEW_MSG_MAX = 512;             // a page's request is a few dozen bytes
-export const VIEW_PER_SECOND = 80;           // a page asks for at most 16 chunks at once; a burst over this is dropped
+export const VIEW_MSG_MAX = 1024;            // a page's request: a few dozen bytes, or a batch of 16 chunks' coordinates
+export const VIEW_PER_SECOND = 80;           // a page's messages a second (chunks go 16 to a request); a burst over this is dropped
 export const HOST_PER_SECOND = 400;          // the plugin's messages a second (answers, players, block changes)
-export const HOST_BYTES_PER_SECOND = 4 << 20;
+export const HOST_BYTES_PER_SECOND = 8 << 20;
 const AUTH_MS = 10000;                       // a connection that hasn't signed in by then is closed
 const MAX_PENDING = 8;
 
@@ -37,7 +37,7 @@ export async function linkIdOf(secret: string): Promise<string> { return b64url(
 /** A key's hash as the plugin sends it: SHA-256, lower-case hex. */
 export async function keyHashOf(key: string): Promise<string> { return [...await sha256(key)].map(x => x.toString(16).padStart(2, '0')).join(''); }
 export const LINK_ID = /^[A-Za-z0-9_-]{22}$/;
-export const REQUESTS = new Set(['info', 'region', 'chunk']);
+export const REQUESTS = new Set(['info', 'region', 'chunks']);
 
 /** A plugin's text message: [viewer number, the JSON] for "<n>:<json>", or null for a control message (JSON). */
 export function splitRouted(msg: string): [number, string] | null {

@@ -61,16 +61,19 @@ import java.util.zip.DeflaterOutputStream;
  * What a page can ask for (read-only; each request carries a number r, answered with the same r):
  *   {"t":"info"}                          version, height range, dimensions, the seed only if the config shares it
  *   {"t":"region","dim","rx","rz"}        which chunks of a 32x32-chunk region exist (region file header + loaded chunks)
- *   {"t":"chunk","dim","x","z"}           one finished chunk's blocks and biomes, as a binary message: u32 r, then a
- *                                         zlib-compressed NBT compound shaped like a saved chunk ("Status" and "sections" with
- *                                         block_states and biomes only: no block entities, entities, player data or seed);
- *                                         {"r","missing":true} if it was never generated (nothing new is generated)
+ *   {"t":"chunks","dim","c":[x,z,v,…]}    up to 16 finished chunks' blocks and biomes in one binary message (wantChunks):
+ *                                         each a zlib-compressed NBT compound shaped like a saved chunk ("Status" and
+ *                                         "sections" with block_states and biomes only: no block entities, entities, player
+ *                                         data or seed), or "never generated" (nothing new is generated), or "unchanged"
+ *                                         since the version v the page already has
  * Busy (too many requests from that page, or too much waiting to go out): {"r","busy":true}, and the page asks again later.
  * Sent to every page while anyone is watching: "players" (10 times a second while anyone moves, and once a second), "swing"
  * (arm swings) and "blocks" (changed blocks, every 200 ms).
  */
 public final class SeedcraftLive extends JavaPlugin {
-    private static final int VIEWER_PER_SECOND = 60;     // a page's requests a second (it asks for at most 16 chunks at once)
+    private static final int VIEWER_PER_SECOND = 400;    // a page's requests a second, each chunk in a batch counted
+    private static final int BATCH_MAX = 16;             // chunks in one request (and one answer: ~90 KB, at most ~500 KB)
+    private static final int MAX_WANTS = 512;            // chunks waiting to be read, from every page together
     private static final long MAX_QUEUED = 4 << 20;      // bytes waiting to go out to the relay before chunks are refused
     private static final int MAX_COORD = 1_900_000;      // chunk coordinates (the world border is at 30 million blocks)
 
@@ -81,12 +84,13 @@ public final class SeedcraftLive extends JavaPlugin {
     private ThreadPoolExecutor work;
     private final Map<Integer, int[]> rate = new ConcurrentHashMap<>();   // viewer -> {second, requests}
     private final Map<String, byte[]> cache = java.util.Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) { return size() > 512; }
+        @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) { return size() > 4096; }   // (~25 MB: a large view's chunks)
     });
 
     @Override public void onEnable() {
         saveDefaultConfig();
-        work = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), r -> { Thread t = new Thread(r, "Seedcraft chunks"); t.setDaemon(true); return t; });
+        work = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64), r -> { Thread t = new Thread(r, "Seedcraft requests"); t.setDaemon(true); return t; });
+        encoders = java.util.concurrent.Executors.newFixedThreadPool(CHUNK_THREADS, r -> { Thread t = new Thread(r, "Seedcraft chunks"); t.setDaemon(true); return t; });
         getServer().getPluginManager().registerEvents(new Changes(), this);
         Bukkit.getScheduler().runTaskTimer(this, this::tick, 1, 1);
         // the link survives a reload or restart: it's kept in plugins/SeedcraftLive/link.yml until /seedcraft revoke
@@ -103,6 +107,7 @@ public final class SeedcraftLive extends JavaPlugin {
         if (relay != null) relay.stop(true);
         relay = null;
         if (work != null) work.shutdownNow();   // (its threads would outlive a /reload)
+        if (encoders != null) encoders.shutdownNow();
     }
 
     private String origin() { return getConfig().getString("relay", "https://seedcraft.app").replaceAll("/+$", ""); }
@@ -177,7 +182,8 @@ public final class SeedcraftLive extends JavaPlugin {
         String t = q.getOrDefault("t", ""), r = q.getOrDefault("r", "0");
         if (!r.matches("\\d{1,9}") || v == 0) return;
         RelayLink link = relay; if (link == null) return;
-        if (!allowed(v) || (t.equals("chunk") && link.queued() > MAX_QUEUED)) { reply(link, v, r, "\"busy\":true"); return; }
+        if (t.equals("chunks")) { wantChunks(link, v, Integer.parseInt(r), q.get("dim"), m.group(2)); return; }
+        if (!allowed(v, 1)) { reply(link, v, r, "\"busy\":true"); return; }
         try {
             work.execute(() -> {
                 try { answer(link, v, Integer.parseInt(r), t, q); }
@@ -198,31 +204,117 @@ public final class SeedcraftLive extends JavaPlugin {
                 if (w == null || Math.abs(rx) > MAX_COORD >> 5 || Math.abs(rz) > MAX_COORD >> 5) { reply(link, v, String.valueOf(r), "\"chunks\":[]"); return; }
                 reply(link, v, String.valueOf(r), region(w, rx, rz));
             }
-            case "chunk" -> {
-                World w = world(q.get("dim"));
-                int x = Integer.parseInt(q.get("x")), z = Integer.parseInt(q.get("z"));
-                if (w == null || Math.abs(x) > MAX_COORD || Math.abs(z) > MAX_COORD) { reply(link, v, String.valueOf(r), "\"missing\":true"); return; }
-                String ck = q.get("dim") + "," + x + "," + z;
-                byte[] body = cache.get(ck);
-                if (body == null) {
-                    ChunkSnapshot snap = snapshot(w, x, z);
-                    if (snap == null) { reply(link, v, String.valueOf(r), "\"missing\":true"); return; }
-                    body = encode(snap, w.getMinHeight(), w.getMaxHeight());
-                    cache.put(ck, body);
-                }
-                link.sendBinary(ByteBuffer.allocate(8 + body.length).putInt(v).putInt(r).put(body).array());
-            }
             default -> reply(link, v, String.valueOf(r), "\"error\":\"not a request\"");
         }
     }
     private static void reply(RelayLink link, int v, String r, String fields) { link.sendText(v + ":{\"r\":" + r + (fields.isEmpty() ? "" : "," + fields) + "}"); }
-    private boolean allowed(int v) {
+    private boolean allowed(int v, int n) {
         long now = System.currentTimeMillis() / 1000;
         int[] w = rate.computeIfAbsent(v, k -> new int[]{(int) now, 0});
         synchronized (w) {
             if (w[0] != (int) now) { w[0] = (int) now; w[1] = 0; }
-            return ++w[1] <= VIEWER_PER_SECOND;
+            return (w[1] += n) <= VIEWER_PER_SECOND;
         }
+    }
+
+    // ---- chunks, many at a time ---------------------------------------------------------------------------------------------
+    // {"t":"chunks","dim","c":[x, z, v, x, z, v, …],"r"} asks for up to BATCH_MAX chunks (v: the version of it the page has, or
+    // -1). They're answered together in one binary message: u32 r, then for each chunk i32 x, i32 z, i32 version and i32 length
+    // with its bytes (length 0: never generated; -1: unchanged, the page has these bytes). The main thread copies the chunks
+    // (at most 8 ms a tick: loaded ones at once, others loaded without generating), and CHUNK_THREADS threads compress them, so
+    // one round trip brings many chunks and the server's tick isn't held up. A page that kept a chunk, in memory or in its
+    // cache, isn't sent it again while it's the same (crc).
+    private static final Pattern COORDS = Pattern.compile("\"c\"\\s*:\\s*\\[([-\\d,\\s]{0,600})\\]");
+    private static final int CHUNK_THREADS = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+    private record Want(Batch b, int i, World w, String dim, int x, int z, int have) { }
+    private static final class Batch {
+        final RelayLink link; final int v, r; final int[] xz, ver; final byte[][] bodies; int left;
+        Batch(RelayLink link, int v, int r, int[] xz) { this.link = link; this.v = v; this.r = r; this.xz = xz; bodies = new byte[xz.length / 2][]; ver = new int[bodies.length]; left = bodies.length; }
+        void done(int i, int version, byte[] body) {
+            synchronized (this) { bodies[i] = body; ver[i] = version; if (--left > 0) return; }
+            int size = 8;
+            for (byte[] x : bodies) size += 16 + (x == null || x == UNCHANGED ? 0 : x.length);
+            ByteBuffer out = ByteBuffer.allocate(size).putInt(v).putInt(r);
+            for (int k = 0; k < bodies.length; k++) {
+                byte[] x = bodies[k];
+                out.putInt(xz[2 * k]).putInt(xz[2 * k + 1]).putInt(ver[k]).putInt(x == null ? 0 : x == UNCHANGED ? -1 : x.length);
+                if (x != null && x != UNCHANGED) out.put(x);
+            }
+            link.sendBinary(out.array());
+        }
+    }
+    private static final byte[] UNCHANGED = new byte[0];
+    /** A chunk's version: the CRC-32 of its encoded bytes, so "unchanged" is only ever said of the same bytes, whatever
+     *  changed the chunk (even something no event reports). Kept with the cached bytes; worked out again after a change. */
+    private static int crc(byte[] body) { java.util.zip.CRC32 c = new java.util.zip.CRC32(); c.update(body); return (int) c.getValue(); }
+    private final java.util.concurrent.ConcurrentLinkedQueue<Want> incoming = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicInteger wanting = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.ArrayDeque<Want> waiting = new java.util.ArrayDeque<>();   // (main thread only)
+    private final java.util.concurrent.atomic.AtomicInteger loading = new java.util.concurrent.atomic.AtomicInteger();   // chunks being loaded from disk now
+    /** "dim,x,z" -> {crc of its bytes, when}: a page's kept copy is answered "unchanged" without reading the chunk at all.
+     *  Forgotten when the chunk changes, and after 10 minutes (in case something changed it that no event reports). */
+    private final Map<String, long[]> crcs = new ConcurrentHashMap<>();
+    private static final long CRC_TTL = 600_000;
+    private java.util.concurrent.ExecutorService encoders;
+
+    private void wantChunks(RelayLink link, int v, int r, String dim, String json) {
+        Matcher c = COORDS.matcher(json);
+        World w = world(dim);
+        if (!c.find() || w == null) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
+        String[] parts = c.group(1).trim().isEmpty() ? new String[0] : c.group(1).trim().split("\\s*,\\s*");
+        int n = Math.min(BATCH_MAX, parts.length / 3);
+        if (n == 0) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
+        if (!allowed(v, n) || link.queued() > MAX_QUEUED || wanting.get() + n > MAX_WANTS) { reply(link, v, String.valueOf(r), "\"busy\":true"); return; }
+        int[] xz = new int[2 * n], have = new int[n];
+        try {
+            for (int i = 0; i < n; i++) {
+                xz[2 * i] = Integer.parseInt(parts[3 * i]); xz[2 * i + 1] = Integer.parseInt(parts[3 * i + 1]); have[i] = Integer.parseInt(parts[3 * i + 2]);
+                if (Math.abs(xz[2 * i]) > MAX_COORD || Math.abs(xz[2 * i + 1]) > MAX_COORD) throw new NumberFormatException();
+            }
+        } catch (NumberFormatException e) { reply(link, v, String.valueOf(r), "\"error\":\"bad request\""); return; }
+        Batch b = new Batch(link, v, r, xz);
+        wanting.addAndGet(n);
+        for (int i = 0; i < n; i++) incoming.add(new Want(b, i, w, dim, xz[2 * i], xz[2 * i + 1], have[i]));
+    }
+    private void finish(Want q, int version, byte[] body) { wanting.decrementAndGet(); q.b().done(q.i(), version, body); }
+    /** Each tick (main thread): copy the chunks asked for, for up to 4 ms; compressing them happens on other threads. */
+    private void readChunks() {
+        for (Want q; (q = incoming.poll()) != null; ) waiting.add(q);
+        long until = System.nanoTime() + 8_000_000, now = System.currentTimeMillis();
+        while (!waiting.isEmpty() && System.nanoTime() < until) {
+            Want q = waiting.peekFirst();
+            String ck = q.dim() + "," + q.x() + "," + q.z();
+            long[] known = crcs.get(ck);
+            if (known != null && now - known[1] < CRC_TTL && (int) known[0] == q.have()) { waiting.pollFirst(); finish(q, q.have(), UNCHANGED); continue; }
+            byte[] hit = cache.get(ck);
+            if (hit != null) { waiting.pollFirst(); answer(q, hit); continue; }
+            if (q.w().isChunkLoaded(q.x(), q.z())) { waiting.pollFirst(); encodeLater(q, ck, q.w().getChunkAt(q.x(), q.z()).getChunkSnapshot(false, true, false)); continue; }
+            if (loading.get() >= 64) break;   // (loads from disk in flight: the rest wait for the next tick)
+            waiting.pollFirst(); loading.incrementAndGet();
+            // urgently (ahead of the server's own background loading), and never waited on for more than 5 s
+            q.w().getChunkAtAsync(q.x(), q.z(), false, true).orTimeout(5, TimeUnit.SECONDS).whenComplete((ch, e) -> {
+                loading.decrementAndGet();
+                if (e != null || ch == null) finish(q, 0, null);
+                else encodeLater(q, ck, ch.getChunkSnapshot(false, true, false));
+            });
+        }
+    }
+    /** The chunk's bytes for the page, or "unchanged" if the page's copy is these same bytes. */
+    private void answer(Want q, byte[] body) {
+        int v = crc(body);
+        crcs.put(q.dim() + "," + q.x() + "," + q.z(), new long[]{v, System.currentTimeMillis()});
+        finish(q, v, q.have() == v ? UNCHANGED : body);
+    }
+    private void encodeLater(Want q, String ck, ChunkSnapshot snap) {
+        int min = q.w().getMinHeight(), max = q.w().getMaxHeight();
+        try {
+            encoders.execute(() -> {
+                byte[] body = null;
+                try { body = encode(snap, min, max); cache.put(ck, body); }
+                catch (Exception e) { if (!encoders.isShutdown()) getLogger().warning("Seedcraft: " + e); }
+                if (body == null) finish(q, 0, null); else answer(q, body);
+            });
+        } catch (RejectedExecutionException e) { finish(q, 0, null); }
     }
     /** A flat JSON object's string and integer fields (pages' requests and the relay's notes are nothing more). */
     private static Map<String, String> fields(String json) {
@@ -328,6 +420,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private final Set<String> swung = new java.util.LinkedHashSet<>();   // (main thread only)
     private void tick() {
         ticks++;
+        if (!incoming.isEmpty() || !waiting.isEmpty()) readChunks();
         RelayLink link = relay;
         boolean watched = link != null && link.connected() && viewers > 0;
         // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),
@@ -362,7 +455,8 @@ public final class SeedcraftLive extends JavaPlugin {
             boolean first = true;
             for (Block b : changed) {
                 String dim = dimOf(b.getWorld());
-                cache.remove(dim + "," + (b.getX() >> 4) + "," + (b.getZ() >> 4));
+                String ck = dim + "," + (b.getX() >> 4) + "," + (b.getZ() >> 4);
+                cache.remove(ck); crcs.remove(ck);   // (its bytes, and so its version, are worked out again)
                 s.append(first ? "" : ",").append("{\"dim\":").append(str(dim)).append(",\"x\":").append(b.getX()).append(",\"y\":").append(b.getY())
                     .append(",\"z\":").append(b.getZ()).append(",\"state\":").append(str(b.getBlockData().getAsString())).append('}');
                 first = false;
@@ -508,15 +602,6 @@ public final class SeedcraftLive extends JavaPlugin {
         return null;
     }
 
-    /** The chunk's blocks, if it was generated (never generates one): the chunk is loaded without generating and copied. */
-    private ChunkSnapshot snapshot(World w, int x, int z) throws Exception {
-        CompletableFuture<ChunkSnapshot> out = new CompletableFuture<>();
-        Bukkit.getScheduler().runTask(this, () -> w.getChunkAtAsync(x, z, false).whenComplete((c, e) -> {
-            if (e != null) out.completeExceptionally(e);
-            else out.complete(c == null ? null : c.getChunkSnapshot(false, true, false));
-        }));
-        return out.get(20, TimeUnit.SECONDS);
-    }
 
     // ---- the chunk body: a minimal saved-chunk NBT, zlib-compressed ---------------------------------------------------------
     private static byte[] encode(ChunkSnapshot s, int minY, int maxY) throws IOException {

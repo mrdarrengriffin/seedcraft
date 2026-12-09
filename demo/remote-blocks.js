@@ -16,7 +16,47 @@
 // main.js generates nothing (setNoGenerator): the map is blank and 3D empty wherever the server has no chunks.
 import {SaveBlocks, NONE} from './save-blocks.js';
 
-const MAX_READS = 16, MAX_BYTES = 3000, REGION_TTL = 60000, MAX_REGIONS = 144, TIMEOUT = 20000;
+const MAX_BYTES = 6000, REGION_TTL = 60000, MAX_REGIONS = 144, TIMEOUT = 20000;
+const BATCH = 16, BATCHES = 8, PREFETCH = 1024;   // chunks a request (the plugin's most), requests in flight at once, chunks in view asked for ahead
+
+// ---- this browser's copy of the server's chunks (IndexedDB seedcraft-server-map): key "<link id>:<dim>:<x>,<z>" → {ver, body}.
+// A chunk kept here is asked for with its version, and the plugin answers "unchanged" (no bytes) if it still is: panning back
+// or reloading the page costs a few bytes a chunk. Writes are gathered and made once a second.
+let dbp = null;
+const db = () => dbp ??= new Promise((res, rej) => {
+    const r = indexedDB.open('seedcraft-server-map', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('chunks');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+}).catch(() => null);
+const gets = new Map();   // key → [resolve, …]: looked up together, in one transaction
+let getTimer = 0;
+function cacheGet(key) {
+    return new Promise(res => {
+        const l = gets.get(key); if (l) l.push(res); else gets.set(key, [res]);
+        getTimer ||= setTimeout(async () => {
+            getTimer = 0;
+            const list = [...gets]; gets.clear();
+            const d = await db();
+            let st = null; try { st = d?.transaction('chunks').objectStore('chunks'); } catch { /* closed */ }
+            for (const [k, rs] of list) {
+                if (!st) { rs.forEach(r => r(null)); continue; }
+                const q = st.get(k);
+                q.onsuccess = () => rs.forEach(r => r(q.result ?? null)); q.onerror = () => rs.forEach(r => r(null));
+            }
+        }, 0);
+    });
+}
+const puts = new Map();
+let putTimer = 0;
+function cachePut(key, value) {
+    puts.set(key, value);
+    putTimer ||= setTimeout(async () => {
+        putTimer = 0;
+        const d = await db(), list = [...puts]; puts.clear();
+        if (!d) return;
+        try { const st = d.transaction('chunks', 'readwrite').objectStore('chunks'); for (const [k, v] of list) st.put(v, k); } catch { /* full or closed: not kept */ }
+    }, 1000);
+}
 
 /** The connection to the relay: signs in, keeps itself open (reconnecting after a drop, 2 s doubling to 30 s), and matches
  *  answers to requests. onState(state) hears 'connecting' | 'waiting' (no server) | 'online' | 'revoked' | 'refused'. */
@@ -111,19 +151,82 @@ export class RemoteBlocks extends SaveBlocks {
             .catch(e => { reg.failed = true; this.error = e?.message ?? String(e); })
             .finally(() => { reg.at = performance.now(); reg.p = null; this.changed(); });
     }
-    fetchChunk(dim, cx, cz) {
-        return this.conn.request({t: 'chunk', dim, x: cx, z: cz}).then(a => {
-            if (a instanceof Uint8Array) return {comp: 2, body: a};
-            throw new Error(a.missing ? 'missing' : 'busy');
+    /** Ask for chunks, [[cx, cz, version or -1], …] (at most BATCH): one request, one binary answer with them all. Resolves
+     *  with [{cx, cz, ver, len, body}] (len 0: never generated, -1: unchanged since that version). */
+    fetchChunks(dim, list) {
+        return this.conn.request({t: 'chunks', dim, c: list.flat()}).then(a => {
+            if (!(a instanceof Uint8Array)) throw new Error(a.busy ? 'busy' : 'error');
+            const dv = new DataView(a.buffer, a.byteOffset, a.byteLength), out = [];
+            for (let o = 0; o + 16 <= a.length;) {
+                const cx = dv.getInt32(o), cz = dv.getInt32(o + 4), ver = dv.getInt32(o + 8), len = dv.getInt32(o + 12); o += 16;
+                out.push({cx, cz, ver, len, body: len > 0 ? a.slice(o, o + len) : null});
+                if (len > 0) o += len;
+            }
+            return out;
         });
     }
+    /** One chunk, fetched now (a changed chunk): {comp, body, ver}, or throws 'missing' or 'busy'. */
+    fetchChunk(dim, cx, cz) {
+        return this.fetchChunks(dim, [[cx, cz, -1]]).then(([c]) => {
+            if (!c?.body) throw new Error(c ? 'missing' : 'busy');
+            this.keep(dim, cx, cz, c.ver, c.body);
+            return {comp: 2, body: c.body, ver: c.ver};
+        });
+    }
+
+    // ---- loading: nearest the view first, many chunks a request --------------------------------------------------------------
+    // main.js asks (state) for every chunk it wants, every frame. A chunk not here is wanted: first looked for in this
+    // browser's cache (kept chunks with the server's version of them), then asked for in batches of BATCH, nearest the view's
+    // centre first, a few batches at a time. A chunk not asked for again within a second (the view moved on) is dropped.
     load(D, reg, cx, cz, k) {
-        if (D.bytes.has(k) || (D.loading ??= new Set()).has(k) || this.reads >= MAX_READS || performance.now() < (this.backoff ?? 0)) return;
-        D.loading.add(k); this.reads++;
-        this.fetchChunk(reg.file.dim, cx, cz)
-            .then(p => { D.bytes.set(k, p); if (D.bytes.size > MAX_BYTES) D.bytes.delete(D.bytes.keys().next().value); })
-            .catch(e => { if (e?.message === 'missing') D.result.set(k, false); else this.backoff = performance.now() + (e?.message === 'busy' ? 500 : 2000); })   // (missing: never finished; else asked again)
-            .finally(() => { D.loading.delete(k); this.reads--; this.changed(); });
+        if (D.bytes.has(k) || (D.loading ??= new Set()).has(k)) return;
+        const dim = reg.file.dim, w = (this.wanted ??= new Map()), wk = dim + ':' + k, now = performance.now();
+        const e = w.get(wk);
+        if (e) { e.at = now; return; }
+        const want = {dim, cx, cz, k, at: now, ver: -1, body: null, ready: false};
+        w.set(wk, want);
+        cacheGet(this.cacheKey(dim, cx, cz)).then(c => { if (c) { want.ver = c.ver; want.body = c.body; } }).finally(() => { want.ready = true; this.pumpSoon(); });
+    }
+    cacheKey(dim, cx, cz) { return this.conn.id + ':' + dim + ':' + cx + ',' + cz; }
+    keep(dim, cx, cz, ver, body) { cachePut(this.cacheKey(dim, cx, cz), {ver, body}); }
+    pumpSoon() { this.pumpTimer ||= setTimeout(() => { this.pumpTimer = 0; this.pump(); }, 8); }   // (a moment, so requests fill up)
+    pump() {
+        const w = this.wanted; if (!w?.size || !this.live) return;
+        const now = performance.now();
+        if (now < (this.backoff ?? 0)) { setTimeout(() => this.pumpSoon(), this.backoff - now); return; }
+        const [x, z] = this.centre?.() ?? [0, 0], ready = [];
+        for (const [wk, e] of w) {
+            if (!e.sent && now - e.at > 1000) { w.delete(wk); continue; }   // (off the view now)
+            if (e.ready && !e.sent) ready.push(e);
+        }
+        ready.sort((a, b) => Math.hypot(a.cx * 16 + 8 - x, a.cz * 16 + 8 - z) - Math.hypot(b.cx * 16 + 8 - x, b.cz * 16 + 8 - z));
+        while (ready.length && (this.batches ?? 0) < BATCHES) {
+            const dim = ready[0].dim, batch = [];
+            for (let i = 0; i < ready.length && batch.length < BATCH;) { if (ready[i].dim === dim) batch.push(...ready.splice(i, 1)); else i++; }
+            this.send(dim, batch);
+        }
+    }
+    send(dim, batch) {
+        const D = this.dims.get(dim);
+        this.batches = (this.batches ?? 0) + 1;
+        for (const e of batch) { e.sent = true; D.loading.add(e.k); }
+        this.fetchChunks(dim, batch.map(e => [e.cx, e.cz, e.body ? e.ver : -1])).then(list => {
+            const byKey = new Map(batch.map(e => [e.k, e]));
+            for (const c of list) {
+                const k = c.cx + ',' + c.cz, e = byKey.get(k);
+                if (c.len > 0) { D.bytes.set(k, {comp: 2, body: c.body, ver: c.ver}); this.keep(dim, c.cx, c.cz, c.ver, c.body); }
+                else if (c.len < 0 && e?.body) D.bytes.set(k, {comp: 2, body: e.body, ver: e.ver});   // (unchanged: the kept copy)
+                else D.result.set(k, false);   // (never generated)
+                if (D.bytes.size > MAX_BYTES) D.bytes.delete(D.bytes.keys().next().value);
+            }
+            for (const e of batch) this.wanted.delete(e.dim + ':' + e.k);
+        }).catch(err => {
+            for (const e of batch) e.sent = false;   // (asked again)
+            this.backoff = performance.now() + (err?.message === 'busy' ? 300 : 2000);
+        }).finally(() => {
+            for (const e of batch) D.loading.delete(e.k);
+            this.batches--; this.changed(); this.pumpSoon();
+        });
     }
     state(dim, cx, cz) {
         const D = this.dims.get(dim); if (!D) return NONE;
@@ -134,7 +237,11 @@ export class RemoteBlocks extends SaveBlocks {
         const D = this.dims.get(dim); if (!D) return [];
         const r0 = Math.floor(x0 / 512), r1 = Math.floor(x1 / 512), s0 = Math.floor(z0 / 512), s1 = Math.floor(z1 / 512);
         if ((r1 - r0 + 1) * (s1 - s0 + 1) <= MAX_REGIONS) for (let rz = s0; rz <= s1; rz++) for (let rx = r0; rx <= r1; rx++) this.region(D, dim, rx, rz);
-        return super.mapWants(dim, x0, z0, x1, z1, max);
+        const out = super.mapWants(dim, x0, z0, x1, z1, PREFETCH);
+        // the network runs ahead of the decoding: every chunk in view (the nearest PREFETCH) is asked for now, not only those
+        // main.js decodes this frame
+        for (const [cx, cz] of out) { const k = cx + ',' + cz; if (!D.bytes.has(k)) this.load(D, D.regions.get((cx >> 5) + ',' + (cz >> 5)), cx, cz, k); }
+        return out.slice(0, max);
     }
     /** A chunk changed on the server: its new bytes, then it's decoded again for the map (painted over in place) and meshed
      *  again in 3D (onRefresh; the old mesh stays until then). One fetch per chunk at a time, at most every 100 ms: changes
@@ -201,12 +308,20 @@ export function openRemote(app, conn, onState) {
             if (info.seedShared && info.seed) { app.setSeed(info.seed); app.setNoGenerator(false); }
             b.seed = app.seed;
             b.onRefresh = (dim, cx, cz) => { if (dim === app.dimension) app.refreshSaved(cx, cz); };
+            b.centre = () => { const f = app.fly, c = globalThis.__demo?.cam; return f ? [f.x, f.z] : c ? [c.x, c.z] : [0, 0]; };   // (nearest first)
+            // while the game's block data is still loading (main.js asks for nothing until then), the chunks around the view are
+            // fetched already, so they're here when it can draw them
+            const early = setInterval(() => {
+                if (globalThis.__demo?.assets || conn.closed || app.saveBlocks !== b) { clearInterval(early); return; }
+                const [x, z] = b.centre(), R = Math.min(1500, globalThis.__demo?.cam?.dist ?? 600);
+                b.mapWants(app.dimension, x - R, z - R, x + R, z + R, 0);
+            }, 200);
             app.setSaveBlocks(b);
             resolve(b);
         };
         conn.onState = s => {
             onState?.(s, blocks);
-            if (s === 'online') { start(); if (blocks) { for (const D of blocks.dims.values()) for (const r of D.regions.values()) if (r.failed) r.at = 0; blocks.changed(); } }
+            if (s === 'online') { start(); blocks?.pumpSoon(); if (blocks) { for (const D of blocks.dims.values()) for (const r of D.regions.values()) if (r.failed) r.at = 0; blocks.changed(); } }
             if ((s === 'revoked' || s === 'refused') && !blocks) reject(new Error(s));
         };
         onState?.(conn.state, null);
