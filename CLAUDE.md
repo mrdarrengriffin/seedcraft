@@ -203,6 +203,19 @@ targets are refused. Textures are never fetched or proxied by the Worker.
     never kill the user's own Chrome.
   - Use a port other than 8765 for your own servers (the user's own `serve.py` often runs there).
 
+## Starting a Seedcraft session
+
+Several Claude Code sessions (and their background agents) can work on Seedcraft at once, one topic each:
+
+- Start in the repo, in a worktree of its own, named for the topic: `claude -w seed-cracker -n "Seedcraft: seed cracker"`
+  (from the repo's folder). `claude -w #<n>` opens a worktree on **pull request** #<n>'s branch (not an issue).
+  Worktrees live in `.claude/worktrees/` (gitignored). Work on a branch there and open a PR; never on `main`.
+- Pick a port for your own servers that no one else is using (never 8765, and never 8790: the owner's soundboard).
+- One heavy process at a time (the Java server, headless Chrome): the shared lock folder (`%TEMP%/seedcraft-heavy.lock`,
+  taken with an atomic `mkdir`, removed when done). If another session holds it, ask it (sessions on this PC can message
+  each other); a short run alongside is often fine on this PC.
+- One session acts as the coordinator (issues, reviews, merges, releases); topic sessions hand their PRs to it or to the owner.
+
 ## Adding a tool page (brief)
 
 1. Add or find the entry in `src/data/tools.ts` with `live: false`.
