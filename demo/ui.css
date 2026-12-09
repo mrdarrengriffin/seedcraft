@@ -107,7 +107,7 @@ a.btn { text-decoration: none; }
 .seg .btn + .btn { margin-left: -1px; }
 .seg .btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .seg .btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
-.seg .btn.on { position: relative; z-index: 1; color: var(--text-strong); background: var(--accent); border-color: var(--accent); }
+.seg .btn.on { position: relative; z-index: 1; color: var(--text-strong); background: #388539; border-color: #388539; }   /* (a shade darker than --accent: white text needs 4.5:1) */
 .seg .btn:focus-visible { position: relative; z-index: 2; }
 .seg.fill { display: flex; }
 .seg.fill .btn { flex: 1; min-width: 0; padding: 0 var(--s2); }
