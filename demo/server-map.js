@@ -123,6 +123,7 @@ function button() {
 function statusText() {
     const b = remote, a = app();
     if (connState === 'revoked') return 'This link was revoked on the server: ask an operator for a new one (/seedcraft link).';
+    if (connState === 'expired') return 'This link has expired: ask the server for a new one (/seedcraft link in game).';
     if (connState === 'refused') return 'The server doesn\'t accept this link any more: ask an operator for a new one (/seedcraft link).';
     if (connState === 'off') return "Disconnected: the server's world and players are hidden until you connect again.";
     if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';

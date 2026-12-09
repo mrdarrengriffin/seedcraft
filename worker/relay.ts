@@ -5,13 +5,15 @@
 // and each link is one Durable Object (RELAY in wrangler.jsonc), using WebSocket hibernation: while nothing is said, the
 // object is evicted from memory and the connections stay open at no cost.
 //
-// Nothing is stored. The plugin proves the link is its own with a secret only it holds (the link id is a hash of it), and
+// Almost nothing is stored. The plugin proves the link is its own with a secret only it holds (the link id is a hash of it), and
 // tells the relay a hash of the viewers' key; both are kept only on its open connection (a WebSocket attachment). A page
-// sends the key once, over its connection (never in a URL, so never in a log).
+// sends the key once, over its connection (never in a URL, so never in a log). The one thing kept: when a link is revoked,
+// a note that it was ("gone": why and when, no keys) for TOMBSTONE_MS, so a page opening it later is told the link was
+// revoked or has expired rather than waiting as if the server were offline. An alarm deletes it.
 //
 // Messages (text unless said):
 //   plugin → relay   {"t":"host","s":<secret>,"kh":<SHA-256 of the key, hex>,"v":<plugin version>}   first, to sign in
-//                    {"t":"revoke"}                                    ends the link: every viewer is disconnected
+//                    {"t":"revoke"[,"why":"expired"]}                  ends the link: every viewer is disconnected
 //                    <n>:<json>                                        to viewer n, or to every viewer if n is 0
 //                    binary: u32 viewer n (big-endian, 0 = all), then the bytes for that viewer
 //   relay → plugin   {"t":"viewers","n":<count>}  {"t":"gone","v":<n>}  <n>:<json> a viewer's request
@@ -19,7 +21,8 @@
 //   relay → page     {"t":"relay","host":true|false,"n":<its number>}  and whatever the plugin sends it
 // "ping" is answered "pong" by the runtime itself, without waking the object (keepalives from both sides).
 //
-// Close codes: 4001 the link was revoked, 4003 wrong key, 4004 the server isn't connected, 4008 too much, 4009 replaced.
+// Close codes: 4001 the link was revoked, 4003 wrong key, 4004 the server isn't connected, 4008 too much, 4009 replaced,
+// 4010 the link has expired.
 
 export const MAX_VIEWERS = 16;
 export const VIEW_MSG_MAX = 1024;            // a page's request: a few dozen bytes, or a batch of 16 chunks' coordinates
@@ -28,6 +31,7 @@ export const HOST_PER_SECOND = 400;          // the plugin's messages a second (
 export const HOST_BYTES_PER_SECOND = 8 << 20;
 const AUTH_MS = 10000;                       // a connection that hasn't signed in by then is closed
 const MAX_PENDING = 8;
+export const TOMBSTONE_MS = 30 * 86400000;   // how long a revoked link is remembered as revoked
 
 const enc = new TextEncoder();
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -73,14 +77,22 @@ interface Ws {
     send(m: string | ArrayBuffer | ArrayBufferView): void; close(code?: number, reason?: string): void;
     serializeAttachment(a: unknown): void; deserializeAttachment(): unknown;
 }
+interface Storage {
+    get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void>; delete(key: string): Promise<boolean>;
+    deleteAll(): Promise<void>; setAlarm(at: number): Promise<void>;
+}
 interface State {
     acceptWebSocket(ws: unknown, tags?: string[]): void; getWebSockets(tag?: string): Ws[];
-    setWebSocketAutoResponse?(pair: unknown): void;
+    setWebSocketAutoResponse?(pair: unknown): void; storage?: Storage;
 }
+/** A revoked link's note: why it ended ("revoked" or "expired") and when. */
+interface Gone { why: 'revoked' | 'expired'; at: number }
 
 const att = (ws: Ws) => (ws.deserializeAttachment() ?? {}) as Att;
 const shut = (ws: Ws, code: number, why: string) => { try { ws.close(code, why); } catch { /* already closed */ } };
 const say = (ws: Ws, m: string | ArrayBuffer | ArrayBufferView) => { try { ws.send(m); } catch { /* closing */ } };
+const closeGone = (ws: Ws, why: Gone['why']) => shut(ws, why === 'expired' ? 4010 : 4001, why === 'expired' ? 'The link has expired' : 'The link was revoked');
+
 
 export class Relay {
     private next = 0;
@@ -134,6 +146,7 @@ export class Relay {
             if (j?.t !== 'host' || typeof j.s !== 'string' || j.s.length < 32 || typeof j.kh !== 'string' || !/^[0-9a-f]{64}$/.test(j.kh)) return shut(ws, 4003, 'Bad sign-in');
             if (await linkIdOf(j.s) !== a.id) return shut(ws, 4003, 'Not this link\'s server');
             for (const o of this.state.getWebSockets('host')) if (o !== ws) shut(o, 4009, 'Replaced by a new connection');
+            if (await this.tomb()) await this.state.storage?.delete('gone');   // (signed in again: not revoked after all)
             ws.serializeAttachment({...a, ok: true, kh: j.kh, v: String(j.v ?? '').slice(0, 32)} satisfies Att);
             for (const v of this.viewers()) {   // (a new key since they signed in: they're out)
                 if (att(v).kh !== j.kh) shut(v, 4003, 'The key changed'); else say(v, JSON.stringify({t: 'relay', host: true, n: att(v).n}));
@@ -152,7 +165,10 @@ export class Relay {
         if (routed) { const [n, body] = routed; for (const v of this.viewers()) if (!n || att(v).n === n) say(v, body); return; }
         let j: {t?: unknown} | null = null; try { j = JSON.parse(msg); } catch { /* ignored */ }
         if (j?.t === 'revoke') {
-            for (const v of this.state.getWebSockets('view')) shut(v, 4001, 'The link was revoked');
+            const why = (j as {why?: unknown}).why === 'expired' ? 'expired' : 'revoked';
+            try { await this.state.storage?.put('gone', {why, at: Date.now()} satisfies Gone); await this.state.storage?.setAlarm(Date.now() + TOMBSTONE_MS); }
+            catch { /* (not kept: pages opening it later wait as if the server were offline) */ }
+            for (const v of this.state.getWebSockets('view')) closeGone(v, why);
             shut(ws, 1000, 'Revoked');
         }
     }
@@ -164,7 +180,10 @@ export class Relay {
         if (!a.ok) {
             if (j.t !== 'view') return shut(ws, 4003, 'Sign in first');
             const h = this.host();
-            if (!h) return shut(ws, 4004, 'The server isn\'t connected');
+            if (!h) {
+                const g = await this.tomb();
+                return g ? closeGone(ws, g.why) : shut(ws, 4004, 'The server isn\'t connected');
+            }
             const kh = await keyHashOf(j.k!);
             if (kh !== att(h).kh) return shut(ws, 4003, 'Wrong key');
             const n = this.number();
@@ -178,6 +197,13 @@ export class Relay {
         if (!h) return say(ws, JSON.stringify({t: 'relay', host: false, n: a.n}));
         say(h, `${a.n}:${msg as string}`);
     }
+
+    /** The link's note, if it was revoked (within TOMBSTONE_MS). */
+    private async tomb(): Promise<Gone | undefined> {
+        try { const g = await this.state.storage?.get<Gone>('gone'); return g && Date.now() - g.at < TOMBSTONE_MS ? g : undefined; } catch { return undefined; }
+    }
+    /** The alarm set when a link is revoked: its note goes. */
+    async alarm(): Promise<void> { await this.state.storage?.deleteAll(); }
 
     async webSocketClose(ws: Ws, code: number, reason: string): Promise<void> { this.gone(ws); shut(ws, code === 1005 ? 1000 : code, reason); }
     async webSocketError(ws: Ws): Promise<void> { this.gone(ws); }

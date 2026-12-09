@@ -59,7 +59,7 @@ function cachePut(key, value) {
 }
 
 /** The connection to the relay: signs in, keeps itself open (reconnecting after a drop, 2 s doubling to 30 s), and matches
- *  answers to requests. onState(state) hears 'connecting' | 'waiting' (no server) | 'online' | 'revoked' | 'refused'. */
+ *  answers to requests. onState(state) hears 'connecting' | 'waiting' (no server) | 'online' | 'revoked' | 'expired' | 'refused'. */
 export class RelayConn {
     constructor(id, key) {
         this.id = id; this.key = key; this.seq = 0; this.pending = new Map(); this.state = 'connecting'; this.wait = 2000;
@@ -80,7 +80,7 @@ export class RelayConn {
             if (this.ws !== ws) return;
             clearInterval(this.ping); this.ws = null;
             this.fail('offline');
-            if (e.code === 4001) { this.closed = true; this.set('revoked'); }
+            if (e.code === 4001 || e.code === 4010) { this.closed = true; this.set(e.code === 4001 ? 'revoked' : 'expired'); }
             else if (e.code === 4003) { this.closed = true; this.set('refused'); }
             else { this.set(e.code === 4004 ? 'waiting' : 'connecting'); this.retry(); }
         };
@@ -322,7 +322,7 @@ export function openRemote(app, conn, onState) {
         conn.onState = s => {
             onState?.(s, blocks);
             if (s === 'online') { start(); blocks?.pumpSoon(); if (blocks) { for (const D of blocks.dims.values()) for (const r of D.regions.values()) if (r.failed) r.at = 0; blocks.changed(); } }
-            if ((s === 'revoked' || s === 'refused') && !blocks) reject(new Error(s));
+            if ((s === 'revoked' || s === 'expired' || s === 'refused') && !blocks) reject(new Error(s));
         };
         onState?.(conn.state, null);
     });

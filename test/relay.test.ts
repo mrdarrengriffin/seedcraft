@@ -13,10 +13,17 @@ class Sock {
     deserializeAttachment() { return this.att; }
     last() { return this.sent.at(-1); }
 }
-function relay() {
-    const socks: Sock[] = [];
-    const state = {acceptWebSocket() {}, getWebSockets: (tag?: string) => socks.filter(s => !s.closed && (!tag || s.tag === tag))};
-    return {r: new Relay(state as never, {}), socks, add(tag: 'host' | 'view', id: string) { const s = new Sock(tag, {role: tag, id, at: Date.now()}); socks.push(s); return s; }};
+class Store extends Map<string, unknown> {
+    alarm = 0;
+    async get<T>(k: string) { return super.get(k) as T; }
+    async put(k: string, v: unknown) { this.set(k, structuredClone(v)); }
+    async deleteAll() { this.clear(); }
+    async setAlarm(t: number) { this.alarm = t; }
+}
+function relay(storage = false) {
+    const socks: Sock[] = [], store = new Store();
+    const state = {acceptWebSocket() {}, getWebSockets: (tag?: string) => socks.filter(s => !s.closed && (!tag || s.tag === tag)), storage: storage ? store : undefined};
+    return {r: new Relay(state as never, {}), socks, store, add(tag: 'host' | 'view', id: string) { const s = new Sock(tag, {role: tag, id, at: Date.now()}); socks.push(s); return s; }};
 }
 const SECRET = 'a'.repeat(43), KEY = 'k'.repeat(32);
 
@@ -112,4 +119,27 @@ test('a page stays signed in across the server reconnecting with the same key, a
     await r.webSocketMessage(h2 as never, JSON.stringify({t: 'host', s: SECRET, kh: await keyHashOf(KEY)}));
     assert.deepEqual(JSON.parse(page.last() as string), {t: 'relay', host: true, n: 1});
     assert.equal(page.closed, null);
+});
+
+test('a revoked link is remembered as revoked (or expired), so a page opening it later is told so, not left waiting', async () => {
+    const id = await linkIdOf(SECRET), {r, add, store} = relay(true);
+    const host = add('host', id);
+    await r.webSocketMessage(host as never, JSON.stringify({t: 'host', s: SECRET, kh: await keyHashOf(KEY)}));
+    await r.webSocketMessage(host as never, '{"t":"revoke"}');
+    assert.equal((await store.get<{why: string}>('gone')).why, 'revoked');
+    assert.ok(store.alarm > Date.now());
+    const later = add('view', id);
+    await r.webSocketMessage(later as never, JSON.stringify({t: 'view', k: KEY}));
+    assert.equal(later.closed?.[0], 4001);
+    const h2 = add('host', id);
+    await r.webSocketMessage(h2 as never, JSON.stringify({t: 'host', s: SECRET, kh: await keyHashOf(KEY)}));
+    await r.webSocketMessage(h2 as never, '{"t":"revoke","why":"expired"}');
+    const late = add('view', id);
+    await r.webSocketMessage(late as never, JSON.stringify({t: 'view', k: KEY}));
+    assert.equal(late.closed?.[0], 4010);
+    await r.alarm();
+    assert.equal(store.size, 0);
+    const fresh = add('view', id);
+    await r.webSocketMessage(fresh as never, JSON.stringify({t: 'view', k: KEY}));
+    assert.equal(fresh.closed?.[0], 4004);   // (the note gone: offline, as for any link)
 });
