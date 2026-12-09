@@ -585,6 +585,9 @@ public final class SeedcraftLive extends JavaPlugin {
             if (p.isSwimming()) s.append(",\"swim\":true");
             if (p.isSprinting()) s.append(",\"sprint\":true");
             // the light where their eyes are (sky, block; 0-15), so the page lights the model as the game does: by torches in a cave
+            // what they hold in their main hand (its id only), for the page's player card
+            var held = p.getInventory().getItemInMainHand().getType();
+            if (!held.isAir()) s.append(",\"held\":").append(str(held.getKey().toString()));
             Block eye = p.getEyeLocation().getBlock();
             s.append(",\"light\":[").append(eye.getLightFromSky()).append(',').append(eye.getLightFromBlocks()).append(']');
             var skin = p.getPlayerProfile().getTextures();   // (an offline-mode server's profiles have none: the page uses a default skin)

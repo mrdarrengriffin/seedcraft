@@ -8,6 +8,7 @@
 // tab's sessionStorage (so a reload still works), and the key is sent only to the relay, once, over its connection.
 import './markers.js';   // (its frame hook moves the players' markers too)
 import {playerRenderer} from './player-models.js';
+import {loadGameIcons} from './game-icons.js';
 
 const $ = id => document.getElementById(id);
 const app = () => globalThis.__app;
@@ -158,31 +159,46 @@ pcss.textContent = `#markers .mk-live { position: absolute; left: 0; top: 0; dis
   #markers .mk-live.sneak .nm, #markers .mk-live.sneak .at { display: none; }
   .live-players canvas { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }
   .live-players li { flex-wrap: wrap; } .live-players .who { flex: 1 1 calc(100% - 32px); }
-  .live-players .btn { flex: 1; } .live-players .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }`;
+  .live-players .btn { flex: 1; } .live-players .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }
+  .live-players .who { cursor: pointer; } .live-players .who:hover > :first-child { text-decoration: underline; }
+  #playerCard { position: fixed; z-index: 12; top: calc(var(--bar-h) + var(--edge)); right: var(--edge); width: min(260px, calc(100vw - 2 * var(--edge)));
+    display: grid; grid-template-columns: 48px 1fr; gap: var(--s2) var(--s3); padding: var(--s3); align-items: center; }
+  #playerCard canvas { width: 48px; height: 48px; image-rendering: pixelated; border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); background: #555; }
+  #playerCard .nm { font: 600 var(--fs-title) / var(--lh-title) var(--font); color: var(--text-strong); overflow-wrap: anywhere; }
+  #playerCard .at { margin: 0; }
+  #playerCard .held { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s2); min-height: var(--h); }
+  #playerCard .held img { width: 32px; height: 32px; image-rendering: pixelated; flex: none; }
+  #playerCard .acts { grid-column: 1 / -1; display: flex; gap: var(--s2); } #playerCard .acts .btn { flex: 1; }
+  #playerCard .acts .btn[aria-pressed="true"] { background: var(--accent); color: var(--text-strong); }
+  #playerCard .x { position: absolute; top: var(--s1); right: var(--s1); width: var(--h); height: var(--h); min-width: 0; padding: 0; }
+  html.narrow #playerCard { left: var(--edge); width: auto; }
+  body.holding #playerCard { display: none; }`;
 document.head.append(pcss);
 
 function players(list, t) {
     const st = serverTime(t), names = new Set(list.map(p => p.name));
-    for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); if (following === n) follow(null); }
+    for (const [n, P] of people) if (!names.has(n)) { P.el.remove(); P.row.remove(); people.delete(n); if (following === n) follow(null); if (carded === n) closeCard(); }
     for (const p of list) {
         let P = people.get(p.name);
         if (!P) {
             const face = document.createElement('canvas'); face.width = face.height = 8;
             const el = document.createElement('button'); el.type = 'button'; el.className = 'mk-live'; el.hidden = true;
             el.append(face, Object.assign(document.createElement('span'), {className: 'nm', textContent: p.name}), Object.assign(document.createElement('span'), {className: 'at'}));
-            el.addEventListener('click', () => goTo(p.name));
+            el.addEventListener('click', () => openCard(p.name));
             layer.append(el);
             const row = document.createElement('li'), small = document.createElement('canvas'); small.width = small.height = 8;
             row.innerHTML = `<span class="who">${esc(p.name)}<br><span class="note"></span></span><button class="btn" type="button" data-act="go">Go to</button>` +
                 `<button class="btn" type="button" data-act="follow" aria-pressed="false" data-tip="Keep the view on them as they move">Follow</button>`;
             row.prepend(small);
+            row.querySelector('.who').addEventListener('click', () => openCard(p.name));
             row.querySelector('[data-act=go]').addEventListener('click', () => { follow(null); goTo(p.name); });
             row.querySelector('[data-act=follow]').addEventListener('click', () => follow(following === p.name ? null : p.name));
             $('playersList').append(row);
             P = {samples: [], el, row, info: el.querySelector('.at'), rowInfo: row.querySelector('.note'), faces: [face, small], skin: null};
             people.set(p.name, P);
-            loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); });
+            loadSkin(p).then(sk => { P.skin = sk; if (sk) for (const c of P.faces) drawFace(sk.bmp, c); if (sk && carded === p.name) openCard(p.name); });
         }
+        P.held = p.held ?? null;
         const s = P.samples, last = s[s.length - 1], smp = {t: st, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch ?? 0, sneak: !!p.sneak, fly: !!p.fly, glide: !!p.glide, swim: !!p.swim};
         if (P.dim !== p.dim) { s.length = 0; P.shown = null; }   // (another dimension: no gliding there)
         else if (last && st - last.t > 300) s.push({...last, t: st - 100});   // (moving again after a pause: from where they stood)
@@ -268,6 +284,9 @@ mk.frame = v => {
         // the label: in 2D the face, name and position on the spot; in 3D a nametag over the model's head (player-models.js).
         // Sneaking hides the name, as in the game (in 2D the face stays)
         const p = q && v.project(q.x, q.y + (in3d ? ((P.lie ?? 0) > 0.5 ? 0.9 : 2.05) : 0), q.z);
+        // (in 3D: where the model is on screen, from its feet to the top of its head, for clicking on it)
+        P.hit = null;
+        if (q && in3d && p) { const f = v.project(q.x, q.y, q.z); if (f) P.hit = [p[0], p[1], f[0], f[1]]; }
         const show = !!p && p[0] > -60 && p[1] > -60 && p[0] < W + 60 && p[1] < H + 60 && !(in3d && q.sneak);
         if (P.el.hidden === show) P.el.hidden = !show;
         if (!show) continue;
@@ -276,7 +295,73 @@ mk.frame = v => {
         P.el.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) translate(-50%, ${in3d ? '-100%' : '-14px'})`;
         if (info) P.info.textContent = where(q, P.dim);
     }
+    if (info && carded) cardInfo();
 };
+// a click on a player's model in 3D (not a drag): their card
+{
+    let down = null;
+    $('view')?.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+    $('view')?.addEventListener('pointerup', e => {
+        if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || app()?.mode === '2d') return;
+        let best = null, bd = Infinity;
+        for (const [name, P] of people) {
+            const h = P.hit; if (!h || P.el.hidden && !P.now) continue;
+            const top = h[1], bottom = h[3], half = Math.max(6, (bottom - top) * 0.3), cx = (h[0] + h[2]) / 2;
+            if (e.clientY < top - 4 || e.clientY > bottom + 4 || Math.abs(e.clientX - cx) > half) continue;
+            const d = Math.abs(e.clientX - cx); if (d < bd) { bd = d; best = name; }
+        }
+        if (best) openCard(best);
+    });
+}
+
+// ---- a player's card: their face, name, where they are, what they're holding, Go to and Follow ------------------------------
+document.body.insertAdjacentHTML('beforeend', `<div id="playerCard" class="surface chrome" role="dialog" aria-label="Player" hidden>
+  <canvas width="8" height="8"></canvas><div><div class="nm"></div><p class="note at"></p></div>
+  <div class="held note strong"><img alt=""><span></span></div>
+  <div class="acts"><button class="btn" type="button" data-act="go">Go to</button><button class="btn" type="button" data-act="follow" aria-pressed="false">Follow</button></div>
+  <button class="btn x" type="button" aria-label="Close" data-tip="Close">✕</button>
+</div>`);
+let carded = null;
+const card = $('playerCard');
+/** "minecraft:diamond_sword" → "Diamond sword" */
+const itemName = id => { const s = String(id).replace(/^minecraft:/, '').replace(/_/g, ' '); return s.charAt(0).toUpperCase() + s.slice(1); };
+function openCard(name) {
+    const P = people.get(name); if (!P) return;
+    carded = name; card.hidden = false;
+    card.querySelector('.nm').textContent = name;
+    const c = card.querySelector('canvas'); c.getContext('2d').clearRect(0, 0, 8, 8);
+    if (P.skin) drawFace(P.skin.bmp, c);
+    card.shownHeld = undefined;
+    cardInfo();
+}
+function closeCard() { carded = null; card.hidden = true; }
+/** The card's live parts: where they are, what they hold, the Follow button. */
+function cardInfo() {
+    const P = people.get(carded); if (!P) return closeCard();
+    const s = P.now ?? P.samples.at(-1);
+    card.querySelector('.at').textContent = s ? where(s, P.dim) : '';
+    const fb = card.querySelector('[data-act=follow]'), on = following === carded;
+    fb.setAttribute('aria-pressed', String(on)); fb.textContent = on ? 'Following ✓' : 'Follow';
+    if (card.shownHeld !== P.held) {
+        card.shownHeld = P.held;
+        const row = card.querySelector('.held'), img = row.querySelector('img');
+        row.querySelector('span').textContent = P.held ? 'Holding: ' + itemName(P.held) : 'Holding nothing';
+        img.hidden = true; img.removeAttribute('src');
+        if (P.held) {
+            const id = P.held.replace(/^minecraft:/, ''), want = P.held;
+            // its item texture, else a block's (as named, without "_block", or its top): a block in hand is drawn 3D in game
+            const tries = ['item/' + id, 'block/' + id, 'block/' + id.replace(/_block$/, ''), 'block/' + id + '_top'];
+            loadGameIcons(tries).then(u => {
+                const url = tries.map(t => u[t]).find(Boolean);
+                if (url && card.shownHeld === want) { img.src = url; img.hidden = false; }
+            }).catch(() => { /* the name only */ });
+        }
+    }
+}
+card.querySelector('[data-act=go]').addEventListener('click', () => { follow(null); goTo(carded); });
+card.querySelector('[data-act=follow]').addEventListener('click', () => { follow(following === carded ? null : carded); cardInfo(); });
+card.querySelector('.x').addEventListener('click', closeCard);
+addEventListener('keydown', e => { if (e.key === 'Escape' && carded) closeCard(); });
 /** Frame a player where their model is drawn (their dimension first): in 3D the orbit looks at them from ~30 blocks (the
  *  fly camera sits behind them), on the map they're centred, zoomed in if the map was far out. */
 function goTo(name) {
@@ -297,6 +382,7 @@ function follow(name) {
         b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'Following ✓' : 'Follow';
     }
     status(remote ? statusText() : '');
+    if (carded) cardInfo();
 }
 for (const ev of ['pointerdown', 'wheel']) $('view')?.addEventListener(ev, () => following && follow(null), {passive: true});
 addEventListener('keydown', e => { if (following && !e.repeat && !e.target.closest?.('input, select, textarea, button')) follow(null); });
