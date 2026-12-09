@@ -35,6 +35,64 @@ view.insertAdjacentHTML('beforebegin', `<details class="sec" id="sec-server" ope
   <ul class="live-players" id="playersList" aria-label="Online players"></ul>
 </div></details>`);
 
+// ---- the holding screen: over the view whenever the server isn't connected (no link yet, connecting, waiting for the server,
+// disconnected, a revoked link). The server's world and players stay hidden behind it until the connection is back, so the
+// page never shows an empty grey map or a world that may no longer be true. A short drop (under 1.5 s) doesn't show it.
+const hcss = document.createElement('style');
+hcss.textContent = `#holding { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: var(--bg);
+    padding: calc(var(--bar-h) + var(--edge)) var(--s4) var(--s4) calc(var(--off, 0px) + var(--s4)); }
+  #holding .card { width: min(420px, 100%); display: flex; flex-direction: column; gap: var(--s3); padding: var(--s6); }
+  #holding h2 { margin: 0; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; color: var(--text-strong); display: flex; align-items: center; gap: var(--s2); }
+  #holding p { margin: 0; }
+  #holding .how { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  #holding form { display: flex; flex-direction: column; gap: var(--s2); }
+  #holding .spin { width: 14px; height: 14px; flex: none; border: 2px solid var(--border-strong); border-top-color: var(--focus); border-radius: 50%; animation: spin .8s linear infinite; }
+  #holding .code { font: 600 28px / 36px var(--font); letter-spacing: 0.2em; color: var(--text-strong); text-align: center; padding: var(--s2); background: var(--sunken); border-radius: var(--radius); user-select: all; }
+  @media (prefers-reduced-motion: reduce) { #holding .spin { animation: none; } }
+  body.holding #viewbar, body.holding #mapctl, body.holding #readout, body.holding #maploading, body.holding #markers, body.holding #minimapBox, body.holding #f3 { display: none !important; }`;
+document.head.append(hcss);
+document.body.insertAdjacentHTML('beforeend', `<div id="holding" class="chrome" aria-live="polite"><div class="card surface">
+  <h2><span class="spin" id="holdSpin" hidden></span><span id="holdTitle">Connect to a server</span></h2>
+  <p id="holdText"></p>
+  <p class="code" id="holdCode" hidden></p>
+  <form id="holdForm" autocomplete="off">
+    <label class="field" id="holdLinkRow"><span>Link</span><input id="holdLink" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the link from /seedcraft link"></label>
+    <button class="btn primary wide" id="holdGo" type="submit">Connect</button>
+  </form>
+  <p class="how" id="holdHow">The Seedcraft plugin on a Paper server shows its world here, live. An operator installs it, then runs <code>/seedcraft link</code> in game and shares the link it gives.</p>
+</div></div>`);
+let holdTimer = 0;
+/** Show or hide the holding screen for the connection's state, with what it says and the one thing to do next. */
+function hold() {
+    const online = connState === 'online' && remote, h = $('holding');
+    if (online) { clearTimeout(holdTimer); holdTimer = 0; h.hidden = true; document.body.classList.remove('holding'); return; }
+    // (a drop while connected: a moment to come back before the world is hidden)
+    if (remote && connState === 'connecting' && h.hidden && !holdTimer) { holdTimer = setTimeout(() => { holdTimer = -1; hold(); }, 1500); return; }
+    if (remote && connState === 'connecting' && holdTimer > 0) return;
+    const busy = (conn && !conn.closed) || connState === 'connecting', text = $('serverStatus').textContent;
+    const [title, spin] = connState === 'revoked' ? ['This link was revoked', false]
+        : connState === 'expired' ? ['This link has expired', false]
+        : connState === 'refused' ? ['This link isn\'t accepted', false]
+        : connState === 'waiting' ? ['Waiting for the server', true]
+        : connState === 'connecting' ? [remote ? 'Connection lost' : 'Connecting', true]
+        : connState === 'off' ? ['Disconnected', false]
+        : ['Connect to a server', false];
+    $('holdTitle').textContent = title; $('holdSpin').hidden = !spin;
+    $('holdText').textContent = text; $('holdText').hidden = !text || !connState || (connState === 'connecting' && !remote);
+    $('holdLinkRow').hidden = busy || connState === 'off';
+    $('holdGo').textContent = busy ? (connState === 'waiting' ? 'Stop waiting' : 'Cancel') : connState === 'off' ? 'Connect again' : 'Connect';
+    $('holdGo').classList.toggle('primary', !busy);
+    $('holdHow').hidden = !!busy || connState === 'off';
+    if (!busy) $('holdLink').value = $('serverLink').value;
+    h.hidden = false; document.body.classList.add('holding');
+}
+$('holdForm').addEventListener('submit', e => {
+    e.preventDefault();
+    if (conn && !conn.closed) { disconnect(); return; }
+    if ($('holdLink').value.trim()) $('serverLink').value = $('holdLink').value.trim();
+    connect();
+});
+
 // the link: from the address bar (where it's then removed), else this tab's last one
 const LINK_STORE = 'seedcraft-server-link';
 const parseLink = text => { const q = new URLSearchParams(String(text).replace(/^[^#]*#/, '')), s = q.get('s'), k = q.get('k'); return s && k ? {s, k} : null; };
@@ -47,13 +105,13 @@ if (link) {
 if (link) $('serverLink').value = `${location.origin}/server-map/#s=${link.s}&k=${link.k}`;
 
 let remote = null, conn = null, statusTimer = 0, connState = '';
-const status = t => { $('serverStatus').textContent = t; button(); };
+const status = t => { $('serverStatus').textContent = t; button(); hold(); };
 /** The button follows the connection: Connect (none, or after Disconnect or a revoked link), Connecting… (the first time,
  *  can't be pressed), Disconnect (connected), Reconnecting… (trying again by itself; pressing it stops). */
 function button() {
     const b = $('serverGo'), live = conn && !conn.closed;
     const [text, off, tip] = !live ? ['Connect', false, '']
-        : connState === 'online' && remote ? ['Disconnect', false, 'Stop live updates; the map stays as it is']
+        : connState === 'online' && remote ? ['Disconnect', false, "Stop live updates and hide the server's world"]
         : connState === 'waiting' ? ['Stop waiting', false, 'The server is not connected to Seedcraft just now']
         : !remote ? ['Connecting…', true, '']
         : ['Reconnecting…', false, 'Press to stop trying'];
@@ -66,7 +124,7 @@ function statusText() {
     const b = remote, a = app();
     if (connState === 'revoked') return 'This link was revoked on the server: ask an operator for a new one (/seedcraft link).';
     if (connState === 'refused') return 'The server doesn\'t accept this link any more: ask an operator for a new one (/seedcraft link).';
-    if (connState === 'off') return 'Disconnected: the map shows the world as it was. Connect to carry on.';
+    if (connState === 'off') return "Disconnected: the server's world and players are hidden until you connect again.";
     if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';
     if (!b) return connState === 'connecting' ? 'Connecting…' : '';
     if (connState === 'connecting') return 'Reconnecting…';
@@ -309,7 +367,7 @@ function drawFace(bmp, c) {
 
 // ---- connecting -------------------------------------------------------------------------------------------------------------
 // Through Seedcraft's relay at this site's own /api/relay/ (same origin). It reconnects by itself; while the server is away
-// the map stays as it was and the players are cleared.
+// the holding screen hides the world and the players are cleared.
 async function connect() {
     const l = parseLink($('serverLink').value.trim());
     if (!l || !/^[A-Za-z0-9_-]{22}$/.test(l.s)) { status('Paste the whole link that /seedcraft link gives on your server.'); return; }
@@ -337,7 +395,7 @@ async function connect() {
     remote.onChange = () => { statusTimer ||= setTimeout(() => { statusTimer = 0; status(statusText()); }, 300); };
     status(statusText());
 }
-/** Disconnect: the relay connection closed and live updates stopped; the world stays on the map as it was last seen. */
+/** Disconnect: the relay connection closed and live updates stopped; the world is hidden (the holding screen) until connected again. */
 function disconnect() {
     conn?.close(); conn = null; connState = 'off';
     if (following) follow(null);
@@ -345,4 +403,5 @@ function disconnect() {
     status(statusText());
 }
 $('serverForm').addEventListener('submit', e => { e.preventDefault(); if (conn && !conn.closed) disconnect(); else connect(); });
+hold();
 if (link) connect();
