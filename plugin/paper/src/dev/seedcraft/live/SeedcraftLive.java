@@ -248,17 +248,19 @@ public final class SeedcraftLive extends JavaPlugin {
         void done(int i, int version, byte[] body) {
             synchronized (this) { bodies[i] = body; ver[i] = version; if (--left > 0) return; }
             int size = 8;
-            for (byte[] x : bodies) size += 16 + (x == null || x == UNCHANGED ? 0 : x.length);
+            for (byte[] x : bodies) size += 16 + (x == null || x == UNCHANGED || x == RETRY ? 0 : x.length);
             ByteBuffer out = ByteBuffer.allocate(size).putInt(v).putInt(r);
             for (int k = 0; k < bodies.length; k++) {
                 byte[] x = bodies[k];
-                out.putInt(xz[2 * k]).putInt(xz[2 * k + 1]).putInt(ver[k]).putInt(x == null ? 0 : x == UNCHANGED ? -1 : x.length);
-                if (x != null && x != UNCHANGED) out.put(x);
+                out.putInt(xz[2 * k]).putInt(xz[2 * k + 1]).putInt(ver[k]).putInt(x == null ? 0 : x == UNCHANGED ? -1 : x == RETRY ? -2 : x.length);
+                if (x != null && x != UNCHANGED && x != RETRY) out.put(x);
             }
             link.sendBinary(out.array());
         }
     }
     private static final byte[] UNCHANGED = new byte[0];
+    /** (length -2) it couldn't be read just now (a load from disk too slow, or an error): ask again later. Not "never generated". */
+    private static final byte[] RETRY = new byte[0];
     /** A chunk's version: the CRC-32 of its encoded bytes, so "unchanged" is only ever said of the same bytes, whatever
      *  changed the chunk (even something no event reports). Kept with the cached bytes; worked out again after a change. */
     private static int crc(byte[] body) { java.util.zip.CRC32 c = new java.util.zip.CRC32(); c.update(body); return (int) c.getValue(); }
@@ -312,7 +314,8 @@ public final class SeedcraftLive extends JavaPlugin {
             // urgently (ahead of the server's own background loading), and never waited on for more than 5 s
             q.w().getChunkAtAsync(q.x(), q.z(), false, true).orTimeout(5, TimeUnit.SECONDS).whenComplete((ch, e) -> {
                 loading.decrementAndGet();
-                if (e != null || ch == null) finish(q, 0, null);
+                if (e != null) finish(q, 0, RETRY);
+                else if (ch == null) finish(q, 0, null);
                 else encodeLater(q, ck, ch.getChunkSnapshot(true, true, false));
             });
         }
@@ -337,9 +340,9 @@ public final class SeedcraftLive extends JavaPlugin {
                     } else { body = encode(snap, min, max); cache.put(ck, body); }
                 }
                 catch (Exception e) { if (!encoders.isShutdown()) getLogger().warning("Seedcraft: " + e); }
-                if (body == null) finish(q, 0, null); else answer(q, body);
+                if (body == null) finish(q, 0, RETRY); else answer(q, body);
             });
-        } catch (RejectedExecutionException e) { finish(q, 0, null); }
+        } catch (RejectedExecutionException e) { finish(q, 0, RETRY); }
     }
     /** A flat JSON object's string and integer fields (pages' requests and the relay's notes are nothing more). */
     private static Map<String, String> fields(String json) {

@@ -734,7 +734,7 @@ function keepSaved(world, f) {
 const vbIndex = new Map(VBIOMES.map((n, i) => [n, i]));
 /** A saved chunk's bytes ({comp, body}) → {f: a final chunk entry, rgba: its map colours}, or null if the game hadn't finished
  *  it (or it can't be read): then the generated chunk stands. */
-async function savedChunk(world, cx, cz, p, mapOnly = false) {
+async function savedChunk(world, cx, cz, p, mapOnly = false, cut = null) {   // (cut: the nether's, where its map starts)
     let nbt;
     try { nbt = await chunkNBT(p.comp, p.body); } catch (e) { console.warn('save: chunk', cx, cz, e?.message ?? e); return null; }
     if (!nbt || nbt.unsupported || chunkStatus(nbt) !== 'full') return null;
@@ -762,7 +762,11 @@ async function savedChunk(world, cx, cz, p, mapOnly = false) {
     for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
         // the top block the map shows: the first from above with a colour (plants and other blocks with no top face drew black)
         const tc = A.stateTopColor, bare = s => !s || !(tc[s * 3] | tc[s * 3 + 1] | tc[s * 3 + 2]);
-        let y = L - 1; while (y > 0 && bare(ids[(y * 16 + z) * 16 + x])) y--;
+        // (with a cut, the nether's: down through what's solid there to the first air, then to the floor below it, so the
+        // map shows the cave floors under the bedrock roof, as the Explorer's nether map does)
+        let y = L - 1;
+        if (cut !== null) { y = Math.max(0, Math.min(L - 1, cut - MINY)); while (y > 0 && ids[(y * 16 + z) * 16 + x]) y--; }
+        while (y > 0 && bare(ids[(y * 16 + z) * 16 + x])) y--;
         const wy = y + MINY, b = byY.get(wy & ~15)?.bio, i = z * 16 + x;
         hgt[i] = y;
         let bi = b ? vbIndex.get(b.keys[b.idx ? b.idx[b.full ? ((wy & 15) * 16 + z) * 16 + x : ((wy & 15) >> 2) * 16 + (z >> 2) * 4 + (x >> 2)] : 0]) : undefined;
@@ -786,7 +790,7 @@ async function savedChunk(world, cx, cz, p, mapOnly = false) {
 async function savedJob(world, m) {
     const t0 = performance.now();
     if (!world.exact || !world.A || !A?.stateTopColor) return {msg: {id: m.id, failed: true, error: 'save: no block assets yet'}, transfer: []};
-    const r = await savedChunk(world, m.cx, m.cz, m.chunk, !m.adopt);
+    const r = await savedChunk(world, m.cx, m.cz, m.chunk, !m.adopt, m.cut ?? null);
     if (!r) return {msg: {id: m.id, full: false}, transfer: []};
     let edges = null;
     if (m.adopt) { keepSaved(world, r.f); edges = [{cx: m.cx, cz: m.cz, L: r.f.L, sides: r.f.sides.map(a => a.slice()), saved: true}]; }

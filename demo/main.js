@@ -1215,7 +1215,8 @@ function schedule(c, W, H) {
             const cx = ccx + dx, cz = ccz + dz, key = cx + ',' + cz;
             desiredChunkKeys.push(key);
             const cur = chunks.get(key);
-            if (Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) < NEAR_BLOCKS) { nearExact.want++; if (cur && !cur.terrain) nearExact.have++; }
+            // (no generator, a live server: only the chunks it has count, so 3D opens over unexplored land too)
+            if (Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) < NEAR_BLOCKS && !(noGen && (!sv || sv.state(DIMENSION, cx, cz) === sv.NONE))) { nearExact.want++; if (cur && !cur.terrain) nearExact.have++; }
             // a chunk meshed with stand-ins for neighbours outside the view (their own edge): again once those are made
             if ((cur && !cur.terrain && !(cur.standIn && cur.standIn.every(k => edgeStore.has(k)))) || pendingChunks.has(key)) continue;
             // nearest first; in fly mode, what's in front of the camera before what's behind it; then what's in the view
@@ -1446,7 +1447,8 @@ function wantSaved(jobs, sv, cx, cz, pri, adopt) {
     const chunk = sv.payload(DIMENSION, cx, cz); if (!chunk) return;
     jobs.savedSeen.add(key);
     const dim = DIMENSION, g = saveGen;
-    jobs.push({pri, key, set: pendingSaved, msg: {type: 'saved', cx, cz, chunk, adopt},
+    // (the Server map's nether: its map starts at the cut, below the roof, as the server's summaries do)
+    jobs.push({pri, key, set: pendingSaved, msg: {type: 'saved', cx, cz, chunk, adopt, cut: SERVER_MAP && dim === 'nether' ? netherCut : null},
         done: (dd, e) => {
             pendingSaved.delete(key);
             if (g !== saveGen || sv !== saveBlocks) return;
@@ -2513,6 +2515,7 @@ globalThis.__app = {
         netherCut = y;
         if (live) return;   // while the slider moves: the URL when it's let go
         if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
+        saveBlocks?.recut?.('nether');   // (a live server's nether map is drawn from that height: drawn again)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
@@ -2577,8 +2580,10 @@ globalThis.__app = {
     /** What is still loading, for the indicator: 3D chunks (terrain + caves first, then trees, plants and buildings), far
      *  terrain tiles, and the map's structure icons. */
     get loadProgress() {
-        const want = desiredChunkKeys.length; let terrain = 0, detail = 0;
-        for (const k of desiredChunkKeys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
+        // (no generator, a live server: only the chunks it has are to come)
+        const sv = savedOn(), keys = noGen ? desiredChunkKeys.filter(k => { const [x, z] = k.split(',').map(Number); return sv && sv.state(DIMENSION, x, z) !== sv.NONE; }) : desiredChunkKeys;
+        const want = keys.length; let terrain = 0, detail = 0;
+        for (const k of keys) { const c = chunks.get(k); if (c) { terrain++; if (!c.terrain) detail++; } }
         const far = lodOn() ? lod.progress : {have: Math.min(tiles.size, desiredTileCount), want: desiredTileCount};
         return {chunks: want, terrain, detail, far, near: useConductor() && opts.exact ? nearExact : null, entering: mode === '2d' && (enterAskedAt > 0 || (flight && flight.to < enterDist())),   // (from the moment a zoom heads for 3D)
             structures: exact ? globalThis.__finder?.loadingCells ?? 0 : 0};
@@ -2680,7 +2685,7 @@ function frame(now) {
             // exact: every chunk near the target in, so the 3D view never opens on coarse voxels near the camera; the far view's
             // nodes around it get a moment more (0.4 s), then dissolve in where the visitor already is (waiting for them took
             // ~2.3 s on every entry)
-            const exactIn = nearExact.want > 0 && nearExact.have >= nearExact.want;
+            const exactIn = (nearExact.want > 0 || (noGen && assets)) && nearExact.have >= nearExact.want;
             if (!exactIn) exactInAt = 0; else exactInAt ||= now;
             const ready = useConductor() && opts.exact ? (exactIn && (nearTilesReady || !opts.surface || now - exactInAt > ENTRY_FAR_WAIT)) || now - enterAskedAt > 45000
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;

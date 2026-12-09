@@ -156,7 +156,7 @@ export class RemoteBlocks extends SaveBlocks {
             .finally(() => { reg.at = performance.now(); reg.p = null; this.changed(); });
     }
     /** Ask for chunks, [[cx, cz, version or -1], …] (at most BATCH): one request, one binary answer with them all. Resolves
-     *  with [{cx, cz, ver, len, body}] (len 0: never generated, -1: unchanged since that version). */
+     *  with [{cx, cz, ver, len, body}] (len 0: never generated, -1: unchanged since that version, -2: couldn't be read just now). */
     fetchChunks(dim, list) {
         return this.conn.request({t: 'chunks', dim, c: list.flat()}).then(a => {
             if (!(a instanceof Uint8Array)) throw new Error(a.busy ? 'busy' : 'error');
@@ -172,7 +172,7 @@ export class RemoteBlocks extends SaveBlocks {
     /** One chunk, fetched now (a changed chunk): {comp, body, ver}, or throws 'missing' or 'busy'. */
     fetchChunk(dim, cx, cz) {
         return this.fetchChunks(dim, [[cx, cz, -1]]).then(([c]) => {
-            if (!c?.body) throw new Error(c ? 'missing' : 'busy');
+            if (!c?.body) throw new Error(c && c.len === 0 ? 'missing' : 'busy');
             this.keep(dim, cx, cz, c.ver, c.body);
             return {comp: 2, body: c.body, ver: c.ver};
         });
@@ -253,8 +253,8 @@ export class RemoteBlocks extends SaveBlocks {
             for (const c of list) {
                 const k = c.cx + ',' + c.cz, e = byKey.get(k);
                 if (c.len > 0) { D.bytes.set(k, {comp: 2, body: c.body, ver: c.ver}); this.keep(dim, c.cx, c.cz, c.ver, c.body); }
-                else if (c.len < 0 && e?.body) D.bytes.set(k, {comp: 2, body: e.body, ver: e.ver});   // (unchanged: the kept copy)
-                else D.result.set(k, false);   // (never generated)
+                else if (c.len === -1 && e?.body) D.bytes.set(k, {comp: 2, body: e.body, ver: e.ver});   // (unchanged: the kept copy)
+                else if (c.len === 0) D.result.set(k, false);   // (never generated; -2: couldn't be read just now, asked again)
                 if (D.bytes.size > MAX_BYTES) D.bytes.delete(D.bytes.keys().next().value);
             }
             for (const e of batch) this.wanted.delete(e.dim + ':' + e.k);
@@ -276,7 +276,7 @@ export class RemoteBlocks extends SaveBlocks {
             for (let o = 0; o + 16 <= a.length;) {
                 const cx = dv.getInt32(o), cz = dv.getInt32(o + 4), ver = dv.getInt32(o + 8), len = dv.getInt32(o + 12), k = cx + ',' + cz; o += 16;
                 if (len > 0) { const body = a.slice(o, o + len); o += len; this.sum(D, k, body); D.sumPainted?.delete(k); cachePut('s:' + this.cacheKey(dim, cx, cz) + tk, {ver, body}); }
-                else if (!len) D.result.set(k, false);   // (never generated)
+                else if (!len) D.result.set(k, false);   // (never generated; -2: couldn't be read just now, asked again)
             }
             for (const e of batch) this.sumWanted.delete(e.dim + ':' + e.k);
         }).catch(err => {
@@ -315,6 +315,15 @@ export class RemoteBlocks extends SaveBlocks {
         const k = cx + ',' + cz;
         (D.sumPainted ??= new Set()).add(k);
         if (rgba && !D.painted?.has(k)) { this.paint(D, cx, cz, rgba); D.painted.delete(k); }   // (painted, but the full chunk still to come)
+        this.changed();
+    }
+    /** The nether's cut moved (main.js setNetherCut): its map is drawn again from the new height (summaries for it are asked for
+     *  again; the full chunks are here already and are only coloured again). */
+    recut(dim) {
+        const D = this.dims.get(dim); if (!D) return;
+        D.sums?.clear(); D.sumPainted?.clear(); D.painted?.clear(); D.summing?.clear(); D.canvases.clear();
+        for (const [k, v] of D.result) if (v) D.result.delete(k);   // (decoded again, with the new cut, when the map wants them)
+        D.shown.clear();
         this.changed();
     }
     shown(dim) { const D = this.dims.get(dim); if (!D) return 0; let n = D.shown.size; for (const k of D.sumPainted ?? []) if (!D.shown.has(k)) n++; return n; }

@@ -486,6 +486,10 @@ async function connect() {
     } catch { status(statusText()); return; }
     if (conn !== mine) return;
     remote = b;
+    // the dimensions this server has (its Nether and End may be off): only those in the dimension select
+    const dims = new Set(b.info.dimensions ?? ['overworld']), sel = $('dimension');
+    if (sel) for (const o of sel.options) o.hidden = o.disabled = !dims.has(o.value);
+    if (!dims.has(app().dimension)) app().switchDimension('overworld');
     remote.onPlayers = players;
     // an arm swing (hitting, using, placing, breaking): drawn when the player's movement around then is (DELAY behind)
     remote.onSwing = names => { for (const n of names) { const P = people.get(n); if (P) P.swingAt = performance.now() + DELAY * 0.6; } };
