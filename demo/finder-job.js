@@ -11,6 +11,7 @@
 //   {op: 'patch', ids, x, y, z, onlyY?}   → {cells: Float64Array, mid: {x, y, z}, samples, capped}: the patch around a hit and its
 //                                         middle, filled every 32 blocks at the Ys the search samples (onlyY, or every 64 up and down)
 //   {op: 'grid', tx, tz, bpp, S, y}       → {ids: Uint8Array(S*S)}: biome ids at block height y (point path, as the map's tiles)
+//   {op: 'slime' | 'heights', …}            → my-seed-ops.js (the Seed finder's "Search my seed": slime chunks, terrain heights)
 import {gunzipSync} from './inflate.js';
 import {parseNBT} from './nbt.js';
 
@@ -98,6 +99,12 @@ export async function findJob(world, m) {
         const S = m.S, ids = new Uint8Array(S * S), x0 = m.tx * S * m.bpp, z0 = m.tz * S * m.bpp, qy = m.y >> 2;
         for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) ids[j * S + i] = world.gid[world.bs.getNoiseBiomeId((x0 + i * m.bpp) >> 2, qy, (z0 + j * m.bpp) >> 2)];   // page ids
         return done({ids});
+    }
+    if (m.op === 'slime' || m.op === 'heights') {   // the Seed finder's "Search my seed" steps (my-seed-ops.js)
+        const ops = await import('./my-seed-ops.js');
+        if (m.op === 'slime') return done(ops.slimeJob({...m, seed: world.seed}));
+        const r = ops.heightsJob(world, m);
+        return {msg: {id: m.id, ...r, ms: performance.now() - t0}, transfer: [r.top.buffer, r.wet.buffer]};
     }
     const L = await locatorFor(world), [, , , {STRUCTURE_TYPES}] = await load();
     // end cities: whether the city has a ship (its pieces, generated here: a few ms a city) goes into the start's info
