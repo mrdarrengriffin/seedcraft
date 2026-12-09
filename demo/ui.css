@@ -254,7 +254,7 @@ html.narrow #maploading.big { top: 40%; bottom: auto; }
 body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }
 #toasts { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(50% + var(--off, 0px) / 2); transform: translateX(-50%); z-index: 13;
   display: flex; flex-direction: column; align-items: center; gap: var(--s2); pointer-events: none; width: max-content; max-width: calc(100vw - 2 * var(--edge)); }
-#toasts:not(:empty) ~ #maploading { display: none; }
+#toasts:not(:empty) ~ #maploading:not(.big) { display: none; }   /* the small pill shares the top with messages; the big "Loading 3D" banner sits mid-screen and stays */
 .toast { font-size: var(--fs-body); line-height: var(--lh-body); padding: var(--s1) var(--s3); transition: opacity .8s; }
 .toast.warn { color: var(--danger); }
 .toast.fade { opacity: 0; }

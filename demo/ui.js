@@ -511,7 +511,7 @@ function tick(now) {
             if (mode === '2d') {
                 const mp = a.mapProgress;
                 if (mp.want > 0 && mp.covered < mp.want) segs.push(mp.covered ? `Map ${pct(mp.covered, mp.want)}` : 'Starting the world generator…');
-                if (lp.structures > 0 && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
+                if (lp.structures > 0 && !lp.entering && $('layerStructs')?.checked !== false) segs.push('Finding structures…');   // no total: the jobs follow the view
             } else {
                 // the surface first (no caves), then the exact chunks: trees and plants, buildings and the caves come with them
                 // (the exact pipeline in one stage: a chunk comes complete, terrain, caves, plants and buildings at once)
