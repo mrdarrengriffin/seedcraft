@@ -264,7 +264,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private static int crc(byte[] body) { java.util.zip.CRC32 c = new java.util.zip.CRC32(); c.update(body); return (int) c.getValue(); }
     private final java.util.concurrent.ConcurrentLinkedQueue<Want> incoming = new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final java.util.concurrent.atomic.AtomicInteger wanting = new java.util.concurrent.atomic.AtomicInteger();
-    private final java.util.ArrayDeque<Want> waiting = new java.util.ArrayDeque<>();   // (main thread only)
+    private final java.util.ArrayDeque<Want> waiting = new java.util.ArrayDeque<>(), waitingSums = new java.util.ArrayDeque<>();   // (main thread only)
     private final java.util.concurrent.atomic.AtomicInteger loading = new java.util.concurrent.atomic.AtomicInteger();   // chunks being loaded from disk now
     /** "dim,x,z" -> {crc of its bytes, when}: a page's kept copy is answered "unchanged" without reading the chunk at all.
      *  Forgotten when the chunk changes, and after 10 minutes (in case something changed it that no event reports). */
@@ -294,9 +294,11 @@ public final class SeedcraftLive extends JavaPlugin {
     private void finish(Want q, int version, byte[] body) { wanting.decrementAndGet(); q.b().done(q.i(), version, body); }
     /** Each tick (main thread): copy the chunks asked for, for up to 4 ms; compressing them happens on other threads. */
     private void readChunks() {
-        for (Want q; (q = incoming.poll()) != null; ) waiting.add(q);
+        for (Want q; (q = incoming.poll()) != null; ) (q.sum() ? waitingSums : waiting).add(q);
         long until = System.nanoTime() + 8_000_000, now = System.currentTimeMillis();
-        while (!waiting.isEmpty() && System.nanoTime() < until) {
+        while ((!waiting.isEmpty() || !waitingSums.isEmpty()) && System.nanoTime() < until) {
+            // map summaries first: a page paints its whole map from them, then the full chunks (already made with them) follow
+            var waiting = waitingSums.isEmpty() ? this.waiting : waitingSums;
             Want q = waiting.peekFirst();
             String ck = q.dim() + "," + q.x() + "," + q.z();
             long[] known = (q.sum() ? sumCrcs : crcs).get(ck);
@@ -443,7 +445,7 @@ public final class SeedcraftLive extends JavaPlugin {
     private final Set<String> swung = new java.util.LinkedHashSet<>();   // (main thread only)
     private void tick() {
         ticks++;
-        if (!incoming.isEmpty() || !waiting.isEmpty()) readChunks();
+        if (!incoming.isEmpty() || !waiting.isEmpty() || !waitingSums.isEmpty()) readChunks();
         RelayLink link = relay;
         boolean watched = link != null && link.connected() && viewers > 0;
         // players: every 2 ticks (10 a second) while anyone moves, nothing while nobody does; stamped with the server's time (ms),

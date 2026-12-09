@@ -21,7 +21,7 @@ import {SaveBlocks, NONE} from './save-blocks.js';
 
 const MAX_BYTES = 6000, REGION_TTL = 60000, MAX_REGIONS = 144, TIMEOUT = 20000;
 const BATCH = 16, BATCHES = 8, PREFETCH = 1024;   // chunks a request (the plugin's most), requests in flight at once, chunks in view asked for ahead
-const SUM_BATCH = 32, SUM_BATCHES = 4, MAX_SUMS = 20000;   // the same for map summaries (the plugin's most), and how many are kept
+const SUM_BATCH = 32, SUM_BATCHES = 6, SUM_PREFETCH = 6144, MAX_SUMS = 20000;   // the same for map summaries (the plugin's most), and how many are kept
 
 // ---- this browser's copy of the server's chunks (IndexedDB seedcraft-server-map): key "<link id>:<dim>:<x>,<z>" → {ver, body}.
 // A chunk kept here is asked for with its version, and the plugin answers "unchanged" (no bytes) if it still is: panning back
@@ -228,6 +228,9 @@ export class RemoteBlocks extends SaveBlocks {
             for (let i = 0; i < sready.length && batch.length < SUM_BATCH;) { if (sready[i].dim === dim) batch.push(...sready.splice(i, 1)); else i++; }
             this.sendSums(dim, batch);
         }
+        // then the full chunks, once the view's summaries are asked for and in (the plugin reads both from the same chunk, and
+        // a summary needs a tenth of the bytes: the whole map first, then the detail)
+        if (sready.length || this.sumBatches) return;
         const w = this.wanted; if (!w?.size) return;
         const ready = [];
         for (const [wk, e] of w) {
@@ -318,14 +321,12 @@ export class RemoteBlocks extends SaveBlocks {
         const D = this.dims.get(dim); if (!D) return [];
         const r0 = Math.floor(x0 / 512), r1 = Math.floor(x1 / 512), s0 = Math.floor(z0 / 512), s1 = Math.floor(z1 / 512);
         if ((r1 - r0 + 1) * (s1 - s0 + 1) <= MAX_REGIONS) for (let rz = s0; rz <= s1; rz++) for (let rx = r0; rx <= r1; rx++) this.region(D, dim, rx, rz);
-        const out = super.mapWants(dim, x0, z0, x1, z1, PREFETCH);
-        // the network runs ahead of the decoding: every chunk in view (the nearest PREFETCH) is asked for now, not only those
-        // main.js decodes this frame; its map summary first, so the map paints before the full chunks are in
-        for (const [cx, cz] of out) {
-            const k = cx + ',' + cz;
-            if (!D.sumPainted?.has(k)) this.loadSum(D, dim, cx, cz, k);
-            if (!D.bytes.has(k)) this.load(D, D.regions.get((cx >> 5) + ',' + (cz >> 5)), cx, cz, k);
-        }
+        const all = super.mapWants(dim, x0, z0, x1, z1, SUM_PREFETCH), out = all.slice(0, PREFETCH);
+        // the network runs ahead of the decoding: every chunk in view is asked for now, not only those main.js decodes this
+        // frame: the map summaries of the nearest SUM_PREFETCH first, so the whole map paints before the full chunks are in,
+        // then the nearest PREFETCH chunks
+        for (const [cx, cz] of all) { const k = cx + ',' + cz; if (!D.sumPainted?.has(k)) this.loadSum(D, dim, cx, cz, k); }
+        for (const [cx, cz] of out) { const k = cx + ',' + cz; if (!D.bytes.has(k)) this.load(D, D.regions.get((cx >> 5) + ',' + (cz >> 5)), cx, cz, k); }
         return out.slice(0, max);
     }
     /** A chunk changed on the server: its new bytes, then it's decoded again for the map (painted over in place) and meshed
