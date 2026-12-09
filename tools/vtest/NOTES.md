@@ -192,6 +192,7 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Finder, locate | `finder-test.mjs`, `finds-test.mjs`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files; `locate-ref.mjs` answers |
 | Search my seed | `my-seed-server-test.mjs [--refresh]` (runs the server the first time), `my-seed-estimate.mjs` | Chains of steps on two seeds, each step's `/locate structure` / `/locate biome` from its start asked of the server (in all three dimensions) and kept in `vtest/ref/my-seed-server-<seed>.json`; the estimate beside real searches |
 | Spawn, strongholds | `spawn-test.mjs [--full]`, `strongholds-test.mjs`, `triangulate-test.mjs` | `level.dat` spawns; `/locate` answers; synthetic throws |
+| Superflat | `FLAT=1\|<preset> flat-test.mjs [seed] [world] [rects]`, `flat-starts.mjs`, `FLAT=1 locate-test.mjs` | `LEVEL_TYPE=flat` worlds (`FLAT_PRESET=` for a preset): every block, stored biomes, saved structure starts; `/locate` answers |
 | Slime chunks | `slime-test.mjs` | `slime-vectors.json` (the game's own answers) |
 | Terrain heights | `terrain-height-test.mjs [seed] [world] [step]` | The Seed finder's height steps (`demo/my-seed-ops.js`: the noise column's top solid block and water) against a `stripped` world's columns |
 | Regression | `golden-test.mjs <old vanilla dir>` | A frozen copy of the earlier generator, bit for bit |
@@ -248,6 +249,25 @@ Single Biome: the port runs with `FIXED_BIOME=<biome>` (loader.mjs). The one thi
 FeatureSorter works over the biome source's *possible* biomes, so a single-biome world orders (and seeds) only its own biome's
 features (features/index.js). Without that, the full world matched 99.40% / 99.52%. The normal world, rechecked after the
 change against a fresh `server-20261130-normal-full` (−4..3, features + structures): 99.72979%.
+
+Superflat (2026-12-09, `demo/vanilla/flat.js`; the port runs with `FLAT=1` or `FLAT=<flat_level_generator_preset>`, loader.mjs).
+Reference worlds `server-20261130-flat-<name>` from `LEVEL_TYPE=flat [FLAT_PRESET=<preset>] refgen-features.mjs … none <rects>`
+(without `FLAT_PRESET` the server's generator-settings are empty and it uses the world type's own settings, with strongholds and
+villages); compared by `flat-test.mjs` with structures and decoration as the Explorer makes them:
+
+| Settings | Chunks | Blocks | Structure starts in the chunks |
+|---|---|---|---|
+| World type's own (`flat-full`: 4,−4..16,8 around a village and −23,−112..−15,−104 around a stronghold) | 250 | 99.99992% (19 differ: fence and iron-bar connections across chunk borders) | 2 of 2 |
+| `overworld` preset (features and lakes on; `flat-overworld`, 2,−4..14,12) | 221 | 99.99960% (86: grass and flowers) | 2 of 2 (village, ruined portal) |
+| `snowy_kingdom` (a snow layer; `flat-snowy_kingdom`, 2,−4..14,12) | 221 | 100% | 2 of 2 (snowy village, igloo) |
+
+`/locate` from six points (`LEVEL_TYPE=flat locate-ref.mjs`, then `FLAT=1 locate-test.mjs`): 18 of 18 (villages and strongholds).
+What it took beyond laying the layers: the flat generator's own frame (min Y 0, sea level −63: strongholds and mineshafts move
+below that, `ChunkGenerator.getMinY` — 0 here, −64 in a noise world); strongholds' rings from seed 0 with FixedBiomeSource's
+biome search (a random spot in the 225-block square); only the `structure_overrides` sets that fit the biome; the biome's
+decoration list as `FlatLevelGeneratorSettings.adjustGenerationSettings` makes it (lakes, features minus structure steps, a
+fill-layer feature for each layer that doesn't block motion). Snowy kingdom's snow layer: structures see it in the column
+(village houses stand on it) but it isn't in the chunk's terrain (paths lie under it), it's laid at decoration where it's air.
 
 Not in the suite (it needs `client-assets/`): `render-states-test.mjs` on 2026-12-07, every block drawn in its own state:
 `struct` world 100,073,472/100,073,472 (100%, 729 distinct states), `full` world 39,321,600/39,321,600 (100%, 403 states). Before

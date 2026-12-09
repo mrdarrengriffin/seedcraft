@@ -228,8 +228,9 @@ const slug = 'seed-finder';
   };
   let query: any = (params.get('q') && Q.decodeQuery(params.get('q'))) || (DIM_START[params.get('dim') ?? ''] ? Q.normalise(structuredClone(DIM_START[params.get('dim')!])) : Q.preset('village-spawn'));
   // world types the search is checked for: Default and Large Biomes (tools/seedfinder logic-test and stage-test with its noise
-  // settings). Amplified changes where ruined portals can go, which the cheap stage doesn't know; Single Biome has no climate.
-  const TYPE_NAMES: Record<string, string> = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome'};
+  // settings). Amplified changes where ruined portals can go, which the cheap stage doesn't know; Single Biome has no climate;
+  // Superflat has no terrain or climate to search (only villages move with the seed; its strongholds are the same in every world).
+  const TYPE_NAMES: Record<string, string> = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome', flat: 'Superflat'};
   const askedType = params.get('t') ?? 'normal';
   let worldType = askedType === 'large_biomes' ? 'large_biomes' : 'normal';
   if (askedType !== worldType && TYPE_NAMES[askedType]) { $('typeNote').hidden = false; $('typeNote').textContent = `The seed finder doesn't search ${TYPE_NAMES[askedType]} worlds yet, so this search is for Default worlds.`; }

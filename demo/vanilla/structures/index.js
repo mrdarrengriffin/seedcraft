@@ -56,6 +56,10 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
     }
     return s;
   };
+  // a superflat world (flat.js): only its structure_overrides (every set without them), and only those with a structure that
+  // can be in its one biome (ChunkGeneratorStructureState.createForFlat); stronghold rings from seed 0, not the level seed
+  const flat = dimension === 'overworld' && generator.flat ? generator.flat : null;
+  if (flat) setIds = (flat.structures ?? OVERWORLD_SETS).filter(id => loader.json(path(id, 'worldgen/structure_set')).structures.some(e => getStructure(e.structure).biomes.has(flat.biome)));
   for (const id of setIds) {
     const json = loader.json(path(id, 'worldgen/structure_set'));
     sets.set(id, { id, json, structures: json.structures.map(e => ({ id: e.structure, weight: e.weight })) });
@@ -92,7 +96,7 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
       let s = ringCache.get(p);
       if (!s) {
         s = ringOverride ? ringOverride.map(([x, z]) => ({ ix: x, iz: z, resolve: () => [x, z] }))
-          : generateRingPositions(seed, p, { getNoiseBiome: biomeAt }, tags.biomeSet(p.preferredBiomes));
+          : generateRingPositions(flat ? 0n : seed, p, { getNoiseBiome: biomeAt, fixed: flat ? flat.biome : null }, tags.biomeSet(p.preferredBiomes));
         ringCache.set(p, s);
       }
       return s;

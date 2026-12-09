@@ -18,6 +18,7 @@ import { FEATURES as NETHER } from './nether.js';
 import { FEATURES as END } from './end.js';
 import { STATES } from '../surface.js';
 import { createShapes } from './shapes.js';
+import { flatLayers } from '../flat.js';
 
 const FEATURES = { ...BASIC, ...TREES, ...TERRAIN, ...VEG, ...CAVE, ...DRIP, ...ICE, ...TPL, ...NETHER, ...END };
 /** Every feature type this port places (version.js SUPPORTED_FEATURE_TYPES must list the same; feature-types-test.mjs). */
@@ -77,6 +78,7 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
   const featureSets = biomeJson.map(j => new Set(j.features.flat().map(f => f.includes(':') ? f : 'minecraft:' + f)));
   K.biomeHasFeature = (biome, placedId) => featureSets[biome].has(placedId);
   K.biomeFeatures = biomeJson.map(j => j.features.map(s => s.map(f => f.includes(':') ? f : 'minecraft:' + f)));
+  if (loader.flat && biomeSource.fixedId != null) flatFeatures(K, loader, biomeSource.fixedId, featureSets);
   // FeatureSorter runs over the biome source's possible biomes: a single-biome world has only its own biome's features, so
   // their order (and with it each feature's decoration seed) differs from the normal world's
   K.featureOrder = sortFeatures(biomeSource.fixedId != null ? [K.biomeFeatures[biomeSource.fixedId]] : K.biomeFeatures);
@@ -147,4 +149,29 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
     }
   };
   return K;
+}
+
+// A superflat world's one biome decorates with FlatLevelGeneratorSettings.adjustGenerationSettings's list: the two lava lakes
+// (`lakes`), the biome's own features but its structure steps (`features`; its lakes step too when `lakes`), and a fill_layer
+// feature for each layer that doesn't block motion (laid over the terrain where it is air). The biome filter checks this list.
+const LAKES = 1, UNDERGROUND_STRUCTURES = 3, SURFACE_STRUCTURES = 4, TOP_LAYER = 10;
+function flatFeatures(K, loader, b, featureSets) {
+  const s = loader.flat, own = K.biomeFeatures[b], steps = [];
+  const add = (step, id) => { while (steps.length <= step) steps.push([]); steps[step].push(id); };
+  if (s.lakes) for (const id of ['minecraft:lake_lava_underground', 'minecraft:lake_lava_surface']) add(LAKES, id);
+  if (s.features) own.forEach((list, step) => {
+    if (step === UNDERGROUND_STRUCTURES || step === SURFACE_STRUCTURES || (s.lakes && step === LAKES)) return;
+    for (const id of list) add(step, id);
+  });
+  for (const { height, state } of flatLayers(loader, s).fill) {
+    const id = `seedcraft:fill_layer_${height}`;
+    K.memo('pf:' + id, () => ({ id, feature: null, typeName: 'fill_layer', place: (L, r, x, y, z) => {   // FillLayerFeature, at the chunk's origin
+      const fy = L.minY + height;
+      for (let dx = 0; dx < 16; dx++) for (let dz = 0; dz < 16; dz++) if (K.B.isAir(L.getBlock(x + dx, fy, z + dz))) L.setBlock(x + dx, fy, z + dz, state, 2);
+      return true;
+    } }));
+    add(TOP_LAYER, id);
+  }
+  K.biomeFeatures[b] = steps;
+  featureSets[b] = new Set(steps.flat());
 }

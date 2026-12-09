@@ -90,6 +90,12 @@ export function generateRingPositions(seed, p, biomes, preferred) {
 
 // BiomeSource.findBiomeHorizontal (findClosest = false)
 export function findBiomeHorizontal(x, y, z, radius, skip, allowed, random, biomes) {
+  // FixedBiomeSource (biomes.fixed: a superflat world's): anywhere in the square if its biome is allowed, else nothing
+  if (biomes.fixed) {
+    if (!allowed(biomes.fixed)) return null;
+    const dx = random.nextIntBound(radius * 2 + 1), dz = random.nextIntBound(radius * 2 + 1);
+    return [x - radius + dx, y, z - radius + dz];
+  }
   const qcx = x >> 2, qcz = z >> 2, qr = radius >> 2, qy = y >> 2;
   let result = null, found = 0;
   for (let cur = qr; cur <= qr; cur += skip) {

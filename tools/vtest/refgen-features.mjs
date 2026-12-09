@@ -15,7 +15,9 @@ fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by th
 fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', `generate-structures=${!strip.includes('structures')}`, 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1',
   // LEVEL_TYPE=large_biomes | amplified: the world type (world preset) the server makes the world with
-  ...(process.env.LEVEL_TYPE ? [`level-type=minecraft\\:${process.env.LEVEL_TYPE}`] : [])].join('\n') + '\n');
+  ...(process.env.LEVEL_TYPE ? [`level-type=minecraft\\:${process.env.LEVEL_TYPE}`] : []),
+  // FLAT_PRESET=snowy_kingdom (with LEVEL_TYPE=flat): that flat_level_generator_preset's settings as the server's generator-settings
+  ...(process.env.FLAT_PRESET ? [`generator-settings=${JSON.stringify(JSON.parse(fs.readFileSync(path.join(tools, `vanilla/data/minecraft/worldgen/flat_level_generator_preset/${process.env.FLAT_PRESET}.json`), 'utf8')).settings)}`] : [])].join('\n') + '\n');
 if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');
   const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');

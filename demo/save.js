@@ -39,11 +39,21 @@ export function uuidOf(ints) {
     const hex = Array.from(ints, v => (v >>> 0).toString(16).padStart(8, '0')).join('');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-/** The overworld generator's world type: {worldType: 'normal' | 'large_biomes' | 'amplified' | 'single_biome' | 'other', biome}. */
+/** A superflat world's stored settings (NBT or JSON: booleans may be bytes) as plain flat_level_generator_preset settings. */
+function flatOf(s) {
+    const id = v => String(v ?? '').replace(/^(?!minecraft:)(?=.)/, 'minecraft:');
+    const out = {layers: [].concat(s.layers ?? []).map(l => ({block: id(l.block), height: Math.max(0, Number(l.height) | 0)})).filter(l => l.block && l.height),
+        biome: id(s.biome ?? 'plains'), features: Number(s.features) === 1 || s.features === true, lakes: Number(s.lakes) === 1 || s.lakes === true};
+    if (s.structure_overrides !== undefined) out.structure_overrides = [].concat(s.structure_overrides).map(String).filter(v => !v.startsWith('#')).map(id);
+    return out;
+}
+/** The overworld generator's world type: {worldType: 'normal' | 'large_biomes' | 'amplified' | 'single_biome' | 'flat' | 'other', biome, flat}. */
 export function worldTypeOf(gen) {
     if (!gen) return null;
     const settings = String(gen.settings ?? '');
-    if (gen.type && String(gen.type) !== 'minecraft:noise') return {worldType: 'other', detail: String(gen.type)};   // flat, debug
+    // superflat: its settings as the game stores them (layers bottom up, biome, structure_overrides, features, lakes)
+    if (String(gen.type ?? '') === 'minecraft:flat') return {worldType: 'flat', flat: flatOf(gen.settings ?? {})};
+    if (gen.type && String(gen.type) !== 'minecraft:noise') return {worldType: 'other', detail: String(gen.type)};   // debug
     if (gen.biome_source?.type === 'minecraft:fixed') return {worldType: 'single_biome', biome: String(gen.biome_source.biome ?? 'minecraft:plains')};
     if (gen.biome_source?.type && gen.biome_source.type !== 'minecraft:multi_noise') return {worldType: 'other', detail: String(gen.biome_source.type)};
     if (gen.biome_source?.preset && gen.biome_source.preset !== 'minecraft:overworld') return {worldType: 'other', detail: String(gen.biome_source.preset)};
@@ -157,6 +167,6 @@ export async function readSave(files) {
     return {
         name: typeof D.LevelName === 'string' ? D.LevelName : null, root,
         seed, version: D.Version?.Name ? String(D.Version.Name) : null, snapshot: num(D.Version?.Snapshot) === 1, dataVersion: num(D.DataVersion ?? D.Version?.Id) || null,
-        worldType: type.worldType, biome: type.biome ?? null, typeFrom, spawn, players: list, dataPacks: dataPacks.length > 0, modded: num(D.WasModded) === 1, warnings,
+        worldType: type.worldType, biome: type.biome ?? null, flat: type.flat ?? null, typeFrom, spawn, players: list, dataPacks: dataPacks.length > 0, modded: num(D.WasModded) === 1, warnings,
     };
 }

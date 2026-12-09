@@ -21,7 +21,7 @@ const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gu
 // DIM=nether|end: answers locate-ref.mjs got in that dimension (its generator, biome source and structure sets)
 const dim = process.env.DIM ?? 'overworld';
 let generator, bs;
-if (dim === 'overworld') { generator = createGenerator(BigInt(seed), loader); bs = createBiomeSource(generator); }
+if (dim === 'overworld' && !loader.flat) { generator = createGenerator(BigInt(seed), loader); bs = createBiomeSource(generator); }   // (FLAT=1: a Superflat world's, below)
 else { const cg = createChunkGenerator(seed, loader, { dimension: dim }); generator = cg.gen; bs = cg.biomes; }
 const sg = createStructureGenerator({ seed, loader, generator, biomeSource: bs, templates, dimension: dim });
 const L = createLocator(sg);
