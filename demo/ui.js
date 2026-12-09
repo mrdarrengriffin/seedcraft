@@ -422,6 +422,12 @@ layerMini.checked = store.get('seedx-minimap') !== '0';
 // the Server map: a server's own world has no seed to find structures, slime chunks or a minimap of (its choices for the
 // Explorer are left as they are)
 if (document.body.dataset.app === 'server-map') { for (const el of [layerStructs, layerLabels, layerOutlines, layerMini, layerSlime]) el.checked = false; }
+// the Server map has no use for the sun slider, the game data choices (it loads the server's version itself; your own jar,
+// world or the stand-in world don't apply) or the engine's advanced and testing options
+if (document.body.dataset.app === 'server-map') {
+    $('sun').closest('.slider').hidden = true;
+    for (const id of ['sec-data', 'sec-adv', 'dataChip']) $(id).hidden = true;
+}
 function applyLayers() {
     document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
@@ -497,7 +503,8 @@ addEventListener('app-gamedata', async e => {
 });
 let needsJarSaid = false;
 new MutationObserver(() => {
-    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn'); }
+    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn');
+        $('dataChip').hidden = $('sec-data').hidden = false; }   // (the Server map hides them: shown again when the game data has to be loaded by hand)
 }).observe(document.body, {attributes: true, attributeFilter: ['class']});
 initAttach({box: $('attachBox'), status: $('attachStatus'), pick: $('attachPick'), file: $('attachFile'), remove: $('attachRemove')});
 
