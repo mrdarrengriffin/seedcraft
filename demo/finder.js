@@ -703,9 +703,12 @@ function drawStructures(ctx, v) {
     const labels = [], boxes = zc >= 0.3, pieces = zc >= 1.2, drawnNow = [];
     let detailBudget = 40;
     drawn = drawnNow; drawnDpr = dpr;
-    ctx.globalAlpha = biome !== null && biomeOn ? 0.45 : 1;   // under a biome highlight the icons step back
+    // a structure's results open: the map dims so their numbered pins stand out, and other structures' icons step back
+    if (results.length) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(6, 8, 11, 0.55)'; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    const under = biome !== null && biomeOn;   // under a biome highlight the icons step back
     if (layers.structures) for (const s of SETS) {
         if (layers.hidden.has(uidOf(s)) || typical(s) * zc < 64) continue;
+        ctx.globalAlpha = under || (results.length && s !== selected) ? 0.45 : 1;
         let starts = [];
         if (s.type === 'concentric_rings') starts = ringsIn(s, cam.x - R, cam.z - R, cam.x + R, cam.z + R, ICON_PRI + 1000);
         else {
