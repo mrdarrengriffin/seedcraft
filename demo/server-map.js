@@ -1,10 +1,11 @@
 // server-map.js — the Server map tool (/server-map/, GitHub issue #8): a live Minecraft server's world on the Explorer's engine,
-// through the Seedcraft Paper plugin (plugin/paper/; remote-blocks.js). The page is the Explorer's shell (app.js, ui.js,
-// main.js) with <body data-app="server-map">: main.js starts with nothing generated, and this module swaps the seed controls
-// for a connection panel (address, key, status), the online players (with "Go to") and their markers in 2D and 3D.
+// through the Seedcraft Paper plugin (plugin/paper/) and Seedcraft's relay (worker/relay.ts; remote-blocks.js). The page is the
+// Explorer's shell (app.js, ui.js, main.js) with <body data-app="server-map">: main.js starts with nothing generated, and this
+// module swaps the seed controls for a connection panel (link, status), the online players (with "Go to" and "Follow") and
+// their markers in 2D and 3D.
 //
-// The link /seedcraft link gives is /server-map/#server=<plugin address>&key=<key>. The key leaves the address bar at once: it's
-// kept in memory only and sent only to that server.
+// The link /seedcraft link gives is /server-map/#s=<link id>&k=<key>. It leaves the address bar at once: it's kept in this
+// tab's sessionStorage (so a reload still works), and the key is sent only to the relay, once, over its connection.
 import './markers.js';   // (its frame hook moves the players' markers too)
 import {playerRenderer} from './player-models.js';
 
@@ -26,26 +27,36 @@ document.head.append(css);
 const view = $('sec-view');
 view.insertAdjacentHTML('beforebegin', `<details class="sec" id="sec-server" open><summary>Server</summary><div class="sec-body">
   <form id="serverForm" autocomplete="off">
-    <label class="field"><span>Address</span><input id="serverAddr" type="url" spellcheck="false" placeholder="http://127.0.0.1:8796"></label>
-    <label class="field"><span>Key</span><input id="serverKey" type="password" spellcheck="false" autocomplete="off"></label>
+    <label class="field"><span>Link</span><input id="serverLink" type="password" spellcheck="false" autocomplete="off" placeholder="Paste the link from /seedcraft link"></label>
     <button class="btn primary wide" id="serverGo" type="submit">Connect</button>
   </form>
-  <p class="note strong" id="serverStatus" aria-live="polite">Run <code>/seedcraft link</code> on your server and open the link it gives, or enter its address and key.</p>
+  <p class="note strong" id="serverStatus" aria-live="polite">Install the Seedcraft plugin on your Paper server, run <code>/seedcraft link</code> and open the link it gives, or paste it here.</p>
   <p class="note strong" id="playersHead" hidden>Online players</p>
   <ul class="live-players" id="playersList" aria-label="Online players"></ul>
 </div></details>`);
 
-const h = new URLSearchParams(location.hash.slice(1));
-if (h.get('server')) $('serverAddr').value = h.get('server');
-if (h.get('key')) { $('serverKey').value = h.get('key'); h.delete('key'); try { history.replaceState(null, '', '#' + h); } catch { /* sandbox */ } }
+// the link: from the address bar (where it's then removed), else this tab's last one
+const LINK_STORE = 'seedcraft-server-link';
+const parseLink = text => { const q = new URLSearchParams(String(text).replace(/^[^#]*#/, '')), s = q.get('s'), k = q.get('k'); return s && k ? {s, k} : null; };
+let link = parseLink(location.hash);
+if (link) {
+    const h = new URLSearchParams(location.hash.slice(1)); h.delete('s'); h.delete('k');
+    try { history.replaceState(null, '', h.size ? '#' + h : location.pathname); } catch { /* sandbox */ }
+    try { sessionStorage.setItem(LINK_STORE, JSON.stringify(link)); } catch { /* storage off */ }
+} else { try { link = JSON.parse(sessionStorage.getItem(LINK_STORE) ?? 'null'); } catch { link = null; } }
+if (link) $('serverLink').value = `${location.origin}/server-map/#s=${link.s}&k=${link.k}`;
 
-let remote = null, statusTimer = 0;
+let remote = null, statusTimer = 0, connState = '';
 const status = t => { $('serverStatus').textContent = t; };
 function statusText() {
-    const b = remote, a = app(); if (!b) return '';
-    if (b.error === 'HTTP 401') return 'The server no longer accepts this key: ask an operator for a new link (/seedcraft link).';
+    const b = remote, a = app();
+    if (connState === 'revoked') return 'This link was revoked on the server: ask an operator for a new one (/seedcraft link).';
+    if (connState === 'refused') return 'The server doesn\'t accept this link any more: ask an operator for a new one (/seedcraft link).';
+    if (connState === 'waiting') return 'Waiting for the server: it isn\'t connected to Seedcraft just now. The map carries on by itself once it is.';
+    if (!b) return connState === 'connecting' ? 'Connecting…' : '';
+    if (connState === 'connecting') return 'Reconnecting…';
     const n = b.shown(a?.dimension ?? 'overworld');
-    return `Connected (${b.info.version}${b.live ? ', live' : ''}): ${n.toLocaleString('en-GB')} chunk${n === 1 ? '' : 's'} shown.` +
+    return `Connected (${b.info.version}, live): ${n.toLocaleString('en-GB')} chunk${n === 1 ? '' : 's'} shown.` +
         (b.info.seedShared ? ' The rest is generated from its seed.' : ' Its seed is private: only the land players have explored is shown.') +
         (following ? ` Following ${following}: drag, zoom or press a key to stop.` : '');
 }
@@ -279,16 +290,30 @@ function drawFace(bmp, c) {
 }
 
 // ---- connecting -------------------------------------------------------------------------------------------------------------
+// Through Seedcraft's relay at this site's own /api/relay/ (same origin). It reconnects by itself; while the server is away
+// the map stays as it was and the players are cleared.
+let conn = null;
 async function connect() {
-    const server = $('serverAddr').value.trim(), key = $('serverKey').value.trim();
-    if (!/^https?:\/\/[^/]+/.test(server) || !key) { status('Enter the address and key from your server\'s link.'); return; }
+    const l = parseLink($('serverLink').value.trim());
+    if (!l || !/^[A-Za-z0-9_-]{22}$/.test(l.s)) { status('Paste the whole link that /seedcraft link gives on your server.'); return; }
+    try { sessionStorage.setItem(LINK_STORE, JSON.stringify(l)); } catch { /* storage off */ }
     while (!app()) await new Promise(r => setTimeout(r, 100));
-    remote?.stop(); app().setSaveBlocks(null); players([]); remote = null;
+    conn?.close(); remote?.stop(); app().setSaveBlocks(null); players([]); remote = null; connState = 'connecting';
     status('Connecting…');
+    const {openRemote, RelayConn} = await import('./remote-blocks.js');
+    const mine = conn = new RelayConn(l.s, l.k);
+    globalThis.__serverMap.conn = mine;   // (traffic: bytesIn, msgsIn)
+    let b;
     try {
-        const {openRemote} = await import('./remote-blocks.js');
-        remote = await openRemote(app(), server, key);
-    } catch (e) { status(e?.message ?? String(e)); return; }
+        b = await openRemote(app(), mine, s => {
+            if (conn !== mine) return;
+            connState = s;
+            if (s !== 'online') players([]);
+            status(statusText());
+        });
+    } catch { status(statusText()); return; }
+    if (conn !== mine) return;
+    remote = b;
     remote.onPlayers = players;
     // an arm swing (hitting, using, placing, breaking): drawn when the player's movement around then is (DELAY behind)
     remote.onSwing = names => { for (const n of names) { const P = people.get(n); if (P) P.swingAt = performance.now() + DELAY * 0.6; } };
@@ -296,4 +321,4 @@ async function connect() {
     status(statusText());
 }
 $('serverForm').addEventListener('submit', e => { e.preventDefault(); connect(); });
-if ($('serverAddr').value && $('serverKey').value) connect();
+if (link) connect();
