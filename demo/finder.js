@@ -339,9 +339,9 @@ function go(x, z, dist) {
     if (dist && !a.fly && a.cam.dist > dist) a.cam.dist = dist;
     if (document.documentElement.classList.contains('narrow')) ui()?.setPanel(false);
 }
-// the row buttons' arrows: drawn, so they read clearly at small sizes (a text arrow was thin and faint)
-const arrowSvg = d => `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ARROW_GO = arrowSvg('M2.5 8h11M9 3.5 13.5 8 9 12.5'), ARROW_BACK = arrowSvg('M13.5 8h-11M7 3.5 2.5 8 7 12.5');
+// the row buttons' arrows: bold chevrons, next and previous
+const chevron = d => `<svg class="fl-btn-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ARROW_GO = chevron('M6 3.5 10.5 8 6 12.5'), ARROW_BACK = chevron('M10 3.5 5.5 8 10 12.5');
 const iconFor = (name, color) => ui()?.iconFor?.(name, color) ?? '';
 
 // ---- the Structures section ---------------------------------------------------------------------------------------------------
