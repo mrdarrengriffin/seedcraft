@@ -2272,6 +2272,29 @@ function switchDim(to) {
 }
 /** Controls that depend on the dimension: clouds (overworld only). */
 function syncDimUI() { const el = $('clouds')?.closest('label, .check, div'); if (el) el.hidden = DIMENSION !== 'overworld'; }
+// the view in the link (x, z, dist, yaw, tilt, or fly=x,y,z,yaw,pitch: what the page reads at start), so a refresh or a copied
+// link comes back to the same place; written at most every 0.4 s, and only when it changed
+let viewLink = '', viewAt = 0;
+function linkView(now) {
+    if (now - viewAt < 400) return;
+    viewAt = now;
+    const p = new URLSearchParams(location.hash.slice(1)), set = (k, v, keep) => { if (keep) p.set(k, String(v)); else p.delete(k); };
+    if (fly) {
+        p.set('fly', [fly.x.toFixed(1), fly.y.toFixed(1), fly.z.toFixed(1), fly.yaw.toFixed(3), fly.pitch.toFixed(3)].map(Number).join(','));
+        for (const k of ['x', 'z', 'dist', 'yaw', 'tilt']) p.delete(k);
+    } else {
+        p.delete('fly');
+        // in 3D zoomed out past the switch-over height (it stays 3D until further out), a refresh at that height would open the
+        // map: just inside the 3D range instead, so it opens in 3D at almost the same zoom
+        const d = mode === '3d' ? Math.min(cam.dist, enterDist() - 2) : cam.dist;
+        p.set('x', String(Math.round(cam.x))); p.set('z', String(Math.round(cam.z))); p.set('dist', String(Math.round(d)));
+        set('yaw', +cam.yaw.toFixed(3), Math.abs(cam.yaw) > 1e-3); set('tilt', +cam.tiltBias.toFixed(3), cam.tiltBias > 1e-3);
+    }
+    const s = p.toString().replace(/%2C/g, ',');   // (plain commas in fly=…: easier to read and share)
+    if (s === viewLink) return;
+    viewLink = s;
+    try { history.replaceState(null, '', '#' + s); } catch { /* sandbox */ }
+}
 const setSeed = s => { seed = canonicalSeed(s); $('seed').value = seed; world = new World(seed); clearAll(); mapStarts.clear(); try { history.replaceState(null, '', '#seed=' + seed + (DIMENSION === 'overworld' ? '' : '&dim=' + DIMENSION) + (params.has('version') ? '&version=' + encodeURIComponent(params.get('version')) : '') + (WORLD_TYPE === 'normal' ? '' : '&type=' + WORLD_TYPE + (WORLD_TYPE === 'single_biome' ? '&biome=' + SINGLE_BIOME.slice(10) : ''))); } catch { /* sandbox */ } };
 $('seed').value = seed;
 $('seed').onchange = () => { setSeed($('seed').value); track('Explorer seed', {how: 'typed'}); };
@@ -2547,6 +2570,7 @@ function frame(now) {
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
     drawMinimap(now, W, H, dpr);
+    linkView(now);
     globalThis.__markers?.frame({seed, dimension: DIMENSION, project: markerProjector(c, W, H)});   // markers.js: spawn, players
     if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
