@@ -222,8 +222,8 @@ export class SkinViewer {
         const geo: Record<PartName, {joint: number; pivot: V3; a: V3; b: V3; inf: number}> = {
             head: {joint: 0, pivot: [0, 24, 0], a: [-4, 0, -4], b: [4, 8, 4], inf: 0.5},
             body: {joint: 1, pivot: [0, 24, 0], a: [-4, -12, -2], b: [4, 0, 2], inf: 0.25},
-            rightArm: {joint: 2, pivot: [-5, 22, 0], a: [-aw + 1, -12, -2], b: [1, 0, 2], inf: 0.25},
-            leftArm: {joint: 3, pivot: [5, 22, 0], a: [-1, -12, -2], b: [aw - 1, 0, 2], inf: 0.25},
+            rightArm: {joint: 2, pivot: [-5, 22, 0], a: [-aw + 1, -10, -2], b: [1, 2, 2], inf: 0.25},   // (the shoulder joint is 2 px below the arm's top, as in game)
+            leftArm: {joint: 3, pivot: [5, 22, 0], a: [-1, -10, -2], b: [aw - 1, 2, 2], inf: 0.25},
             rightLeg: {joint: 4, pivot: [-1.9, 12, 0], a: [-2.1, -12, -2], b: [1.9, 0, 2], inf: 0.25},
             leftLeg: {joint: 5, pivot: [1.9, 12, 0], a: [-1.9, -12, -2], b: [2.1, 0, 2], inf: 0.25},
         };
