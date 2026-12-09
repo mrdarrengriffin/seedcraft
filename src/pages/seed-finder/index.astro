@@ -335,16 +335,17 @@ const slug = 'seed-finder';
   function nodeEl(n: any, parent: any, depth: number): HTMLElement {
     const nums = structNumber();
     const remove = parent && h('button', {class: 'btn ghost', type: 'button', onclick: () => { parent.c = parent.c.filter((x: any) => x !== n); changed(); }}, 'Remove');
-    if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
-      const mode = h('select', {onchange: (e: any) => { n.t = e.target.value; changed(); }},
+    if (n.t === 'all' || n.t === 'any' || n.t === 'none' || n.t === 'k') {
+      const mode = h('select', {onchange: (e: any) => { n.t = e.target.value; if (n.t === 'k') n.k ??= Math.min(2, Math.max(1, n.c.length)); changed(); }},
         h('option', {value: 'all', selected: n.t === 'all'}, 'all of these'), h('option', {value: 'any', selected: n.t === 'any'}, 'any of these'),
+        h('option', {value: 'k', selected: n.t === 'k'}, 'at least some of these (ranked)'),
         h('option', {value: 'none', selected: n.t === 'none'}, 'none of these'));
       const kids = h('div', {class: 'children'}, ...n.c.map((c: any) => nodeEl(c, n, depth + 1)));
       if (!n.c.length) kids.append(h('p', {class: 'note'}, 'No conditions yet.'));
       const add = (x: any) => () => { n.c.push(Q.normalise(x)); changed(); };
       scope = n.id;
       return h('fieldset', {class: 'cond group'}, h('legend', {}, depth ? 'Group' : 'Find seeds with'),
-        field('Match', mode), kids,
+        field('Match', mode), n.t === 'k' && field('At least', num(n.k, 1, Math.max(1, n.c.length), v => { n.k = v; changed(); })), kids,
         h('div', {class: 'tools'},
           h('button', {class: 'btn', type: 'button', onclick: add({t: 's', s: 'village', n: 1, r: 500, at: 's'})}, '+ Structure'),
           h('button', {class: 'btn', type: 'button', onclick: add({t: 'b', b: ['plains'], m: 'near', r: 500, at: 's'})}, '+ Biome'),
@@ -575,13 +576,17 @@ const slug = 'seed-finder';
       const S = i.id && Q.STRUCTURES.find((s: any) => s.ids?.length === 1 && 'minecraft:' + s.ids[0] === i.id);
       const what = i.kind === 'biome' ? Q.biomeLabel(i.biome) : S ? S.label : i.label;
       const dist = i.area ? ` · ${nf.format(i.area)} blocks²` : i.d != null ? ` · ${nf.format(i.d)} blocks away` : '';
-      return h('li', {}, `${what} at `, h('a', {href: explorer(r.seed, i.x, i.z, i.dim)}, `${i.x}, ${i.z}`), (i.dim !== 'overworld' ? ` (${Q.DIM_LABEL[i.dim]})` : '') + dist);
+      return h('li', {}, `${what} at `, h('a', {href: explorer(r.seed, i.x, i.z, i.dim)}, `${i.x}, ${i.z}`), (i.dim && i.dim !== 'overworld' ? ` (${Q.DIM_LABEL[i.dim]})` : '') + dist);
     });
     lines.unshift(h('li', {}, 'Spawn chunk from ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
+    // a query with an "at least" group: its score, and the best first
+    if (r.score) lines.unshift(h('li', {class: 'score'}, h('strong', {}, `Score ${r.score.got} of ${r.score.of}`), ' (how many of the “at least” conditions it has)'));
     const copy = h('button', {class: 'btn', type: 'button', onclick: async (e: any) => { try { await navigator.clipboard.writeText(r.seed); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select the seed to copy'; } setTimeout(() => { e.target.textContent = 'Copy seed'; }, 1500); }}, 'Copy seed');
-    $('results').append(h('li', {class: 'result'},
+    const li = h('li', {class: 'result', 'data-score': r.score?.got ?? 0},
       h('div', {class: 'seed'}, r.seed), h('ul', {}, ...lines),
-      h('div', {class: 'row'}, h('a', {class: 'btn primary', href: explorer(r.seed, (ow ?? {x: r.spawn[0]}).x, (ow ?? {z: r.spawn[1]}).z)}, 'Open in Explorer'), copy)));
+      h('div', {class: 'row'}, h('a', {class: 'btn primary', href: explorer(r.seed, (ow ?? {x: r.spawn[0]}).x, (ow ?? {z: r.spawn[1]}).z)}, 'Open in Explorer'), copy));
+    const below = r.score ? [...$('results').children].find(e => Number((e as HTMLElement).dataset.score) < r.score.got) : null;
+    $('results').insertBefore(li, below ?? null);
   }
 
   render();

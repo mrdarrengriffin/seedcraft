@@ -3,6 +3,7 @@
 //
 // A query is a tree:
 //   {t: 'all' | 'any' | 'none', c: [node…]}                    every / at least one / none of the conditions
+//   {t: 'k', k, c: [node…]}                                     at least k of the conditions (a match's score: how many hold)
 //   {t: 's', id, s, n, r, at}                                   at least n of structure s within r blocks of `at`
 //   {t: 'q', id, s, n, span, r, at}                             n of structure s all within `span` blocks of one spot, that
 //                                                               spot within r blocks of `at` (quad witch huts: n 4, span 128)
@@ -62,9 +63,9 @@ export function normalise(q, budget = {n: LIMITS.nodes}, seen = new Set()) {
     const id = typeof q.id === 'string' && /^[a-z0-9]{1,8}$/.test(q.id) && !seen.has(q.id) ? q.id : newId();
     seen.add(id);
     const at = normAt(q.at);
-    if (q.t === 'all' || q.t === 'any' || q.t === 'none') {
+    if (q.t === 'all' || q.t === 'any' || q.t === 'none' || q.t === 'k') {
         const c = (Array.isArray(q.c) ? q.c : []).map(x => normalise(x, budget, seen)).filter(Boolean);
-        return {t: q.t, id, c};
+        return q.t === 'k' ? {t: 'k', id, k: clamp(q.k, [1, Math.max(1, c.length)], 1), c} : {t: q.t, id, c};
     }
     if (q.t === 's' || q.t === 'q') {
         const s = STRUCTURE_BY_KEY[q.s] ? q.s : 'village';
@@ -125,8 +126,8 @@ export function atWords(at, byId, dim = 'overworld') {
 }
 /** One plain sentence for a node. byId: id → node (for references). */
 export function describe(n, byId) {
-    if (n.t === 'all' || n.t === 'any' || n.t === 'none') {
-        const w = {all: 'All of', any: 'Any of', none: 'None of'}[n.t];
+    if (n.t === 'all' || n.t === 'any' || n.t === 'none' || n.t === 'k') {
+        const w = n.t === 'k' ? `At least ${n.k} of` : {all: 'All of', any: 'Any of', none: 'None of'}[n.t];
         const low = t => /^(A|An) /.test(t) ? t[0].toLowerCase() + t.slice(1) : t;
         return `${w}: ${n.c.map(c => low(describe(c, byId))).join('; ') || 'nothing yet'}`;
     }
@@ -154,7 +155,7 @@ export function decodeQuery(text) {
         const s = atob(String(text).replace(/-/g, '+').replace(/_/g, '/'));
         const q = normalise(JSON.parse(new TextDecoder().decode(Uint8Array.from(s, c => c.charCodeAt(0)))));
         if (!q) return null;
-        return q.t === 'all' || q.t === 'any' || q.t === 'none' ? q : {t: 'all', id: newId(), c: [q]};
+        return q.t === 'all' || q.t === 'any' || q.t === 'none' || q.t === 'k' ? q : {t: 'all', id: newId(), c: [q]};
     } catch { return null; }
 }
 
@@ -172,4 +173,13 @@ export const PRESETS = [
         q: {t: 'all', c: [{t: 's', s: 'fortress', n: 1, r: 200, at: 'o'}, {t: 's', s: 'bastion', n: 1, r: 200, at: 'o'},
             {t: 's', s: 'village', n: 1, r: 250, at: 's'}, {t: 's', s: 'ruined_portal', n: 1, r: 250, at: 's'}]}},
 ];
+// Manhunt (one runner, several hunters): variety and places to hide or ambush packed round spawn, and a stronghold to reach.
+// Seeds are ranked by how many of the "at least" conditions they have (search.js: a match's score).
+const near = (b, r = 600) => ({t: 'b', b, m: 'near', r, at: 's'}), by = (s, r = 400) => ({t: 's', s, n: 1, r, at: 's'});
+PRESETS.push({key: 'manhunt', label: 'Manhunt', score: true,
+    blurb: 'For a Manhunt: a stronghold within 2,000 blocks of spawn, and at least 5 of these near spawn: mushroom fields, badlands, ice spikes, jungle or a cherry grove within 600 blocks; a village, a ruined portal, a shipwreck, a desert or jungle temple, or a pillager outpost within 400. Ranked by how many it has.',
+    q: {t: 'all', c: [by('stronghold', 2000), {t: 'k', k: 5, c: [
+        near(['mushroom_fields']), near(['badlands', 'eroded_badlands', 'wooded_badlands']), near(['ice_spikes']),
+        near(['jungle', 'bamboo_jungle', 'sparse_jungle']), near(['cherry_grove']),
+        by('village'), by('ruined_portal'), by('shipwreck'), {t: 'any', c: [by('desert_pyramid'), by('jungle_pyramid')]}, by('pillager_outpost')]}]}});
 export const preset = key => { const p = PRESETS.find(x => x.key === key); return p ? normalise(structuredClone(p.q)) : null; };
