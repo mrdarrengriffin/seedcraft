@@ -121,7 +121,11 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .site-bar .wrap { height: 100%; display: flex; align-items: center; gap: var(--s2); }
 .site-brand { display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s2) 0 var(--s1); margin-left: calc(-1 * var(--s1));
   color: var(--text-strong); text-decoration: none; border-radius: var(--radius); white-space: nowrap; }
-.site-brand:hover { background: var(--surface-hover); }
+.site-brand:hover, .site-brand[aria-expanded="true"] { background: var(--surface-hover); }
+/* the brand is the tools menu's button (src/components/ToolsMenu.astro), as in the Explorer: a caret says it opens */
+button.site-brand { border: 0; background: none; font: inherit; cursor: pointer; }
+.site-brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.site-brand:hover .caret, .site-brand[aria-expanded="true"] .caret { border-color: var(--text); }
 .wordmark { display: inline-flex; align-items: center; }
 .wordmark canvas { display: block; flex: none; }
 .wordmark .txt { font-weight: 700; }   /* until the pixel font is drawn, and without JavaScript */
