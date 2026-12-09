@@ -387,6 +387,8 @@ public final class SeedcraftLive extends JavaPlugin {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockExplodeEvent e) { cut(e.getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(EntityExplodeEvent e) { cut(e.getLocation().getBlock()); e.blockList().forEach(SeedcraftLive.this::mark); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFromToEvent e) { mark(e.getToBlock()); }
+        // a flowing fluid's level changing, down to drying up: water and lava draining away after their source goes, as it happens
+        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(org.bukkit.event.block.FluidLevelChangeEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFormEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockFadeEvent e) { mark(e.getBlock()); }
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) void on(BlockBurnEvent e) { mark(e.getBlock()); }
