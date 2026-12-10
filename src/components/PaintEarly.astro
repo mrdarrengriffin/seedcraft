@@ -1,7 +1,14 @@
 ---
 // Puts on what the last page dressed itself in (src/lib/paint-cache.ts) before this page's first paint. In every page's <head>,
 // straight after the viewport meta: src/layouts/Site.astro and the Explorer's shell (src/pages/explorer/index.astro).
+// Also marks a page that another site shows in an iframe (html.framed), for the top bar's labelled tip-jar button.
 ---
+<script is:inline>
+  // Shown inside another site's iframe: html.framed turns the top bar's coffee icon into a labelled "Buy me a coffee" button
+  // (site.css, demo/ui.css), set here so the first paint already has it. Comparing the windows is allowed across origins;
+  // if even that throws, the page is framed.
+  try { if (window.self !== window.top) document.documentElement.classList.add('framed'); } catch { document.documentElement.classList.add('framed'); }
+</script>
 <script is:inline>
   // What the last page dressed itself in (src/lib/paint-cache.ts), put on before this page's first paint: the game's GUI
   // sprites, the pixel fonts, the icons and the wordmark. Without it every page first painted plain, then swapped (and text
