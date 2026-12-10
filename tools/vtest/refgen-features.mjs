@@ -4,6 +4,7 @@
 // Waits until every requested chunk is saved at status minecraft:full (re-saving periodically), then stops the server.
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 import { readChunk } from '../anvil.mjs';
+import { parseFlatString } from '../../demo/flat-string.js';
 import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
 const tools = TOOLS;
 const [seed, name, stripArg, ...rectArgs] = process.argv.slice(2);
@@ -17,7 +18,15 @@ fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'on
   // LEVEL_TYPE=large_biomes | amplified: the world type (world preset) the server makes the world with
   ...(process.env.LEVEL_TYPE ? [`level-type=minecraft\\:${process.env.LEVEL_TYPE}`] : []),
   // FLAT_PRESET=snowy_kingdom (with LEVEL_TYPE=flat): that flat_level_generator_preset's settings as the server's generator-settings
-  ...(process.env.FLAT_PRESET ? [`generator-settings=${JSON.stringify(JSON.parse(fs.readFileSync(path.join(tools, `vanilla/data/minecraft/worldgen/flat_level_generator_preset/${process.env.FLAT_PRESET}.json`), 'utf8')).settings)}`] : [])].join('\n') + '\n');
+  ...(process.env.FLAT_PRESET ? [`generator-settings=${JSON.stringify(JSON.parse(fs.readFileSync(path.join(tools, `vanilla/data/minecraft/worldgen/flat_level_generator_preset/${process.env.FLAT_PRESET}.json`), 'utf8')).settings)}`] : []),
+  // FLAT_STRING=<the game's Superflat string> (with LEVEL_TYPE=flat): the settings the game's Presets screen makes from it in a
+  // new Superflat world: its layers (as the game keeps them, uncut) and biome, the world type's own structures, no features
+  ...(process.env.FLAT_STRING ? [`generator-settings=${flatStringJson(process.env.FLAT_STRING)}`] : [])].join('\n') + '\n');
+function flatStringJson(text) {
+  const p = parseFlatString(text), own = JSON.parse(fs.readFileSync(path.join(tools, 'vanilla/data/minecraft/worldgen/world_preset/flat.json'), 'utf8')).dimensions['minecraft:overworld'].generator.settings;
+  if (p.gameDefault) throw new Error('the game ignores this string: ' + p.problems.map(q => q.text).join(' '));
+  return JSON.stringify({ ...own, layers: p.layers, biome: p.biome });
+}
 if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');
   const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');
