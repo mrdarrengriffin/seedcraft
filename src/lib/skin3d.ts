@@ -58,12 +58,16 @@ export function normaliseSkin(img: CanvasImageSource & {width: number; height: n
     return c;
 }
 
+// The texture position is interpolated at the centroid: with multisampling, a pixel only partly covered by a face otherwise
+// takes it at the pixel's centre, which can lie off the face; for a face seen nearly edge-on (the hat's sides, the bottoms of
+// the hat and sleeves) that lands far outside the face's texture rectangle, on another part's pixels, and showed as dashed
+// lines floating beside the head and level with the shoulders (#62). Full precision, so the 0.01 px inset in box() holds.
 const VS = `#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) in float shade;
-uniform mat4 mvp; uniform mat4 model; out vec2 vUv; out float vShade;
+uniform mat4 mvp; uniform mat4 model; centroid out vec2 vUv; out float vShade;
 void main() { vUv = uv; vShade = shade; gl_Position = mvp * model * vec4(p, 1.0); }`;
 const FS = `#version 300 es
-precision mediump float; in vec2 vUv; in float vShade; uniform sampler2D tex; uniform bool outer; out vec4 o;
+precision highp float; centroid in vec2 vUv; in float vShade; uniform sampler2D tex; uniform bool outer; out vec4 o;
 void main() { vec4 c = texture(tex, vUv); if (outer && c.a < 0.5) discard; o = vec4(c.rgb * vShade, 1.0); }`;
 
 // ---- tiny matrix helpers (column-major) ----
