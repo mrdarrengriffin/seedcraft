@@ -12,7 +12,8 @@ const faces = (mirror = false) => {
     const out: {p: number[]; uv: number[]}[][] = [];
     for (let f = 0; f < 6; f++) {
         const tri = t.slice(f * 36, f * 36 + 36), pts: {p: number[]; uv: number[]}[] = [];
-        for (let i = 0; i < 6; i++) pts.push({p: tri.slice(i * 6, i * 6 + 3), uv: tri.slice(i * 6 + 3, i * 6 + 5).map(x => x * W)});
+        // (rounded: each face's texture rectangle is pulled in by a hundredth of a pixel at its edges)
+        for (let i = 0; i < 6; i++) pts.push({p: tri.slice(i * 6, i * 6 + 3), uv: tri.slice(i * 6 + 3, i * 6 + 5).map(x => Math.round(x * W))});
         out.push(pts);
     }
     return out;   // front, back, right, left, top, bottom

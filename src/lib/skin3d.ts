@@ -103,10 +103,13 @@ export function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d:
     ];
     if (mirror) { const t = faces[2][1]; faces[2][1] = faces[3][1]; faces[3][1] = t; }
     const out: number[] = [];
+    // each face's texture rectangle pulled in by a hundredth of a pixel: at a face's very edge the GPU can otherwise sample the
+    // neighbouring pixel in the skin file (another part's), which shows as thin wrong-coloured lines along the edges (#62)
+    const ix = 0.01 / tw, iy = 0.01 / th;
     for (const [c, [fu, fv, fw, fh], sh] of faces) {
-        let [l, r] = [fu / tw, (fu + fw) / tw];
+        let [l, r] = [fu / tw + ix, (fu + fw) / tw - ix];
         if (mirror) [l, r] = [r, l];
-        const t = fv / th, bt = (fv + fh) / th;
+        const t = fv / th + iy, bt = (fv + fh) / th - iy;
         const uv = [[l, t], [r, t], [r, bt], [l, bt]];
         for (const i of [0, 1, 2, 0, 2, 3]) {
             const p = c[i];
