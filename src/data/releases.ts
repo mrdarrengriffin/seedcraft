@@ -74,7 +74,7 @@ export const RELEASES: Release[] = [
             {title: 'Skins look right from every side', tool: 'skin', refs: [62, 63, 65],
                 tryUrl: '/skin/#name=MrDarrenGriffin',
                 text: 'In the 3D skin viewer the underside of the head, arms and legs is the right way round, as in the game, and the stray lines along the edges of the head and shoulders are gone. Reported by a player on GitHub.'},
-            {title: 'Share exactly what you're looking at', tool: 'explorer', refs: [46],
+            {title: "Share exactly what you're looking at", tool: 'explorer', refs: [46],
                 text: 'The Explorer\'s link now follows the map and camera as you move. Send it to a friend and they see exactly what you see, from the same spot and angle, fly camera included; refreshing the page brings you back there too.'},
             {title: 'Dungeons that might not be there', tool: 'explorer', refs: [61],
                 text: 'A few dungeons only appear if the game happens to generate the chunks around them in a certain order. The Explorer and Search my seed now say these "may not be there" instead of promising them.'},
