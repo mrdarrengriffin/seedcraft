@@ -8,6 +8,7 @@
 // is deleted as soon as it's read back.
 import {setMarkers} from './markers.js';
 import {flatParams, flatSpecOf} from './exact.js';
+import {flatString, flatLinkSettings} from './flat-string.js';
 import {track} from './track.js';
 import {currentSpawn} from './spawn-layer.js';
 
@@ -58,8 +59,10 @@ async function open(s, from) {
     const version = !exactVersion(s.version) || sameGen ? null : s.version;
     // the world type, when it's one the Explorer makes
     const type = TYPES[s.worldType] ? s.worldType : 'normal', biome = type === 'single_biome' ? s.biome.replace(/^minecraft:/, '') : null;
-    // superflat: the save's own layers, biome and structures (exact.js flatParams: &layers=…)
-    const flat = type === 'flat' && s.flat ? flatParams({settings: s.flat}) : '';
+    // superflat: the save's own layers, biome and structures (exact.js flatParams: &layers=…; the layers the world builds, up to
+    // its height), and its Superflat string for the View panel's box (ui.js), which reads it after the reload
+    const flat = type === 'flat' && s.flat ? flatParams({settings: flatLinkSettings(s.flat, {...s.flat, structures: s.flat.structure_overrides})}) : '';
+    if (flat) try { sessionStorage.setItem('seedcraft-flat-string', JSON.stringify({text: flatString(s.flat), link: flat, from: 'save'})); } catch { /* private mode */ }
     const typeChanges = type !== (params.get('type') ?? 'normal') || (biome && biome !== (params.get('biome') ?? 'plains'))
         || (type === 'flat' && flat !== flatParams(flatSpecOf(params)));
     // where to look: the singleplayer player, else the first player in the Overworld (else anywhere), else the spawn
@@ -100,6 +103,7 @@ function show(s, open = true) {
     if (s.version && !exactVersion(s.version)) text += ` The Explorer generates 26.3 and 26.4 worlds, so the map shows this seed as 26.x makes it: it won't match a world saved in ${s.version}.`;
     if (!s.players.length) text += ' No players have joined it yet.';
     for (const w of s.warnings) text += ' ' + w;
+    if (s.worldType === 'flat' && s.flat) text += ` Its Superflat string (also under View, World type): ${flatString(s.flat)}`;
     status(text);
     $('saveBlocksBox').hidden = !(blocks || s.regions); $('saveBlocks').disabled = !blocks; note();
     const sec = $('sec-data'); if (sec && open) sec.open = true;   // the list is in the Game data section

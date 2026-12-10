@@ -8,6 +8,8 @@ import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 import {houseLoader, setHouseFiles} from './house-loader.js';
 import {track} from './track.js';
+import {parseFlatString, flatString, flatLinkSettings, OTHER_BIOMES} from './flat-string.js';
+import {flatParams, flatSpecOf} from './exact.js';
 
 const app = () => globalThis.__app;
 // Superflat's layer choices (#preset): the world type's own (''), then the game's flat_level_generator_presets the Explorer can
@@ -65,7 +67,10 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
     ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option><option value="flat">Superflat</option>')}
     <div id="biomeRow" hidden>${select('singleBiome', 'Biome', '<option value="plains">Plains</option>')}</div>
-    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}</div>
+    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}
+      <form class="field" id="flatStrForm" autocomplete="off" data-tip="The game’s Superflat string, as on its Presets screen: layers from the bottom up (2*minecraft:dirt is two dirt), then ; and the biome. Paste one in, or copy this world’s into the game."><label for="flatStr">String</label><input id="flatStr" type="text" spellcheck="false" autocapitalize="off" placeholder="minecraft:bedrock,2*minecraft:dirt,…"></form>
+      <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
+      <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
     <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
       <button class="btn" id="random2" type="button">Random seed</button></div>
@@ -356,8 +361,8 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; $('flatRow').hidden = sel.value !== 'flat'; };
     // Superflat: the world type's own layers, one of the game's presets, or a world's own (opened from a save: #layers=…)
     const fsel = $('flatPreset'), hp = new URLSearchParams(location.hash.slice(1));
-    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds) or one of the game’s presets.';
-    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('This world’s own', 'custom')); fsel.value = 'custom'; }
+    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds), one of the game’s presets, or your own (a string pasted below, or a world you opened).';
+    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('Custom', 'custom')); fsel.value = 'custom'; }
     else fsel.value = FLAT_PRESETS.some(([v]) => v === hp.get('preset')) ? hp.get('preset') : '';
     showBiome(); fillBiomes();
     const FLAT_KEYS = ['preset', 'layers', 'structures', 'features', 'lakes'];
@@ -372,6 +377,67 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     sel.addEventListener('change', () => { showBiome(); go(); });
     bsel.addEventListener('change', go);
     fsel.addEventListener('change', go);
+    if (sel.value === 'flat') superflatString(FLAT_KEYS);
+}
+// Superflat string (#48, flat-string.js): paste the game's string (its Presets screen) to make that world here, or copy this
+// world's to paste into the game. As in the game, the string sets the layers and biome; structures, features and lakes stay
+// as they are. A pasted world is the #layers=…&biome=… link (exact.js flatParams), so it can be shared; the page reloads with
+// it, and the pasted text and its notes cross that reload in sessionStorage.
+function superflatString(FLAT_KEYS) {
+    const input = $('flatStr'), note = $('flatStrNote'), KEY = 'seedcraft-flat-string';
+    const hp = new URLSearchParams(location.hash.slice(1)), linkNow = hp.has('layers') ? flatParams(flatSpecOf(hp)) : null;
+    let blocks = null, shown = null;   // the game data's blocks (its blockstates files); the string of the world shown
+    addEventListener('app-gamedata', e => {
+        const b = new Set();
+        for (const n of e.detail.files?.keys() ?? []) { const m = /^assets\/minecraft\/blockstates\/(.+)\.json$/.exec(n); if (m && !/^(glow_)?item_frame$/.test(m[1])) b.add('minecraft:' + m[1]); }
+        blocks = b.size ? b : null;
+    });
+    const tell = (problems, ok = '') => {
+        note.textContent = [ok, ...problems.map(p => p.text)].filter(Boolean).join(' ');
+        note.classList.toggle('bad', problems.some(p => p.level === 'error'));
+    };
+    const opts = () => {
+        const ow = new Set((app()?.singleBiomes?.() ?? []).map(([v]) => 'minecraft:' + v));
+        return {blocks, overworld: ow.size ? ow : null, biomes: ow.size ? new Set([...ow, ...OTHER_BIOMES]) : null};
+    };
+    // the world's own string, once the world generator's data is in (a string pasted before the reload: that text, if it's this world)
+    let pasted = null; try { pasted = JSON.parse(sessionStorage.getItem(KEY) ?? 'null'); } catch { /* none */ }
+    const fill = () => {
+        const s = app()?.flatSettings?.(); if (!s) return setTimeout(fill, 300);
+        shown = flatString(s);
+        const norm = l => flatParams(flatSpecOf(new URLSearchParams(String(l).slice(1))));
+        if (pasted?.link && linkNow && norm(pasted.link) === linkNow) {
+            const p = parseFlatString(pasted.text, opts());
+            shown = p.layers ? flatString(p) : shown;
+            if (document.activeElement !== input) input.value = pasted.text;
+            tell(p.problems.filter(q => q.level === 'warn'), pasted.from === 'save' ? 'Your world’s own string.' : 'This is your pasted string’s world.');
+        } else if (document.activeElement !== input && !input.value) input.value = shown;
+    };
+    fill();
+    $('flatStrForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const p = parseFlatString(input.value, opts()), base = app()?.flatSettings?.();
+        if (p.gameDefault || !p.show) return tell(p.problems);
+        if (!base) return tell([{level: 'error', text: 'The world is still loading: try again in a moment.'}]);
+        if (!blocks) return tell([{level: 'error', text: 'The blocks can be checked once the game data has loaded: try again in a moment.'}]);
+        const settings = flatLinkSettings(p, base), link = flatParams({settings});
+        if (!flatSpecOf(new URLSearchParams(link.slice(1)))?.settings) return tell([{level: 'error', text: 'The Explorer can’t show that string’s blocks.'}]);
+        track('Explorer superflat string', {result: p.problems.length ? 'used with notes' : 'used'});
+        if (flatString(settings) === flatString(base)) { shown = flatString(p); return tell(p.problems, 'That’s the world shown now.'); }
+        try { sessionStorage.setItem(KEY, JSON.stringify({text: input.value, link})); } catch { /* private mode: the notes are lost, the world still opens */ }
+        tell(p.problems, 'Making the world…');
+        const q = new URLSearchParams(location.hash.slice(1));
+        FLAT_KEYS.forEach(k => q.delete(k)); q.delete('biome'); q.set('type', 'flat');
+        location.hash = q.toString() + link;   // main.js reloads for new superflat settings
+    });
+    input.addEventListener('focus', () => input.select());   // so a paste replaces the string shown
+    input.addEventListener('paste', () => setTimeout(() => $('flatStrForm').requestSubmit(), 0));
+    $('flatStrCopy').addEventListener('click', async () => {
+        if (!shown) return tell([{level: 'error', text: 'The world is still loading: try again in a moment.'}]);
+        input.value = shown; tell([]);
+        try { await navigator.clipboard.writeText(shown); say('Copied this world’s Superflat string: paste it on the game’s Presets screen'); }
+        catch { input.select(); say('Copy the selected string (Ctrl+C)'); }
+    });
 }
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {
