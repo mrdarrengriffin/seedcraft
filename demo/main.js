@@ -2196,7 +2196,7 @@ function draw3D(c) {
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
     if (found) drawBoxes3D(c, found);
-    if (mapLayers.chunks && !holeTest) drawChunkBorders3D(c);
+    if (mapLayers.chunks && !holeTest) { gpuBegin('chunk borders'); drawChunkBorders3D(c); gpuEnd(); }
 }
 
 // ---- outlines in 3D (finder.js boxes3D: [{boxes: [[x0, y0, z0, x1, y1, z1] inclusive block coords…], color: '#rrggbb', bb}]) ----
@@ -2232,22 +2232,20 @@ function drawBoxes3D(c, list) {
     gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
-// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'), drawn as the game's F3 + G draws them: around the chunk you're in
-// (in fly the camera's; in 3D the one under the view's centre, at the ground there), from the world's bottom to its top build
-// height:
-//   - red, half see-through, 4 px: a post at every chunk corner of the 3 × 3 chunks around it (16 posts, its own included);
-//   - on its walls, 1 px: a post every 2 blocks, cyan where the block number is a multiple of 4, else yellow, and a ring every
-//     2 blocks up, cyan where y is a multiple of 8, else yellow;
-//   - blue, 4 px: its 4 corner posts and a ring at every section boundary (every 16 blocks up);
-//   - blue, 1 px, drawn over everything (not depth-tested): the outline of the 16-block section you're in.
-// The rest are depth-tested like the game's: opaque lines first (writing depth), then the half see-through red ones (not
-// writing it), then the section outline. Lines are a fixed width on screen (screen-space quads, as the game's line shader makes
-// them), pulled 1/256 of the way towards the eye so they win against the block faces they lie on, and cut at the near plane.
-// One instanced draw per group; the instance buffer is rebuilt only when the chunk or section changes.
+// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'): a post at every chunk corner within the render distance (at least
+// 8 chunks each way), from the world's bottom to its top build height, like the corner posts of the game's F3 + G. Red, the
+// game's colour; region corners (every 512 blocks, as on the 2D map) orange and a little thicker; the corners of the chunk
+// you're in (in fly the camera's; in 3D the one under the view's centre) the game's blue and thicker still. Each post has a
+// thin dark edge so it reads on snow too, and fades out towards the edge of the area so the far ones don't clutter (and in 3D,
+// looking down, a little above the ground at its corner).
+// Depth-tested like the game's lines, over a faint pass that isn't, so posts behind trees and hills still show a little. Widths
+// are fixed in screen pixels (screen-space quads, as the game's line shader makes them), pulled 1/256 towards the eye and cut
+// at the near plane. One instanced buffer, rebuilt only when the centre chunk or the render distance changes (or, once a
+// second, while some ground heights are still unknown); 3 draws a frame.
 const WIDE_VS = `#version 300 es
-layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec4 aColor; layout(location=3) in float aWidth;
-uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen; uniform float uPx;
-out vec4 vColor;
+layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec4 aColor; layout(location=3) in float aWidth; layout(location=4) in float aGround;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen; uniform float uPx, uWiden, uAlpha, uFade0, uFade1; uniform vec4 uEdge;
+out vec4 vColor; out float vY; flat out float vGround;
 vec4 clip(vec3 p) { return uVP * vec4((p + uShift) * (1.0 - 1.0 / 256.0), 1.0); }   // camera-relative, pulled towards the eye
 void main() {
   int k = gl_VertexID;   // 2 triangles: (end, side) = (0,-) (1,-) (1,+) (0,-) (1,+) (0,+)
@@ -2259,72 +2257,66 @@ void main() {
   if (b.w < W0) b = mix(b, a, (W0 - b.w) / (a.w - b.w));
   vec3 na = a.xyz / a.w, nb = b.xyz / b.w;
   vec2 dir = (nb.xy - na.xy) * uScreen; dir = length(dir) > 1e-6 ? normalize(dir) : vec2(1.0, 0.0);
-  vec2 off = vec2(-dir.y, dir.x) * aWidth * uPx / uScreen;   // ± width / screen in NDC: the line is width px across
+  vec2 off = vec2(-dir.y, dir.x) * (aWidth + uWiden) * uPx / uScreen;   // ± width / screen in NDC: the line is width px across
   vec4 e = atB ? b : a; vec3 n = atB ? nb : na;
   gl_Position = vec4((n + vec3(off * side, 0.0)) * e.w, e.w);
-  vColor = aColor;
+  vY = atB ? aB.y : aA.y; vGround = aGround;
+  float fade = 1.0 - smoothstep(uFade0, uFade1, length(aA.xz - vec2(8.0)));   // from the centre chunk's middle
+  vColor = uEdge.a > 0.0 ? vec4(uEdge.rgb, uEdge.a * fade) : vec4(aColor.rgb, aColor.a * uAlpha * fade);
 }`;
 const WIDE_FS = `#version 300 es
-precision mediump float; in vec4 vColor; out vec4 o; void main() { o = vColor; }`;
+precision highp float; uniform vec2 uTop; in vec4 vColor; in float vY; flat in float vGround; out vec4 o;
+void main() { float a = vColor.a * (1.0 - smoothstep(vGround + uTop.x, vGround + uTop.y, vY)); if (a <= 0.0) discard; o = vec4(vColor.rgb, a); }`;
 let wideProg = null, wideVao = null, wideBuf = null, borderGeo = null;
-const BORDER_RED = [1, 0, 0, 0.5], BORDER_YELLOW = [1, 1, 0, 1], BORDER_CYAN = [0, 155 / 255, 155 / 255, 1], BORDER_BLUE = [0.25, 0.25, 1, 1];
-function chunkBorderLines(x0, z0, sy, yMin, yMax) {   // world coordinates; groups: opaque, see-through, on top
-    const groups = [[], [], []];
-    const line = (g, ax, ay, az, bx, by, bz, col, w) => groups[g].push(ax - x0, ay, az - z0, bx - x0, by, bz - z0, ...col, w);
-    const post = (g, x, z, col, w) => line(g, x, yMin, z, x, yMax, z, col, w);
-    const ring = (g, y, col, w) => { line(g, x0, y, z0, x0, y, z0 + 16, col, w); line(g, x0, y, z0 + 16, x0 + 16, y, z0 + 16, col, w); line(g, x0 + 16, y, z0 + 16, x0 + 16, y, z0, col, w); line(g, x0 + 16, y, z0, x0, y, z0, col, w); };
-    for (let x = -16; x <= 32; x += 16) for (let z = -16; z <= 32; z += 16) post(1, x0 + x, z0 + z, BORDER_RED, 4);
-    for (let t = 2; t < 16; t += 2) {
-        const col = t % 4 === 0 ? BORDER_CYAN : BORDER_YELLOW;
-        post(0, x0 + t, z0, col, 1); post(0, x0 + t, z0 + 16, col, 1); post(0, x0, z0 + t, col, 1); post(0, x0 + 16, z0 + t, col, 1);
+const POST_RED = [1, 0, 0, 1], POST_ORANGE = [1, 0.6, 0.1, 1], POST_BLUE = [0.25, 0.25, 1, 1];
+function chunkPosts(x0, z0, R, yMin, yMax) {   // relative to (x0, 0, z0); plain posts first, then region corners, then yours
+    const plain = [], region = [], mine = [];
+    let missing = 0;   // posts whose ground height isn't known yet (the map tile not made): the build is redone shortly
+    for (let i = -R; i <= R + 1; i++) for (let j = -R; j <= R + 1; j++) {
+        const x = x0 + i * 16, z = z0 + j * 16;
+        if (Math.abs(x) > BORDER || Math.abs(z) > BORDER) continue;
+        const own = (i === 0 || i === 1) && (j === 0 || j === 1), reg = x % 512 === 0 && z % 512 === 0;
+        const [out, col, w] = own ? [mine, POST_BLUE, 5] : reg ? [region, POST_ORANGE, 4] : [plain, POST_RED, 3];
+        const g = exact ? exactInfo(x, z)?.h : null; if (g == null) missing++;
+        out.push(i * 16, yMin, j * 16, i * 16, yMax, j * 16, ...col, w, g ?? ground);
     }
-    for (let y = yMin; y <= yMax; y += 2) ring(0, y, y % 8 === 0 ? BORDER_CYAN : BORDER_YELLOW, 1);
-    for (const [x, z] of [[0, 0], [0, 16], [16, 0], [16, 16]]) post(0, x0 + x, z0 + z, BORDER_BLUE, 4);
-    for (let y = yMin; y <= yMax; y += 16) ring(0, y, BORDER_BLUE, 4);
-    // the section you're in: a 16-block cube outline
-    const y0 = sy * 16, y1 = y0 + 16;
-    for (const y of [y0, y1]) ring(2, y, BORDER_BLUE, 1);
-    for (const [x, z] of [[0, 0], [0, 16], [16, 0], [16, 16]]) line(2, x0 + x, y0, z0 + z, x0 + x, y1, z0 + z, BORDER_BLUE, 1);
-    return groups;
+    return {data: new Float32Array([...plain, ...region, ...mine]), missing};
 }
 function drawChunkBorders3D(c) {
     if (!wideProg) {
         wideProg = program(WIDE_VS, WIDE_FS); wideVao = gl.createVertexArray(); wideBuf = gl.createBuffer();
         gl.bindVertexArray(wideVao); gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf);
-        const F = 4, stride = 11 * F;
+        const F = 4, stride = 12 * F;
         gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(0, 1);
         gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 3 * F); gl.vertexAttribDivisor(1, 1);
         gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 6 * F); gl.vertexAttribDivisor(2, 1);
         gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 10 * F); gl.vertexAttribDivisor(3, 1);
+        gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 11 * F); gl.vertexAttribDivisor(4, 1);
         gl.bindVertexArray(null);
     }
-    const px = fly ? c.pos[0] : cam.x, py = fly ? c.pos[1] : ground, pz = fly ? c.pos[2] : cam.z;
-    const x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16, sy = Math.floor(py / 16);
-    const yMin = DIMENSION === 'overworld' ? MINY : 0, yMax = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256;   // bottom; top build height + 1
-    const key = x0 + ',' + z0 + ',' + sy + ',' + yMin + ',' + yMax;
-    if (borderGeo?.key !== key) {
-        const groups = chunkBorderLines(x0, z0, sy, yMin, yMax), all = new Float32Array(groups.reduce((n, g) => n + g.length, 0));
-        let o = 0; const counts = groups.map(g => { all.set(g, o); o += g.length; return g.length / 11; });
-        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, all, gl.STATIC_DRAW);
-        borderGeo = {key, x0, z0, counts};
+    const px = fly ? c.pos[0] : cam.x, pz = fly ? c.pos[2] : cam.z, x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16;
+    const R = Math.max(8, opts.radius), yMin = DIMENSION === 'overworld' ? MINY : 0, yMax = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256;
+    const key = x0 + ',' + z0 + ',' + R + ',' + yMin + ',' + yMax;
+    const now = performance.now();
+    if (borderGeo?.key !== key || (borderGeo.missing && now - borderGeo.at > 1000)) {
+        const {data, missing} = chunkPosts(x0, z0, R, yMin, yMax);
+        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        borderGeo = {key, x0, z0, R, n: data.length / 12, missing, at: now};
     }
+    const dpr = devicePixelRatio || 1, U = wideProg.u, far = borderGeo.R * 16;
     gl.useProgram(wideProg.p); gl.bindVertexArray(wideVao);
-    gl.uniformMatrix4fv(wideProg.u.uVP, false, c.VP); gl.uniform3f(wideProg.u.uShift, borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]);
-    gl.uniform2f(wideProg.u.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(wideProg.u.uPx, devicePixelRatio || 1);
-    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    let first = 0;
-    const draw = n => {   // the instances [first, first + n): attributes offset by re-pointing at the instance
-        if (!n) return;
-        const F = 4, stride = 11 * F, at = first * stride;
-        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, at); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, at + 3 * F);
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, at + 6 * F); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, at + 10 * F);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n); stats.calls++; first += n;
-    };
-    const [nOpaque, nSee, nTop] = borderGeo.counts;
-    gl.depthFunc(gl.LEQUAL); gl.depthMask(true); draw(nOpaque);   // opaque lines: depth-tested, writing depth
-    gl.depthMask(false); draw(nSee);                               // the half see-through red posts: tested, not writing
-    gl.disable(gl.DEPTH_TEST); draw(nTop); gl.enable(gl.DEPTH_TEST);   // the section outline: always on top
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]);
+    gl.uniform2f(U.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(U.uPx, dpr);
+    gl.uniform1f(U.uFade0, far * 0.5); gl.uniform1f(U.uFade1, far + 8);
+    // looking down in 3D, each post fades out from a little above the ground at its corner (the map's height there): the full
+    // height would rise into the camera as a starburst. In fly they run the full height, as in the game
+    if (fly) gl.uniform2f(U.uTop, 1e9, 2e9); else gl.uniform2f(U.uTop, 8, 40);
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    const pass = (widen, edge, alpha) => { gl.uniform1f(U.uWiden, widen); gl.uniform4f(U.uEdge, ...edge); gl.uniform1f(U.uAlpha, alpha); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.n); stats.calls++; };
+    gl.disable(gl.DEPTH_TEST); pass(0, [0, 0, 0, 0], 0.15); gl.enable(gl.DEPTH_TEST);   // faint, through everything
+    gl.depthFunc(gl.LEQUAL);
+    pass(2, [0.04, 0.05, 0.08, 0.55], 1);   // a thin dark edge (2 px wider), so posts read on snow and sky
+    pass(0, [0, 0, 0, 0], 1);               // the posts
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
