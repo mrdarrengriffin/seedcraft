@@ -86,7 +86,7 @@ export function parseFlatString(input, {blocks = null, biomes = null, overworld 
         const h = Math.min(height, FLAT_Y_SIZE - used);
         layers.push({block: id, height: h}); used += h;
     });
-    if (oldFormat) err('This looks like a string from before Minecraft 1.13, with numbered blocks: today’s game doesn’t read those. Use block names, such as ' + EXAMPLE);
+    if (oldFormat) err('This looks like a string from before Minecraft 1.13, with numbered blocks: today’s game doesn’t read those. Use block names, such as ' + EXAMPLE + '.');
     if (bad) {
         err('With a mistake in its layers, the game ignores the whole string and makes its default Superflat world (bedrock, two dirt, grass block; plains) instead.');
         return {layers: null, biome: 'minecraft:plains', problems, gameDefault: true, show: false};
