@@ -330,6 +330,21 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .btn.tipjar svg { width: 16px; height: 16px; display: block; }
+/* Inside another site's iframe (html.framed, set before the first paint by src/components/PaintEarly.astro) it becomes a yellow
+   "Buy me a coffee" button with a game-style bevel; where the label doesn't fit the bar, the icon only, kept yellow.
+   The same rules are in src/styles/site.css for the other pages. */
+.tipjar-txt { display: none; }
+html.framed .btn.tipjar { width: auto; gap: 6px; padding: 0 var(--s3) 0 calc((var(--h) - 16px) / 2); font-weight: 600; color: #1d1600;
+  background: #ffdd00; border-color: #6b5a00; box-shadow: inset 0 2px 0 #fff0a0, inset 0 -2px 0 #c7a900; }
+html.framed .btn.tipjar:hover { color: #1d1600; background: #ffe745; border-color: #6b5a00; }
+html.framed .btn.tipjar:active { box-shadow: inset 0 2px 0 #c7a900; }
+html.framed .tipjar-txt { display: inline; }
+/* Where the label doesn't fit: the phone bar below 480 px, and the wide bar below 1100 px. The wide bar has little room to
+   spare below 1300 px, so framed, its "What's new" and game-data chip keep their icons only there, and the seed and "Go to"
+   boxes stay usable. */
+@media (max-width: 1299px) { html.framed:not(.narrow) :is(.wn-btn .wn-txt, #dataChip .label) { display: none; } }
+@media (max-width: 479px) { html.framed .btn.tipjar { width: var(--h); padding: 0; } html.framed .tipjar-txt { display: none; } }
+@media (max-width: 1099px) { html.framed:not(.narrow) .btn.tipjar { width: var(--h); padding: 0; } html.framed:not(.narrow) .tipjar-txt { display: none; } }
 /* a panel section a recent release changed (src/data/releases.ts, via the Explorer page) */
 .tag-new { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
 /* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */

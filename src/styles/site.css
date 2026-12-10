@@ -282,6 +282,19 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .tipjar svg { width: 16px; height: 16px; display: block; }
+/* Inside another site's iframe (html.framed, set before the first paint by src/components/PaintEarly.astro) it becomes a yellow
+   "Buy me a coffee" button with a game-style bevel, so people using Seedcraft there can find it; where the label doesn't fit
+   the bar, the icon only, kept yellow. The same rules are in demo/ui.css for the Explorer. */
+.tipjar-txt { display: none; }
+html.framed .btn.tipjar { width: auto; gap: 6px; padding: 0 var(--s3) 0 calc((var(--h) - 16px) / 2); font-weight: 600; color: #1d1600;
+  background: #ffdd00; border-color: #6b5a00; box-shadow: inset 0 2px 0 #fff0a0, inset 0 -2px 0 #c7a900; }
+html.framed .btn.tipjar:hover { color: #1d1600; background: #ffe745; border-color: #6b5a00; }
+html.framed .btn.tipjar:active { box-shadow: inset 0 2px 0 #c7a900; }
+html.framed .tipjar-txt { display: inline; }
+@media (max-width: 559px) {   /* below this the label would squeeze out the tool's name */
+  html.framed .btn.tipjar { width: var(--h); padding: 0; }
+  html.framed .tipjar-txt { display: none; }
+}
 /* a recent release's tag on a tool card (src/data/releases.ts) */
 .tag.new { color: var(--text-strong); background: #388539; border-color: #388539; }   /* the darker green: white text on it passes contrast */
 
