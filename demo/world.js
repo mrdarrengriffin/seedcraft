@@ -612,12 +612,6 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     // column and its neighbour up to the column's top (the part a coarser far-terrain tile beside it can leave open)
     const colTop = new Int16Array(LAYER).fill(MINY - 1);
     for (let c = 0; c < LAYER; c++) for (let l = Math.min(PH - 1, yMax - MINY + 2); l >= 1; l--) if (SF[vol[c + LAYER * l]] & 1) { colTop[c] = l - 1 + MINY; break; }
-    // the chunk-border sheets in 3D (main.js buildSheets): the top of each column (a full opaque cube or fluid: not leaves or
-    // plants) along this chunk's west and north edges, just inside and just outside. 4 × 16: west in, west out, north in, north out
-    // (MINY - 1: nothing there, or no neighbour data in the padding)
-    const edgeTop = new Int16Array(64);
-    const topOf = c => { for (let l = Math.min(PH - 1, yMax - MINY + 2); l >= 1; l--) { const v = vol[c + LAYER * l]; if ((SF[v] & 1) || SFL[v]) return l - 1 + MINY; } return MINY - 1; };
-    for (let k = 0; k < 16; k++) { edgeTop[k] = topOf(1 + P * (k + 1)); edgeTop[16 + k] = topOf(P * (k + 1)); edgeTop[32 + k] = topOf(k + 1 + P); edgeTop[48 + k] = topOf(k + 1); }
     let lw0 = 0, lw2 = 0;   // the light words of the quad being emitted
     // smooth light for the 4 corners of a face whose light cell is j and in-plane axes (ua, va), corner sides from bits
     const smooth = (j, ua, va, bits) => {
@@ -715,7 +709,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
         if (connSeeds) for (let k = 0, n = Math.min(connSeeds.length, ring.padConn.length); k < n; k++) ring.padConn[k] |= connSeeds[k];   // (settles, as the light)
     }
     const {faces, off} = opaque.sorted(caves ? ALL_KEYS : GROUPS * SECTIONS);
-    return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring, edgeTop};
+    return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
 }
 
 // ---- the visitor's own save (save-blocks.js, "Show my world's blocks") -----------------------------------------------------
@@ -965,16 +959,16 @@ async function runJob0(world, m) {
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL, !!m.caves, m.connSeeds ?? null), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
-        const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.edgeTop.buffer, r.ring.inner.buffer, r.ring.pad.buffer, ...(r.ring.innerConn ? [r.ring.innerConn.buffer, r.ring.padConn.buffer] : [])];
+        const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer, ...(r.ring.innerConn ? [r.ring.innerConn.buffer, r.ring.padConn.buffer] : [])];
         if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
-        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, edgeTop: r.edgeTop, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
     }
     if (m.type === 'terrain') {   // exact, progressive 3D: the terrain stage of a chunk, meshed (shown until its final chunk arrives)
         const g = world.terrainPadded(m.cx, m.cz); checkStale(world);
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, !!m.caves), t2 = performance.now();
-        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, edgeTop: r.edgeTop, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
-            transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.edgeTop.buffer]};
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
+            transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer]};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
         const f = world.chunk(m.cx, m.cz), edges = world.takeEdges();

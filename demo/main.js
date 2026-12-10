@@ -551,11 +551,10 @@ const FACE_VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
 uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
-uniform vec2 uGridOff;   // the camera's x, z mod 512: pos.xz + this is the world position mod 512 (chunk borders)
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
-out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; out vec2 vGrid; flat out int vHi;
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
@@ -599,20 +598,13 @@ void main() {
   vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
   vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
-  vY = pos.y; vGrid = pos.xz + uGridOff;
+  vY = pos.y;
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide, uChunkLines, uSkyTop;
-in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; in vec2 vGrid; flat in int vHi; out vec4 o;
-// how much a pixel lies on a line every so many blocks, px pixels wide; only along the axes a face runs (a face lying in a
-// border's plane isn't painted whole)
-float gridLine(vec2 w, float every, float px) {
-  vec2 m = mod(vGrid, every), d = min(m, every - m) / max(w, vec2(1e-6)), along = step(max(vec2(2e-3), 0.03 * max(w.x, w.y)), w);
-  vec2 l = along * (1.0 - smoothstep(px * 0.5, px * 0.5 + 1.0, d));
-  return max(l.x, l.y);
-}
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
   return mix(b, 1.0 - g * g * g * g, 0.5);
@@ -635,17 +627,6 @@ void main() {
     light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
   }
   vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
-  if (uChunkLines > 0.0) {   // chunk borders on the terrain (ui.js 'Chunk borders'), faded out where chunks get under ~8 px; region borders stronger
-    // only on the top surface: faces looking up (the camera is above every up face it sees: the opaque pass culls back faces)
-    // with open sky over them (full sky light; uSkyTop < 0 where there's no sky: the nether, the end). Where the ground drops
-    // along a border, a see-through sheet shows it instead (drawChunkSheets)
-    vec3 p3 = vec3(vGrid.x, vY, vGrid.y), n = cross(dFdx(p3), dFdy(p3));
-    if (abs(n.y) > 0.9 * length(n) && vY < 0.0 && (vSL.x < 0.0 || vSL.x >= uSkyTop)) {
-      vec2 w = fwidth(vGrid); float far = max(w.x, w.y);
-      c = mix(c, vec3(1.0, 0.86, 0.36), 0.85 * gridLine(w, 16.0, 1.5) * clamp((16.0 / far - 8.0) / 8.0, 0.0, 1.0));
-      c = mix(c, vec3(1.0, 0.55, 0.16), 0.95 * gridLine(w, 512.0, 3.0));
-    }
-  }
   o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
 }`;
 const SURF_VS = `#version 300 es
@@ -914,7 +895,6 @@ const edgeStore = new Map(), mapInfo = new Map(), pendingGen = new Set();   // e
 // chunks: what's on the GPU, final chunks and (progressive 3D) terrain-stage stand-ins ({terrain: true}); light across edges
 // (relightSeeds) only ever looks at final chunks
 const chunks = new Map(), chunkAt = (cx, cz) => { const c = chunks.get(cx + ',' + cz); return c?.terrain ? undefined : c; }, hasFinal = k => { const c = chunks.get(k); return !!c && !c.terrain; };
-let sheetsDirty = true;   // the chunk-border sheets (drawChunkSheets) need rebuilding: chunks came or went
 const pendingTerrain = new Set(), terrainSkip = new Set();
 let saveBlocks = null, saveGen = 0;   // the visitor's save whose blocks are shown (setSaveBlocks)
 const pendingSaved = new Set();
@@ -990,7 +970,7 @@ function sortTranslucent(m, lx, ly, lz) {
     return n;
 }
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
-function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); sheetsDirty = true; }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
@@ -1015,8 +995,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, edgeTop: d.edgeTop ?? null});
-        sheetsDirty = true;
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -2138,7 +2117,6 @@ function draw3D(c) {
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
     gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
-    gl.uniform1f(U.uChunkLines, mapLayers.chunks && !holeTest ? 1 : 0); gl.uniform1f(U.uSkyTop, DIMENSION === 'overworld' && !sliced ? 13.5 : -1); gl.uniform2f(U.uGridOff, ((c.pos[0] % 512) + 512) % 512, ((c.pos[2] % 512) + 512) % 512);
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
@@ -2218,7 +2196,7 @@ function draw3D(c) {
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
     if (found) drawBoxes3D(c, found);
-    if (mapLayers.chunks && !holeTest) { gpuBegin('chunk borders'); drawChunkSheets(c); if (c.fly) drawChunkBorders3D(c); gpuEnd(); }
+    if (mapLayers.chunks && !holeTest) drawChunkBorders3D(c);
 }
 
 // ---- outlines in 3D (finder.js boxes3D: [{boxes: [[x0, y0, z0, x1, y1, z1] inclusive block coords…], color: '#rrggbb', bb}]) ----
@@ -2254,130 +2232,100 @@ function drawBoxes3D(c, list) {
     gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
-// ---- chunk borders in fly (ui.js 'Chunk borders'), as the game's F3 + G: a red line up each chunk corner around you, and on
-// the chunk you're in its corners and a ring at each 16-block section in blue, its walls marked every 2 blocks in yellow. (In
-// 3D and fly the terrain itself is lined too: FACE_FS uChunkLines. From above in 3D these posts only read as a tangle, so
-// they're fly only.) A few thousand floats a frame, camera-relative, in one buffer: 6 draws.
-let chunkLineData = null;
+// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'), drawn as the game's F3 + G draws them: around the chunk you're in
+// (in fly the camera's; in 3D the one under the view's centre, at the ground there), from the world's bottom to its top build
+// height:
+//   - red, half see-through, 4 px: a post at every chunk corner of the 3 × 3 chunks around it (16 posts, its own included);
+//   - on its walls, 1 px: a post every 2 blocks, cyan where the block number is a multiple of 4, else yellow, and a ring every
+//     2 blocks up, cyan where y is a multiple of 8, else yellow;
+//   - blue, 4 px: its 4 corner posts and a ring at every section boundary (every 16 blocks up);
+//   - blue, 1 px, drawn over everything (not depth-tested): the outline of the 16-block section you're in.
+// The rest are depth-tested like the game's: opaque lines first (writing depth), then the half see-through red ones (not
+// writing it), then the section outline. Lines are a fixed width on screen (screen-space quads, as the game's line shader makes
+// them), pulled 1/256 of the way towards the eye so they win against the block faces they lie on, and cut at the near plane.
+// One instanced draw per group; the instance buffer is rebuilt only when the chunk or section changes.
+const WIDE_VS = `#version 300 es
+layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec4 aColor; layout(location=3) in float aWidth;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen; uniform float uPx;
+out vec4 vColor;
+vec4 clip(vec3 p) { return uVP * vec4((p + uShift) * (1.0 - 1.0 / 256.0), 1.0); }   // camera-relative, pulled towards the eye
+void main() {
+  int k = gl_VertexID;   // 2 triangles: (end, side) = (0,-) (1,-) (1,+) (0,-) (1,+) (0,+)
+  bool atB = k == 1 || k == 2 || k == 4; float side = (k == 2 || k == 4 || k == 5) ? 1.0 : -1.0;
+  vec4 a = clip(aA), b = clip(aB);
+  const float W0 = 0.01;   // cut at the near plane, in clip space
+  if (a.w < W0 && b.w < W0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); vColor = vec4(0.0); return; }
+  if (a.w < W0) a = mix(a, b, (W0 - a.w) / (b.w - a.w));
+  if (b.w < W0) b = mix(b, a, (W0 - b.w) / (a.w - b.w));
+  vec3 na = a.xyz / a.w, nb = b.xyz / b.w;
+  vec2 dir = (nb.xy - na.xy) * uScreen; dir = length(dir) > 1e-6 ? normalize(dir) : vec2(1.0, 0.0);
+  vec2 off = vec2(-dir.y, dir.x) * aWidth * uPx / uScreen;   // ± width / screen in NDC: the line is width px across
+  vec4 e = atB ? b : a; vec3 n = atB ? nb : na;
+  gl_Position = vec4((n + vec3(off * side, 0.0)) * e.w, e.w);
+  vColor = aColor;
+}`;
+const WIDE_FS = `#version 300 es
+precision mediump float; in vec4 vColor; out vec4 o; void main() { o = vColor; }`;
+let wideProg = null, wideVao = null, wideBuf = null, borderGeo = null;
+const BORDER_RED = [1, 0, 0, 0.5], BORDER_YELLOW = [1, 1, 0, 1], BORDER_CYAN = [0, 155 / 255, 155 / 255, 1], BORDER_BLUE = [0.25, 0.25, 1, 1];
+function chunkBorderLines(x0, z0, sy, yMin, yMax) {   // world coordinates; groups: opaque, see-through, on top
+    const groups = [[], [], []];
+    const line = (g, ax, ay, az, bx, by, bz, col, w) => groups[g].push(ax - x0, ay, az - z0, bx - x0, by, bz - z0, ...col, w);
+    const post = (g, x, z, col, w) => line(g, x, yMin, z, x, yMax, z, col, w);
+    const ring = (g, y, col, w) => { line(g, x0, y, z0, x0, y, z0 + 16, col, w); line(g, x0, y, z0 + 16, x0 + 16, y, z0 + 16, col, w); line(g, x0 + 16, y, z0 + 16, x0 + 16, y, z0, col, w); line(g, x0 + 16, y, z0, x0, y, z0, col, w); };
+    for (let x = -16; x <= 32; x += 16) for (let z = -16; z <= 32; z += 16) post(1, x0 + x, z0 + z, BORDER_RED, 4);
+    for (let t = 2; t < 16; t += 2) {
+        const col = t % 4 === 0 ? BORDER_CYAN : BORDER_YELLOW;
+        post(0, x0 + t, z0, col, 1); post(0, x0 + t, z0 + 16, col, 1); post(0, x0, z0 + t, col, 1); post(0, x0 + 16, z0 + t, col, 1);
+    }
+    for (let y = yMin; y <= yMax; y += 2) ring(0, y, y % 8 === 0 ? BORDER_CYAN : BORDER_YELLOW, 1);
+    for (const [x, z] of [[0, 0], [0, 16], [16, 0], [16, 16]]) post(0, x0 + x, z0 + z, BORDER_BLUE, 4);
+    for (let y = yMin; y <= yMax; y += 16) ring(0, y, BORDER_BLUE, 4);
+    // the section you're in: a 16-block cube outline
+    const y0 = sy * 16, y1 = y0 + 16;
+    for (const y of [y0, y1]) ring(2, y, BORDER_BLUE, 1);
+    for (const [x, z] of [[0, 0], [0, 16], [16, 0], [16, 16]]) line(2, x0 + x, y0, z0 + z, x0 + x, y1, z0 + z, BORDER_BLUE, 1);
+    return groups;
+}
 function drawChunkBorders3D(c) {
-    if (!lineProg) { lineProg = program(LINE_VS, LINE_FS); lineVao = gl.createVertexArray(); lineBuf = gl.createBuffer(); }
-    const fx = c.pos[0], fz = c.pos[2], ccx = Math.floor(fx / 16), ccz = Math.floor(fz / 16);
-    const y0 = DIMENSION === 'overworld' ? MINY : 0, y1 = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256, R = 6;   // chunks each way
-    const nCorner = (2 * R + 2) ** 2, nWall = 4 * 8 + 4 * ((y1 - y0) / 2 + 1);
-    if (!chunkLineData || chunkLineData.length < (nCorner + nWall) * 6) chunkLineData = new Float32Array((nCorner + nWall) * 6);
-    const v = chunkLineData, px = c.pos[0], py = c.pos[1], pz = c.pos[2];
-    let o = 0;
-    const seg = (ax, ay, az, bx, by, bz) => { v[o++] = ax - px; v[o++] = ay - py; v[o++] = az - pz; v[o++] = bx - px; v[o++] = by - py; v[o++] = bz - pz; };
-    const groups = [];   // [first vertex, count, r, g, b]
-    let start = 0;
-    const end = (r, g, b) => { groups.push([start, o / 3 - start, r, g, b]); start = o / 3; };
-    const x0 = ccx * 16, z0 = ccz * 16, x1 = x0 + 16, z1 = z0 + 16;
-    for (let i = -R; i <= R + 1; i++) for (let j = -R; j <= R + 1; j++) {   // other chunks' corners
-        const x = (ccx + i) * 16, z = (ccz + j) * 16;
-        if ((x === x0 || x === x1) && (z === z0 || z === z1)) continue;
-        if (Math.abs(x) > BORDER || Math.abs(z) > BORDER) continue;
-        seg(x, y0, z, x, y1, z);
+    if (!wideProg) {
+        wideProg = program(WIDE_VS, WIDE_FS); wideVao = gl.createVertexArray(); wideBuf = gl.createBuffer();
+        gl.bindVertexArray(wideVao); gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf);
+        const F = 4, stride = 11 * F;
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0); gl.vertexAttribDivisor(0, 1);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 3 * F); gl.vertexAttribDivisor(1, 1);
+        gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 6 * F); gl.vertexAttribDivisor(2, 1);
+        gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 10 * F); gl.vertexAttribDivisor(3, 1);
+        gl.bindVertexArray(null);
     }
-    end(1, 0.25, 0.2);
-    for (let t = 2; t < 16; t += 2) { seg(x0 + t, y0, z0, x0 + t, y1, z0); seg(x0 + t, y0, z1, x0 + t, y1, z1); seg(x0, y0, z0 + t, x0, y1, z0 + t); seg(x1, y0, z0 + t, x1, y1, z0 + t); }
-    for (let y = y0; y <= y1; y += 2) if (y % 16 !== 0) { seg(x0, y, z0, x1, y, z0); seg(x1, y, z0, x1, y, z1); seg(x1, y, z1, x0, y, z1); seg(x0, y, z1, x0, y, z0); }
-    end(1, 0.85, 0.2);
-    for (const [x, z] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) seg(x, y0, z, x, y1, z);
-    for (let y = Math.ceil(y0 / 16) * 16; y <= y1; y += 16) { seg(x0, y, z0, x1, y, z0); seg(x1, y, z0, x1, y, z1); seg(x1, y, z1, x0, y, z1); seg(x0, y, z1, x0, y, z0); }
-    end(0.3, 0.6, 1);
-    gl.useProgram(lineProg.p); gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, o), gl.STREAM_DRAW);
-    gl.uniformMatrix4fv(lineProg.u.uVP, false, c.VP);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    for (const [first, n, r, g, b] of groups) {
-        if (!n) continue;
-        gl.depthFunc(gl.GREATER); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.18); gl.drawArrays(gl.LINES, first, n);   // behind terrain: faint
-        gl.depthFunc(gl.LEQUAL); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.9); gl.drawArrays(gl.LINES, first, n);
-        stats.calls += 2;
+    const px = fly ? c.pos[0] : cam.x, py = fly ? c.pos[1] : ground, pz = fly ? c.pos[2] : cam.z;
+    const x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16, sy = Math.floor(py / 16);
+    const yMin = DIMENSION === 'overworld' ? MINY : 0, yMax = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256;   // bottom; top build height + 1
+    const key = x0 + ',' + z0 + ',' + sy + ',' + yMin + ',' + yMax;
+    if (borderGeo?.key !== key) {
+        const groups = chunkBorderLines(x0, z0, sy, yMin, yMax), all = new Float32Array(groups.reduce((n, g) => n + g.length, 0));
+        let o = 0; const counts = groups.map(g => { all.set(g, o); o += g.length; return g.length / 11; });
+        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, all, gl.STATIC_DRAW);
+        borderGeo = {key, x0, z0, counts};
     }
-    gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
-}
-
-// ---- chunk-border sheets in 3D and fly (ui.js 'Chunk borders'): the lines on the terrain are on its top surface only
-// (FACE_FS); where the ground drops away along a border (a cliff, a ravine, a cave mouth) the border shows as a faint
-// see-through wall from the top surface down instead. Per block along a border: the wall reaches up to the lower of the highest
-// ground within SHEET_W blocks on either side along the border (a ravine fills to its lower bank, as water would), and down to
-// the lower of the two columns beside it. Posts up to 2 blocks wide (trunks) don't count as banks. Rebuilt only when chunks come
-// or go (from the tops the mesher reports along each chunk's west and north edges, world.js edgeTop); drawn after the terrain,
-// depth-tested without writing depth, pulled a little forward so it never fights a block face lying in the border's plane.
-const SHEET_VS = `#version 300 es
-layout(location=0) in vec3 aPos; uniform mat4 uVP; uniform vec3 uShift; void main() { gl_Position = uVP * vec4(aPos + uShift, 1.0); }`;
-const SHEET_W = 12;
-let sheetProg = null, sheetVao = null, sheetBuf = null, sheetGeo = null, sheetBuiltAt = -1e9;
-/** A chunk's west (k 0) or north (k 1) border, per block: [higher, lower] of the columns either side of it (null: not known). */
-function edgeHiLo(ch, k) {
-    if (!ch?.edgeTop) return null;
-    if (!ch.hiLo) ch.hiLo = [0, 1].map(e => {
-        const t = ch.edgeTop, hi = new Int16Array(16), lo = new Int16Array(16);
-        for (let i = 0; i < 16; i++) {
-            const a = t[e * 32 + i], b = t[e * 32 + 16 + i];
-            if (a < MINY || b < MINY) { hi[i] = lo[i] = Math.max(a, b); continue; }   // nothing there, or no data outside: no wall
-            hi[i] = Math.max(a, b); lo[i] = Math.min(a, b);
-        }
-        return [hi, lo];
-    });
-    return ch.hiLo[k];
-}
-function buildSheets(ax, az) {
-    const verts = [[], []];   // chunk borders, region borders: triangles, positions relative to (ax, 0, az)
-    const ext = new Float32Array(48), er = new Float32Array(48), op = new Float32Array(48);
-    for (const ch of chunks.values()) for (let k = 0; k < 2; k++) {
-        const me = edgeHiLo(ch, k); if (!me) continue;
-        const nb = d => edgeHiLo(k === 0 ? chunks.get(ch.cx + ',' + (ch.cz + d)) : chunks.get((ch.cx + d) + ',' + ch.cz), k);
-        const prev = nb(-1), next = nb(1);
-        for (let i = 0; i < 16; i++) { ext[i] = prev ? prev[0][i] : NaN; ext[16 + i] = me[0][i]; ext[32 + i] = next ? next[0][i] : NaN; }
-        // an opening 3 blocks wide: erode, then dilate (NaN: no data, skipped)
-        for (let i = 0; i < 48; i++) { let m = ext[i]; if (i > 0 && ext[i - 1] < m) m = ext[i - 1]; if (i < 47 && ext[i + 1] < m) m = ext[i + 1]; er[i] = m; }
-        for (let i = 0; i < 48; i++) { let m = er[i]; if (i > 0 && er[i - 1] > m) m = er[i - 1]; if (i < 47 && er[i + 1] > m) m = er[i + 1]; op[i] = m; }
-        const line = (k === 0 ? ch.cx : ch.cz) * 16, a0 = (k === 0 ? ch.cz : ch.cx) * 16, out = verts[line % 512 === 0 ? 1 : 0];
-        const quad = (t0, t1, y0, y1) => {
-            const p = (t, y) => k === 0 ? [line - ax, y, a0 + t - az] : [a0 + t - ax, y, line - az];
-            const A = p(t0, y0), B = p(t1, y0), C = p(t1, y1), D = p(t0, y1);
-            out.push(...A, ...B, ...C, ...A, ...C, ...D);
-        };
-        let run = null;
-        for (let t = 0; t <= 16; t++) {
-            let top = 0, bot = 0;
-            if (t < 16) {
-                const i = 16 + t; let L = -Infinity, R = -Infinity;
-                for (let j = Math.max(0, i - SHEET_W); j <= i; j++) if (op[j] > L) L = op[j];
-                for (let j = i; j <= Math.min(47, i + SHEET_W); j++) if (op[j] > R) R = op[j];
-                top = Math.min(L, R) + 1; bot = me[1][t] + 1;
-                if (!(top > bot)) top = bot = 0;
-            }
-            if (run && run.top === top && run.bot === bot && t < 16) continue;
-            if (run && run.top > run.bot) quad(run.t, t, run.bot, run.top);
-            run = {t, top, bot};
-        }
-    }
-    return verts.map(v => new Float32Array(v));
-}
-function drawChunkSheets(c) {
-    const now = performance.now();
-    if (!sheetProg) { sheetProg = program(SHEET_VS, LINE_FS); sheetVao = gl.createVertexArray(); sheetBuf = gl.createBuffer(); }
-    if (sheetsDirty && now - sheetBuiltAt > 300) {
-        sheetsDirty = false; sheetBuiltAt = now;
-        const ax = Math.floor(c.pos[0] / 16) * 16, az = Math.floor(c.pos[2] / 16) * 16, [a, b] = buildSheets(ax, az), all = new Float32Array(a.length + b.length);
-        all.set(a); all.set(b, a.length);
-        gl.bindBuffer(gl.ARRAY_BUFFER, sheetBuf); gl.bufferData(gl.ARRAY_BUFFER, all, gl.DYNAMIC_DRAW);
-        sheetGeo = {ax, az, n0: a.length / 3, n1: b.length / 3}; stats.sheetQuads = (a.length + b.length) / 18;
-    }
-    if (!sheetGeo || !(sheetGeo.n0 + sheetGeo.n1)) return;
-    gl.useProgram(sheetProg.p); gl.bindVertexArray(sheetVao); gl.bindBuffer(gl.ARRAY_BUFFER, sheetBuf);
-    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.uniformMatrix4fv(sheetProg.u.uVP, false, c.VP); gl.uniform3f(sheetProg.u.uShift, sheetGeo.ax - c.pos[0], -c.pos[1], sheetGeo.az - c.pos[2]);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
-    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2);
-    if (sheetGeo.n0) { gl.uniform4f(sheetProg.u.uColor, 1, 0.86, 0.36, 0.17); gl.drawArrays(gl.TRIANGLES, 0, sheetGeo.n0); }
-    if (sheetGeo.n1) { gl.uniform4f(sheetProg.u.uColor, 1, 0.55, 0.16, 0.26); gl.drawArrays(gl.TRIANGLES, sheetGeo.n0, sheetGeo.n1); }
-    stats.calls += 2;
-    gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+    gl.useProgram(wideProg.p); gl.bindVertexArray(wideVao);
+    gl.uniformMatrix4fv(wideProg.u.uVP, false, c.VP); gl.uniform3f(wideProg.u.uShift, borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]);
+    gl.uniform2f(wideProg.u.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(wideProg.u.uPx, devicePixelRatio || 1);
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    let first = 0;
+    const draw = n => {   // the instances [first, first + n): attributes offset by re-pointing at the instance
+        if (!n) return;
+        const F = 4, stride = 11 * F, at = first * stride;
+        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, at); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, at + 3 * F);
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, at + 6 * F); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, at + 10 * F);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n); stats.calls++; first += n;
+    };
+    const [nOpaque, nSee, nTop] = borderGeo.counts;
+    gl.depthFunc(gl.LEQUAL); gl.depthMask(true); draw(nOpaque);   // opaque lines: depth-tested, writing depth
+    gl.depthMask(false); draw(nSee);                               // the half see-through red posts: tested, not writing
+    gl.disable(gl.DEPTH_TEST); draw(nTop); gl.enable(gl.DEPTH_TEST);   // the section outline: always on top
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
 // ---- input ----------------------------------------------------------------------------------------
