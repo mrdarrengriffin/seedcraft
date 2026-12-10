@@ -2334,8 +2334,12 @@ void main() {
   // speckle there isn't a line anyone can read
   vec2 jump = abs(vec2(r - s, t - s) - vec2(s - l, s - b));
   if (max(jump.x, jump.y) > 8.0 * f * uFoot + 4.0 * length(gf)) discard;
-  // a block face lying in the wall's own plane has the wall's depth all over: no line on it (only where the two cross)
-  if (length(g) < 0.2 * length(gf)) discard;
+  // a block face lying in the wall's own plane has the wall's depth here and at every neighbour (to within the depth buffer's
+  // steps, which are far finer than half a pixel's width): no line on it, only where the two cross. Its slope alone is no test:
+  // the depth buffer's steps make it noise there, which drew shimmering stripes on such faces
+  float tol = 0.5 * f * uFoot;
+  vec4 off = abs(vec4(l - (f - gf.x), r - (f + gf.x), b - (f - gf.y), t - (f + gf.y)));
+  if (abs(d) < tol && max(max(off.x, off.y), max(off.z, off.w)) < tol) discard;
   float w = abs(d) / length(g) / uPx;   // CSS px from where the two meet
   float edge = 1.0 - smoothstep(1.6, 2.2, w), core = 1.0 - smoothstep(0.8, 1.3, w);
   float a = vFade * edge * smoothstep(uNear.x, uNear.y, length(vRel));
@@ -2450,8 +2454,12 @@ function drawChunkBorders3D(c) {
     // at most two walls on any pixel in 3D, one in fly (the nearest, as they're sorted): looking through many of them would
     // build up a haze
     gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.GREATER, fly ? 1 : 2, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    // a block face lying on the border is in the wall's own plane: pulled a few depth steps towards the eye (in the depth
+    // buffer's own units, so it holds at any distance and angle) the wall always wins there, without showing through anything
+    // really in front of it
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.planes); stats.calls++;
-    gl.disable(gl.STENCIL_TEST);   // (cleared with the frame)
+    gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.STENCIL_TEST);   // (cleared with the frame)
     if (hasDepth) {   // where the walls meet the ground
         U = contourProg.u;
         gl.useProgram(contourProg.p);
