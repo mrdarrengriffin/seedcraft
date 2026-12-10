@@ -30,6 +30,8 @@ const ev = async e => (await send('Runtime.evaluate', {expression: e, awaitPromi
 const res = {};
 try {
     await send('Page.enable'); await send('Runtime.enable'); await send('Log.enable');
+    // CLS (layout-shift entries without recent input) and first contentful paint, for each recorded load
+    await send('Page.addScriptToEvaluateOnNewDocument', {source: `window.__cls = 0; try { new PerformanceObserver(l => { for (const e of l.getEntries()) if (!e.hadRecentInput) { window.__cls += e.value; (window.__shifts ??= []).push(Math.round(e.startTime) + 'ms ' + e.value.toFixed(4) + ' ' + (e.sources ?? []).map(s => { const n = s.node; return n ? (n.nodeName.toLowerCase() + (n.id ? '#' + n.id : '') + (typeof n.className === 'string' && n.className ? '.' + n.className.trim().split(/\s+/).join('.') : '')) : '?'; }).join(',')); } }).observe({type: 'layout-shift', buffered: true}); } catch {}`});
     await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: 1, mobile: MOBILE});
     if (env('WARM', '0') === '1') for (const p of PAGES) { await send('Page.navigate', {url: BASE + p}); await sleep(p === '/explorer/' ? 12000 : 6000); }
     if (env('SETUP')) { await send('Page.navigate', {url: BASE + '/'}); await sleep(1500); console.log('setup', await ev(env('SETUP'))); }
@@ -48,7 +50,7 @@ try {
             const s = cs.borderImageSource + ' ' + cs.backgroundImage; if (!/url\\((?:"|')?(?:data|blob):/.test(s)) continue; if (el.closest('[data-wordmark]') || el.tagName === 'IMG') continue;
             const r = el.getBoundingClientRect(); if (r.width < 8 || r.height < 8 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue;
             o.push({sel: el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : ''), x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.top)), w: Math.round(Math.min(r.right, innerWidth) - Math.max(0, r.left)), h: Math.round(Math.min(r.bottom, innerHeight) - Math.max(0, r.top))}); if (o.length >= 60) break; }
-            return {rects: o, gui: document.documentElement.className}; })()`);
+            return {rects: o, gui: document.documentElement.className, cls: +window.__cls.toFixed(4), shifts: window.__shifts ?? [], fcp: Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? -1)}; })()`);
         const dir = `${out}/${p.replace(/\//g, '') || 'home'}`; fs.mkdirSync(dir, {recursive: true});
         frames.forEach((f, i) => fs.writeFileSync(`${dir}/${String(i).padStart(3, '0')}-${Math.round((f.t - t0) * 1000)}ms.jpg`, Buffer.from(f.data, 'base64')));
         all.push({p, t0, frames, ...rects});
@@ -73,8 +75,8 @@ try {
                 if (ok && bad.length && matched) drops.push({el: r.sel, frames: bad.map(b => `${String(b).padStart(3, '0')}@${series[b].t}ms`)});
                 if (ok) { matched = true; bad = []; } else if (matched) bad.push(i); }); });
         const badFrames = [...new Set(drops.flatMap(d => d.frames))].sort();
-        res[pg.p] = {frames: pg.frames.length, elements: pg.rects.length, html: pg.gui, dropoutFrames: badFrames, dropouts: drops};
-        console.log(pg.p.padEnd(16), 'frames', String(pg.frames.length).padStart(3), '· sprite elements', String(pg.rects.length).padStart(2), '· frames with a drop-out', badFrames.length, badFrames.length ? '(' + badFrames.slice(0, 8).join(', ') + ') e.g. ' + [...new Set(drops.map(d => d.el))].slice(0, 4).join(', ') : '');
+        res[pg.p] = {cls: pg.cls, shifts: pg.shifts, fcp: pg.fcp, frames: pg.frames.length, elements: pg.rects.length, html: pg.gui, dropoutFrames: badFrames, dropouts: drops};
+        console.log(pg.p.padEnd(16), 'CLS', pg.cls, '· FCP', pg.fcp, 'ms · frames', String(pg.frames.length).padStart(3), '· sprite elements', String(pg.rects.length).padStart(2), '· frames with a drop-out', badFrames.length, badFrames.length ? '(' + badFrames.slice(0, 8).join(', ') + ') e.g. ' + [...new Set(drops.map(d => d.el))].slice(0, 4).join(', ') : '');
     }
     res.logs = logs;
     for (const l of logs) console.log(l);
