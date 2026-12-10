@@ -46,10 +46,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 <header id="topbar" class="surface chrome">
   <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
   <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon brand-mark" src="/brand-mark.svg" width="16" height="16"><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
-  <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
-  <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
-  <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
-  <span class="grow only-wide"></span>
+  <span class="grow"></span>
   ${RELEASE ? `<a class="btn ghost only-wide wn-btn" href="/whats-new/" data-tip="What's new in ${esc(NAME)}"><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>` : ''}
   <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
   <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
@@ -61,7 +58,12 @@ document.body.insertAdjacentHTML('afterbegin', `
 
 <aside id="panel" class="surface chrome" aria-label="Controls">
   <div class="peek">
-    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Controls</button>
+    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Seed and controls</button>
+  </div>
+  <div class="seedbox" role="group" aria-label="Seed and position">
+    <div class="row"><form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
+      <button class="btn square" id="random" type="button" aria-label="Random seed" data-tip="Random seed\nA random seed, as the game picks one"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="5.5" r="1.2"/><circle cx="10.5" cy="5.5" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="5.5" cy="10.5" r="1.2"/><circle cx="10.5" cy="10.5" r="1.2"/></svg></button></div>
+    <form id="gotoForm" class="field" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
@@ -72,8 +74,6 @@ document.body.insertAdjacentHTML('afterbegin', `
       <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
       <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
-    <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
-      <button class="btn" id="random2" type="button">Random seed</button></div>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -281,6 +281,8 @@ sheetBtn.addEventListener('pointerup', e => {
     if (dragged) setSheet(SHEETS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1) * (Math.abs(dy) > innerHeight * 0.3 ? 2 : 1)))]);
 });
 sheetBtn.addEventListener('click', () => { if (dragged) { dragged = false; return; } setSheet(SHEETS[(SHEETS.indexOf(sheet) + 1) % 3]); });
+// tabbing into the sheet while it's only the peek bar (the seed is the first field in it): open it, so the field shows
+$('panel').addEventListener('focusin', e => { if (isMobile() && sheet === 'peek' && e.target !== sheetBtn) setSheet('half'); });
 /** Open the panel on one section (and scroll it into view). */
 function showSection(id) {
     setPanel(true);
@@ -469,7 +471,8 @@ function superflatString(FLAT_KEYS) {
     addEventListener('app-dimension', e => { sel.value = e.detail.dimension; showCut(e.detail.dimension); });
 }
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
-for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
+{
+    const form = $('gotoForm'), input = $('pos');
     form.addEventListener('submit', e => {
         e.preventDefault();
         const m = /^\s*(o|ow|overworld|n|nether)\s*:?\s*(?=[-\d])/i.exec(input.value), from = m ? (m[1][0].toLowerCase() === 'o' ? 'overworld' : 'nether') : null;
@@ -485,7 +488,6 @@ for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2
 
 // ---- view mode, map controls ---------------------------------------------------------------------------------------------
 document.addEventListener('click', e => { if (e.detail > 0 && e.target.closest('#viewbar, #mapctl')) e.target.closest('button')?.blur(); });
-$('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
 const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerOutlines = $('layerOutlines'), layerGrid = $('layerGrid');

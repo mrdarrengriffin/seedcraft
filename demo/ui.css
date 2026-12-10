@@ -175,9 +175,8 @@ a.btn { text-decoration: none; }
 button.brand { height: var(--h); margin: 0; border: 0; background: none; border-radius: var(--radius); color: var(--text-muted); cursor: pointer; }
 button.brand:hover, button.brand[aria-expanded="true"] { background: var(--surface-hover); color: var(--text); }
 .brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
-#seedForm { width: 248px; flex: 0 1 auto; }
-#gotoForm { width: 160px; flex: 0 1 auto; }
-#dataChip { max-width: 240px; }
+/* the game-data chip gives way first where the bar is short of room: its label ellipsised, down to the icon alone */
+#dataChip { max-width: 240px; flex: 0 1 auto; min-width: calc(2 * var(--s3) + 18px); overflow: hidden; }
 #dataChip .label { color: var(--text-muted); }
 #dataChip.warn .label { color: var(--warn); }
 
@@ -187,6 +186,9 @@ button.brand:hover, button.brand[aria-expanded="true"] { background: var(--surfa
   display: flex; flex-direction: column; transform: translateX(calc(-100% - 2 * var(--edge))); visibility: hidden; transition: transform .16s ease-out, visibility .16s; }
 body.panel-open #panel { transform: none; visibility: visible; }
 .peek { display: none; }
+/* the seed (and Random) and Go to: the panel's first block, always open, above the View section */
+.seedbox { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
+.seedbox .row > .btn { flex: none; }
 .sec { padding: var(--s3) var(--s4); border-top: 1px solid var(--border); }
 .sec:first-of-type { border-top: 0; }
 .sec > summary { list-style: none; display: flex; align-items: center; gap: var(--s2); height: var(--h); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2);
@@ -204,7 +206,6 @@ body.panel-open #panel { transform: none; visibility: visible; }
 .note.bad { color: var(--warn); }
 #flatRow:not([hidden]) { display: flex; flex-direction: column; gap: var(--s2); }
 .attach { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
-.only-narrow { display: none !important; }
 
 /* structures: checkbox · icon · name · go */
 .list { list-style: none; margin: 0 calc(-1 * var(--s2)); padding: 0; display: flex; flex-direction: column; }
@@ -280,12 +281,10 @@ body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }
 .prose p { margin: 0 0 var(--s2); } .prose ul { padding-left: var(--s4); margin: 0; } .prose li { margin: var(--s1) 0; }
 .prose h3 { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: var(--text-strong); margin: var(--s3) 0 var(--s1); }
 
-/* ---- ≤700 px: the panel is a bottom sheet (peek bar · half · full); the top bar keeps the seed and a menu button ---- */
+/* ---- ≤700 px: the panel is a bottom sheet (peek bar · half · full), the seed at its top; the top bar keeps the menu button ---- */
 html.narrow .only-wide { display: none !important; }
-html.narrow .only-narrow { display: flex !important; }
 html.narrow .brand { padding: 0 var(--s1); }
 html.narrow .brand canvas { display: none; }
-html.narrow #seedForm { flex: 1 1 auto; width: auto; }
 html.narrow #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: var(--bar-h); transform: none; visibility: visible; overflow: hidden;
   border-width: 1px 0 0; border-radius: 0; transition: height .2s ease-out; }
 html.narrow body[data-sheet="half"] #panel { height: 50vh; overflow-y: auto; }
@@ -331,20 +330,14 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 /* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
 .btn.tipjar svg { width: 16px; height: 16px; display: block; }
 /* Inside another site's iframe (html.framed, set before the first paint by src/components/PaintEarly.astro) it becomes a yellow
-   "Buy me a coffee" button with a game-style bevel; where the label doesn't fit the bar, the icon only, kept yellow.
-   The same rules are in src/styles/site.css for the other pages. */
+   "Buy me a coffee" button with a game-style bevel, labelled at every width (the seed and Go to are in the panel, so the bar
+   has room; the game-data chip gives way first). The same rules are in src/styles/site.css for the other pages. */
 .tipjar-txt { display: none; }
 html.framed .btn.tipjar { width: auto; gap: 6px; padding: 0 var(--s3) 0 calc((var(--h) - 16px) / 2); font-weight: 600; color: #1d1600;
   background: #ffdd00; border-color: #6b5a00; box-shadow: inset 0 2px 0 #fff0a0, inset 0 -2px 0 #c7a900; }
 html.framed .btn.tipjar:hover { color: #1d1600; background: #ffe745; border-color: #6b5a00; }
 html.framed .btn.tipjar:active { box-shadow: inset 0 2px 0 #c7a900; }
 html.framed .tipjar-txt { display: inline; }
-/* Where the label doesn't fit: the phone bar below 480 px, and the wide bar below 1100 px. The wide bar has little room to
-   spare below 1300 px, so framed, its "What's new" and game-data chip keep their icons only there, and the seed and "Go to"
-   boxes stay usable. */
-@media (max-width: 1299px) { html.framed:not(.narrow) :is(.wn-btn .wn-txt, #dataChip .label) { display: none; } }
-@media (max-width: 479px) { html.framed .btn.tipjar { width: var(--h); padding: 0; } html.framed .tipjar-txt { display: none; } }
-@media (max-width: 1099px) { html.framed:not(.narrow) .btn.tipjar { width: var(--h); padding: 0; } html.framed:not(.narrow) .tipjar-txt { display: none; } }
 /* a panel section a recent release changed (src/data/releases.ts, via the Explorer page) */
 .tag-new { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
 /* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
@@ -352,3 +345,9 @@ html.framed .tipjar-txt { display: inline; }
 .wn-btn .wn-star { color: #ffd84a; }
 .wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
 html.wn-unseen .wn-badge { display: inline-block; }
+/* the wide bar below 900 px: "What's new" keeps its icon (and "New" badge) only, so the icon buttons always fit */
+@media (max-width: 899px) { .wn-btn .wn-txt { display: none; } }
+/* framed, the labelled coffee button leaves the chip only its icon below 800 px (rather than a label cut to a letter or two) */
+@media (max-width: 799px) { html.framed:not(.narrow) #dataChip .label { display: none; } }
+/* the one place the coffee label still doesn't fit: framed on a touch screen (40 px buttons) just above the phone layout */
+@media (pointer: coarse) and (max-width: 759px) { html.framed:not(.narrow) .btn.tipjar { width: var(--h); padding: 0; } html.framed:not(.narrow) .tipjar-txt { display: none; } }
