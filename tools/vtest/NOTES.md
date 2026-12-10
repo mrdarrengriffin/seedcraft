@@ -261,6 +261,28 @@ villages); compared by `flat-test.mjs` with structures and decoration as the Exp
 | `overworld` preset (features and lakes on; `flat-overworld`, 2,−4..14,12) | 221 | 99.99960% (86: grass and flowers) | 2 of 2 (village, ruined portal) |
 | `snowy_kingdom` (a snow layer; `flat-snowy_kingdom`, 2,−4..14,12) | 221 | 100% | 2 of 2 (snowy village, igloo) |
 
+Pasted Superflat strings (2026-12-10, #48; `demo/flat-string.js`, the Explorer's String box). Each string as pasted into a
+new Superflat world (the world type's own structures, no features): reference worlds from
+`LEVEL_TYPE=flat FLAT_STRING='<string>' refgen-features.mjs 20261130 flat-str-<name> none <rects>`, compared by
+`FLAT_STRING='<string>' flat-test.mjs 20261130 flat-str-<name> <rects>` (the port reads the string as the Explorer does,
+through its `#layers=…&biome=…` link):
+
+| String | Chunks | Blocks | Structure starts |
+|---|---|---|---|
+| Desert preset's own: `minecraft:bedrock,3*minecraft:stone,52*minecraft:sandstone,8*minecraft:sand;minecraft:desert` (4,−4..16,8) | 169 | 100% | 1 of 1 (desert village) |
+| `minecraft:bedrock,2*minecraft:stone,minecraft:water,minecraft:air,minecraft:oak_leaves,3*minecraft:sand;minecraft:savanna` (4,−4..16,8) | 169 | 100% | 1 of 1 (savanna village) |
+| 388 layers, taller than the world: `minecraft:bedrock,380*minecraft:stone,6*minecraft:dirt,minecraft:grass_block;minecraft:plains` (4,−4..16,8 and −23,−112..−15,−104) | 250 | 99.99999% (3 fence connections across chunk borders) | 2 of 2 (village, stronghold) |
+
+The tall one needed a fix: `FlatLevelSource.getBaseHeight` starts at layer index min(layers − 1, the level's top Y), taking
+Y 319 as an index, so over 320 layers the game's structures stand on the layer at Y 255 (before the fix: 99.97886%, the
+village 64 blocks too high).
+
+The reading itself is checked against the game's own parser: `flat-string-test.mjs` runs `PresetFlatWorldScreen.fromString`
+(26.4 client jar, `probe/FlatStringProbe.java`) on the 9 presets' strings, 54 hand-written edge cases and 3,000 random
+strings: the same reading for 3,064 of 3,064 (1,459 of them strings the game ignores for its default world), the string
+written back the same as the game's box for all 1,605 it reads, the link round trip 1,299 of 1,299, and the six superflat
+reference worlds' saves (`save.js` → string → link → world → string) 6 of 6.
+
 `/locate` from six points (`LEVEL_TYPE=flat locate-ref.mjs`, then `FLAT=1 locate-test.mjs`): 18 of 18 (villages and strongholds).
 What it took beyond laying the layers: the flat generator's own frame (min Y 0, sea level −63: strongholds and mineshafts move
 below that, `ChunkGenerator.getMinY` — 0 here, −64 in a noise world); strongholds' rings from seed 0 with FixedBiomeSource's

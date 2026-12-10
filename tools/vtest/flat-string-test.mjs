@@ -2,13 +2,16 @@
 // (PresetFlatWorldScreen.fromString, run by probe/FlatStringProbe.java from the 26.4 client jar on top of the 26.4 server's
 // classes): every flat_level_generator_preset's string, hand-written edge cases and [count] (default 3000) random strings.
 // For each: whether the game falls back to its default world, the layers it keeps, the biome, and the string its box shows
-// for the result (flatString). Needs TOOLS_DIR/mc-26.4 (server-inner.jar, libraries via vtest/probe/classpath.txt, datagen
+// for the result (flatString); then each superflat reference world's save round trip (below). Needs TOOLS_DIR/mc-26.4 (server-inner.jar, libraries via vtest/probe/classpath.txt, datagen
 // reports) and TOOLS_DIR/decompiled-client-26.4/client-26.4.jar.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseFlatString, flatString, flatLinkSettings, OTHER_BIOMES, EXAMPLE } from '../../demo/flat-string.js';
 import { flatParams, flatSpecOf } from '../../demo/exact.js';
+import { flatSettings } from '../../demo/vanilla/flat.js';
+import { readSave } from '../../demo/save.js';
 import { TOOLS, jdkJava } from './tools-dir.mjs';
+import { fileLoader } from './loader.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const v4 = path.join(TOOLS, 'mc-26.4'), clientJar = path.join(TOOLS, 'decompiled-client-26.4/client-26.4.jar');
@@ -82,4 +85,30 @@ console.log(`string written back the same as the game's box: ${sameStr}/${read}`
 console.log(`link round trip (same blocks bottom up, same biome): ${linksOk}/${links}`);
 for (const [n, s] of presets) console.log(`  ${n}: ${s}`);
 fs.rmSync(out, { recursive: true, force: true });
-process.exit(same === cases.length && sameStr === read && linksOk === links ? 0 : 1);
+
+// ---- saves: the server's superflat worlds (server-<seed>-flat-*) read as Open your world reads them (save.js), their
+// string, the link save-open.js makes, the world after the reload (flat.js), and "Use string" with the save's own string on
+// that world: nothing changes
+const loader = fileLoader();
+const norm = l => flatParams(flatSpecOf(new URLSearchParams(String(l).slice(1))));
+let saves = 0, savesOk = 0;
+for (const d of fs.readdirSync(TOOLS).filter(d => /^server-\d+-flat-/.test(d))) {
+  const root = path.join(TOOLS, d, 'world'), files = [];
+  for (const rel of ['level.dat', 'data/minecraft/world_gen_settings.dat']) {
+    const f = path.join(root, rel);
+    if (fs.existsSync(f)) files.push({ name: 'world/' + rel, size: fs.statSync(f).size, bytes: async () => new Uint8Array(fs.readFileSync(f)) });
+  }
+  const s = await readSave(files);
+  if (s.worldType !== 'flat') continue;
+  saves++;
+  const text = flatString(s.flat), props = fs.readFileSync(path.join(TOOLS, d, 'server.properties'), 'utf8');
+  const link = flatParams({ settings: flatLinkSettings(s.flat, { ...s.flat, structures: s.flat.structure_overrides }) });   // save-open.js
+  const now = flatSettings(loader, flatSpecOf(new URLSearchParams(link.slice(1))));   // after the reload
+  const p = parseFlatString(text, { blocks, biomes, overworld }), again = flatLinkSettings(p, now);
+  const ok = !p.gameDefault && p.show && flatString(again) === flatString(now) && norm(flatParams({ settings: again })) === norm(link)
+    && JSON.stringify(now.layers) === JSON.stringify(flatLinkSettings(s.flat, null).layers) && now.biome === s.flat.biome;
+  if (ok) savesOk++;
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${d}: ${text}${/generator-settings=\S/.test(props) ? '' : ' (the world type\'s own)'}`);
+}
+console.log(`saves round trip (string → link → world → string → no change): ${savesOk}/${saves}`);
+process.exit(same === cases.length && sameStr === read && linksOk === links && savesOk === saves ? 0 : 1);

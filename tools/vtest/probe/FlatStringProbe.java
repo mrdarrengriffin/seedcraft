@@ -17,8 +17,9 @@ import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
  * The game's own reading of Superflat strings (the Presets screen's text box), for flat-string-test.mjs to compare
  * demo/flat-string.js against. The screen is a client class: it is loaded from the client jar given as the first argument,
  * on top of the server's classes (the shared ones come from the server jar). Reads one JSON string per line on stdin and
- * prints one JSON line each: {"def": the game fell back to its default settings, "layers": [[height, block]...], "biome": id, "str": the game's own string for
- * the result (what its box shows for those settings)}.
+ * prints one JSON line each: {"def": the game fell back to its default settings, "layers": [[height, block]...], "biome": id,
+ * "str": the game's own string for the result (what its box shows for those settings)}. The JVM writes a logs/ folder in
+ * the current directory.
  *
  * Usage: java -cp classes;<server classpath> FlatStringProbe <client.jar> < strings.jsonl
  */
