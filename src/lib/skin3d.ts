@@ -88,7 +88,7 @@ function persp(fov: number, asp: number, n: number, f: number): M {
 /** A box's 6 faces as triangles: [x y z u v shade]×36. Box from `a` to `b` (inflated by `inf`), texture at (u, v) with size
  *  (w, h, d) on a `tw`×`th` texture. `mirror` flips its texture left-right as the game's mirrored parts do: every face's
  *  picture reversed and the two side pictures swapped (the box itself stays where `a` and `b` put it). */
-function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number, tw: number, th: number, inf = 0, mirror = false): number[] {
+export function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number, tw: number, th: number, inf = 0, mirror = false): number[] {
     const [x0, y0, z0] = [a[0] - inf, a[1] - inf, a[2] - inf], [x1, y1, z1] = [b[0] + inf, b[1] + inf, b[2] + inf];
     // each face: corners top-left, top-right, bottom-right, bottom-left as seen from outside; its texture rectangle; shade
     const faces: [V3[], number[], number][] = [
@@ -97,14 +97,19 @@ function box(a: V3, b: V3, u: number, v: number, w: number, h: number, d: number
         [[[x0, y1, z0], [x0, y1, z1], [x0, y0, z1], [x0, y0, z0]], [u, v + d, d, h], 0.86],             // right side (-x)
         [[[x1, y1, z1], [x1, y1, z0], [x1, y0, z0], [x1, y0, z1]], [u + d + w, v + d, d, h], 0.86],     // left side (+x)
         [[[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], [u + d, v, w, d], 1.05],             // top
-        [[[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]], [u + d + w, v, w, d], 0.7],          // bottom
+        // bottom: the game lays its texture with the top row at the back (ModelPart.Cube: the bottom polygon's v runs from the
+        // front edge to the back the other way to the top's), so it isn't simply the top face's layout seen from below
+        [[[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [u + d + w, v, w, d], 0.7],
     ];
     if (mirror) { const t = faces[2][1]; faces[2][1] = faces[3][1]; faces[3][1] = t; }
     const out: number[] = [];
+    // each face's texture rectangle pulled in by a hundredth of a pixel: at a face's very edge the GPU can otherwise sample the
+    // neighbouring pixel in the skin file (another part's), which shows as thin wrong-coloured lines along the edges (#62)
+    const ix = 0.01 / tw, iy = 0.01 / th;
     for (const [c, [fu, fv, fw, fh], sh] of faces) {
-        let [l, r] = [fu / tw, (fu + fw) / tw];
+        let [l, r] = [fu / tw + ix, (fu + fw) / tw - ix];
         if (mirror) [l, r] = [r, l];
-        const t = fv / th, bt = (fv + fh) / th;
+        const t = fv / th + iy, bt = (fv + fh) / th - iy;
         const uv = [[l, t], [r, t], [r, bt], [l, bt]];
         for (const i of [0, 1, 2, 0, 2, 3]) {
             const p = c[i];
