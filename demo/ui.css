@@ -201,6 +201,8 @@ body.panel-open #panel { transform: none; visibility: visible; }
 .note { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow-wrap: anywhere; }
 .note.strong { color: var(--text); }
 .note:empty { display: none; }
+.note.bad { color: var(--warn); }
+#flatRow:not([hidden]) { display: flex; flex-direction: column; gap: var(--s2); }
 .attach { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
 .only-narrow { display: none !important; }
 

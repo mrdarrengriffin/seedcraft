@@ -5,7 +5,7 @@ import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES, flatSpecOf, flatParams} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES, flatSpecOf, flatParams, packLoader} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -2492,6 +2492,8 @@ globalThis.__app = {
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; }, get genVersion() { return genVersion(); },
     /** The world generator's data in use (exact.js packWorldgen, with the world type), or null: spawn-layer.js. */
     get genPack() { return genPack; },
+    /** The superflat world's settings as the generator reads them (vanilla/flat.js flatSettings), or null: ui.js's Superflat string. */
+    flatSettings: () => genPack?.worldType === 'flat' ? packLoader(genPack).flat : null,
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
     /** The 2D map's epoch: changes only when the world generator does (seed, data, dimension), not with the 3D view. */
