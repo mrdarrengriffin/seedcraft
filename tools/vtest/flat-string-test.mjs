@@ -53,7 +53,7 @@ const cp = fs.readFileSync(path.join(v4, 'vtest/probe/classpath.txt'), 'utf8').t
 const javac = jdkJava().replace(/java\.exe$/, 'javac.exe');
 let r = spawnSync(javac, ['-nowarn', '-cp', cp, '-d', out, path.join(here, 'probe/FlatStringProbe.java')], { encoding: 'utf8' });
 if (r.status !== 0) { console.error(r.stderr); process.exit(1); }
-r = spawnSync(jdkJava(), ['-Xmx1500m', '-cp', out + ';' + cp, 'FlatStringProbe', clientJar], { input: cases.map(s => JSON.stringify(s)).join('\n') + '\n', encoding: 'utf8', maxBuffer: 1 << 28 });
+r = spawnSync(jdkJava(), ['-Xmx1500m', '-cp', out + ';' + cp, 'FlatStringProbe', clientJar], { cwd: out, input: cases.map(s => JSON.stringify(s)).join('\n') + '\n', encoding: 'utf8', maxBuffer: 1 << 28 });
 const lines = r.stdout.trim().split('\n').filter(l => l.startsWith('{'));
 if (lines.length !== cases.length) { console.error(r.stdout.slice(0, 3000), r.stderr.slice(0, 3000)); process.exit(1); }
 
