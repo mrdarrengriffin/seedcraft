@@ -121,11 +121,13 @@ export async function applyGameGui(files) {
     if (glyphs && await installFont('GuiGame', glyphs)) root.classList.add('font-game');
     return {icons};
 }
-/** Build and register a pixel font; its bytes are kept for the next load's first paint. */
+/** Build and register a pixel font. The project's is kept for the next load's first paint; the game's isn't: built from
+ *  every bitmap page here (~0.5 MB as a data URL), it would replace the site's ASCII-only copy (src/lib/native.ts), which
+ *  this page uses too, and every page would decode it before its first paint. The wordmark is kept as a picture anyway. */
 async function installFont(family, glyphs) {
     const bytes = await buildFont(glyphs, family).catch(e => { console.warn('pixel font rejected', e); return null; });
     if (!bytes || !await installFontBytes(family, bytes)) return false;
-    keepPaint({fonts: {[family]: bytes}});
+    if (family !== 'GuiGame') keepPaint({fonts: {[family]: bytes}});
     return true;
 }
 
