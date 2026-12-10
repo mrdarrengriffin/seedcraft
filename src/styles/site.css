@@ -135,6 +135,9 @@ button.site-brand { border: 0; background: none; font: inherit; cursor: pointer;
 .site-bar .here .icon { display: inline-block; vertical-align: -3px; margin-right: var(--s2); }
 .site-bar .here::before { content: "/"; margin-right: var(--s2); color: var(--border-strong); }
 @media (max-width: 479px) { .site-bar .here { display: none; } }
+/* a phone below 400 px with touch-sized buttons (40 px) and the "New" badge on What's new had no room to spare: the bar ran 1 px
+   past the screen. Its ghost buttons have padding of their own, so half the gap between them still reads as separate. */
+@media (max-width: 399px) { .site-bar .wrap { gap: var(--s1); } }
 
 /* the tools menu's styles are in src/components/ToolsMenu.astro (the Explorer uses it too) */
 
