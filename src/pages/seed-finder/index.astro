@@ -3,6 +3,9 @@
 // using the exact 26.x generator (demo/vanilla) in workers. The search itself is demo/seedfinder/ (search.js, run by
 // worker.js); this page builds the query, loads the game data (demo/jar.js) and hands out work. Everything is in the link.
 import Site from '@/layouts/Site.astro';
+import ReserveSpace from '@/components/ReserveSpace.astro';
+// the presets are plain data (no game files): written into the page here, so they're there at the first paint
+import {PRESETS} from '../../../demo/seedfinder/query.js';
 
 const slug = 'seed-finder';
 ---
@@ -10,6 +13,9 @@ const slug = 'seed-finder';
   ogTitle="Seed finder · Seedcraft"
   tool={slug}
 >
+  <!-- the query module builds the conditions: fetched with the page, not after its script starts -->
+  <link slot="head" rel="modulepreload" href="/demo/seedfinder/query.js">
+  <ReserveSpace slot="head" ids={['builder']} />
   <div class="page-head">
     <h1>Seed finder</h1>
     <p class="lede">Describe the world you want and search seeds for it in your browser. Every match is checked with the game's own world generation for 26.x.</p>
@@ -69,7 +75,7 @@ const slug = 'seed-finder';
     <div class="stack">
       <section class="panel stack" aria-labelledby="h-presets">
         <h2 id="h-presets">Start from a preset</h2>
-        <div class="row" id="presets"></div>
+        <div class="row" id="presets">{PRESETS.map(p => <button class="btn preset-btn" type="button" title={p.blurb} data-preset={p.key}>{p.label}</button>)}</div>
       </section>
 
       <section class="panel stack" aria-labelledby="h-conds">
@@ -200,6 +206,7 @@ const slug = 'seed-finder';
 
 <script>
   import {track, bucket} from '../../lib/track';
+  import {settleHeight} from '../../lib/reserve';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
   const load = (u: string) => import(/* @vite-ignore */ u);
   main();
@@ -252,7 +259,7 @@ const slug = 'seed-finder';
   }
 
   // ---- presets
-  for (const p of Q.PRESETS) $('presets').append(h('button', {class: 'btn preset-btn', type: 'button', title: p.blurb, onclick: () => { stopSearch(); query = Q.preset(p.key); render(); }}, p.label));
+  for (const b of $('presets').querySelectorAll<HTMLButtonElement>('[data-preset]')) b.onclick = () => { stopSearch(); query = Q.preset(b.dataset.preset); render(); };
   $('clear').onclick = () => { stopSearch(); query = {t: 'all', id: 'root', c: []}; query = Q.normalise(query); render(); };
 
   // ---- the condition builder
@@ -362,6 +369,7 @@ const slug = 'seed-finder';
   function render() {
     const focusId = (document.activeElement as HTMLElement)?.id;
     $('builder').replaceChildren(nodeEl(query, null, 0));
+    settleHeight($('builder'));   // the space held for it till now (ReserveSpace), and its height for the next load
     const probs = Q.problems(query);
     $('problems').hidden = !probs.length; $('problems').textContent = probs.join(' ');
     writeLink();
@@ -373,6 +381,8 @@ const slug = 'seed-finder';
   for (let i = 1; i <= cores; i++) $('threads').append(h('option', {value: i, selected: i === threads}, i === 1 ? '1' : String(i)));
   $('threads').onchange = (e: any) => { threads = Number(e.target.value); stopSearch(); workers.forEach(w => w.terminate()); workers = []; writeLink(); };
   $('from').oninput = () => writeLink();
+
+  render();   // before the game data's modules: the conditions don't need them
 
   // ---- game data: read from Mojang (or this browser's cache) by demo/jar.js; the workers get the world generator's part
   const J: any = await load('/demo/jar.js'), X: any = await load('/demo/exact.js');
@@ -590,7 +600,6 @@ const slug = 'seed-finder';
     $('results').insertBefore(li, below ?? null);
   }
 
-  render();
   listVersions();
   }
 </script>
