@@ -242,15 +242,24 @@ let lastInfo = {source: 'memory', ms: 0};
 export async function paintGameIcons(root = document) {
     const imgs = () => [...root.querySelectorAll('img[data-item]')];
     const icons = await loadGameIcons(imgs().map(i => i.dataset.item));
-    paint(imgs(), icons);
+    await paint(imgs(), icons);
     dispatchEvent(new CustomEvent('game-icons', {detail: {icons, ...lastInfo}}));
     return icons;
 }
+/** Resolves once every <img> shows its game icon. */
 function paint(imgs, icons) {
+    const swaps = [];
     for (const img of imgs) {
         const u = icons[img.dataset.item];
-        if (u && img.getAttribute('src') !== u) { img.src = u; img.dataset.game = ''; }
+        if (!u || img.getAttribute('src') === u) continue;
+        img.dataset.game = '';
+        // over a picture already there (drawn, or last time's copy still loading): once the new one has decoded, so the
+        // <img> never shows blank in between
+        if (!img.getAttribute('src')) { img.src = u; continue; }
+        const next = new Image(), swap = () => { if (img.dataset.item && icons[img.dataset.item] === u) img.src = u; };
+        next.src = u; swaps.push(next.decode().then(swap, swap));
     }
+    return Promise.all(swaps);
 }
 /** The game texture's URL if this page already has it (synchronous; null otherwise). */
 export const gameIconUrl = path => urls.get(path) ?? null;
