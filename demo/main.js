@@ -43,7 +43,7 @@ const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', po
 
 const $ = id => document.getElementById(id);
 const glCanvas = $('gl'), mapCanvas = $('map'), ctx = mapCanvas.getContext('2d');
-const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, powerPreference: 'high-performance'});
+const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance'});   // stencil: drawChunkBorders3D
 if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
@@ -2076,7 +2076,7 @@ function draw3D(c) {
     gpuBegin('clear');
     const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-    gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);   // stencil: drawChunkBorders3D
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
     if (!holeTest && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
     const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
@@ -2233,29 +2233,30 @@ function drawBoxes3D(c, list) {
     gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
-// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'): every chunk border within the render distance (at least 8 chunks
-// each way) as a wall made of a grid of lines, with a post at each corner, as the game's F3 + G draws the chunk you're in.
-// - Other chunks: red (the game's colour), a vertical line every 4 blocks along the wall and a level line every 8 blocks of
-//   height; posts 3 px. Walls on a region border (every 512 blocks, as on the 2D map) orange.
-// - The chunk you're in (in fly the camera's; in 3D the one under the view's centre): the game's finer grid, yellow every 2
-//   blocks and blue every 8, with blue posts.
+// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'): every chunk within the render distance (at least 8 chunks each
+// way) as a faint glass box: each border a flat, translucent wall, with crisp lines on its edges (a post at each corner and
+// a line along its top).
+// - Red, the game's colour; walls on a region border (every 512 blocks, as on the 2D map) orange; the chunk you're in (in fly
+//   the camera's; in 3D the one under the view's centre) the game's blue, a little stronger.
 // - Height: each wall runs from a little below the lowest ground along it (the map's height, or the sea) up to the 8-block
-//   level 16 blocks above the highest (24 in fly), so it stands above trees and hills rather than only as streaks in rock,
-//   and ends on a level line, which from above outlines the chunk. In fly it also reaches 32 blocks above and below the
-//   camera. Looking down in 3D the walls stay low, so they don't rise into the camera as a starburst.
-// - Lines are fixed in screen pixels (screen-space quads, as the game's line shader makes them), each with a thin dark edge so
-//   they read on snow, water and sky, pulled 1/256 towards the eye and cut at the near plane. A line fades out where its
-//   neighbour in the grid comes within a few pixels of it (far away, or a wall seen edge-on), so the grid never smears into a
-//   solid band; the walls fade to 40% towards the middle of the area and out at its edge.
-// - Depth-tested like the game's lines, after a faint pass that isn't (posts, top lines and your chunk's blue lines only), so
-//   walls behind trees and hills still show a little. Drawn before the clouds, which write depth.
-// One instanced buffer, rebuilt when the centre chunk, the render distance or (in fly) the camera's height band changes, and
-// once a second while some ground heights are still unknown; 2 draws a frame.
+//   level 16 blocks above the highest (24 in fly), but at most 40 blocks above the lowest, so walls over cliffs don't shoot
+//   up. In fly it also reaches from 32 blocks below your eyes to just below them, so you see the boxes' tops. Low walls in
+//   3D don't rise into the camera as a starburst. Each wall fades in from its foot.
+// - Walls fade with their distance from you (the camera in fly, the view's centre in 3D) and out at the edge of the area,
+//   and where they're seen at a grazing angle (from above in 3D, along them in fly). Depth-tested without writing depth; a
+//   stencil keeps at most the two nearest walls on any pixel in 3D, the nearest in fly, so looking through many of them
+//   doesn't build up a red haze. Walls too faint to see aren't drawn at all.
+// - The lines are fixed in screen pixels (screen-space quads, as the game's line shader makes them), each with a thin dark
+//   edge so they read on snow, water and sky, pulled 1/256 towards the eye and cut at the near plane; also drawn faintly
+//   through terrain, so boxes behind trees and hills still show.
+// - Drawn before the clouds, which write depth.
+// Two instanced buffers (walls, lines), rebuilt when the centre chunk, the render distance or (in fly) the camera's height
+// band changes, and once a second while some ground heights are still unknown; 3 draws a frame.
 const WIDE_VS = `#version 300 es
 layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec4 aColor; layout(location=3) in float aWidth;
-layout(location=4) in vec3 aStep; layout(location=5) in vec2 aBand;
-uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen; uniform float uPx, uWiden, uAlpha, uFade0, uFade1;
-out vec4 vColor; out float vY, vX; flat out vec2 vBand; flat out float vW;
+layout(location=4) in float aLo;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen, uRef; uniform float uPx, uWiden, uAlpha, uFade0, uFade1;
+out vec4 vColor; out float vY, vX; flat out float vLo, vW;
 vec4 clip(vec3 p) { return uVP * vec4((p + uShift) * (1.0 - 1.0 / 256.0), 1.0); }   // camera-relative, pulled towards the eye
 void main() {
   int k = gl_VertexID;   // 2 triangles: (end, side) = (0,-) (1,-) (1,+) (0,-) (1,+) (0,+)
@@ -2263,12 +2264,6 @@ void main() {
   vec4 a = clip(aA), b = clip(aB);
   const float W0 = 0.01;   // cut at the near plane, in clip space
   if (a.w < W0 && b.w < W0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); vColor = vec4(0.0); return; }
-  // how far the next line of the same grid is on screen, at this line's middle: under ~3 px they'd smear, so fade it out
-  float dense = 1.0;
-  if (dot(aStep, aStep) > 0.0) {
-    vec3 m = 0.5 * (aA + aB); vec4 p = clip(m), q = clip(m + aStep);
-    if (p.w > W0 && q.w > W0) dense = smoothstep(3.0, 8.0, length((q.xy / q.w - p.xy / p.w) * 0.5 * uScreen) / uPx);
-  }
   if (a.w < W0) a = mix(a, b, (W0 - a.w) / (b.w - a.w));
   if (b.w < W0) b = mix(b, a, (W0 - b.w) / (a.w - b.w));
   vec3 na = a.xyz / a.w, nb = b.xyz / b.w;
@@ -2276,27 +2271,51 @@ void main() {
   vec2 off = vec2(-dir.y, dir.x) * (aWidth + uWiden) * uPx / uScreen;   // ± width / screen in NDC: the line is width px across
   vec4 e = atB ? b : a; vec3 n = atB ? nb : na;
   gl_Position = vec4((n + vec3(off * side, 0.0)) * e.w, e.w);
-  vY = atB ? aB.y : aA.y; vBand = aBand; vX = side * (aWidth + uWiden); vW = uWiden > 0.0 ? aWidth : 1e3;
-  // from the centre chunk's middle: down to 40% by the middle of the area, then out at its edge
-  float r = length(0.5 * (aA.xz + aB.xz) - vec2(8.0)), fade = dense * mix(1.0, 0.4, smoothstep(24.0, uFade0, r)) * (1.0 - smoothstep(uFade0, uFade1, r));
+  vY = atB ? aB.y : aA.y; vLo = aLo; vX = side * (aWidth + uWiden); vW = uWiden > 0.0 ? aWidth : 1e3;
+  // from you: down to 40% by the middle of the area, then out at its edge
+  float r = length(0.5 * (aA.xz + aB.xz) - uRef), fade = mix(1.0, 0.4, smoothstep(24.0, uFade0, r)) * (1.0 - smoothstep(uFade0, uFade1, r));
   vColor = vec4(aColor.rgb, aColor.a * uAlpha * fade);
 }`;
 const WIDE_FS = `#version 300 es
-precision highp float; uniform vec4 uEdge; in vec4 vColor; in float vY, vX; flat in vec2 vBand; flat in float vW; out vec4 o;
+precision highp float; uniform vec4 uEdge; in vec4 vColor; in float vY, vX; flat in float vLo, vW; out vec4 o;
 void main() {
-  float a = vColor.a * smoothstep(vBand.x, vBand.x + 4.0, vY) * (1.0 - smoothstep(vBand.y - 12.0, vBand.y, vY));   // fade at the wall's bottom (and top)
+  float a = vColor.a * smoothstep(vLo, vLo + 4.0, vY);   // fade in from the foot
   if (a <= 0.0) discard;
   float e = smoothstep(vW - 0.5, vW + 0.5, abs(vX));   // the line's core (vW px across), then its thin dark edge
   o = vec4(mix(vColor.rgb, uEdge.rgb, e), a * mix(1.0, uEdge.a, e));
 }`;
-let wideProg = null, wideVao = null, wideBuf = null, borderGeo = null;
-const WALL_RED = [1, 0.12, 0.12, 0.8], WALL_ORANGE = [1, 0.6, 0.1, 0.9], WALL_YELLOW = [1, 0.9, 0.2, 0.75], WALL_BLUE = [0.3, 0.35, 1, 1];
-const POST_RED = [1, 0, 0, 1], POST_ORANGE = [1, 0.6, 0.1, 1], POST_BLUE = [0.25, 0.25, 1, 1];
-const WALL_FLOATS = 16, NO_TOP = 1e6;   // NO_TOP: a line's band with no fade at the top (walls end on their top line)
-// The walls around (x0, z0) ± R chunks, relative to (x0, 0, z0); flyY: the camera's height in fly (null in 3D)
+// the walls: one quad each, (ax, az) → (bx, bz) from lo to hi
+const PLANE_VS = `#version 300 es
+layout(location=0) in vec4 aEnds; layout(location=1) in vec2 aBand; layout(location=2) in vec4 aColor;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uRef; uniform float uFall, uAlpha, uFade0, uFade1;
+out vec4 vColor; out vec3 vRel; out float vY; flat out float vLo; flat out vec3 vN;
+void main() {
+  int k = gl_VertexID;   // (end, top) = (a,lo) (b,lo) (b,hi) (a,lo) (b,hi) (a,hi)
+  bool atB = k == 1 || k == 2 || k == 4, top = k == 2 || k == 4 || k == 5;
+  vec2 xz = atB ? aEnds.zw : aEnds.xy; float y = top ? aBand.y : aBand.x;
+  vRel = vec3(xz.x, y, xz.y) + uShift; vN = normalize(vec3(aEnds.w - aEnds.y, 0.0, aEnds.x - aEnds.z));
+  gl_Position = uVP * vec4(vRel, 1.0);
+  float r = length(0.5 * (aEnds.xy + aEnds.zw) - uRef);
+  vColor = vec4(aColor.rgb, aColor.a * uAlpha * exp(-r / uFall) * (1.0 - smoothstep(uFade0, uFade1, r)));
+  if (vColor.a < 0.015) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);   // too faint to see: not drawn at all (fill is the cost here)
+  vY = y; vLo = aBand.x;
+}`;
+const PLANE_FS = `#version 300 es
+precision highp float; in vec4 vColor; in vec3 vRel; in float vY; flat in float vLo; flat in vec3 vN; out vec4 o;
+void main() {
+  // seen at a grazing angle (from above in 3D, or along it in fly) a wall would only tint everything behind it: fade it
+  float face = smoothstep(0.08, 0.45, abs(dot(normalize(vRel), vN)));
+  float a = vColor.a * face * smoothstep(vLo, vLo + 4.0, vY);
+  if (a < 0.004) discard;   // nor take a stencil layer (drawChunkBorders3D)
+  o = vec4(vColor.rgb, a);
+}`;
+let wideProg = null, wideVao = null, wideBuf = null, planeProg = null, planeVao = null, planeBuf = null, borderGeo = null;
+const WALL_RED = [1, 0.1, 0.1, 0.08], WALL_ORANGE = [1, 0.55, 0.05, 0.12], WALL_BLUE = [0.25, 0.3, 1, 0.14];
+const EDGE_RED = [1, 0.12, 0.12, 0.85], EDGE_ORANGE = [1, 0.6, 0.1, 0.95], EDGE_BLUE = [0.3, 0.35, 1, 1];
+const LINE_FLOATS = 12, PLANE_FLOATS = 10;
+// The walls and their edge lines around (x0, z0) ± R chunks, relative to (x0, 0, z0); flyY: the camera's height in fly
+// (null in 3D)
 function chunkWalls(x0, z0, R, yMin, yMax, flyY) {
-    const grid = [], bold = [];   // bold: walls' top lines, your chunk's blue lines and the posts, also drawn faintly through terrain
-    const line = (ax, ay, az, bx, by, bz, col, w, sx, sy, sz, lo, hi, out = grid) => out.push(ax, ay, az, bx, by, bz, col[0], col[1], col[2], col[3], w, sx, sy, sz, lo, hi);
     // ground heights every 4 blocks over the area (the map's height; at least the sea in the overworld)
     const S = 4, N = (2 * R + 1) * 4 + 1, gx0 = x0 - R * 16, gz0 = z0 - R * 16, hs = new Float32Array(N * N);
     let missing = 0;
@@ -2308,13 +2327,15 @@ function chunkWalls(x0, z0, R, yMin, yMax, flyY) {
     const band = (i0, j0, di, dj) => {   // the height band of the wall from grid corner (i0, j0) along (di, dj), 16 blocks
         let lo = Infinity, hi = -Infinity;
         for (let s = 0; s <= 4; s++) { const h = hs[(j0 + dj * s) * N + i0 + di * s]; if (h < lo) lo = h; if (h > hi) hi = h; }
-        lo -= 6; hi += flyY == null ? 16 : 24;
-        if (flyY != null) { lo = Math.min(lo, flyY - 32); hi = Math.max(hi, flyY + 32); }
-        return [Math.max(yMin, lo), Math.min(yMax, hi)];
+        hi = Math.min(hi + (flyY == null ? 16 : 24), lo + 40); lo -= 6;   // capped: no tall walls over cliffs
+        if (flyY != null) { lo = Math.min(lo, flyY - 32); hi = Math.max(hi, flyY - 4); }   // the tops just below your eyes
+        lo = Math.max(yMin, lo); hi = Math.min(yMax, hi);
+        return [lo, Math.max(Math.floor(hi / 8) * 8, Math.ceil(lo / 8) * 8)];   // the top on the 8-block grid
     };
-    const posts = [], mine = [];
-    const cornerBand = new Map();
-    const widen = (key, lo, hi) => { const b = cornerBand.get(key); if (!b) cornerBand.set(key, [lo, hi]); else { b[0] = Math.min(b[0], lo); b[1] = Math.max(b[1], hi); } };
+    const planes = [], lines = [], mine = [];
+    const line = (out, ax, ay, az, bx, by, bz, col, w, lo) => out.push(ax, ay, az, bx, by, bz, col[0], col[1], col[2], col[3], w, lo);
+    const corners = new Map();
+    const widen = (key, lo, hi) => { const b = corners.get(key); if (!b) corners.set(key, [lo, hi]); else { b[0] = Math.min(b[0], lo); b[1] = Math.max(b[1], hi); } };
     for (let ci = -R; ci <= R + 1; ci++) for (let cj = -R; cj <= R + 1; cj++) {
         for (const [di, dj] of [[1, 0], [0, 1]]) {   // the wall from corner (ci, cj) east (di) or south (dj)
             if (ci + di > R + 1 || cj + dj > R + 1) continue;
@@ -2322,65 +2343,72 @@ function chunkWalls(x0, z0, R, yMin, yMax, flyY) {
             if (Math.abs(x) > BORDER || Math.abs(z) > BORDER || Math.abs(x + di * 16) > BORDER || Math.abs(z + dj * 16) > BORDER) continue;
             const own = di ? ci === 0 && (cj === 0 || cj === 1) : cj === 0 && (ci === 0 || ci === 1);   // a wall of the chunk you're in
             const region = di ? z % 512 === 0 : x % 512 === 0;
-            const [lo, h] = band((ci + R) * 4, (cj + R) * 4, di, dj), hi = Math.max(Math.floor(h / 8) * 8, Math.ceil(lo / 8) * 8);   // the top on the 8-block grid
+            const [lo, hi] = band((ci + R) * 4, (cj + R) * 4, di, dj);
             widen(ci + ',' + cj, lo, hi); widen((ci + di) + ',' + (cj + dj), lo, hi);
-            const bx = ci * 16, bz = cj * 16;
-            const along = (step, col, w, every) => {   // vertical lines every `step` blocks (not at the corners)
-                for (let s = step; s < 16; s += step) {
-                    const major = every && s % every === 0;
-                    line(bx + di * s, lo, bz + dj * s, bx + di * s, hi, bz + dj * s, major ? WALL_BLUE : col, major ? 2 : w, di * (major ? every : step), 0, dj * (major ? every : step), lo, NO_TOP, major ? bold : grid);
-                }
-            };
-            const levels = (step, col, w, every) => {   // level lines every `step` blocks of height
-                for (let y = Math.ceil(lo / step) * step; y <= hi; y += step) {   // the top one never fades: from above it outlines the chunk
-                    const major = every && y % every === 0;
-                    line(bx, y, bz, bx + di * 16, y, bz + dj * 16, major ? WALL_BLUE : col, major ? 2 : w, 0, y === hi ? 0 : major ? every : step, 0, lo, NO_TOP, major || y === hi ? bold : grid);
-                }
-            };
-            if (own) { along(2, WALL_YELLOW, 1.25, 8); levels(2, WALL_YELLOW, 1.25, 8); }
-            else { const col = region ? WALL_ORANGE : WALL_RED; along(4, col, 1.5, 0); levels(8, col, 1.5, 0); }
+            const ax = ci * 16, az = cj * 16, bx = ax + di * 16, bz = az + dj * 16;
+            const [wall, edge] = own ? [WALL_BLUE, EDGE_BLUE] : region ? [WALL_ORANGE, EDGE_ORANGE] : [WALL_RED, EDGE_RED];
+            planes.push([ax, az, bx, bz, lo, hi, ...wall]);
+            line(own ? mine : lines, ax, hi, az, bx, hi, bz, edge, own ? 2 : 1.5, lo);   // the top line
         }
     }
-    for (const [key, [lo, hi]] of cornerBand) {
+    for (const [key, [lo, hi]] of corners) {
         const [ci, cj] = key.split(',').map(Number), x = x0 + ci * 16, z = z0 + cj * 16;
         const own = (ci === 0 || ci === 1) && (cj === 0 || cj === 1), reg = x % 512 === 0 && z % 512 === 0;
-        (own ? mine : posts).push([ci * 16, cj * 16, lo, hi + 6, own ? POST_BLUE : reg ? POST_ORANGE : POST_RED, own ? 4 : reg ? 4 : 3]);
+        line(own ? mine : lines, ci * 16, lo, cj * 16, ci * 16, hi, cj * 16, own ? EDGE_BLUE : reg ? EDGE_ORANGE : EDGE_RED, own ? 3 : reg ? 2.5 : 2, lo);
     }
-    for (const [x, z, lo, hi, col, w] of [...posts, ...mine]) line(x, lo, z, x, hi, z, col, w, 0, 0, 0, lo, NO_TOP, bold);
-    const data = new Float32Array(grid.length + bold.length); data.set(grid); data.set(bold, grid.length);
-    return {data, bold: bold.length / WALL_FLOATS, missing};
+    // nearest first, so the stencil (drawChunkBorders3D) keeps the nearest walls where they overlap
+    const d = p => Math.hypot((p[0] + p[2]) / 2 - 8, (p[1] + p[3]) / 2 - 8);
+    planes.sort((a, b) => d(a) - d(b));
+    return {lines: new Float32Array([...lines, ...mine]), planes: new Float32Array(planes.flat()), missing};
 }
 function drawChunkBorders3D(c) {
     if (!wideProg) {
+        const attrs = (vao, buf, layout, floats) => {
+            gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+            for (const [loc, size, at] of layout) {
+                gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, floats * 4, at * 4); gl.vertexAttribDivisor(loc, 1);
+            }
+        };
         wideProg = program(WIDE_VS, WIDE_FS); wideVao = gl.createVertexArray(); wideBuf = gl.createBuffer();
-        gl.bindVertexArray(wideVao);
-        for (let loc = 0; loc < 6; loc++) { gl.enableVertexAttribArray(loc); gl.vertexAttribDivisor(loc, 1); }
+        attrs(wideVao, wideBuf, [[0, 3, 0], [1, 3, 3], [2, 4, 6], [3, 1, 10], [4, 1, 11]], LINE_FLOATS);
+        planeProg = program(PLANE_VS, PLANE_FS); planeVao = gl.createVertexArray(); planeBuf = gl.createBuffer();
+        attrs(planeVao, planeBuf, [[0, 4, 0], [1, 2, 4], [2, 4, 6]], PLANE_FLOATS);
         gl.bindVertexArray(null);
     }
-    const from = first => {   // the instances from `first` on (WebGL2 has no base instance: the pointers move instead)
-        const F = 4, stride = WALL_FLOATS * F; gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf);
-        for (const [loc, size, at] of [[0, 3, 0], [1, 3, 3], [2, 4, 6], [3, 1, 10], [4, 3, 11], [5, 2, 14]]) gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, first * stride + at * F);
-    };
     const px = fly ? c.pos[0] : cam.x, pz = fly ? c.pos[2] : cam.z, x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16;
     const R = Math.max(8, opts.radius), yMin = DIMENSION === 'overworld' ? MINY : 0, yMax = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256;
     const flyY = fly ? Math.round(c.pos[1] / 8) * 8 : null;   // in fly the walls follow the camera's height, 8 blocks at a time
     const key = x0 + ',' + z0 + ',' + R + ',' + yMin + ',' + yMax + ',' + flyY;
     const now = performance.now();
     if (borderGeo?.key !== key || (borderGeo.missing && now - borderGeo.at > 1000)) {
-        const t0 = performance.now(), {data, bold, missing} = chunkWalls(x0, z0, R, yMin, yMax, flyY);
-        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-        borderGeo = {key, x0, z0, R, n: data.length / WALL_FLOATS, bold, missing, at: now, ms: performance.now() - t0};
+        const {lines, planes, missing} = chunkWalls(x0, z0, R, yMin, yMax, flyY);
+        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, lines, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, planeBuf); gl.bufferData(gl.ARRAY_BUFFER, planes, gl.STATIC_DRAW);
+        borderGeo = {key, x0, z0, R, lines: lines.length / LINE_FLOATS, planes: planes.length / PLANE_FLOATS, missing, at: now};
     }
-    const dpr = devicePixelRatio || 1, U = wideProg.u, far = borderGeo.R * 16;
+    const far = borderGeo.R * 16, refX = px - borderGeo.x0, refZ = pz - borderGeo.z0;
+    const shift = [borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]];
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
+    // the walls: depth-tested, fading with distance (more quickly in fly, where you look through many of them)
+    let U = planeProg.u;
+    gl.useProgram(planeProg.p); gl.bindVertexArray(planeVao);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
+    gl.uniform1f(U.uFall, fly ? 64 : 120); gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8);
+    gl.uniform1f(U.uAlpha, fly ? 1.3 : 1);   // in fly only the nearest wall shows on any pixel (below), so a little stronger
+    // at most two walls on any pixel in 3D, one in fly (the nearest, as they're sorted): looking through many of them would
+    // build up a haze
+    gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.GREATER, fly ? 1 : 2, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.planes); stats.calls++;
+    gl.disable(gl.STENCIL_TEST);   // (cleared with the frame)
+    // the edges
+    U = wideProg.u;
     gl.useProgram(wideProg.p); gl.bindVertexArray(wideVao);
-    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]);
-    gl.uniform2f(U.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(U.uPx, dpr);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
+    gl.uniform2f(U.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(U.uPx, devicePixelRatio || 1);
     gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8);
-    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
-    const pass = (widen, edge, alpha, first) => { from(first); gl.uniform1f(U.uWiden, widen); gl.uniform4f(U.uEdge, ...edge); gl.uniform1f(U.uAlpha, alpha); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.n - first); stats.calls++; };
-    gl.disable(gl.DEPTH_TEST); pass(0, [0, 0, 0, 0], 0.2, borderGeo.n - borderGeo.bold); gl.enable(gl.DEPTH_TEST);   // the bold lines faintly, through everything
-    gl.depthFunc(gl.LEQUAL);
-    pass(1.5, [0.04, 0.05, 0.08, 0.5], 1, 0);   // all the lines, each with a thin dark edge (0.75 px a side) so they read on snow, water and sky
+    const pass = (widen, edge, alpha) => { gl.uniform1f(U.uWiden, widen); gl.uniform4f(U.uEdge, ...edge); gl.uniform1f(U.uAlpha, alpha); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.lines); stats.calls++; };
+    gl.disable(gl.DEPTH_TEST); pass(0, [0, 0, 0, 0], 0.2); gl.enable(gl.DEPTH_TEST);   // faint, through terrain
+    pass(1.5, [0.04, 0.05, 0.08, 0.5], 1);   // each with a thin dark edge (0.75 px a side) so they read on snow, water and sky
     gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
@@ -2970,7 +2998,7 @@ function holes() {
     return {holes: n, pixels: W * H, mask};
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
-globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get borderGeo() { return borderGeo && {n: borderGeo.n, bold: borderGeo.bold, missing: borderGeo.missing, ms: +borderGeo.ms.toFixed(2)}; }, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z),
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
