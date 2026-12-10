@@ -1,0 +1,20 @@
+---
+// Holds the height each part listed (by id) took last time for this link and window width, from before the first paint:
+// a min-height rule per part, written in the <head> (put it there: slot="head"), until the page calls settleHeight() once
+// the part is filled (src/lib/reserve.ts). A script in the <body> would do too, but Chrome may paint the page up to it first.
+// `skeleton`: a selector of placeholder children, hidden while a remembered height stands in for them.
+interface Props { ids: string[]; skeleton?: string }
+const {ids, skeleton = ''} = Astro.props;
+---
+<script is:inline define:vars={{ids, skeleton}}>
+  (() => { try {
+    const m = JSON.parse(localStorage.getItem('sc-reserve') || '{}') || {}, held = window.scReserve = window.scReserve || {}, css = [];
+    for (const id of ids) {
+      const key = held[id] = location.pathname + '|' + id + '|' + innerWidth + '|' + location.hash, h = m[key];
+      if (!(h > 0)) continue;
+      css.push('#' + id + ':not([data-settled]){min-height:' + h + 'px}');
+      if (skeleton) css.push('#' + id + ':not([data-settled]) ' + skeleton + '{display:none}');
+    }
+    if (css.length) { const s = document.createElement('style'); s.textContent = css.join(''); document.head.append(s); }
+  } catch {} })();
+</script>
