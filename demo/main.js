@@ -551,10 +551,11 @@ const FACE_VS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
 uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
+uniform vec2 uGridOff;   // the camera's x, z mod 512: pos.xz + this is the world position mod 512 (chunk borders)
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
-out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; out vec2 vGrid; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
@@ -598,13 +599,20 @@ void main() {
   vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
   vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
-  vY = pos.y;
+  vY = pos.y; vGrid = pos.xz + uGridOff;
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide;
-in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide, uChunkLines;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; in vec2 vGrid; flat in int vHi; out vec4 o;
+// how much a pixel lies on a line every so many blocks, px pixels wide; only along the axes a face runs (a face lying in a
+// border's plane isn't painted whole)
+float gridLine(vec2 w, float every, float px) {
+  vec2 m = mod(vGrid, every), d = min(m, every - m) / max(w, vec2(1e-6)), along = step(max(vec2(2e-3), 0.03 * max(w.x, w.y)), w);
+  vec2 l = along * (1.0 - smoothstep(px * 0.5, px * 0.5 + 1.0, d));
+  return max(l.x, l.y);
+}
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
   return mix(b, 1.0 - g * g * g * g, 0.5);
@@ -627,6 +635,11 @@ void main() {
     light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
   }
   vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
+  if (uChunkLines > 0.0) {   // chunk borders on the terrain (ui.js 'Chunk borders'), faded out where chunks get under ~8 px; region borders stronger
+    vec2 w = fwidth(vGrid); float far = max(w.x, w.y);
+    c = mix(c, vec3(1.0, 0.86, 0.36), 0.85 * gridLine(w, 16.0, 1.5) * clamp((16.0 / far - 8.0) / 8.0, 0.0, 1.0));
+    c = mix(c, vec3(1.0, 0.55, 0.16), 0.95 * gridLine(w, 512.0, 3.0));
+  }
   o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
 }`;
 const SURF_VS = `#version 300 es
@@ -1542,7 +1555,21 @@ function visibleMapTiles(W, H, bpp, grow = 1, cx = cam.x, cz = cam.z) {   // cx,
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, chunks: false, hidden: new Set()};
+// the interface's boxes over the map (top bar, panel, readout, minimap, buttons) in map canvas pixels, so the chunk border
+// labels stay clear of them; measured at most twice a second (a layout read every frame would cost more than the labels)
+let chromeRects = [], chromeAt = -1e9;
+function chromeBoxes(now, dpr) {
+    if (now - chromeAt < 500) return chromeRects;
+    chromeAt = now; chromeRects = [];
+    const base = mapCanvas.getBoundingClientRect();
+    for (const el of document.querySelectorAll('.chrome')) {
+        if (el.id === 'tooltip' || el.id === 'toasts' || el.hidden) continue;
+        const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1 || r.width * r.height > base.width * base.height / 2) continue;   // not the markers' full-view layer
+        chromeRects.push([(r.left - base.left) * dpr, (r.top - base.top) * dpr, (r.right - base.left) * dpr, (r.bottom - base.top) * dpr]);
+    }
+    return chromeRects;
+}
 // slime chunks (ui.js 'Slime chunks' layer; overworld only): the game's test for the seed (slime.js), remembered per seed
 let slimeFor = {seed: null, test: null};
 /** 1, 2 or 5 times a power of ten, at least v. */
@@ -1611,6 +1638,28 @@ function drawMap(W, H, dpr) {
     const R = Math.hypot(W, H) / 2 / zc + span, x0 = Math.max(-BORDER, cam.x - R), x1 = Math.min(BORDER, cam.x + R), z0 = Math.max(-BORDER, cam.z - R), z1 = Math.min(BORDER, cam.z + R);
     // coordinate grid (1-2-5 steps about 160 px apart; the 0 lines a little stronger), inside the border
     const gstep = niceStep(160 / zc), grid = mapLayers.grid && gstep >= 50 && x1 > x0 && z1 > z0;
+    // chunk borders (ui.js 'Chunk borders'): a line every 16 blocks once a chunk is 6 px across, and the region files' borders
+    // (every 512 blocks, 32 chunks: the game's r.X.Z.mca) stronger, still drawn further out while a region is 6 px across.
+    // Warm colours under the white grid, so both read when both are on.
+    const chunkLines = mapLayers.chunks && 16 * zc >= 6 && x1 > x0 && z1 > z0, regionLines = mapLayers.chunks && 512 * zc >= 6 && x1 > x0 && z1 > z0;
+    if (regionLines) {
+        const lines = (step, skip) => {   // the lines on multiples of step (not of skip) inside the border, in view
+            ctx.beginPath();
+            const a0 = Math.max(x0, cam.x - R), a1 = Math.min(x1, cam.x + R), b0 = Math.max(z0, cam.z - R), b1 = Math.min(z1, cam.z + R);
+            for (let gx = Math.ceil(a0 / step) * step; gx <= a1; gx += step) if (!skip || gx % skip !== 0) { ctx.moveTo(gx - cam.x, b0 - cam.z); ctx.lineTo(gx - cam.x, b1 - cam.z); }
+            for (let gz = Math.ceil(b0 / step) * step; gz <= b1; gz += step) if (!skip || gz % skip !== 0) { ctx.moveTo(a0 - cam.x, gz - cam.z); ctx.lineTo(a1 - cam.x, gz - cam.z); }
+        };
+        if (chunkLines) {   // faded in from 6 to 24 px a chunk, so the map doesn't turn to graph paper all at once
+            const f = Math.min(1, (16 * zc - 6) / 18 + 0.25);
+            lines(16, 512);
+            ctx.lineWidth = 3 * dpr / z; ctx.strokeStyle = `rgba(13,17,23,${(0.28 * f).toFixed(3)})`; ctx.stroke();
+            ctx.lineWidth = dpr / z; ctx.strokeStyle = `rgba(255,226,140,${(0.55 * f).toFixed(3)})`; ctx.stroke();
+        }
+        const f = Math.min(1, (512 * zc - 6) / 30 + 0.25);   // faded in as well, from 6 to ~28 px a region
+        lines(512, 0);
+        ctx.lineWidth = 4 * dpr / z; ctx.strokeStyle = `rgba(13,17,23,${(0.45 * f).toFixed(3)})`; ctx.stroke();
+        ctx.lineWidth = 2 * dpr / z; ctx.strokeStyle = `rgba(255,164,60,${(0.85 * f).toFixed(3)})`; ctx.stroke();
+    }
     if (grid) {
         for (const axis of [false, true]) {
             ctx.beginPath();
@@ -1643,7 +1692,30 @@ function drawMap(W, H, dpr) {
     const label = (t, sx, sy, color) => { ctx.strokeText(t, sx, sy); ctx.fillStyle = color; ctx.fillText(t, sx, sy); };
     const inside = (sx, sy, m) => sx > m && sy > m && sx < mapCanvas.width - m && sy < mapCanvas.height - m;
     ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(13,17,23,0.85)';
-    if (grid) {
+    // chunk border labels: block coordinates where the lines pass nearest the top (X) and the left (Z) of the view, every nth
+    // line as the zoom needs (a power of two, so region lines, every 32 chunks, are always among them), clear of the
+    // interface. With them on, the coordinate grid keeps its lines but not its labels: one set of numbers, not two.
+    if (regionLines) {
+        const unit = chunkLines ? 16 : 512, boxes = chromeBoxes(performance.now(), dpr);
+        let lstep = unit; while (lstep * z < 72 * dpr) lstep *= 2;
+        let topY = 72 * dpr, leftX = 56 * dpr;
+        const clear = (t, sx, sy) => {
+            if (!inside(sx, sy, 24 * dpr)) return false;
+            if (t[0] === 'X' ? sx < leftX + 70 * dpr : sy < topY + 22 * dpr) return false;   // the row and the column don't cross
+            const hw = ctx.measureText(t).width / 2 + 4 * dpr, hh = 9 * dpr;
+            return !boxes.some(b => sx + hw > b[0] && sx - hw < b[2] && sy + hh > b[1] && sy - hh < b[3]);
+        };
+        const put = (t, v, sx, sy) => { if (clear(t, sx, sy)) label(t, sx, sy, v % 512 === 0 ? '#ffc078' : 'rgba(255,236,176,0.95)'); };
+        // the top row a little below the top bar (and below the readout and the minimap where narrow screens put them); the left
+        // column just right of the panel when it's open
+        const MW = mapCanvas.width, MH = mapCanvas.height;
+        for (const b of boxes) if (b[1] < MH * 0.25 && b[3] < MH * 0.3 && b[2] > MW * 0.2 && b[0] < MW * 0.8) topY = Math.max(topY, b[3] + 20 * dpr);
+        for (const b of boxes) if (b[0] < 40 * dpr && b[1] < MH * 0.3 && b[3] > MH * 0.6 && b[2] < MW * 0.6) leftX = Math.max(leftX, b[2] + 48 * dpr);
+        const top = toWorld(cxp, topY), left = toWorld(leftX, cyp);
+        for (let gx = Math.ceil(x0 / lstep) * lstep; gx <= x1; gx += lstep) { const [sx, sy] = toScreen(gx, Math.max(z0, Math.min(z1, top[1]))); put('X ' + fmtCoord(gx), gx, sx, sy); }
+        for (let gz = Math.ceil(z0 / lstep) * lstep; gz <= z1; gz += lstep) { const [sx, sy] = toScreen(Math.max(x0, Math.min(x1, left[0])), gz); put('Z ' + fmtCoord(gz), gz, sx, sy); }
+    }
+    if (grid && !regionLines) {
         const top = toWorld(cxp, 72 * dpr), right = toWorld(mapCanvas.width - 72 * dpr, cyp);
         for (let gx = Math.ceil(x0 / gstep) * gstep; gx <= x1; gx += gstep) { const [sx, sy] = toScreen(gx, Math.max(z0, Math.min(z1, top[1]))); if (inside(sx, sy, 24 * dpr)) label('X ' + fmtCoord(gx), sx, sy, 'rgba(240,246,252,0.92)'); }
         for (let gz = Math.ceil(z0 / gstep) * gstep; gz <= z1; gz += gstep) { const [sx, sy] = toScreen(Math.max(x0, Math.min(x1, right[0])), gz); if (inside(sx, sy, 24 * dpr)) label('Z ' + fmtCoord(gz), sx, sy, 'rgba(240,246,252,0.92)'); }
@@ -2058,6 +2130,7 @@ function draw3D(c) {
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
     gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
+    gl.uniform1f(U.uChunkLines, mapLayers.chunks && !holeTest ? 1 : 0); gl.uniform2f(U.uGridOff, ((c.pos[0] % 512) + 512) % 512, ((c.pos[2] % 512) + 512) % 512);
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
@@ -2137,6 +2210,7 @@ function draw3D(c) {
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
     if (found) drawBoxes3D(c, found);
+    if (mapLayers.chunks && !holeTest && c.fly) drawChunkBorders3D(c);
 }
 
 // ---- outlines in 3D (finder.js boxes3D: [{boxes: [[x0, y0, z0, x1, y1, z1] inclusive block coords…], color: '#rrggbb', bb}]) ----
@@ -2167,6 +2241,51 @@ function drawBoxes3D(c, list) {
         const pulse = f.pulse ?? 1;
         gl.depthFunc(gl.GREATER); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.35 * pulse); gl.drawArrays(gl.LINES, 0, n * 24);   // behind terrain: faint
         gl.depthFunc(gl.LEQUAL); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.95 * pulse); gl.drawArrays(gl.LINES, 0, n * 24);
+        stats.calls += 2;
+    }
+    gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+}
+
+// ---- chunk borders in fly (ui.js 'Chunk borders'), as the game's F3 + G: a red line up each chunk corner around you, and on
+// the chunk you're in its corners and a ring at each 16-block section in blue, its walls marked every 2 blocks in yellow. (In
+// 3D and fly the terrain itself is lined too: FACE_FS uChunkLines. From above in 3D these posts only read as a tangle, so
+// they're fly only.) A few thousand floats a frame, camera-relative, in one buffer: 6 draws.
+let chunkLineData = null;
+function drawChunkBorders3D(c) {
+    if (!lineProg) { lineProg = program(LINE_VS, LINE_FS); lineVao = gl.createVertexArray(); lineBuf = gl.createBuffer(); }
+    const fx = c.pos[0], fz = c.pos[2], ccx = Math.floor(fx / 16), ccz = Math.floor(fz / 16);
+    const y0 = DIMENSION === 'overworld' ? MINY : 0, y1 = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : 256, R = 6;   // chunks each way
+    const nCorner = (2 * R + 2) ** 2, nWall = 4 * 8 + 4 * ((y1 - y0) / 2 + 1);
+    if (!chunkLineData || chunkLineData.length < (nCorner + nWall) * 6) chunkLineData = new Float32Array((nCorner + nWall) * 6);
+    const v = chunkLineData, px = c.pos[0], py = c.pos[1], pz = c.pos[2];
+    let o = 0;
+    const seg = (ax, ay, az, bx, by, bz) => { v[o++] = ax - px; v[o++] = ay - py; v[o++] = az - pz; v[o++] = bx - px; v[o++] = by - py; v[o++] = bz - pz; };
+    const groups = [];   // [first vertex, count, r, g, b]
+    let start = 0;
+    const end = (r, g, b) => { groups.push([start, o / 3 - start, r, g, b]); start = o / 3; };
+    const x0 = ccx * 16, z0 = ccz * 16, x1 = x0 + 16, z1 = z0 + 16;
+    for (let i = -R; i <= R + 1; i++) for (let j = -R; j <= R + 1; j++) {   // other chunks' corners
+        const x = (ccx + i) * 16, z = (ccz + j) * 16;
+        if ((x === x0 || x === x1) && (z === z0 || z === z1)) continue;
+        if (Math.abs(x) > BORDER || Math.abs(z) > BORDER) continue;
+        seg(x, y0, z, x, y1, z);
+    }
+    end(1, 0.25, 0.2);
+    for (let t = 2; t < 16; t += 2) { seg(x0 + t, y0, z0, x0 + t, y1, z0); seg(x0 + t, y0, z1, x0 + t, y1, z1); seg(x0, y0, z0 + t, x0, y1, z0 + t); seg(x1, y0, z0 + t, x1, y1, z0 + t); }
+    for (let y = y0; y <= y1; y += 2) if (y % 16 !== 0) { seg(x0, y, z0, x1, y, z0); seg(x1, y, z0, x1, y, z1); seg(x1, y, z1, x0, y, z1); seg(x0, y, z1, x0, y, z0); }
+    end(1, 0.85, 0.2);
+    for (const [x, z] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) seg(x, y0, z, x, y1, z);
+    for (let y = Math.ceil(y0 / 16) * 16; y <= y1; y += 16) { seg(x0, y, z0, x1, y, z0); seg(x1, y, z0, x1, y, z1); seg(x1, y, z1, x0, y, z1); seg(x0, y, z1, x0, y, z0); }
+    end(0.3, 0.6, 1);
+    gl.useProgram(lineProg.p); gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bufferData(gl.ARRAY_BUFFER, v.subarray(0, o), gl.STREAM_DRAW);
+    gl.uniformMatrix4fv(lineProg.u.uVP, false, c.VP);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    for (const [first, n, r, g, b] of groups) {
+        if (!n) continue;
+        gl.depthFunc(gl.GREATER); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.18); gl.drawArrays(gl.LINES, first, n);   // behind terrain: faint
+        gl.depthFunc(gl.LEQUAL); gl.uniform4f(lineProg.u.uColor, r, g, b, 0.9); gl.drawArrays(gl.LINES, first, n);
         stats.calls += 2;
     }
     gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
@@ -2308,14 +2427,19 @@ addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', () => { keys.clear(); document.querySelectorAll('#flypad [data-toggle]').forEach(b => b.setAttribute('aria-pressed', 'false')); });
 function hover(px, py, W, H) {
     if (!lastCam || lastCam.fly) return;
-    const p = groundAt(lastCam, px, py, W, H); if (!p) return;
+    // the 2D map is drawn flat (drawMap), even zoomed in close enough for the 3D camera to tilt (Automatic 3D off): there the
+    // point under the cursor comes from the map's own transform, so it matches the chunk lines drawn on it
+    let p;
+    if (mode === '2d' && fade === 0) { const zc = zoomOf(H), c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), u = (px - W / 2) / zc, v = (py - H / 2) / zc; p = [cam.x + c * u - s * v, cam.z + s * u + c * v]; }
+    else p = groundAt(lastCam, px, py, W, H);
+    if (!p) return;
     if (exact) {
         const info = exactInfo(p[0], p[1]);
-        $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
+        $('hover').textContent = `${Math.floor(p[0])}, ${Math.floor(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
         return;
     }
     const h = world.sample(p[0], p[1]);
-    $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])} · ${BIOMES[world.b].name} · surface Y≈${Math.ceil(h)}`;
+    $('hover').textContent = `${Math.floor(p[0])}, ${Math.floor(p[1])} · ${BIOMES[world.b].name} · surface Y≈${Math.ceil(h)}`;
 }
 
 // ---- UI --------------------------------------------------------------------------------------------

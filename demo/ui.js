@@ -77,7 +77,7 @@ document.body.insertAdjacentHTML('afterbegin', `
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
-    <div class="checks">${check('auto3d', 'Automatic 3D', 'Zooming in close turns the map into the 3D view. Off: the map stays 2D however far you zoom in (the 3D button still opens 3D)')}${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
+    <div class="checks">${check('auto3d', 'Automatic 3D', 'Zooming in close turns the map into the 3D view. Off: the map stays 2D however far you zoom in (the 3D button still opens 3D)')}${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerChunks', 'Chunk borders', 'A line every 16 blocks where chunks meet, and a stronger one every 512 where region files meet, with their coordinates. In 3D they\'re drawn on the ground, and in fly the game\'s F3 + G lines too. The readout shows the chunk under the cursor')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
     <a class="btn wide" id="findSeeds" href="/seed-finder/" data-tip="The seed finder, set up for this version and dimension">Find seeds like this…</a>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
@@ -493,17 +493,19 @@ layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked =
 layerGrid.checked = store.get('seedx-grid') !== '0';
 const layerSlime = $('layerSlime');
 layerSlime.checked = store.get('seedx-slime') === '1';   // off by default
+const layerChunks = $('layerChunks');
+layerChunks.checked = store.get('seedx-chunks') === '1';   // off by default
 const layerMini = $('layerMini');
 layerMini.checked = store.get('seedx-minimap') !== '0';
 function applyLayers() {
     document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
-    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked;
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked; L.chunks = layerChunks.checked;
     store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
     store.set('seedx-minimap', layerMini.checked ? '1' : '0');
-    store.set('seedx-slime', layerSlime.checked ? '1' : '0');
+    store.set('seedx-slime', layerSlime.checked ? '1' : '0'); store.set('seedx-chunks', layerChunks.checked ? '1' : '0');
 }
-for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime]) el.addEventListener('change', applyLayers);
+for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime, layerChunks]) el.addEventListener('change', applyLayers);
 applyLayers();
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 // ---- Find seeds like this…: the seed finder (/seed-finder/) set up for this version, dimension and world type -------------
@@ -583,6 +585,18 @@ const niceLen = b => { const p = 10 ** Math.floor(Math.log10(b)), m = b / p; ret
 // a block is a metre: past 1,000 the scale bar reads in km
 const fmtLen = b => b >= 1000 ? `${(b / 1000).toLocaleString('en-US')} km` : `${b} block${b === 1 ? '' : 's'}`;
 let slow = 0, lastMode = '';
+// With chunk borders on, the readout shows the chunk (block >> 4) under the cursor: at the end of the first line, with its region
+// file (chunk >> 5, as the game names them: r.0.-1.mca); on narrow screens, where the first line is already full, compactly at
+// the start of the second. Only then: the readout stays short for everyone else.
+const readout = (pos, bio, x, z) => {
+    const bx = Math.floor(Number(x)), bz = Math.floor(Number(z));
+    if (layerChunks.checked && Number.isFinite(bx) && Number.isFinite(bz)) {
+        const cx = Math.floor(bx / 16), cz = Math.floor(bz / 16);
+        if (narrow()) bio = `Chunk ${cx}, ${cz} · ${bio}`;
+        else pos += ` · Chunk ${cx}, ${cz} · r.${Math.floor(cx / 32)}.${Math.floor(cz / 32)}`;
+    }
+    $('roPos').textContent = pos; $('roBiome').textContent = bio;
+};
 function tick(now) {
     const a = app();
     if (a && now - slow > 120) {
@@ -599,8 +613,8 @@ function tick(now) {
         const other = (x, z) => { const o = a.otherXZ?.(x, z); return o ? ` · ${o.label} ${o.x}, ${o.z}` : ''; };
         if (parts.length >= 2) {
             const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
-            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome + other(Number(x), Number(z));
-        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
+            readout(`X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`, biome + other(Number(x), Number(z)), x, z);
+        } else readout(`X ${Math.floor(p.x)} Y ${Math.floor(p.y)} Z ${Math.floor(p.z)}`, (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z), p.x, p.z);
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
         let big = false, turn = -1;
