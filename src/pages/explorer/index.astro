@@ -1,12 +1,15 @@
 ---
 // The Explorer (/explorer/). The page is a shell: the engine at /demo/ (served and shipped as-is, not bundled; see
-// integrations/passthrough.mjs) builds everything from demo/app.js. Scripts here are is:inline so Astro leaves them alone.
+// integrations/passthrough.mjs) builds everything from demo/app.js. Scripts here are is:inline so Astro leaves them alone,
+// except the paint cache's (src/lib/paint-cache.ts, as on every other page): PaintEarly puts last time's fonts on before the
+// first paint, and demo/gui-assets.js uses the rest (icons, wordmark) and hands back what this load makes.
 // The modulepreload list between the markers is written by `node tools/modulepreload.mjs`.
 // The only Astro part is the tools menu, which the wordmark in the Explorer's top bar opens ([data-tools-menu], demo/ui.js).
 // Title, description and JSON-LD: src/data/help.ts (as every tool page's). The short description at the end of <body> is for
 // search engines and screen readers: the app covers the whole window, so it's visually hidden.
 import ToolsMenu from '../../components/ToolsMenu.astro';
 import Analytics from '../../components/Analytics.astro';
+import PaintEarly from '../../components/PaintEarly.astro';
 import {HELP} from '../../data/help';
 import {toolBySlug, NAME, SITE, REPO} from '../../data/tools';
 import {LATEST, newTags} from '../../data/releases';
@@ -42,6 +45,7 @@ const ld = JSON.stringify({
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<PaintEarly />
 <title>{help.title}</title>
 <meta name="description" content={help.description}>
 <link rel="canonical" href={url}>
@@ -144,6 +148,19 @@ generatorFingerprint(); prefetchFirstVisit();
 <link rel="modulepreload" href="/demo/world.js">
 <!-- /modulepreload -->
 <Analytics />
+<script>
+  // what demo/gui-assets.js made this load (keepPaint), kept for the next one's first paint, here or on any other page
+  import {savePaint, dataUrl, fontUrl} from '../../lib/paint-cache';
+  addEventListener('paint-keep', async e => {
+    const {icons, marks, fonts} = (e as CustomEvent).detail ?? {};
+    if (marks) savePaint({marks});
+    for (const [family, bytes] of Object.entries(fonts ?? {})) fontUrl(bytes as ArrayBuffer).then(u => { if (u) savePaint({fonts: {[family]: u}}); });
+    if (icons) {
+      const got = await Promise.all(Object.entries(icons as Record<string, string>).map(async ([k, u]) => [k, await dataUrl(u)] as const));
+      savePaint({icons: Object.fromEntries(got.filter(([, u]) => u)) as Record<string, string>});
+    }
+  });
+</script>
 </head>
 <body data-mode="2d">
 <script type="application/json" id="release" is:inline set:html={release} />

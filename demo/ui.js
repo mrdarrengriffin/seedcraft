@@ -3,7 +3,7 @@
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
 import {NAME, VERSION, REPO, COFFEE} from './brand.js';
-import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
+import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon, cachedIcon, cachedMark, earlyGameFont, keepPaint, keepIcons} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 import {houseLoader, setHouseFiles} from './house-loader.js';
@@ -207,6 +207,12 @@ function applyLayout() {
 function drawWordmark() {
     const c = $('wordmark'), f = fontScale(), x = c.getContext('2d');
     const family = root.classList.contains('font-game') ? 'GuiGame' : root.classList.contains('font-fallback') ? 'GuiFallback' : '';
+    // until this load's font is in (or while it's only the stand-in and the game's may still come), last time's wordmark
+    const key = `explorer|${NAME}|${f}|${dpr}`, m = cachedMark(key);
+    if (m && family !== 'GuiGame' && family !== m.fam) {
+        c.width = c.height = 0; c.style.width = m.w + 'px'; c.style.height = m.h + 'px'; c.style.background = `url("${m.u}") 0 0 / 100% 100%`; return;
+    }
+    c.style.background = '';
     if (!family) { c.width = c.height = 0; c.style.width = c.style.height = '0'; return; }
     const font = `${8 * f}px ${family}`;
     x.font = font;
@@ -215,6 +221,7 @@ function drawWordmark() {
     x.font = font; x.textBaseline = 'alphabetic';
     x.fillStyle = getComputedStyle(root).getPropertyValue('--text-strong').trim();
     x.fillText(NAME, 0, 7 * f);
+    if (w) keepPaint({marks: {[key]: {u: c.toDataURL(), w: w / dpr, h: h / dpr, fam: family}}});
 }
 let dprQuery = null;
 function watchDpr() { dprQuery?.removeEventListener('change', onDpr); dprQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`); dprQuery.addEventListener('change', onDpr); }
@@ -225,17 +232,22 @@ applyLayout();
 
 // ---- icons, font ---------------------------------------------------------------------------------------------------------
 let icons = {};
-const iconFor = (name, color) => icons[name] ?? drawnIcon(name, color);
+const iconFor = (name, color) => icons[name] ?? cachedIcon(name) ?? drawnIcon(name, color);
 // [data-brand]: the mark beside the wordmark is the site's own branding, so it stays the drawn map even with game data in
 // (Mojang's brand guidelines: their assets are not to be used as anyone else's branding). [data-game]: the tools menu's
 // icons, already swapped to the registry's game textures by game-icons.js.
 function paintIcons() {
-    for (const img of document.querySelectorAll('img[data-icon]:not([data-game])')) img.src = img.hasAttribute('data-brand') ? drawnIcon(img.dataset.icon) : iconFor(img.dataset.icon);
+    const shown = new Set();
+    for (const img of document.querySelectorAll('img[data-icon]:not([data-game])')) {
+        if (img.hasAttribute('data-brand')) img.src = drawnIcon(img.dataset.icon); else { img.src = iconFor(img.dataset.icon); shown.add(img.dataset.icon); }
+    }
+    keepIcons(icons, shown);   // the game's, for the next load's first paint
 }
 /** The site's game icons (the tools menu's, and every other page's through their cache) from the game files just loaded. */
 const rememberGameIcons = files => import('./game-icons.js').then(m => m.rememberIcons(files)).catch(err => console.warn('game icons', err));
 paintIcons();
 loadFallbackFont().then(drawWordmark);
+earlyGameFont().then(ok => { if (ok) drawWordmark(); });
 
 // ---- panel: side panel on wide screens, bottom sheet at ≤700 px --------------------------------------------------------
 // On narrow screens the sheet has three heights: a peek bar (title + view switch, the map takes the screen), half, full.

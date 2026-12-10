@@ -2,7 +2,8 @@
 // the game's GUI sprites, the built pixel fonts, the icons (drawn and the game's) and the wordmark, as data URLs in
 // localStorage (one key, a few hundred KB). Site.astro's inline <head> script reads it back: no plain-look flash, no font swap.
 // The pages still load everything as before and write it here again, so a new game version or icon replaces the old within a
-// page. Nothing here is sent anywhere; it's this browser's copy of what it already made.
+// page. Nothing here is sent anywhere; it's this browser's copy of what it already made. The Explorer reads and adds to the
+// same copy (demo/gui-assets.js, through src/components/PaintEarly.astro and its shell's 'paint-keep' listener).
 export const PAINT_KEY = 'sc-paint';
 const VERSION = 1;
 const MAX = 3_000_000;   // characters: stay well inside localStorage's ~5 MB
@@ -15,8 +16,9 @@ export interface PaintCache {
     fonts?: Record<string, string>;
     /** 'i:<name>' (drawn icon) or 'g:<texture path>' (game icon) → data URL. */
     icons?: Record<string, string>;
-    /** '<text>|<scale>|<dpr>' → the wordmark drawn: data URL and its CSS size. */
-    marks?: Record<string, {u: string; w: number; h: number}>;
+    /** '<text>|<scale>|<dpr>' → the wordmark drawn: data URL and its CSS size. The Explorer's (demo/ui.js) are
+     *  'explorer|<text>|<device px per font px>|<dpr>', with the family drawn in. */
+    marks?: Record<string, {u: string; w: number; h: number; fam?: string}>;
 }
 
 export function readPaint(): PaintCache {

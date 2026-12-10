@@ -6,7 +6,7 @@
 // it becomes blob: URLs in CSS custom properties, and <html class="gui-jar"> switches the stylesheet over to them.
 //
 // Without game data, ui.css draws a look-alike with plain CSS, and this file draws simple icons of its own.
-import {gameGlyphs, installFont, installFallbackFont} from './pixelfont.js';
+import {gameGlyphs, buildFont, installFontBytes, fallbackGlyphs} from './pixelfont.js';
 
 const T = 'assets/minecraft/textures/';
 const SPRITES = {
@@ -86,6 +86,7 @@ export function gameIcons(files) {
 }
 /** Dress the GUI from game files (or undress it: files = null). Returns {icons: {name: url}} for the icons it found. */
 export async function applyGameGui(files) {
+    dressed = true;
     const old = urls;
     urls = new Set();
     retire(old);
@@ -120,9 +121,44 @@ export async function applyGameGui(files) {
     if (glyphs && await installFont('GuiGame', glyphs)) root.classList.add('font-game');
     return {icons};
 }
+/** Build and register a pixel font. The project's is kept for the next load's first paint; the game's isn't: built from
+ *  every bitmap page here (~0.5 MB as a data URL), it would replace the site's ASCII-only copy (src/lib/native.ts), which
+ *  this page uses too, and every page would decode it before its first paint. The wordmark is kept as a picture anyway. */
+async function installFont(family, glyphs) {
+    const bytes = await buildFont(glyphs, family).catch(e => { console.warn('pixel font rejected', e); return null; });
+    if (!bytes || !await installFontBytes(family, bytes)) return false;
+    if (family !== 'GuiGame') keepPaint({fonts: {[family]: bytes}});
+    return true;
+}
 
 /** This project's own pixel font, until (or instead of) the game's. */
-export const loadFallbackFont = () => installFallbackFont('GuiFallback').then(ok => { if (ok) root.classList.add('font-fallback'); return ok; });
+export const loadFallbackFont = () => installFont('GuiFallback', fallbackGlyphs()).then(ok => { if (ok) root.classList.add('font-fallback'); return ok; });
+
+// ---- the look a returning visitor had last time, before this load's game data is in -------------------------------------
+// The site's paint cache (src/lib/paint-cache.ts, one localStorage key for every page): src/components/PaintEarly.astro puts
+// its fonts on as @font-face before the first paint and leaves the copy as window.scPaint. Until applyGameGui has run, the
+// Explorer shows the game's icons and its wordmark from it, so it no longer paints plain and swaps; what this load makes is
+// handed back with keepPaint (the shell, src/pages/explorer/index.astro, saves it). Nothing here leaves the browser.
+const early = globalThis.scPaint ?? null;
+let dressed = false;   // applyGameGui has run: from then on only this load's own art (none, in a stand-in world)
+/** Last time's game icon for `name` (ITEMS), until this load's game data is in. */
+export const cachedIcon = name => dressed ? null : early?.icons?.['g:' + ITEMS[name]] ?? null;
+/** Last time's wordmark under `key`, {u: data URL, w, h: CSS px, fam: font family}, until this load's game data is in. */
+export const cachedMark = key => dressed ? null : early?.marks?.[key] ?? null;
+/** Last time's game font, loaded from the paint cache: resolves true once it's ready to draw with (and `font-game` is on). */
+export function earlyGameFont() {
+    if (!early?.fonts?.GuiGame) return Promise.resolve(false);
+    return document.fonts.load('8px GuiGame').then(f => { if (!f.length || dressed) return false; root.classList.add('font-game'); return true; }, () => false);
+}
+/** Hand something this load made to the paint cache, for the next load's first paint ({icons: {'g:<path>': url}},
+ *  {marks: {key: mark}}, {fonts: {family: bytes}}). */
+export const keepPaint = patch => dispatchEvent(new CustomEvent('paint-keep', {detail: patch}));
+/** Keep the game icons in `got` ({name: blob URL}) that the page shows, under the site's keys ('g:item/spyglass'). */
+export function keepIcons(got, names) {
+    const out = {};
+    for (const n of names) if (got[n] && ITEMS[n]) out['g:' + ITEMS[n]] = got[n];
+    if (Object.keys(out).length) keepPaint({icons: out});
+}
 
 // ---- fallback icons, drawn here (16x16) ---------------------------------------------------------------------------------
 let drawCanvas = null;   // one canvas (CPU-backed) for every icon: a GPU canvas per icon cost several ms each in read-backs
