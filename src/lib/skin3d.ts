@@ -33,38 +33,114 @@ export function boxFaces(u: number, v: number, w: number, h: number, d: number):
         ['left', u + d + w, v + d, d, h], ['back', u + 2 * d + w, v + d, w, h]];
 }
 
-/** The skin as the game reads it: 64×64, with a legacy 64×32 skin converted (the right arm and leg mirrored onto the left,
- *  and the "Notch hack": an old skin's hat layer with no transparent pixel at all counts as empty). */
+/** A legacy 64×32 skin's RGBA pixels laid out as the game converts them on loading: 64×64, the bottom half empty, the right arm
+ *  and leg copied mirrored onto the left ones, then the "Notch hack": if nothing in the right half of the old file (x 32–63,
+ *  y 0–31: the hat, and the arm with the space beside it) is even half transparent, that whole area is made transparent, so an
+ *  old skin painted solid there gets no hat. Fully transparent pixels keep their colour, as in the game. */
+export function convertLegacySkin(src: Uint8ClampedArray): Uint8ClampedArray {
+    const out = new Uint8ClampedArray(64 * 64 * 4);
+    out.set(src.subarray(0, 64 * 32 * 4));
+    const copyMirrored = (sx: number, sy: number, w: number, h: number, dx: number, dy: number) => {
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const s = ((sy + y) * 64 + sx + w - 1 - x) * 4, d = ((dy + y) * 64 + dx + x) * 4;
+            for (let k = 0; k < 4; k++) out[d + k] = out[s + k];
+        }
+    };
+    for (const [ox, dx] of [[0, 16], [40, 32]] as const) {   // leg (0,16) → (16,48); arm (40,16) → (32,48)
+        copyMirrored(ox + 4, 16, 4, 4, dx + 4, 48); copyMirrored(ox + 8, 16, 4, 4, dx + 8, 48);
+        copyMirrored(ox + 0, 20, 4, 12, dx + 8, 52); copyMirrored(ox + 4, 20, 4, 12, dx + 4, 52);
+        copyMirrored(ox + 8, 20, 4, 12, dx + 0, 52); copyMirrored(ox + 12, 20, 4, 12, dx + 12, 52);
+    }
+    let solid = true;
+    for (let y = 0; y < 32 && solid; y++) for (let x = 32; x < 64; x++) if (out[(y * 64 + x) * 4 + 3] < 128) { solid = false; break; }
+    if (solid) for (let y = 0; y < 32; y++) for (let x = 32; x < 64; x++) out[(y * 64 + x) * 4 + 3] = 0;
+    return out;
+}
+
+/** The areas of a 64×64 skin the game makes fully opaque on loading (every skin, new or old): the head, the right leg, body and
+ *  right arm, and the left leg and arm, i.e. every inner part, keeping each pixel's colour. Only the second layer can be
+ *  see-through. In place; returns `px`. */
+export function opaqueInnerLayer(px: Uint8ClampedArray): Uint8ClampedArray {
+    for (const [x0, y0, x1, y1] of [[0, 0, 32, 16], [0, 16, 64, 32], [16, 48, 48, 64]])
+        for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) px[(y * 64 + x) * 4 + 3] = 255;
+    return px;
+}
+
+let decoder: WebGL2RenderingContext | null | undefined;
+/** The image's RGBA exactly as stored: through WebGL, as a 2D canvas keeps colours premultiplied and so loses the colour of
+ *  fully transparent pixels (which the game shows where it makes a pixel opaque). An ImageBitmap must have been made with
+ *  premultiplyAlpha: 'none'. Null if WebGL can't do it. */
+function rawPixels(img: TexImageSource, w: number, h: number): Uint8ClampedArray | null {
+    try {
+        if (decoder === undefined) decoder = document.createElement('canvas').getContext('webgl2');
+        const gl = decoder;
+        if (!gl) return null;
+        const t = gl.createTexture(), fb = gl.createFramebuffer();
+        try {
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+            gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+            const out = new Uint8ClampedArray(w * h * 4);
+            gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);   // row 0 is the image's top row (no flip on upload)
+            return gl.getError() === gl.NO_ERROR ? out : null;
+        } finally { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteTexture(t); }
+    } catch { return null; }
+}
+
+/** For each canvas normaliseSkin made: its pixels with their true colours, and what was drawn on the canvas, so the viewer can
+ *  tell which pixels were painted over since. */
+const originals = new WeakMap<HTMLCanvasElement, {raw: Uint8ClampedArray; drawn: Uint8ClampedArray}>();
+
+/** The skin as the game reads it: 64×64, with a legacy 64×32 skin converted (convertLegacySkin). The canvas is the skin file
+ *  as the player made it (saved as is by the skin viewer); the viewer makes the inner layer opaque when it draws it. */
 export function normaliseSkin(img: CanvasImageSource & {width: number; height: number}): HTMLCanvasElement {
     const c = document.createElement('canvas'); c.width = 64; c.height = 64;
     const x = c.getContext('2d', {willReadFrequently: true})!;
-    const legacy = img.height * 2 === img.width;
-    x.drawImage(img, 0, 0, 64, legacy ? 32 : 64);
-    if (legacy) {
-        const copy = (sx: number, sy: number, w: number, h: number, dx: number, dy: number) => {
-            const d = x.getImageData(sx, sy, w, h), o = x.createImageData(w, h);
-            for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) for (let k = 0; k < 4; k++) o.data[(yy * w + xx) * 4 + k] = d.data[(yy * w + (w - 1 - xx)) * 4 + k];
-            x.putImageData(o, dx, dy);
-        };
-        for (const [ox, dx] of [[0, 16], [40, 32]] as const) {   // leg (0,16) → (16,48); arm (40,16) → (32,48)
-            copy(ox + 4, 16, 4, 4, dx + 4, 48); copy(ox + 8, 16, 4, 4, dx + 8, 48);
-            copy(ox + 0, 20, 4, 12, dx + 8, 52); copy(ox + 4, 20, 4, 12, dx + 4, 52); copy(ox + 8, 20, 4, 12, dx + 0, 52); copy(ox + 12, 20, 4, 12, dx + 12, 52);
-        }
-        const hat = x.getImageData(32, 0, 32, 16);
-        let opaque = true;
-        for (let i = 3; i < hat.data.length; i += 4) if (hat.data[i] < 128) { opaque = false; break; }
-        if (opaque) x.clearRect(32, 0, 32, 16);
+    const legacy = img.height * 2 === img.width, h = legacy ? 32 : 64;
+    let px = img.width === 64 ? rawPixels(img as TexImageSource, 64, h) : null;
+    if (!px) {   // no WebGL: through a 2D canvas (transparent pixels then come out black)
+        x.drawImage(img, 0, 0, 64, h);
+        px = x.getImageData(0, 0, 64, h).data;
     }
+    if (legacy) px = convertLegacySkin(px);
+    x.clearRect(0, 0, 64, 64);
+    x.putImageData(new ImageData(new Uint8ClampedArray(px), 64, 64), 0, 0);
+    originals.set(c, {raw: px, drawn: x.getImageData(0, 0, 64, 64).data});
     return c;
 }
 
+/** The skin canvas's pixels as the model is drawn with them: true colours where nothing was painted since normaliseSkin, and
+ *  the inner layer made opaque as the game does. */
+function skinPixels(c: HTMLCanvasElement): Uint8ClampedArray {
+    const px = c.getContext('2d', {willReadFrequently: true})!.getImageData(0, 0, 64, 64).data, o = originals.get(c);
+    if (o) for (let i = 0; i < px.length; i += 4)
+        if (px[i] === o.drawn[i] && px[i + 1] === o.drawn[i + 1] && px[i + 2] === o.drawn[i + 2] && px[i + 3] === o.drawn[i + 3])
+            for (let k = 0; k < 4; k++) px[i + k] = o.raw[i + k];
+    return opaqueInnerLayer(px);
+}
+
+// The texture position is interpolated at the centroid: with multisampling, a pixel only partly covered by a face otherwise
+// takes it at the pixel's centre, which can lie off the face; for a face seen nearly edge-on (the hat's sides, the bottoms of
+// the hat and sleeves) that lands far outside the face's texture rectangle, on another part's pixels, and showed as dashed
+// lines floating beside the head and level with the shoulders (#62). Full precision, so the 0.01 px inset in box() holds.
+// Drawn as the game draws a player: the skin's second layer cuts out pixels under 10% opacity and blends the rest; the inner
+// layer is opaque (see skinPixels); the cape is solid; the elytra cuts out under 10%. No face culling, as in the game.
 const VS = `#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec2 uv; layout(location=2) in float shade;
-uniform mat4 mvp; uniform mat4 model; out vec2 vUv; out float vShade;
+uniform mat4 mvp; uniform mat4 model; centroid out vec2 vUv; out float vShade;
 void main() { vUv = uv; vShade = shade; gl_Position = mvp * model * vec4(p, 1.0); }`;
 const FS = `#version 300 es
-precision mediump float; in vec2 vUv; in float vShade; uniform sampler2D tex; uniform bool outer; out vec4 o;
-void main() { vec4 c = texture(tex, vUv); if (outer && c.a < 0.5) discard; o = vec4(c.rgb * vShade, 1.0); }`;
+precision highp float; centroid in vec2 vUv; in float vShade; uniform sampler2D tex; uniform float cutout; uniform bool blend; out vec4 o;
+void main() {
+    vec4 c = texture(tex, vUv);
+    if (c.a < cutout) discard;
+    float a = blend ? c.a : 1.0;
+    o = vec4(c.rgb * vShade * a, a);
+}`;
 
 // ---- tiny matrix helpers (column-major) ----
 type M = Float32Array;
@@ -161,7 +237,7 @@ export class SkinViewer {
         gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
         if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link');
         this.prog = p;
-        for (const n of ['mvp', 'model', 'tex', 'outer']) this.loc[n] = gl.getUniformLocation(p, n);
+        for (const n of ['mvp', 'model', 'tex', 'cutout', 'blend']) this.loc[n] = gl.getUniformLocation(p, n);
         this.build();
         this.bindInput();
         new ResizeObserver(() => this.invalidate()).observe(canvas);
@@ -190,7 +266,7 @@ export class SkinViewer {
     /** Upload skinCanvas again after drawing on it. */
     refreshSkin() {
         if (!this.skinCanvas) return;
-        this.skinTex = this.texture(this.skinCanvas, this.skinTex);
+        this.skinTex = this.texture(skinPixels(this.skinCanvas), this.skinTex);
         this.invalidate();
     }
 
@@ -208,11 +284,13 @@ export class SkinViewer {
     }
     get hasWings() { return !!(this.capeTex || this.wingTex); }
 
-    private texture(src: TexImageSource, old: WebGLTexture | null) {
+    /** A texture from an image, or from a 64×64 skin's RGBA pixels. */
+    private texture(src: TexImageSource | Uint8ClampedArray, old: WebGLTexture | null) {
         const gl = this.gl, t = old ?? gl.createTexture()!;
         gl.bindTexture(gl.TEXTURE_2D, t);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        if (src instanceof Uint8ClampedArray) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 64, 0, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -256,7 +334,7 @@ export class SkinViewer {
         const wing = (a: V3, b: V3, mirror: boolean) => box(a, b, 22, 0, 10, 20, 2, 64, 32, 1, mirror);
         this.parts.push({...this.part([5, 24, -2], 7, wing([-10, -20, -2], [0, 0, 0], false), 'wing', false, () => this.wingsShown()), zyx: true});
         this.parts.push({...this.part([-5, 24, -2], 8, wing([0, -20, -2], [10, 0, 0], true), 'wing', false, () => this.wingsShown()), zyx: true});
-        // inner parts first, then outer layers (their transparent pixels are discarded)
+        // inner parts first, then the outer layers (blended over them)
         this.parts.sort((a, b) => Number(a.outer) - Number(b.outer));
     }
     private wingsShown() { return this.opts.elytra && this.hasWings; }
@@ -407,7 +485,8 @@ export class SkinViewer {
         gl.viewport(0, 0, w, h);
         gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         if (!this.skinTex) return;
-        gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);   // the game doesn't cull a player's faces either
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // premultiplied (the canvas is)
         gl.useProgram(this.prog);
         const dist = 68 / this.zoom;
         const view = mul(trans(this.panX, this.panY, -dist), mul(rotX(this.pitch), mul(rotY(this.yaw), trans(0, -16, 0))));
@@ -424,7 +503,9 @@ export class SkinViewer {
             const j = joints[p.joint];
             const model = mul(rootM, mul(trans(p.pivot[0] + j.off[0], p.pivot[1] + j.off[1], p.pivot[2] + j.off[2]), p.zyx ? rotZYX(j.rot) : rotYXZ(j.rot)));
             gl.uniformMatrix4fv(this.loc.model, false, model);
-            gl.uniform1i(this.loc.outer, p.outer || p.tex !== 'skin' ? 1 : 0);
+            // (see FS) the second layer: cut out under 10%, blended; the elytra: cut out under 10%; the body and cape: solid
+            gl.uniform1f(this.loc.cutout, p.outer || p.tex === 'wing' ? 0.1 : 0);
+            gl.uniform1i(this.loc.blend, p.outer ? 1 : 0);
             gl.bindTexture(gl.TEXTURE_2D, tex);
             gl.bindVertexArray(p.vao);
             gl.drawArrays(gl.TRIANGLES, 0, p.count);

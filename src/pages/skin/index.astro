@@ -331,7 +331,8 @@ const tool = toolBySlug(slug);
   async function decode(blob: Blob): Promise<ImageBitmap> {
     const [w, h] = await pngSize(blob);
     if (!(w === 64 && (h === 64 || h === 32))) throw new Error(`That image is ${w}×${h} pixels. A skin is 64×64 (or 64×32 for an old one).`);
-    return createImageBitmap(blob);
+    // its colours exactly as stored, even under fully transparent pixels (the game shows some of those: see normaliseSkin)
+    return createImageBitmap(blob, {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
   }
   /** Slim if the 2 px a slim right arm leaves unused (x 54–55, y 20–31: beside its back face) are all transparent. */
   function detectArms(c: HTMLCanvasElement, legacy: boolean): Arms {
@@ -395,7 +396,7 @@ const tool = toolBySlug(slug);
       viewer?.setCape(null); capeOn(false);
       if (j.cape) {
         try {
-          const bmp = await createImageBitmap(await fetchBlob(j.cape.url));
+          const bmp = await createImageBitmap(await fetchBlob(j.cape.url), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
           if (n !== seq) return;
           viewer?.setCape(bmp); capeOn(true);
         } catch { /* the skin still shows */ }

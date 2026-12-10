@@ -43,3 +43,42 @@ test('a mirrored box flips the bottom left to right, as the game mirrors a part'
     assert.deepEqual(at(bottom, -4, 24, -4), [3 * S, 0]);
     assert.deepEqual(at(bottom, 4, 24, 4), [2 * S, S]);
 });
+
+// Loading a skin as the game does (SkinTextureDownloader): the inner layer made opaque, an old 64×32 skin converted.
+import {convertLegacySkin, opaqueInnerLayer} from '../src/lib/skin3d.ts';
+const px = (w: number, h: number, f: (x: number, y: number) => [number, number, number, number]) => {
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set(f(x, y), (y * w + x) * 4);
+    return d;
+};
+const get = (d: Uint8ClampedArray, x: number, y: number) => [...d.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 4)];
+
+test('the inner layer is made opaque, keeping each pixel\'s colour; the second layer is left alone', () => {
+    const d = opaqueInnerLayer(px(64, 64, (x, y) => [x, y, 7, 0]));
+    assert.deepEqual(get(d, 3, 2), [3, 2, 7, 255]);      // head's unused corner (0,0)-(8,8)
+    assert.deepEqual(get(d, 60, 20), [60, 20, 7, 255]);  // beside the right arm (in the game's area 0,16 - 64,32)
+    assert.deepEqual(get(d, 20, 50), [20, 50, 7, 255]);  // left leg
+    assert.deepEqual(get(d, 40, 5), [40, 5, 7, 0]);      // hat
+    assert.deepEqual(get(d, 20, 36), [20, 36, 7, 0]);    // jacket
+    assert.deepEqual(get(d, 4, 52), [4, 52, 7, 0]);      // left trouser leg
+});
+
+test('an old 64×32 skin: the right arm and leg are copied mirrored to the left, the bottom half is otherwise empty', () => {
+    const d = convertLegacySkin(px(64, 32, (x, y) => [x, y, 1, y < 16 && x >= 32 ? 0 : 255]));
+    assert.deepEqual(get(d, 20, 52), [7, 20, 1, 255]);   // left leg front's left column = right leg front's right column
+    assert.deepEqual(get(d, 16, 52), [11, 20, 1, 255]);  // left leg's outer side = right leg's inner side, mirrored
+    assert.deepEqual(get(d, 36, 48), [47, 16, 1, 255]);  // left arm top
+    assert.deepEqual(get(d, 44, 63), [55, 31, 1, 255]);  // left arm back
+    assert.deepEqual(get(d, 4, 40), [0, 0, 0, 0]);       // the second layer of the body and legs: empty
+    assert.deepEqual(get(d, 40, 8), [40, 8, 1, 0]);      // the hat is kept (it has transparent pixels)
+});
+
+test('the "Notch hack": an old skin solid all over x 32-63, y 0-31 has no hat, keeping the colours', () => {
+    const d = convertLegacySkin(px(64, 32, (x, y) => [x, y, 1, 255]));
+    assert.deepEqual(get(d, 40, 8), [40, 8, 1, 0]);
+    assert.deepEqual(get(d, 60, 20), [60, 20, 1, 0]);    // the whole area (the viewer then makes the arm opaque again)
+    assert.deepEqual(get(d, 8, 8), [8, 8, 1, 255]);
+    // one half-transparent pixel beside the arm (in the area, but outside the hat) is enough to keep the hat
+    const k = convertLegacySkin(px(64, 32, (x, y) => [x, y, 1, x === 60 && y === 20 ? 100 : 255]));
+    assert.deepEqual(get(k, 40, 8), [40, 8, 1, 255]);
+});
