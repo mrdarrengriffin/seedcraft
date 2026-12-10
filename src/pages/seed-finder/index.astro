@@ -382,6 +382,10 @@ const slug = 'seed-finder';
   $('threads').onchange = (e: any) => { threads = Number(e.target.value); stopSearch(); workers.forEach(w => w.terminate()); workers = []; writeLink(); };
   $('from').oninput = () => writeLink();
 
+  // declared before the conditions are drawn: they can be edited while the game data's modules load, and an edit stops
+  // any search (stopSearch reads these)
+  let workers: Worker[] = [];
+  let run: any = null;
   render();   // before the game data's modules: the conditions don't need them
 
   // ---- game data: read from Mojang (or this browser's cache) by demo/jar.js; the workers get the world generator's part
@@ -437,7 +441,6 @@ const slug = 'seed-finder';
   }
 
   // ---- workers
-  let workers: Worker[] = [];
   function startWorkers(): Promise<void> {
     if (workers.length === threads) return Promise.resolve();
     workers.forEach(w => w.terminate());
@@ -453,7 +456,6 @@ const slug = 'seed-finder';
 
   // ---- the search: structure layouts (lower 48 bits) first, then the 65,536 seeds of each one that can match
   const TWO48 = 281474976710656;
-  let run: any = null;
   const parseFrom = (t: string) => { t = t.trim(); if (!t) return 0n; try { return BigInt.asIntN(64, BigInt(t)); } catch { return null; } };
   const lowerOf = (s: bigint) => Number(BigInt.asUintN(48, s)), upperOf = (s: bigint) => Number(BigInt.asUintN(64, s) >> 48n);
   const seedOf = (L: number, U: number) => BigInt.asIntN(64, (BigInt(U) << 48n) | BigInt(L)).toString();
