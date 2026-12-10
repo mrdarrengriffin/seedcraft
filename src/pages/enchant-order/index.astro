@@ -209,10 +209,14 @@ const SKELETON = 10;
   let iconPaths: Record<string, string | null> = {};
   const iconsReady = itemIconPaths().then(m => { iconPaths = m; });
   const BOOK = 'item/enchanted_book';
-  /** An <img> for an item id ('minecraft:netherite_sword'); data-item only when the game has a flat icon for it. */
+  /** An <img> for an item id ('minecraft:netherite_sword'); data-item only when the game has a flat icon for it. It starts
+   *  with last time's copy of the game icon when there is one (src/lib/paint-cache.ts): an empty <img> showed a blank slot
+   *  for a frame or two until this page's own copy had loaded. */
+  const cachedIcons: Record<string, string> = (window as {scPaint?: {icons?: Record<string, string>}}).scPaint?.icons ?? {};
   const iconImg = (id: string) => {
     const p = id === 'book' ? BOOK : iconPaths[short(id)] ?? (short(id) in iconPaths ? null : `item/${short(id)}`);
-    return `<img class="mc-icon" alt="" width="32" height="32" data-icon="${id === 'book' ? 'book' : 'item'}"${p ? ` data-item="${esc(p)}"` : ''}>`;
+    const early = p && cachedIcons['g:' + p];
+    return `<img class="mc-icon" alt="" width="32" height="32" data-icon="${id === 'book' ? 'book' : 'item'}"${p ? ` data-item="${esc(p)}"` : ''}${early ? ` src="${esc(early)}"` : ''}>`;
   };
   /** Paint icons under root (drawn first, then the game's), and give each glinting slot its icon as the glint's mask. */
   function paint(root: ParentNode) {
