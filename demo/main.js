@@ -1,5 +1,5 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL, QUAD_LOW} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
@@ -1298,12 +1298,18 @@ function schedule(c, W, H) {
         }
         // second light pass: chunks whose edges see brighter light from a neighbour, rebuilt with that light seeded in
         const desiredSet = new Set(desiredChunkKeys);
+        // a strict order over chunks (distance from the camera, then x, then z): which of two wanted neighbours goes first
+        const relightRank = (x, z) => Math.hypot(x * 16 + 8 - cam.x, z * 16 + 8 - cam.z) + (x & 1023) * 1e-7 + (z & 1023) * 1e-10;
         for (const key of relightWanted) {
             if (!hasFinal(key)) { relightWanted.delete(key); continue; }
             if (pendingRelight.has(key)) continue;
             // coalesce: wait until every wanted neighbour is on the GPU, then relight once with all their edge light
-            { const [kx, kz] = key.split(',').map(Number); let waiting = false;
-              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz); if (!hasFinal(nk) && desiredSet.has(nk)) { waiting = true; break; } }
+            // and while a neighbour's own relight is running, or wanted and nearer the camera (it goes first): its new light would
+            // only ask for this one again. Nearest first, a ring at a time, most chunks are lit again once. (The nearest wanted
+            // chunk never waits for another wanted one, so it always goes.)
+            { const [kx, kz] = key.split(',').map(Number), rank = relightRank(kx, kz); let waiting = false;
+              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz);
+                  if ((!hasFinal(nk) && desiredSet.has(nk)) || pendingRelight.has(nk) || (relightWanted.has(nk) && relightRank(kx + dx, kz + dz) < rank)) { waiting = true; break; } }
               if (waiting) continue; }
             const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
@@ -1556,6 +1562,8 @@ function pump() {
             const sv = savedOn();
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
         }
+        // a first build takes the light its loaded neighbours already give its edges (world.js firstSeeds): no relight for them
+        if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
         const sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
