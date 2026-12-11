@@ -26,15 +26,18 @@ const OVERWORLD_TABLE = { BIOMES: OW_BIOMES, INTERVALS: OW_INTERVALS, ENTRIES: O
 const owTables = new Map([['26.3', OVERWORLD_TABLE]]);
 /** The overworld preset's parameter table of a game version (26.4: + ice_caves; dripstone/sulfur caves' humidity narrowed).
  *  Biome ids are indices into its BIOMES: the 26.3 biomes keep their ids, later versions' new biomes come after them. */
+// Versions before 26.3 have their own patch (the newest one not newer than the version); 26.3 and later, the newest patch
+// from 26.3 on that isn't newer. Climate.RTree has 6 children per node before 26.3, 19 from 26.3.
 export function overworldTable(version = '26.3') {
-  const v = Object.keys(OW_PATCHES).filter(k => atLeast(version, k)).sort((a, b) => (atLeast(a, b) ? 1 : -1)).at(-1) ?? '26.3';
+  const old = !atLeast(version, '26.3');
+  const v = Object.keys(OW_PATCHES).filter(k => atLeast(version, k) && atLeast(k, '26.3') !== old).sort((a, b) => (atLeast(a, b) ? 1 : -1)).at(-1) ?? '26.3';
   let t = owTables.get(v);
   if (!t) {
     const p = OW_PATCHES[v], ENTRIES = OW_ENTRIES.slice(0, p.length * 8);
     for (let i = ENTRIES.length; i < p.length * 8; i++) ENTRIES.push(0);
     for (const [i, e] of Object.entries(p.entries)) for (let k = 0; k < 8; k++) ENTRIES[+i * 8 + k] = e[k];
     let n = 0; for (let i = 0; i < ENTRIES.length; i += 8) n = Math.max(n, ENTRIES[i] + 1);
-    owTables.set(v, t = { BIOMES: OW_ALL_BIOMES.slice(0, n), INTERVALS: OW_INTERVALS, ENTRIES });
+    owTables.set(v, t = { BIOMES: OW_ALL_BIOMES.slice(0, n), INTERVALS: OW_INTERVALS, ENTRIES, PER: old ? 6 : 19 });
   }
   return t;
 }
@@ -132,7 +135,7 @@ function root(T) {
   if (!r) {
     const leaves = [];
     for (let e = 0; e < T.ENTRIES.length; e += 8) leaves.push(makeLeaf(e, T));
-    roots.set(T, r = build(leaves, 19));
+    roots.set(T, r = build(leaves, T.PER ?? 19));
   }
   return r;
 }

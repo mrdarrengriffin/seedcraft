@@ -25,7 +25,8 @@ const FEATURES = { ...BASIC, ...TREES, ...TERRAIN, ...VEG, ...CAVE, ...DRIP, ...
 export const FEATURE_TYPES = Object.keys(FEATURES);
 
 import { OVERWORLD_GEN } from './providers.js';
-import { worldgenVersion, atLeast } from '../version.js';
+import { worldgenVersion, atLeast, isLegacyWorldgen } from '../version.js';
+import { LEGACY_FEATURES } from '../legacy/features.js';
 
 // gen: WorldGenerationContext {minY, height, seaLevel} for vertical anchors (OVERWORLD_GEN by default)
 // version: the game version whose feature code applies (default: the one the last createGenerator detected, version.js)
@@ -33,7 +34,7 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
   const B = createBlocks(loader);
   const memoMap = new Map();
   const K = {
-    B, loader, gen, genDepth, version, v264: atLeast(version, '26.4'),   // genDepth: ChunkGenerator.getGenDepth (noise settings height)
+    B, loader, gen, genDepth, seaLevel, version, v264: atLeast(version, '26.4'), legacy: isLegacyWorldgen(version),   // genDepth: ChunkGenerator.getGenDepth (noise settings height)
     memo(key, fn) { let v = memoMap.get(key); if (v === undefined) { v = fn(); memoMap.set(key, v); } return v; },
     missing: new Map(),
     worldSeed,
@@ -56,7 +57,7 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
   };
   function compileJson(j, id) {
     const t = j.type.replace('minecraft:', '');
-    const factory = FEATURES[t];
+    const factory = (K.legacy && LEGACY_FEATURES[t]) || FEATURES[t];   // before 26.3 some types had code of their own (legacy/features.js)
     if (!factory) {
       K.missing.set(t, (K.missing.get(t) ?? 0) + 1);
       return () => false;

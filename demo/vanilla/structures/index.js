@@ -61,7 +61,8 @@ export function createStructureGenerator({ seed, loader, generator, biomeSource,
   const flat = dimension === 'overworld' && generator.flat ? generator.flat : null;
   if (flat) setIds = (flat.structures ?? OVERWORLD_SETS).filter(id => loader.json(path(id, 'worldgen/structure_set')).structures.some(e => getStructure(e.structure).biomes.has(flat.biome)));
   for (const id of setIds) {
-    const json = loader.json(path(id, 'worldgen/structure_set'));
+    let json;
+    try { json = loader.json(path(id, 'worldgen/structure_set')); } catch (e) { if (loader.legacyData) continue; throw e; }   // a set older versions don't have
     sets.set(id, { id, json, structures: json.structures.map(e => ({ id: e.structure, weight: e.weight })) });
   }
   for (const s of sets.values()) s.placement = new StructurePlacement(s.json.placement, sets);

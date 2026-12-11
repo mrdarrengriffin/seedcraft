@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { toolsUrl } from './tools-dir.mjs';
 import { flatSettings } from '../../demo/vanilla/flat.js';
+import { legacyLoader } from '../../demo/vanilla/legacy/data.js';
 import { parseFlatString, flatLinkSettings } from '../../demo/flat-string.js';
 import { flatParams, flatSpecOf } from '../../demo/exact.js';
 export function fileLoader(root = toolsUrl('vanilla/data/')) {
@@ -25,6 +26,11 @@ export function fileLoader(root = toolsUrl('vanilla/data/')) {
   // FLAT_STRING=<the game's Superflat string>: that string pasted into a new Superflat world (the world type's own structures,
   // no features or lakes), read as the Explorer does: demo/flat-string.js, then its #layers=…&biome=… link (exact.js)
   if (process.env.FLAT_STRING) loader.flat = flatSettings(loader, flatStringSpec(loader, process.env.FLAT_STRING));
+  // data from before 26.3 (surface_rule in the noise settings): read through demo/vanilla/legacy/data.js (block states as 26.3
+  // writes them); VERSION=<game version> names it exactly (the data alone reads as 26.2)
+  let legacy = false;
+  try { legacy = loader.json('minecraft/worldgen/noise_settings/overworld.json').surface_rule !== undefined; } catch { /* no data */ }
+  if (legacy) { const L = legacyLoader(loader); L.version = process.env.VERSION; return L; }
   return loader;
 }
 
