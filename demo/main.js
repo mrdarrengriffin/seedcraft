@@ -1330,6 +1330,9 @@ function cancelStale() {
 }
 // exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
 const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
+// #fixedorder: decorations in a fixed order for the view (conductor.js fixedOrder), so a link's blocks come out the same on
+// every load where neighbouring chunks' features overlap (tools/readme-shots.mjs: the README's lush cave)
+conductor.fixedOrder = params.has('fixedorder');
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
 // the hand-off into 3D waits for every final chunk this close to the target (centres): the ones the view centres on; the rest

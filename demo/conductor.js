@@ -40,10 +40,38 @@ export class Conductor {
     nearKeys = null;
     /** protoReady(cx, cz): whether a proto chunk can be made now (main.js: the jigsaw starts within 8 chunks are shared), or null. */
     protoReady = null;
+    /** Fixed decoration order (main.js: #fixedorder, for screenshots that must come out the same every time). Where two
+     *  chunks' decorations overlap (within 2 chunks of each other: moss and cave vines, trees, ore blobs at chunk borders), the
+     *  blocks depend on which one runs first, as they do in the game. Normally that is whichever worker is free first, so a
+     *  view can differ from one load to the next. With fixedOrder, the decorations follow one sequence made from the targets
+     *  alone (in their order, each target's 3x3 x-major, as decorate.js's shared mode does for a request order): a decoration
+     *  waits until every undecorated one before it in that sequence within 2 chunks has run. Those that don't overlap still run
+     *  side by side, so the result for a view doesn't depend on timing or on the number of workers. */
+    fixedOrder = false;
     /** The wanted final chunks (nearest first), each {cx, cz, pri}; isFinal(key) says whether the page has it already. */
     want(targets, isFinal) {
         this.isFinal = isFinal;
         this.targets = targets.filter(t => !isFinal(t.key ??= K(t.cx, t.cz)) && !this.finalised.has(t.key) && !this.lost.has(t.key));
+        if (this.fixedOrder) {
+            // the sequence's undecorated part: a target leaves the list only once its 3x3 has been decorated, so the order of
+            // what's left doesn't change from one call to the next while the view stays put
+            const seq = new Map();
+            for (const t of this.targets) for (const [dx, dz] of AROUND) {
+                const k = K(t.cx + dx, t.cz + dz);
+                if (!seq.has(k) && !this.decorated.has(k)) seq.set(k, seq.size);
+            }
+            this.seq = seq;
+        }
+    }
+    /** fixedOrder: whether the decoration of (x, z) may run now (none before it in the sequence, within 2 chunks, is waiting). */
+    inTurn(x, z) {
+        const i = this.seq?.get(K(x, z));
+        if (i === undefined) return true;
+        for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+            const k = K(x + dx, z + dz), j = this.seq.get(k);
+            if (j !== undefined && j < i && !this.decorated.has(k)) return false;
+        }
+        return true;
     }
     get live() { return this.recs.size; }
     /** Whether the conductor makes this chunk's final chunk (else: a 'gen' job does, the old way). */
@@ -86,7 +114,7 @@ export class Conductor {
                 const nx = t.cx + dx, nz = t.cz + dz, nk = K(nx, nz);
                 if (this.decorated.has(nk)) continue;
                 allDone = false;
-                if (hood(nx, nz)) { if (consider('deco', nx, nz, t.pri)) break scan; continue; }
+                if (hood(nx, nz)) { if ((!this.fixedOrder || this.inTurn(nx, nz)) && consider('deco', nx, nz, t.pri)) break scan; continue; }
                 if (room && !homeProto) for (const [ex, ez] of AROUND) {
                     const x = nx + ex, z = nz + ez, k = K(x, z);
                     if (R.has(k) || protoSeen.has(k)) continue;

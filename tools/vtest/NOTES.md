@@ -328,7 +328,9 @@ all match; feature order 171/171; Nether / End: terrain 100% (`dims-nfs`, `dims-
 pieces), End 4/4 in the default range; structure blocks Nether 100% (316,558), End cities 100% (71,352); `struct` world (1,982
 chunks) 99.7013% inside structure boxes, `struct2` (1,075 chunks) 99.9349%; render states 100% (`struct`, `full`); sweeps:
 terrain 99.9993–100% in all 26 areas; loot 294/300 slot for slot (the abandoned-camp and stronghold-library cases of the
-backlog, and two dungeons the scan doesn't report).
+backlog, and two dungeons the scan doesn't report). Since #88 (copper chests in templates take their loot seed): 296/300,
+and a second loot world of 16 abandoned camps (`SETS=abandoned_camp node tools/loot/areas.mjs 1 16`, then `loot/ref.mjs 1`;
+`server-loot-1`) 143/143.
 
 ---
 
