@@ -26,7 +26,7 @@ const PIECE_TABLES = {
 };
 const DISPENSER_TABLES = {'minecraft:tejp': T('jungle_temple_dispenser')};
 // containers by block (getAvailableSlots: the container's size)
-const SIZE = {chest: 27, trapped_chest: 27, barrel: 27, dispenser: 9, dropper: 9, hopper: 5, minecart: 27, decorated_pot: 1};
+const SIZE = {chest: 27, trapped_chest: 27, barrel: 27, dispenser: 9, dropper: 9, crafter: 9, hopper: 5, minecart: 27, decorated_pot: 1};
 const sizeOf = b => SIZE[(b ?? 'chest').replace('minecraft:', '')] ?? (/shulker_box$/.test(b) ? 27 : 27);
 // pieces that can hold loot (so only their chunks are decorated)
 const CODE_LOOT = new Set([...Object.keys(PIECE_TABLES), 'minecraft:mscorridor']);
