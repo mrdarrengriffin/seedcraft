@@ -54,11 +54,20 @@ export class LootPool {
         }
         const {blocks, chunks, starts} = await W[0].ask({...q, op: 'blocks'});
         const parts = new Array(blocks.length), inBlock = new Array(n).fill(0);
-        let next = 0, finished = 0;
+        let finished = 0;
         const tell = () => progress?.({i: Math.max(0, finished + inBlock.reduce((a, b) => a + b, 0) - 1), n: chunks});
+        // each worker starts on a run of neighbouring blocks (they share the no-features chunks at their borders, which the
+        // worker keeps), about an equal share of the chunks; a worker that runs out takes the last block of the longest run left
+        const queues = Array.from({length: n}, () => []);
+        { let acc = 0; blocks.forEach((b, k) => { queues[Math.min(n - 1, Math.floor(acc * n / Math.max(1, chunks)))].push(k); acc += b.n; }); }
+        const take = wi => {
+            if (queues[wi].length) return queues[wi].shift();
+            let best = -1; for (let j = 0; j < n; j++) if (queues[j].length && (best < 0 || queues[j].length > queues[best].length)) best = j;
+            return best < 0 ? -1 : queues[best].pop();
+        };
         await Promise.all(W.map(async (w, wi) => {
-            while (next < blocks.length) {
-                const k = next++, b = blocks[k];
+            for (let k = take(wi); k >= 0; k = take(wi)) {
+                const b = blocks[k];
                 parts[k] = await w.ask({...q, op: 'block', bx: b.bx, bz: b.bz}, p => { inBlock[wi] = p.i + 1; tell(); });
                 inBlock[wi] = 0; finished += b.n; tell();
             }
