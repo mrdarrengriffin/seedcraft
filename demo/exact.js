@@ -18,7 +18,8 @@ import {flatSettings} from './vanilla/flat.js';
 import {STATES} from './vanilla/surface.js';
 import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
 import {ALL_BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';   // every version's overworld biomes (26.4 adds ice_caves)
-import {detectWorldgenVersion, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
+import {detectWorldgenVersion, isLegacyWorldgen, EXACT_LEGACY_VERSIONS, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
+import {legacyLoader} from './vanilla/legacy/data.js';
 import {NETHER_TABLE, END_BIOMES} from './vanilla/biomes.js';
 // the page's biome ids: the overworld's (ids as in its chunks), then the nether's and the End's (#dim; ExactWorld maps them)
 const VB = [...OW_BIOMES, ...NETHER_TABLE.BIOMES, ...END_BIOMES];
@@ -31,7 +32,7 @@ import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, e
 import {mapShade, mapPixelsWith, decodeMapTileWith, encodeMapTile} from './map-pixels.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-11';
+export const GENERATOR_VERSION = 'vanilla-26.2+26.3+26.4-2026-12-11';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
@@ -62,12 +63,28 @@ const END_VOID = [16, 12, 22];
 
 // ---- main thread ---------------------------------------------------------------------------------------
 /** The game version whose generator the data needs ('26.3' | '26.4', vanilla/version.js). json(path under the jar) → object|null. */
-export function worldgenVersionOf(json) {
-    return detectWorldgenVersion({json: p => json('data/' + p)});
+export function worldgenVersionOf(json, files = null) {
+    const v = detectWorldgenVersion({json: p => json('data/' + p)});
+    return isLegacyWorldgen(v) && files ? legacyVersionOf(files) ?? v : v;
+}
+/** A fingerprint of every worldgen file (sorted names and bytes): what tells the older game versions apart, as their data
+ *  alone reads the same to detectWorldgenVersion. */
+export function worldgenFingerprint(files) {
+    const enc = new TextEncoder();
+    let h = 0x811c9dc5;
+    for (const n of [...files.keys()].filter(n => n.startsWith('data/minecraft/worldgen/')).sort()) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(files.get(n), 1, h); }
+    return h;
+}
+/** The pre-26.3 game version whose worldgen data these files hold, if it is one the port generates exactly (else null). */
+export function legacyVersionOf(files) {
+    const v = EXACT_LEGACY_VERSIONS[worldgenFingerprint(files)];
+    return v ?? null;
 }
 /** Whether this port generates the game data's world exactly (26.3 and 26.4): every overworld density function type and
  *  every configured feature type must be one it implements. Returns null if fine, else the first unknown type. */
-export function unsupportedWorldgen(files, json) {
+export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (the Explorer)
+    // before 26.3 (legacy/): only the versions checked against their own server (their worldgen data, by fingerprint)
+    if (isLegacyWorldgen(worldgenVersionOf(json))) return legacy && legacyVersionOf(files) ? null : 'older game version';
     for (const n of files.keys()) {
         if (!/^data\/minecraft\/worldgen\/feature\/.+\.json$/.test(n)) continue;
         const t = String(json(n)?.type ?? '').replace(/^minecraft:/, '');
@@ -220,6 +237,8 @@ export function packLoader(pack) {
     };
     // flat: the superflat settings (vanilla/flat.js; chunkgen.js makes the overworld a FlatLevelSource with them)
     if (pack.worldType === 'flat') loader.flat = flatSettings(loader, pack.flat ?? null);
+    // data from before 26.3: read through legacy/data.js, its version named (pack.version: worldgenVersionOf)
+    if (isLegacyWorldgen(detectWorldgenVersion(loader))) { const L = legacyLoader(loader); L.version = pack.version; return L; }
     return loader;
 }
 
@@ -512,7 +531,7 @@ export class ExactWorld {
     terrain(cx, cz) {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
-        const c = this.dim === 'overworld' && !this.flat ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const c = this.dim === 'overworld' && !this.flat && !this.cg.legacy ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});   // (older versions: the whole chunk)
         const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);

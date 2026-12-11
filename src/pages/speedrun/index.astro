@@ -98,8 +98,9 @@ const groups = [
     <p>Every structure here is placed by the game's own 26.x generator, so where it says a bastion is, a bastion is. Some things
       filtered-seed runners care about aren't structures, or depend on more than where a structure stands, and these filters leave them out:</p>
     <ul class="limits">{LIMITS.map(t => <li>{t}</li>)}</ul>
-    <p class="note">Spawn is the game's own spawn search, to the chunk: distances are from that chunk's north-west corner. The game
-      puts you on the first dry block from there, usually right at it, and you appear within 10 blocks of that.</p>
+    <p class="note">Spawn is the world spawn block the game picks (its spawn search, then the first dry block it finds, with trees
+      and buildings in place), and distances are from that block; you appear within 10 blocks of it. A seed whose spawn chunk is
+      all water (the game then moves the spawn up to five chunks away) can be passed over, but it is never shown wrongly.</p>
     <p class="note">The route lists the nearest of each structure. In game, <code>/locate</code> answers with the first one its
       search finds, going out grid cell by grid cell, and that isn't always the nearest: it can name a bastion 900 blocks away
       when there is one 120 blocks away in a cell it reaches later.</p>
@@ -381,7 +382,8 @@ const groups = [
     const bastion = by('ba'), fortress = by('fo');
     const list = $('route');
     list.replaceChildren();
-    const spawnLi = h('li', {}, h('b', {}, 'Spawn '), at(sx, sz), h('span', {class: 'sub', id: 'spawnSub'}, 'The spawn chunk\'s corner; working out the exact spawn block…'));
+    const spawnLi = h('li', {}, h('b', {}, 'Spawn '), r.spawnExact ? at(sx, sz, 'overworld', r.spawnY) : at(sx, sz),
+      h('span', {class: 'sub', id: 'spawnSub'}, r.spawnExact ? 'The exact world spawn block. You appear within 10 blocks of it.' : 'The spawn chunk\'s corner; working out the exact spawn block…'));
     list.append(spawnLi);
     if (start && filter.start !== 'ruined_portal') {
       const lbl = start.node === 'ov' ? 'Village' : start.node === 'os' ? 'Shipwreck' : START_LABEL[filter.start];
@@ -427,6 +429,7 @@ const groups = [
       const pr = await spawnW.ask({op: 'portal', seed: s, cx: near.cx, cz: near.cz});
       if (ask !== routeAsk) return;
       showStrongholds(rings, leave, pr.portal, false);
+      if (r.spawnExact) return;   // the search already worked it out
       const sp = await spawnW.ask({op: 'spawn', seed: s});
       if (ask !== routeAsk) return;
       const [x, y, z] = sp.spawn.pos;

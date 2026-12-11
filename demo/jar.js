@@ -306,7 +306,12 @@ const COMPLETE_MARKS = ['assets/minecraft/textures/entity/chest/normal.png', 'as
  *  the worldgen data of the exact generator, or the GUI sprites and font). */
 export function isComplete(files) { return COMPLETE_MARKS.every(m => files?.has(m)); }
 /** Whether the files hold what the exact (vanilla 26.x) world generator needs. */
-export function hasWorldgen(files) { return !!files?.has('data/minecraft/worldgen/noise_settings/overworld.json') && !!files?.has('data/minecraft/worldgen/density_function/overworld/final_density.json'); }
+/** Whether the files hold a world generator's data: 26.3 and later (final_density in its own file), or 1.19 – 26.2 (the noise
+ *  router inside the noise settings; configured features). exact.js unsupportedWorldgen says which of them are generated exactly. */
+export function hasWorldgen(files) {
+    return !!files?.has('data/minecraft/worldgen/noise_settings/overworld.json') && (!!files?.has('data/minecraft/worldgen/density_function/overworld/final_density.json')
+        || !!files?.has('data/minecraft/worldgen/configured_feature/ore_iron.json'));
+}
 
 /** Game files saved by an earlier visit (no network at all). */
 export async function loadCachedFiles(key) { const c = await cacheGet(key); return c ? {files: c.files, stats: c.stats} : null; }

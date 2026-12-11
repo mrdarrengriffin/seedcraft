@@ -536,7 +536,9 @@ export function createPlacer(sg, B) {
   // structures of a step in registry (identifier) order: their index seeds the decoration random (setFeatureSeed(seed, index, step))
   const byStep = new Map();
   function structuresInStep(step) {
-    if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => (sg.loader.json(`minecraft/worldgen/structure/${id.slice(10)}.json`).step ?? 'surface_structures') === step));
+    // (a structure an older version doesn't have isn't in its registry: it takes no index)
+    const def = id => { try { return sg.loader.json(`minecraft/worldgen/structure/${id.slice(10)}.json`); } catch (e) { if (sg.loader.legacyData) return null; throw e; } };
+    if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => { const d = def(id); return d && (d.step ?? 'surface_structures') === step; }));
     return byStep.get(step);
   }
   // world.decoration: { random: DecorationRandom, seed } shared by the chunk's steps (create with decorationFor(cx, cz))

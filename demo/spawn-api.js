@@ -36,7 +36,7 @@ export function loadSpawnData({version = '26.3', onProgress = () => {}, onPack =
         const dec = new TextDecoder(), json = n => { const b = files.get(n); if (!b) return null; try { return JSON.parse(dec.decode(b)); } catch { return null; } };
         const bad = unsupportedWorldgen(files, json);
         if (bad) throw new Error(`Minecraft ${id}'s world generation isn't supported here (${bad})`);
-        const a = [packWorldgen(files), {templates, version: worldgenVersionOf(json), id}];
+        const a = [packWorldgen(files), {templates, version: worldgenVersionOf(json, files), id}];
         sent.push(a); for (const f of L) f(...a);
     };
     const done = (async () => {

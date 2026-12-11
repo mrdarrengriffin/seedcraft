@@ -7,7 +7,7 @@ Guidance for AI coding agents (and humans) working on this repository. Read it b
 Seedcraft ([seedcraft.app](https://seedcraft.app/), [github.com/mrdarrengriffin/seedcraft](https://github.com/mrdarrengriffin/seedcraft))
 is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 19 tools for seeds, worlds, players and servers. It is
 an Astro static site on Cloudflare Workers static assets, plus one small Worker for `/api/*`. Its core is the **Explorer**
-(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`), checked block by block against
+(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`; 26.1 and 26.2 too, `demo/vanilla/legacy/`), checked block by block against
 the official server, with a WebGL2 renderer and module workers (`demo/`). Several other tools (seed finder, structure finders,
 spawn, loot, seed cracker, schematic viewer) reuse the same engine. Game data is read from Mojang's jar **in the visitor's
 browser**; nothing of Mojang's is stored or hosted by the project.
@@ -233,7 +233,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | Area | State |
 |---|---|
-| Seed finder / speedrun spawn | Exact to the spawn **chunk** only (the game's spawn chunk; the exact block needs full decoration, done afterwards on the speedrun page). |
+| Seed finder / speedrun spawn | Conditions measured from spawn are checked from the exact spawn block (`demo/seedfinder/exact-spawn.js`, after a first pass over the spawn chunk). A seed whose spawn chunk is all water (the game moves the spawn to another chunk) can be missed, never wrongly shown. Queries with nothing measured from spawn report the spawn chunk only. |
 | Decoration order | Where neighbouring chunks' decorations meet (jungle canopies, dripstone clusters, sculk patches, Nether fungi), the game's result depends on which chunk was decorated first, which its threads decide; the port's tree, dripstone and sculk code match the game's own exactly (NOTES.md "Determinism", "Jungles: decoration order"). Full pipeline in such areas: 99.0–99.9%. |
 | Loot | Stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
@@ -254,7 +254,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `demo/exact.js`, `demo/conductor.js`, `demo/worker.js`, `demo/world.js` | Exact world in workers, job store, worker entry, mesher |
 | `demo/chunk-cache.js`, `demo/code-fp.js` | IndexedDB cache, generator code fingerprint |
 | `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js` | Far view |
-| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`) |
+| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`); `legacy/`: the generator before 26.3 (26.1.x and 26.2 so far, #77; `tools/version-facts.mjs` sets a version up) |
 | `demo/*-api.js`, `*-worker.js` | Engine entry points for other tools (finder, spawn, loot, schematic) |
 | `demo/seedfinder/` | Seed finder query, search, 48-bit RNG, spawn |
 | `demo/game-icons.js`, `demo/icon-index.js` | Game icons read from Mojang at run time; generated offsets |

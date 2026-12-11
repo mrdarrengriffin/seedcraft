@@ -54,7 +54,7 @@ export function loadFinderData({version = '26.3', onProgress = () => {}, stage =
             const dec = new TextDecoder(), json = n => { const b = files.get(n); if (!b) return null; try { return JSON.parse(dec.decode(b)); } catch { return null; } };
             const bad = unsupportedWorldgen(files, json);
             if (bad) throw new Error(`Minecraft ${id}'s world generation isn't supported yet (${bad})`);
-            return {pack: packWorldgen(files), version: worldgenVersionOf(json), id};
+            return {pack: packWorldgen(files), version: worldgenVersionOf(json, files), id};
         })();
         p.catch(() => loaded.delete(key));
         loaded.set(key, p);

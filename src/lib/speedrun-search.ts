@@ -11,7 +11,8 @@ const TWO48 = 2 ** 48;
 const RUN = 4096;   // seeds of one layout to try before jumping to another
 
 export interface Item { node: string; kind: string; label: string; id?: string; dim: string; x: number; z: number; y?: number; d?: number }
-export interface Match { seed: string; spawn: [number, number]; items: Item[]; stage: string }
+/** spawn: the exact world spawn block's x, z (spawnExact, with spawnY) when the query measures from the spawn; else the spawn chunk's corner. */
+export interface Match { seed: string; spawn: [number, number]; spawnY?: number; spawnExact?: boolean; items: Item[]; stage: string }
 export interface Progress { checked: number; rate: number; ms: number }
 
 const rand48 = () => { const a = new Uint32Array(2); crypto.getRandomValues(a); return (a[0] % 65536) * 2 ** 32 + a[1]; };

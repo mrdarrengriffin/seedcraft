@@ -40,7 +40,7 @@ const section = (id, title, body, open = false) => `<details class="sec" id="sec
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
 document.body.insertAdjacentHTML('afterbegin', `
-<div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas></div>
+<div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas><canvas id="icons3d"></canvas></div>
 <div id="fatal" hidden><p>${esc(NAME)} needs WebGL 2, which this browser doesn't offer.</p></div>
 
 <header id="topbar" class="surface chrome">
@@ -164,14 +164,14 @@ document.body.insertAdjacentHTML('afterbegin', `
   <div class="prose">
     <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's 26.3 world generator, checked block by block against chunks from the official server.</p>
     <h3>Credits</h3>
-    <p>Built on what open-source seed tools taught everyone: <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">Cubiomes</a> and <a href="https://github.com/toolbox4minecraft/amidst" target="_blank" rel="noopener">Amidst</a>.</p>
+    <p>Built on the game's own data and the Minecraft community's shared research into how worlds are generated.</p>
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
     <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${RELEASE?.version ?? VERSION}</p>
     <h3>Shortcuts</h3>
-    <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
-      <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
+    <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn · click or tap a structure icon for its details</li>
+      <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, then click with a structure icon in the middle for its details, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
       <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>

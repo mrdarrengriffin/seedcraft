@@ -41,6 +41,11 @@ const DIMS = ['temperature', 'vegetation', 'continents', 'erosion', 'depth', 'ri
 const STAGED = [0, 1, 3, 2, 5];                // the five y-independent parameters, cheapest first
 const quant = v => Math.trunc(Math.fround(v * 10000));
 const RING_MOVE = 112 + 16;                    // a stronghold ring position moves at most 112 blocks (its biome search)
+// While only the spawn chunk is known (exact mode, before the spawn block is worked out), spawn is measured from the chunk's
+// middle (corner + 8): every column of the chunk is within 8√2 blocks of it, and its Nether point (÷ 8) within √2 of the
+// middle's. The spawn block is in the spawn chunk unless that chunk has no dry column at all (then the game looks in the
+// chunks around it, up to 5 away); such seeds can be missed, never wrongly reported.
+const SPAWN_SLACK = 12, NETHER_SPAWN_SLACK = 2;
 
 const and3 = (a, b) => a === F || b === F ? F : a === T && b === T ? T : M;
 const not3 = a => a === T ? F : a === F ? T : M;
@@ -155,7 +160,25 @@ export class Searcher {
         this.needsLayout = this.all.some(n => (n.t === 's' || n.t === 'q'));
         this.scored = this.all.filter(n => n.t === 'k');
         this.roughUseful = this.all.some(n => (n.t === 's' || n.t === 'q') && n.at === 's');
+        // conditions measured from the spawn (directly or through another condition): with setExactSpawn, a seed is checked
+        // from the spawn chunk first, with room for wherever the spawn block is in it, and then from the exact spawn block
+        const fromSpawn = n => { for (let k = 0; n && k < 64; k++) { if (n.at === 's') return true; if (typeof n.at !== 'string' || n.at[0] !== '#') return false; n = this.byId.get(n.at.slice(1)); } return false; };
+        this.spawnBased = this.all.some(n => (n.t === 's' || n.t === 'q' || n.t === 'b') && fromSpawn(n));
+        // each condition's side: +1, or -1 under an odd number of 'none' groups (there the room is taken off, not added, so
+        // the first check still lets through every seed the exact one would)
+        const side = (n, s) => { n._side = s; for (const c of n.c ?? []) side(c, n.t === 'none' ? -s : s); };
+        side(this.q, 1);
         return this.q;
+    }
+    /** fn(seed) → {pos: [x, y, z], fallback}: the exact spawn block (exact-spawn.js). Conditions measured from the spawn are then
+     *  decided from that block, not from the spawn chunk's corner. */
+    setExactSpawn(fn) { this.exactSpawn = fn; }
+    get exactMode() { return !!(this.exactSpawn && this.spawnBased); }
+    /** A condition's radius in a context: while the spawn is known only to its chunk (cx.loose), a condition measured straight
+     *  from it gets the room the spawn block can be from the chunk's middle (more under a 'none': less). */
+    radius(n, cx) {
+        if (!cx?.loose || n.at !== 's') return n.r;
+        return Math.max(0, n.r + (n._side ?? 1) * (n._dim === 'nether' ? NETHER_SPAWN_SLACK : SPAWN_SLACK));
     }
     /** The circle every start a structure condition can count lies in: [x, z, radius] (the anchor's own reach added). */
     bound(n) {
@@ -294,7 +317,7 @@ export class Searcher {
             let r = cx.memo.get(n.id);
             if (r) return r;
             const anchors = this.anchorPoints(n, cx);
-            r = this.countNode(n, this.dimStarts(n, lay), anchors.points, anchors.sure ? T : M);
+            r = this.countNode(n, this.dimStarts(n, lay), anchors.points, anchors.sure ? T : M, this.radius(n, cx));
             cx.memo.set(n.id, r);
             return r;
         }
@@ -312,18 +335,18 @@ export class Searcher {
     }
 
     // ---- the counting rule of 's' and 'q' nodes over found starts (positions lx, lz) and anchor points
-    countNode(n, starts, anchors, yes) {
+    countNode(n, starts, anchors, yes, r = n.r) {
         if (!anchors.length) return {v: F, items: []};
         if (n.t === 'q') {
-            const near = starts.filter(s => anchors.some(a => dist(a, s) <= n.r + n.span));
-            const c = cluster(near, n.n, n.span, anchors, n.r);
+            const near = starts.filter(s => anchors.some(a => dist(a, s) <= r + n.span));
+            const c = cluster(near, n.n, n.span, anchors, r);
             return c ? {v: yes, items: c.members.map(s => this.item(n, s, c.centre)), centre: c.centre} : {v: F, items: []};
         }
         const near = [];
         for (const s of starts) {
             let best = Infinity, at = null;
             for (const a of anchors) { const d = dist(a, s); if (d < best) { best = d; at = a; } }
-            if (best <= n.r) near.push({s, d: best, at});
+            if (best <= r) near.push({s, d: best, at});
         }
         near.sort((a, b) => a.d - b.d);
         return near.length >= n.n ? {v: yes, items: near.map(x => this.item(n, x.s, x.at, x.d)), starts: near.map(x => x.s)} : {v: F, items: [], starts: []};
@@ -336,7 +359,7 @@ export class Searcher {
     anchorPoints(n, cx) {
         if (n.at === 'o') return {points: [[0, 0]], sure: true};
         if (Array.isArray(n.at)) return {points: [n.at], sure: true};
-        if (n.at === 's') { const [x, z] = cx.seed.spawn(); return {points: [n._dim === 'nether' ? [Math.floor(x / 8), Math.floor(z / 8)] : [x, z]], sure: true}; }
+        if (n.at === 's') { const [x, z] = cx.loose ? cx.seed.spawnMiddle() : cx.seed.spawn(); return {points: [n._dim === 'nether' ? [Math.floor(x / 8), Math.floor(z / 8)] : [x, z]], sure: true}; }
         const ref = this.byId.get(n.at.slice(1));
         const r = ref._dim !== 'overworld' ? this.dimNode(ref, cx.lay, cx) : this.structNode(ref, cx);
         return {points: (r.starts ?? []).map(s => [s.lx, s.lz]), sure: r.v === T};
@@ -347,21 +370,29 @@ export class Searcher {
     /** The seed (lower 48 bits L of the layout, upper 16 bits U) if it matches: {seed, spawn, items}; else null. */
     evalSeed(lay, U) {
         const seed = seedOf(lay.L, U), sc = this.seedCtx(seed);
-        let cx, v;
-        if (this.roughUseful) {   // phase 0: conditions measured from the spawn, against its first search step (rules out only)
-            cx = {lay, seed: sc, phase: '0', memo: new Map()};
-            if (this.evalNode(this.q, cx) === F) return null;
-        }
-        cx = {lay, seed: sc, phase: 'A', memo: new Map()};
-        v = this.evalNode(this.q, cx);
-        if (v === F) return null;
-        // a match whose score isn't settled yet (a scored group's child still a maybe after the cheap pass): the full engine too
-        const unsure = () => this.scored.some(g => cx.memo.get(g.id)?.kids?.includes(M));
-        if (v === M || (this.scored.length && unsure())) {
-            cx = {lay, seed: sc, phase: 'B', memo: new Map()};
-            v = this.evalNode(this.q, cx);
-            if (v !== T) return null;
-        }
+        let cx;
+        // loose: the spawn known only to its chunk (exact mode's first pass, with room for the spawn block anywhere in it)
+        const decide = loose => {
+            if (this.roughUseful && !sc.exact) {   // phase 0: conditions measured from the spawn, against its first search step (rules out only)
+                cx = {lay, seed: sc, phase: '0', memo: new Map(), loose};
+                if (this.evalNode(this.q, cx) === F) return false;
+            }
+            cx = {lay, seed: sc, phase: 'A', memo: new Map(), loose};
+            let v = this.evalNode(this.q, cx);
+            if (v === F) return false;
+            // a match whose score isn't settled yet (a scored group's child still a maybe after the cheap pass): the full engine too
+            const unsure = () => this.scored.some(g => cx.memo.get(g.id)?.kids?.includes(M));
+            if (v === M || (this.scored.length && unsure())) {
+                cx = {lay, seed: sc, phase: 'B', memo: new Map(), loose};
+                v = this.evalNode(this.q, cx);
+                if (v !== T) return false;
+            }
+            return true;
+        };
+        const exact = this.exactMode;
+        if (!decide(exact)) return null;
+        // exact mode: the seed matches from somewhere in the spawn chunk; now from the spawn block itself (decorates the chunk)
+        if (exact) { sc.setSpawn(this.exactSpawn(sc.seed).pos); if (!decide(false)) return null; }
         // what matched: each condition's nearest n (a condition others measure from: the ones they used)
         const negated = new Set(nodes(this.q).filter(x => x.t === 'none').flatMap(x => nodes(x).slice(1)).map(x => x.id));
         const kept = [...cx.memo].filter(([id, r]) => r.v === T && r.items && !negated.has(id));
@@ -384,7 +415,7 @@ export class Searcher {
         for (const [id] of kept) items.push(...lists.get(id).map(({from, ...i}) => i));
         // the score: how many children of the at-least-k groups hold (of how many)
         const score = this.scored.length ? {got: this.scored.reduce((a, g) => a + (cx.memo.get(g.id)?.kids ?? []).filter(v => v === T).length, 0), of: this.scored.reduce((a, g) => a + g.c.length, 0)} : undefined;
-        return {seed: seed.toString(), spawn: sc.spawn(), items, stage: cx.phase, ...(score ? {score} : {})};
+        return {seed: seed.toString(), spawn: sc.spawn(), ...(sc.exact ? {spawnY: sc.spawnY, spawnExact: true} : {}), items, stage: cx.phase, ...(score ? {score} : {})};
     }
     evalNode(n, cx) {
         if (n.t === 'k') { const kids = [], v = atLeast(n, c => this.evalNode(c, cx), kids); cx.memo.set(n.id, {v, kids}); return v; }
@@ -412,7 +443,9 @@ export class Searcher {
         r = {v: M, items: []};
         if ((n.t === 's' || n.t === 'q') && n.at === 's') {
             const {point, slack} = cx.seed.roughSpawn(), nether = n._dim === 'nether';
-            const a = nether ? [Math.floor(point[0] / 8), Math.floor(point[1] / 8)] : point, sl = nether ? Math.ceil(slack / 8) + 1 : slack;
+            const a = nether ? [Math.floor(point[0] / 8), Math.floor(point[1] / 8)] : point;
+            // (exact mode: the spawn block is anywhere in the spawn chunk, up to 15√2 blocks from its corner)
+            const sl = (nether ? Math.ceil(slack / 8) + 1 : slack) + (this.exactMode ? (nether ? 3 : 22) : 0);
             const reach = n.r + sl + (n.t === 'q' ? n.span : 0);
             const list = nether ? this.dimStarts(n, cx.lay) : this.candidates(n, cx.lay);
             const near = list.filter(c => dist(a, c) <= reach + (c.ring !== undefined ? RING_MOVE : 0));
@@ -427,8 +460,8 @@ export class Searcher {
     structNode(n, cx) {
         let r = cx.memo.get(n.id);
         if (r) return r;
-        const anchors = this.anchorPoints(n, cx);
-        const reach = n.r + (n.t === 'q' ? n.span : 0);
+        const anchors = this.anchorPoints(n, cx), rad = this.radius(n, cx);
+        const reach = rad + (n.t === 'q' ? n.span : 0);
         let cands = this.candidates(n, cx.lay).filter(c => anchors.points.some(a => dist(a, c) <= reach + (c.ring !== undefined ? RING_MOVE : 0)));
         let starts = [];
         if (cx.phase === 'A') {
@@ -436,7 +469,7 @@ export class Searcher {
                 if (c.ring !== undefined) { const p = cx.seed.ring(n._set, c.ring); starts.push({...c, cx: p[0], cz: p[1], lx: p[0] * 16 + 8, lz: p[1] * 16 + 8}); continue; }
                 if (this.possible(n, c, cx)) starts.push(c);
             }
-            r = this.countNode(n, starts, anchors.points, M);
+            r = this.countNode(n, starts, anchors.points, M, rad);
         } else {
             const L = cx.seed.full().L;
             for (const c of cands) {
@@ -445,7 +478,7 @@ export class Searcher {
                 const st = L.startAt(n._set.id, at[0], at[1]);
                 if (st && n._ids.has(st.id)) starts.push(st);
             }
-            r = this.countNode(n, starts, anchors.points, anchors.sure ? T : M);
+            r = this.countNode(n, starts, anchors.points, anchors.sure ? T : M, rad);
         }
         cx.memo.set(n.id, r);
         return r;
@@ -503,11 +536,23 @@ export class Searcher {
         r = {v: F, items: []};
         const hit = (x, z, extra = {}) => ({node: n.id, kind: 'biome', label: n.b.length === 1 ? n.b[0] : n.b.join('/'), biome: sc.surfaceName(x, z), x, z, ...extra});
         for (const [ax, az] of points) {
+            if (n.m === 'at' && cx.loose && n.at === 's') {
+                // the spawn block is somewhere in its chunk: its 16 biome cells (4 × 4 blocks each). A condition's side +1: one
+                // of them will do; under a 'none' (side -1): only when all of them are
+                const all = (n._side ?? 1) < 0;
+                let hits = 0, first = null;
+                for (let i = 0; i < 16; i++) {
+                    const x = ax - 8 + (i & 3) * 4 + 2, z = az - 8 + (i >> 2) * 4 + 2;
+                    if (sc.inSurface(spec, x, z) === T) { hits++; first ??= [x, z]; }
+                }
+                if (all ? hits === 16 : hits > 0) { r = {v: sure ? T : M, items: [hit(first[0], first[1], {d: 0})]}; break; }
+                continue;
+            }
             if (n.m === 'at') {
                 if (sc.inSurface(spec, ax, az) === T) { r = {v: sure ? T : M, items: [hit(ax, az, {d: 0})]}; break; }
                 continue;
             }
-            const step = gridStep(n.r), steps = Math.floor(n.r / step), R2 = steps * steps;
+            const rad = this.radius(n, cx), step = gridStep(rad), steps = Math.floor(rad / step), R2 = steps * steps;
             if (n.m === 'near') {
                 // coarse to fine: every 64 blocks, then 32, then 16 (each pass skips the points already read)
                 let found = null;
@@ -642,6 +687,10 @@ class SeedCtx {
     }
     get spawnSearch() { return this._ss ??= spawnSearch(this.dc, this.S.settings); }
     spawn() { return this._spawn ??= spawnBlock(this.spawnSearch.chunk()); }
+    /** The spawn chunk's middle (corner + 8): every column of the chunk is within SPAWN_SLACK of it. */
+    spawnMiddle() { const [x, z] = spawnBlock(this.spawnSearch.chunk()); return [x + 8, z + 8]; }
+    /** Sets the exact spawn block (search.js exact mode): conditions measured from the spawn use it from now on. */
+    setSpawn(pos) { this._spawn = [pos[0], pos[2]]; this.spawnY = pos[1]; this.exact = true; }
     /** Phase 0: the spawn's first, wide search step only: {point, slack} (the spawn is within slack blocks of point). */
     roughSpawn() { const s = this.spawnSearch; return {point: s.coarse, slack: s.slack}; }
     /** A stronghold ring position after its biome search (the climate is enough for it). */

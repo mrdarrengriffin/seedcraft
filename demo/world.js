@@ -414,6 +414,30 @@ export function relightSeeds(cx, cz, get) {
     }
     return brighter ? {seeds, seedL: L, connSeeds: conn} : null;
 }
+/** Main thread: for a chunk's first build, the light its loaded neighbours already give its padding (as relightSeeds would
+ *  give a relight right after it: every padding cell its owner's light, open sky above the owner's top), or null with no
+ *  neighbour loaded. Built with them, the chunk needn't be lit again for them: a relight starts from scratch with the same
+ *  seeds (light a neighbour gives that the chunk had anyway changes nothing), so the result is the one it would have had.
+ *  The chunk's own top isn't known yet: every layer is given (computeLight takes those up to the chunk's top). */
+export function firstSeeds(cx, cz, get) {
+    const R = PAD_RING.length, IR = INNER_RING.length, L = PH - 1, nbs = [];
+    let any = false, conns = false;
+    for (let k = 0; k < R; k++) {
+        const [dx, dz] = PAD_SOURCE[k], nb = get(cx + dx, cz + dz)?.ring ?? null;
+        nbs.push(nb); if (nb) { any = true; if (nb.innerConn) conns = true; }
+    }
+    if (!any) return null;
+    const seeds = new Uint8Array(R * L), conn = conns ? new Uint8Array(R * L) : null;
+    for (let k = 0; k < R; k++) {
+        const nb = nbs[k], ik = PAD_SOURCE[k][2];
+        if (!nb) continue;
+        for (let l = 1; l <= L; l++) {
+            seeds[(l - 1) * R + k] = l <= nb.L ? nb.inner[(l - 1) * IR + ik] : 15;
+            if (conn && nb.innerConn) conn[(l - 1) * R + k] = l <= nb.L ? nb.innerConn[(l - 1) * IR + ik] : 1;
+        }
+    }
+    return {seeds, seedL: L, connSeeds: conn};
+}
 
 // ---- Minecraft's per-block randomness ---------------------------------------------------------------
 // The game picks a block's weighted model variant (grass/stone/sand/dirt… rotated or mirrored) with
@@ -949,7 +973,7 @@ async function runJob0(world, m) {
     if (m.type === 'chunk') {
         // a relight (second light pass) usually lands on the worker that built the chunk: reuse its volume
         const key = (world.exact ? 'x' : '') + world.seedKey + ':' + m.cx + ',' + m.cz;
-        let g = m.seeds ? volCacheGet(key) : null;
+        let g = m.seeds && !m.first ? volCacheGet(key) : null;   // (a first build with its neighbours' light makes its volume)
         const cached = !!g;
         if (!g) { g = world.exact ? world.padded(m.cx, m.cz, m.nb, !!m.ownEdges) : generateChunk(world, m.cx, m.cz); volCachePut(key, g); }
         if (m.showcase) for (const [x, y, z, id] of m.showcase) {   // #showcase test bench (debugging aid)

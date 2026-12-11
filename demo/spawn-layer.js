@@ -8,6 +8,7 @@
 // column a player can stand on is the spawn block, what the server writes to level.dat. Until that's done the marker is the
 // chunk's, and says so. Checked against level.dat of the reference server worlds: tools/vtest/spawn-test.mjs --full.
 import {SpawnWorker} from './spawn-api.js';
+import {isLegacyWorldgen} from './vanilla/version.js';
 import {setMarkers, showGroup} from './markers.js';
 import {track, trackOnce, secondsBucket} from './track.js';
 
@@ -49,6 +50,8 @@ async function update() {
     if (!on || !a?.exact || !pack || a.dimension !== 'overworld') return;
     // a superflat world: its spawn isn't worked out here (the port's spawn search is the noise worlds')
     if (pack.worldType === 'flat') { if (want !== 'flat') { want = 'flat'; result = null; setMarkers('spawn', []); } return; }
+    // an older game version (before 26.3): its spawn search (Climate.findSpawnPosition) isn't ported yet
+    if (isLegacyWorldgen(pack.version ?? '26.3')) { if (want !== 'legacy') { want = 'legacy'; result = null; setMarkers('spawn', []); } return; }
     const templates = (pack.templates ?? 0) >= 2, key = a.seed + '|' + (pack.worldType ?? 'normal') + '|' + (pack.biome ?? '') + '|' + (pack.code ?? '') + '|' + pack.version + '|' + (templates ? 2 : 0);
     if (key === want) return;
     want = key;
