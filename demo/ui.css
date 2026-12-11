@@ -72,6 +72,7 @@ kbd { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var(--fon
 #view:active { cursor: grabbing; }
 #view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #map { pointer-events: none; image-rendering: pixelated; }
+#icons3d { pointer-events: none; opacity: 0; }
 body.dropping #view { outline: 2px dashed var(--warn); outline-offset: -8px; }
 #fatal { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); padding: var(--s6); text-align: center; z-index: 50; }
 body.hide-gui .chrome { display: none !important; }
