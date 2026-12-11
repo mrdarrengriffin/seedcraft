@@ -43,6 +43,8 @@ const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', po
 
 const $ = id => document.getElementById(id);
 const glCanvas = $('gl'), mapCanvas = $('map'), ctx = mapCanvas.getContext('2d');
+// the structure icons over the 3D view and fly (finder.js icons3D): their own canvas, faded in with the 3D view
+const iconCanvas = $('icons3d'), ictx = iconCanvas?.getContext('2d');
 const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance'});   // stencil: drawChunkBorders3D
 if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
@@ -2506,16 +2508,23 @@ function startGesture() {
     const [W, H] = sizeOf(), g = twoPts();
     gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
 }
-// A tap or click on the map (pointerup within ~6 px of its pointerdown, one finger, no gesture): finder.js picks the structure
-// marker under it (its details in the Structures panel).
-let tap = null;
-const TAP_PX = 6;
+// A tap or click on the map, the 3D view or in fly (pointerup within ~6 px of its pointerdown, one finger, no gesture): finder.js
+// picks the structure icon under it and opens its details in the Structures panel, as picking it from the list does. A pan, a
+// turn or a look around moves further than that, so it never counts. In fly with the mouse captured (no cursor), a click picks
+// the icon in the middle of the view (within AIM_PX: there's no cursor to aim with), which is ringed while it's there; the mouse
+// is then let go, for the panel.
+let tap = null, mouseAt = null;   // mouseAt: the cursor over the view (CSS px), for the hover ring and cursor
+const TAP_PX = 6, PICK_PX = 14, AIM_PX = 24;
+const locked = () => document.pointerLockElement === view;
 view.addEventListener('pointerdown', e => {
     flight = null; wheelZoom = null;
-    const touch = e.pointerType === 'touch';
-    tap = !fly && (e.button === 0 || touch) && (!touch || touches.size === 0) ? {id: e.pointerId, x: e.offsetX, y: e.offsetY} : null;
+    const touch = e.pointerType === 'touch', lock = !!fly && !touch && locked(), [W, H] = sizeOf();
+    tap = (e.button === 0 || touch) && (!touch || (fly ? !drag : touches.size === 0))
+        ? {id: e.pointerId, x: lock ? W / 2 : e.offsetX, y: lock ? H / 2 : e.offsetY, lock, moved: 0} : null;
+    view.style.cursor = '';   // a drag shows its own cursor (ui.css), even from an icon
     if (fly) {
-        if (!touch) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
+        // the first click captures the mouse to look around, unless it's on a structure icon: that one opens instead
+        if (!touch && !lock && !globalThis.__finder?.hit?.(e.offsetX, e.offsetY, true)) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
         if (touch && drag) return;   // one finger looks; extra fingers are ignored
         drag = {x: e.offsetX, y: e.offsetY, look: true, id: e.pointerId}; return;
     }
@@ -2529,8 +2538,14 @@ view.addEventListener('pointerdown', e => {
 });
 view.addEventListener('pointermove', e => {
     const [W, H] = sizeOf();
+    if (e.pointerType !== 'touch') mouseAt = [e.offsetX, e.offsetY];
     if (fly) {
         const locked = document.pointerLockElement === view;
+        if (tap && tap.id === e.pointerId) {   // a look around, not a tap
+            tap.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+            if (tap.lock ? tap.moved > TAP_PX : Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) > TAP_PX) tap = null;
+        }
+        if (!locked && !drag) pointerCursor(e);
         if (locked || (drag?.look && (drag.id === undefined || drag.id === e.pointerId))) {
             const dx = locked ? e.movementX : e.offsetX - drag.x, dy = locked ? e.movementY : e.offsetY - drag.y, k = e.pointerType === 'touch' ? 0.005 : 0.003;
             fly.yaw += dx * k; fly.pitch = Math.max(-1.55, Math.min(1.55, fly.pitch - dy * k));
@@ -2542,7 +2557,7 @@ view.addEventListener('pointermove', e => {
     if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
         touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
         if (touches.size >= 2 && gesture) { twoFinger(W, H); return; }
-    } else hover(e.offsetX, e.offsetY, W, H);
+    } else { hover(e.offsetX, e.offsetY, W, H); if (!drag) pointerCursor(e); }
     if (!drag) return;
     if (drag.rotate) { cam.yaw += (e.offsetX - drag.x) * 0.006; cam.tiltBias = Math.max(0, Math.min(0.9, cam.tiltBias - (e.offsetY - drag.y) * 0.004)); }
     else if (drag.anchor) { const p = groundAt(camera(W, H), e.offsetX, e.offsetY, W, H); if (p) { cam.x += drag.anchor[0] - p[0]; cam.z += drag.anchor[1] - p[1]; } }
@@ -2568,9 +2583,15 @@ function twoFinger(W, H) {
     }
     Object.assign(g, {a: n.a, b: n.b, mx: n.mx, my: n.my, d: n.d, ang: n.ang});
 }
+/** Over a structure icon the cursor is a pointer: a click opens it. */
+function pointerCursor(e) {
+    const on = e.pointerType !== 'touch' && !!globalThis.__finder?.hit?.(e.offsetX, e.offsetY, pickIn3D(), PICK_PX);
+    if (on !== (view.style.cursor === 'pointer')) view.style.cursor = on ? 'pointer' : '';
+}
+view.addEventListener('pointerleave', () => { mouseAt = null; });
 const endPointer = e => {
-    if (e.type === 'pointerup' && tap && tap.id === e.pointerId && Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) <= TAP_PX && !fly && fade < 0.5)
-        globalThis.__finder?.tap?.(e.offsetX, e.offsetY);
+    if (e.type === 'pointerup' && tap && tap.id === e.pointerId && (tap.lock || Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) <= TAP_PX)
+        && globalThis.__finder?.tap?.(tap.x, tap.y, pickIn3D(), tap.lock ? AIM_PX : PICK_PX) && tap.lock) { try { document.exitPointerLock?.(); } catch { /* ok */ } }
     if (e.type !== 'pointermove') tap = null;
     if (fly) { if (!drag || drag.id === undefined || drag.id === e.pointerId) drag = null; return; }
     if (e.pointerType !== 'touch') { drag = null; return; }
@@ -2769,13 +2790,14 @@ async function locate(id) {
     else { cam.x = f.x; cam.z = f.z; flight = {from: Math.max(cam.dist, 600), to: 110, t0: performance.now(), ms: 2200}; cam.tiltBias = 0.25; }
     return f;
 }
-/** Draw-ready copy of the current frame (3D view and 2D map, cross-faded as on screen), taken right after a frame is drawn. */
+/** Draw-ready copy of the current frame (3D view and 2D map, cross-faded as on screen, with the 3D view's structure icons), taken right after a frame is drawn. */
 function screenshot() {
     return new Promise(res => requestAnimationFrame(() => {
         const out = document.createElement('canvas'); out.width = mapCanvas.width; out.height = mapCanvas.height;
         const x = out.getContext('2d');
         if (fade > 0) x.drawImage(glCanvas, 0, 0, out.width, out.height);
         if (fade < 1) { x.globalAlpha = 1 - fade; x.drawImage(mapCanvas, 0, 0); }
+        if (iconsDrawn) { x.globalAlpha = fly ? 1 : fade; x.drawImage(iconCanvas, 0, 0); }   // the structure icons in 3D, as on the map
         out.toBlob(res, 'image/png');
     }));
 }
@@ -2850,7 +2872,8 @@ function buildWorkerSelect() {
 let lastT = performance.now(), fpsAcc = [], statTimer = 0, lastSchedule = -1e9, lastMode = '';
 function resize() {
     const dpr = Math.min(2, devicePixelRatio || 1), [W, H] = sizeOf();
-    for (const cv of [glCanvas, mapCanvas]) {
+    for (const cv of [glCanvas, mapCanvas, iconCanvas]) {
+        if (!cv) continue;
         const k = cv === glCanvas && opts.ssaa ? Math.min(2, 4096 / (W * dpr), 4096 / (H * dpr)) : 1;
         const w = Math.round(W * dpr * k), h = Math.round(H * dpr * k);
         if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
@@ -2960,6 +2983,7 @@ function frame(now) {
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
+    drawIcons3D(c, W, H, dpr);
     drawMinimap(now, W, H, dpr);
     linkView(now);
     cornerLabels(c, now);
@@ -3000,12 +3024,38 @@ function markerProjector(c, W, H) {
         const zc = zoomOf(H), co = Math.cos(cam.yaw), si = Math.sin(cam.yaw);
         return (x, y, z) => { const dx = x - cam.x, dz = z - cam.z; return [W / 2 + (co * dx + si * dz) * zc, H / 2 + (-si * dx + co * dz) * zc]; };
     }
+    return projector3D(c, W, H);
+}
+/** Where a world point is in the 3D view in CSS pixels (null behind the camera). */
+function projector3D(c, W, H) {
     const M = c.VP, [px, py, pz] = c.pos;
     return (x, y, z) => {
         x -= px; y -= py; z -= pz;
         const w = M[3] * x + M[7] * y + M[11] * z + M[15];
         return w <= 1e-3 ? null : [(1 + (M[0] * x + M[4] * y + M[8] * z + M[12]) / w) * W / 2, (1 - (M[1] * x + M[5] * y + M[9] * z + M[13]) / w) * H / 2];
     };
+}
+// The structure icons over the 3D view and fly (finder.js icons3D): the structures within reach of the camera (in 3D a few times
+// its distance, in fly a fixed range), each at the surface over it. Cleared once, not every frame, while the 2D map shows.
+const ICONS_FLY_R = 1024;
+let iconsDrawn = false;
+const iconsOn = () => (fly || fade > 0) && exact && !!globalThis.__finder?.icons3D;
+/** Whether a click or tap picks from the 3D view's icons, not the map's (the same hand-off as markerProjector). */
+const pickIn3D = () => !!fly || fade >= 0.5;
+function drawIcons3D(c, W, H, dpr) {
+    if (!ictx) return;
+    if (!iconsOn()) {
+        if (iconsDrawn) { ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, iconCanvas.width, iconCanvas.height); iconsDrawn = false; globalThis.__finder?.icons3D?.(ictx, null); }
+        return;
+    }
+    iconsDrawn = true;
+    iconCanvas.style.opacity = String(fly ? 1 : fade);
+    ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, iconCanvas.width, iconCanvas.height);
+    const p = fly ?? cam, R = fly ? ICONS_FLY_R : Math.max(384, Math.min(2048, cam.dist * 3));
+    const top = DIMENSION === 'nether' ? netherCut : Infinity;   // the nether's roof is cut away: its icons sit at the cut, not on the roof
+    const height = (x, z) => Math.min(top, Math.max(PAGE_SEA, exactInfo(x, z)?.h ?? ground));
+    globalThis.__finder.aim = fly && locked() ? [W / 2, H / 2, AIM_PX] : mouseAt && [...mouseAt, PICK_PX];
+    globalThis.__finder.icons3D(ictx, {project: projector3D(c, W, H), x: p.x, z: p.z, R, dpr, height});
 }
 function exactSummary() {
     let gen = 0, nb = 0, main = 0, cache = 0;
