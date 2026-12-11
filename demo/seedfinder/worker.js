@@ -19,16 +19,19 @@ const layoutOf = L => {
     return lay;
 };
 
-onmessage = e => {
+let loader = null, templates = null;
+onmessage = async e => {
     const m = e.data;
     try {
         if (m.op === 'init') {
-            const L = packLoader(m.pack);
-            const templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
+            const L = loader = packLoader(m.pack);
+            templates = id => { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; return L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; };
             S = new Searcher(L, templates);
             postMessage({op: 'ready', info: S.info()});
         } else if (m.op === 'query') {
             S.setQuery(m.q); layouts.clear();
+            // conditions measured from the spawn: decided from the exact spawn block, which takes the decorator (loaded once)
+            if (S.spawnBased && !S.exactSpawn) S.setExactSpawn((await import('./exact-spawn.js')).createExactSpawn(loader, templates));
             postMessage({op: 'query'});
         } else if (m.op === 'lower') {
             const t0 = performance.now(), survivors = [];
