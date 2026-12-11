@@ -16,7 +16,7 @@
 ![Minecraft 26.3 and 26.4](https://img.shields.io/badge/world%20generation-26.3%20%7C%2026.4-62b47a)
 
 <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=150&tilt=1.15&yaw=3.6">
-  <img src="docs/hero.webp" alt="The Explorer's 3D view of seed 20261130: a plains village on a river bank under a cliff, with the far view running out to the sea and the horizon" width="100%">
+  <img src="docs/hero.webp" alt="The Explorer's 3D view of seed 20261130: a plains village on a river bank under a cliff, marked with its structure icon, with the far view running out to the sea and the horizon" width="100%">
 </a>
 
 <sub>The Explorer: seed <code>20261130</code>, the village at 150, 30. <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=150&tilt=1.15&yaw=3.6">Open this view →</a></sub>
@@ -97,7 +97,7 @@ an on-screen pad) and every view has its own link.
 <td width="38%" rowspan="2" align="center"><img src="docs/mobile.webp" alt="The same village in the 3D view on a phone: the compact top bar, the minimap, the Map, 3D and Fly switch and the "Seed and controls" sheet" width="260"></td>
 </tr>
 <tr>
-<td><img src="docs/caves.webp" alt="Fly mode in a lush cave under seed 20261130: glow berry vines and moss over stone steps and a trickle of water, at Y −33"></td>
+<td><img src="docs/caves.webp" alt="Fly mode in a lush cave under seed 20261130: glow berry vines and moss over stone steps and a trickle of water, at Y −33, with the icons of a trial chambers and an abandoned camp nearby"></td>
 </tr>
 </table>
 
