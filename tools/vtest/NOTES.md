@@ -768,6 +768,22 @@ and after).
 What is left is mostly the deep dark's sculk (~5,000 blocks of the 9,560, in 21,−22..24,−19 and −86,6..−83,9): sculk patches
 spread a little differently from the server's; the rest is the decoration-order noise every version has (trees, vines).
 
+#### 26.1.x (2026-12-11, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-26.1.2 VERSION=26.1.2`
+26.1, 26.1.1 and 26.1.2 have byte-identical worldgen data (the same fingerprint) and identical classes under
+`world/level/{levelgen,biome,chunk,block}` and the value providers (`tools/vtest/data`-style jar comparison of CRCs), so 26.1.2's
+server stands for all three. In code 26.1.x is 26.2 with `weird_scaled_sampler` instead of `interval_select` (the caves) and
+dripstone's own features before 26.2 made them `speleothem*` (`legacy/data.js` writes `pointed_dripstone`, `dripstone_cluster`,
+and the lake's and large dripstone's code-side checks in 26.2's form). Its biome table is a patch of its own (`26.1.2`).
+
+| Test | 26.1.2 |
+|---|---|
+| stripped, 256 chunks | 99.99995% (the same 13 flowing-water blocks) |
+| carvers, 256 chunks | 99.99965% (89, fluid ticks) |
+| stored biomes | 100% |
+| determinism set, features + structures (3 runs) | runs differ at 0.095%; fixed blocks 99.97876% (7,425 differ: mostly the deep dark's sculk and a dripstone cave) |
+| Nether / End terrain | 100% / 100% |
+| Nether / End features | 99.96812% (feature blocks 98.861%) / 100% |
+
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
 server at the level 26.x does. Other tools (seed finder, finders, spawn) still treat older data as unsupported, and the

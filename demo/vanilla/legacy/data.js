@@ -29,6 +29,24 @@ export function modernFeatures(v) {
   for (const k of Object.keys(v)) o[k] = modernFeatures(v[k]);
   // placement: random_offset (xz_spread, y_spread; sampled x, y, z) is 26.3's offset
   if (o.type === 'minecraft:random_offset') return { type: 'minecraft:offset', x: o.xz_spread, y: o.y_spread, z: o.xz_spread };
+  // before 26.2 the speleothem features were dripstone's own (the same code, its blocks fixed): written as 26.2 has them
+  const DRIP = { base_block: { id: 'minecraft:dripstone_block' }, pointed_block: { id: 'minecraft:pointed_dripstone', properties: { thickness: 'tip', vertical_direction: 'up', waterlogged: 'false' } },
+    replaceable_blocks: '#minecraft:dripstone_replaceable_blocks' };
+  if (o.type === 'minecraft:pointed_dripstone' && o.config) {
+    const c = o.config;
+    return { type: 'minecraft:speleothem', ...DRIP, chance_of_taller_generation: c.chance_of_taller_dripstone, chance_of_directional_spread: c.chance_of_directional_spread,
+      chance_of_spread_radius2: c.chance_of_spread_radius2, chance_of_spread_radius3: c.chance_of_spread_radius3 };
+  }
+  // before 26.2 the lake's checks were code (the tags), and so was large dripstone's replaceable set
+  if (o.type === 'minecraft:lake' && o.config && !o.config.can_place_feature) return { type: o.type, can_place_feature: { type: 'minecraft:true' },
+    can_replace_with_air_or_fluid: { type: 'minecraft:not', predicate: { type: 'minecraft:matching_block_tag', tag: 'minecraft:features_cannot_replace' } },
+    can_replace_with_barrier: { type: 'minecraft:not', predicate: { type: 'minecraft:matching_block_tag', tag: 'minecraft:lava_pool_stone_cannot_replace' } }, ...o.config };
+  if (o.type === 'minecraft:large_dripstone' && o.config && !o.config.replaceable_blocks) return { type: o.type, replaceable_blocks: DRIP.replaceable_blocks, ...o.config };
+  if (o.type === 'minecraft:dripstone_cluster' && o.config) {
+    const { chance_of_dripstone_column_at_max_distance_from_center: a, max_distance_from_edge_affecting_chance_of_dripstone_column: b, dripstone_block_layer_thickness: t, ...rest } = o.config;
+    return { type: 'minecraft:speleothem_cluster', ...DRIP, ...rest, chance_of_speleothem_at_max_distance_from_center: a,
+      max_distance_from_edge_affecting_chance_of_speleothem: b, speleothem_block_layer_thickness: t };
+  }
   if (typeof o.type === 'string' && o.config && typeof o.config === 'object' && !Array.isArray(o.config) && Object.keys(o).length === 2) {
     const { config, ...rest } = o;
     return { ...rest, ...config };
