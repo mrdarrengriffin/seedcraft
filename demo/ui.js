@@ -164,7 +164,7 @@ document.body.insertAdjacentHTML('afterbegin', `
   <div class="prose">
     <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's 26.3 world generator, checked block by block against chunks from the official server.</p>
     <h3>Credits</h3>
-    <p>Built on what open-source seed tools taught everyone: <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">Cubiomes</a> and <a href="https://github.com/toolbox4minecraft/amidst" target="_blank" rel="noopener">Amidst</a>.</p>
+    <p>Built on the game's own data and the Minecraft community's shared research into how worlds are generated.</p>
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>

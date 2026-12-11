@@ -215,9 +215,7 @@ Seedcraft has no ads and never will. If it's saved you some time and you'd like 
 
 ## 🙏 Credits
 
-Built on what open-source seed tools taught everyone: [Cubiomes](https://github.com/Cubitect/cubiomes) (biome and structure
-generation), [Amidst](https://github.com/toolbox4minecraft/amidst) (the seed map and its colours) and
-[Voxy](https://github.com/MCRcortex/voxy) (the far view's approach).
+Built on the game's own data and the Minecraft community's shared research into how worlds are generated.
 
 ## 📄 Licence
 
