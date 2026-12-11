@@ -289,14 +289,22 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // ---- fluids: one shared set of quads per fluid, shaped per block by the mesher (corner heights, flow) ----
     // [east, west, up (still), down, south, north, up (flowing)], like LiquidBlockRenderer: sides and sloped tops use
     // the flow sprite (half of it, 16 of its 32 pixels per block), flat tops and the bottom the still sprite.
-    const fluidQ0 = new Uint32Array(3);
+    // Then [east, west, south, north] again for a cell whose bottom face is drawn too. As the game, the faces sit a
+    // thousandth of a block inside the cell (sides in from the edge, the bottom up from the floor, and then the sides'
+    // lower edge with it), so a face of a block the fluid doesn't hide (ice, glass, leaves, a stair's back...) never
+    // shares their plane: without it the two z-fight.
+    const fluidQ0 = new Uint32Array(3), IN = 0.001;
     for (const [ft, still, flow, tint] of [[1, 'water_still', 'water_flow', TINT.water], [2, 'lava_still', 'lava_flow', 0]]) {
         fluidQ0[ft] = quads.length;
-        for (let k = 0; k < 7; k++) {
-            const dir = DIRS[k === 6 ? 2 : k], nd = DIRS.indexOf(dir), side = nd !== 2 && nd !== 3, flowTop = k === 6, hi = side || flowTop;
+        for (let k = 0; k < 11; k++) {
+            const dir = DIRS[k === 6 ? 2 : k < 7 ? k : [0, 1, 4, 5][k - 7]], nd = DIRS.indexOf(dir), side = nd !== 2 && nd !== 3, flowTop = k === 6, hi = side || flowTop;
+            const lift = k === 3 || k > 6 ? IN : 0;   // the bottom face, and the sides' lower edge over it
             const c = [], uv = [];
             for (const [su, sv] of [[0, 1], [1, 1], [1, 0], [0, 0]]) {
-                c.push(corner(dir, su, sv, [0, 0, 0], [16, 16, 16]).map(v => v / 16));
+                const p = corner(dir, su, sv, [0, 0, 0], [16, 16, 16]).map(v => v / 16);
+                if (side) { const a = nd < 2 ? 0 : 2; p[a] = p[a] > 0.5 ? 1 - IN : IN; }
+                if (p[1] < 0.5) p[1] = lift;
+                c.push(p);
                 uv.push([su * 16, sv * 16]);   // still: 0..16 of a 16 px sprite; flow sides: the top-left 16x16 of the 32 px sprite
             }
             quads.push({c, uv, s: 0, tex: texId(hi ? flow : still, hi), tint, shade: SHADE[nd], cull: nd, full: false, ao: false, emissive: ft === 2,
@@ -364,7 +372,8 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         const turnP = p => { for (let i = 0; i < rx; i++) p = rotX(p); for (let i = 0; i < ry; i++) p = rotY(p); return p; };
         const turn = v => { for (let i = 0; i < rx; i++) v = rotXv(v); for (let i = 0; i < ry; i++) v = rotYv(v); return v; };
         for (const el of model.elements ?? []) {
-            const f = el.from, t = el.to, tilted = !!el.rotation?.angle;
+            // sheet: a flat element (no thickness; crosses, fire, vines): its faces have no solid behind them (no cap, main.js)
+            const f = el.from, t = el.to, tilted = !!el.rotation?.angle, sheet = f.some((v, a) => v === t[a]);
             for (const [dir, face] of Object.entries(el.faces ?? {})) {
                 const tex = resolveTex(model.textures, face.texture);
                 if (!tex) continue;
@@ -386,7 +395,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
                 if (full && primary) fd.add(nd + ':' + tex);
                 const flat = !tilted && c.every(p => Math.abs(p[ax] - c[0][ax]) < 1e-4);   // axis-aligned: smooth light + AO apply
                 quads.push({c, uv: uvs, s, tex: texId(tex), tint: face.tintindex !== undefined && face.tintindex >= 0 ? tint : 0, shade, cull, full, ao: model.ao && !emissive, emissive,
-                    nd: flat ? nd : -1, flush: on, axis: flat, fl: 0});
+                    nd: flat ? nd : -1, flush: on, axis: flat, fl: 0, sheet});
                 if (primary && nd === 2 && !topSeen) topSeen = [texId(tex), face.tintindex >= 0 ? tint : 0];
                 // far terrain (lod-voxel.js): each direction's first face (the whole side of the block best), and a second texture
                 // on top of it (grass_block's tinted side overlay)
@@ -474,7 +483,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     }
     // ---- GPU tables ----
     // per quad, 5 RGBA32F texels: 4 corners (x, y, z, packed uv) + (texture, tint, shade, flags)
-    //   flags: 1 emissive | 2,4 offset type | 8 hi texture array | 16 fluid | 32 fluid side | 64 fluid top, flowing
+    //   flags: 1 emissive | 2,4 offset type | 8 hi texture array | 16 fluid | 32 fluid side | 64 fluid top, flowing | 128 sheet (a face of a flat element)
     if (quads.length > QUAD_LOW + (32768 - QUAD_LOW) * 4096) console.warn('Too many quads for the face format');
     const Q = quads.length, quadTex = new Float32Array(Math.ceil(Q / 256) * 256 * 5 * 4), quadCull = new Int8Array(Q), quadInfo = new Uint8Array(Q), quadAO = new Uint8Array(Q), quadDir = new Int8Array(Q);
     progress('finishing', 0.95);
@@ -484,7 +493,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
         if ((i & 1023) === 0 && performance.now() - lastYield > 40) await yieldTask();
         for (let c = 0; c < 4; c++) quadTex.set([q.c[c][0], q.c[c][1], q.c[c][2], Math.round(q.uv[c][0] * k * 32) * 1024 + Math.round(q.uv[c][1] * k * 32)], o + c * 4);
         const semi = semiTex[q.tex] || (q.tint === TINT.water);
-        quadTex.set([q.tex, q.tint, q.shade, (q.emissive ? 1 : 0) + 2 * stateOffset[q.s] + (texHi[q.tex] ? 8 : 0) + q.fl], o + 16);
+        quadTex.set([q.tex, q.tint, q.shade, (q.emissive ? 1 : 0) + 2 * stateOffset[q.s] + (texHi[q.tex] ? 8 : 0) + q.fl + (q.sheet ? 128 : 0)], o + 16);
         // AO / smooth light: for each corner, which side of the face centre it sits on along the face's two in-plane axes
         if (q.nd >= 0) { const ax = q.nd >> 1, A_ = ax === 0 ? 2 : 0, B_ = ax === 1 ? 2 : 1; let bits = 0;
             q.c.forEach((p, c) => { if (p[A_] > 0.5) bits |= 1 << (c * 2); if (p[B_] > 0.5) bits |= 2 << (c * 2); }); quadAO[i] = bits; }

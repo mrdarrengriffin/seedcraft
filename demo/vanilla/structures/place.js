@@ -231,7 +231,10 @@ export function createPlacer(sg, B) {
   } };
   const GRAVITY_TERRAIN = compileProcessor({ processor_type: 'minecraft:gravity', heightmap: 'WORLD_SURFACE_WG', offset: -1 });
 
-  const LOOT_CONTAINERS = /:(chest|trapped_chest|barrel|dispenser|dropper|hopper|decorated_pot|[a-z_]*shulker_box)$/;
+  // the blocks whose entity is a RandomizableContainer (StructureTemplate.placeInWorld gives each a LootTableSeed from the piece's
+  // random): chests of every kind but the ender chest (copper ones too: the camps' secret chest is oxidized copper), barrels,
+  // dispensers, droppers, hoppers, crafters, decorated pots and shulker boxes
+  const LOOT_CONTAINERS = /:((?:trapped_|[a-z_]*copper_)?chest|barrel|dispenser|dropper|hopper|crafter|decorated_pot|[a-z_]*shulker_box)$/;
   // ---- StructureTemplate.placeInWorld (+ processBlockInfos). settings: {rotation, mirror, pivot, bb, processors, waterlog, palettePos}
   function placeTemplate(world, tpl, position, ref, st) {
     if (!tpl.lists.length) return false;
