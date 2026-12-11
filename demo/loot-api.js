@@ -39,18 +39,51 @@ export function loadLootData({version = '26.3', onProgress = () => {}, onReady =
 export class LootPool {
     constructor(n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1))) { this.workers = Array.from({length: n}, () => new LootWorker()); }
     data(pack, loot) { for (const w of this.workers) w.data(pack, loot); }
-    /** scan: every worker takes its share; chests merged, progress {i, n} over all of them. */
+    /** scan: every worker takes its share; chests merged, progress {i, n} over all of them. With several workers, what doesn't
+     *  depend on the order chunks are decorated in is shared out first, so no worker makes it again (each worker's answer is
+     *  the same as on its own): the jigsaw starts, a band of the area each, then the no-features chunks every share reads,
+     *  each made by one worker (the least busy of those that read it) and sent to the others that read it. */
     async scan(q, progress = null) {
-        const n = this.workers.length, done = new Array(n).fill(0), total = new Array(n).fill(0);
-        const parts = await Promise.all(this.workers.map((w, i) => w.ask({...q, op: 'scan', part: n > 1 ? [i, n] : null}, p => {
-            done[i] = p.i + 1; total[i] = p.n;
-            progress?.({i: done.reduce((a, b) => a + b, 0) - 1, n: total.reduce((a, b) => a + b, 0)});
+        const n = this.workers.length, W = this.workers;
+        let before = 0, total = 0;   // progress: chunks made in the shared step, then the decorations
+        if (n > 1) {
+            const wired = await Promise.all(W.map((w, i) => w.ask({...q, op: 'starts', part: [i, n]})));
+            const need = await Promise.all(W.map((w, i) => w.ask({...q, op: 'keys', part: [i, n], starts: wired.flatMap((r, j) => j === i ? [] : r.starts)})));
+            total = need.reduce((a, r) => a + r.chunks, 0);
+            if (need.every(r => r.keys.length <= r.cache)) {   // (dungeons over a big area: too many to keep; each worker makes its own)
+                const plan = splitProtos(need.map(r => r.keys), n), made = new Array(n).fill(0);
+                total += plan.total;
+                const got = await Promise.all(W.map((w, i) => w.ask({seed: q.seed, dim: q.dim, op: 'protos', make: plan.make[i], send: plan.send[i]}, p => {
+                    made[i] = p.i + 1; progress?.({i: made.reduce((a, b) => a + b, 0) - 1, n: total});
+                })));
+                const sets = need.map(r => new Set(r.keys));
+                await Promise.all(W.map((w, i) => w.ask({seed: q.seed, dim: q.dim, op: 'addProtos', protos: got.flatMap((r, j) => j === i ? [] : r.protos.filter(p => sets[i].has(p.k)))})));
+                before = plan.total;
+            }
+        }
+        const done = new Array(n).fill(0), totals = new Array(n).fill(0);
+        const parts = await Promise.all(W.map((w, i) => w.ask({...q, op: 'scan', part: n > 1 ? [i, n] : null}, p => {
+            done[i] = p.i + 1; totals[i] = p.n;
+            progress?.({i: before + done.reduce((a, b) => a + b, 0) - 1, n: Math.max(total, before + totals.reduce((a, b) => a + b, 0))});
         })));
         const seen = new Set(), chests = [];
         for (const r of parts) for (const c of r.chests) { const k = c.x + ',' + c.y + ',' + c.z; if (!seen.has(k)) { seen.add(k); chests.push(c); } }
         return {chests, chunks: parts.reduce((a, r) => a + r.chunks, 0), starts: Math.max(...parts.map(r => r.starts)), ms: Math.max(...parts.map(r => r.ms))};
     }
     terminate() { for (const w of this.workers) w.terminate(); }
+}
+
+/** Which worker makes each no-features chunk: one that reads it (the least busy so far; chunks only one worker reads first),
+ *  and the ones more than one reads are sent back to be handed round. keys: per worker, the chunks it reads ('cx,cz'). */
+export function splitProtos(keys, n) {
+    const need = new Map();
+    keys.forEach((l, i) => { for (const k of l) { let s = need.get(k); if (!s) need.set(k, s = []); s.push(i); } });
+    const load = new Array(n).fill(0), make = Array.from({length: n}, () => []), send = Array.from({length: n}, () => []);
+    for (const [k, who] of [...need].sort((a, b) => a[1].length - b[1].length)) {
+        let w = who[0]; for (const j of who) if (load[j] < load[w]) w = j;
+        load[w]++; make[w].push(k); if (who.length > 1) send[w].push(k);
+    }
+    return {make, send, total: need.size};
 }
 
 /** One worker; questions are answered in order. */
