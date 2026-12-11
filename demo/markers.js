@@ -7,6 +7,7 @@
 //   import {setMarkers} from './markers.js';
 //   setMarkers('spawn', [{x, y, z, dim: 'overworld', seed, kind: 'spawn', label: 'World spawn', tip: 'World spawn: 0, 0\n…', pending, onClick}])
 //   setMarkers('spawn', [])                                       remove a group
+//   kind 'label': a plain label (no button: nothing to click), e.g. the coordinates of your chunk's corners in 3D (main.js)
 const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = new URL('./markers.css', import.meta.url).href; document.head.append(css);
 
 const layer = document.createElement('div');
@@ -27,6 +28,11 @@ export function setMarkers(name, list) {
     for (const {el} of groups.get(name) ?? []) el.remove();
     const out = [];
     for (const m of list) {
+        if (m.kind === 'label') {
+            const el = document.createElement('span'); el.className = 'mk mk-label'; el.hidden = true;
+            const name = document.createElement('span'); name.className = 'mk-name'; name.textContent = m.label;
+            el.append(name); layer.append(el); out.push({m, el}); continue;
+        }
         const el = document.createElement('button');
         el.type = 'button'; el.className = `mk mk-${m.kind}${m.pending ? ' pending' : ''}`; el.hidden = true;
         el.setAttribute('aria-label', m.tip.replace(/\n/g, '. '));
@@ -58,4 +64,4 @@ function frame(v) {
         }
     }
 }
-globalThis.__markers = {frame};
+globalThis.__markers = {frame, set: setMarkers};
