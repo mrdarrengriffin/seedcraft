@@ -118,11 +118,10 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
     }
 
     const reported = new Map(), reportedSolo = new Map();   // chunk 'cx,cz' → the loot events of its decoration
-    /** Loot containers within `radius` blocks (square) of x, z. dungeons: also every chunk's dungeons (decorates them all). */
-    function run({x, z, radius = 256, dungeons = false, maxChunks = 4000, part = null}, progress = () => {}) {
-        const t0 = performance.now();
+    /** The chunks to decorate for an area (this worker's share of them, part [i, n]), nearest each other in turn, and the
+     *  structure starts that reach the area. */
+    function plan({x, z, radius = 256, dungeons = false, maxChunks = 4000, part = null}) {
         const cx0 = (x - radius) >> 4, cz0 = (z - radius) >> 4, cx1 = (x + radius) >> 4, cz1 = (z + radius) >> 4;
-        const inArea = (bx, bz) => bx >= x - radius && bx <= x + radius && bz >= z - radius && bz <= z + radius;
         // starts that reach the area (pieces assembled), and the chunks of their loot pieces
         const want = new Set(), starts = new Map();
         for (let sx = cx0 - 8; sx <= cx1 + 8; sx++) for (let sz = cz0 - 8; sz <= cz1 + 8; sz++) {
@@ -144,6 +143,76 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         if (part) list = list.filter(([qx, qz]) => ((((qx >> 3) * 7919 + (qz >> 3)) % part[1]) + part[1]) % part[1] === part[0]);
         // nearby chunks one after another (they share their neighbours' terrain): rows of 4-chunk strips
         list.sort((a, b) => (a[0] >> 2) - (b[0] >> 2) || a[1] - b[1] || a[0] - b[0]);
+        return {list, starts};
+    }
+
+    // ---- several workers on one area (loot-api.js LootPool): the work that doesn't depend on decoration order is shared out
+    // first, so no worker makes it again: the jigsaw starts (the slow ones) a band of the area each, then the no-features
+    // chunks every worker's decorations need, each made once. Both are pure functions of the seed (structures/index.js
+    // addSharedStarts; the same chunk the worker would make), so every worker's answer is the one it gives on its own.
+    // The "alone" decorations' structure generator (sgSolo) needs its own start objects (pieces remember what they placed), but
+    // not its own jigsaw assembly: the shared generator's starts, wired and unwired (a copy, the same as making it again)
+    const wired = new Set();
+    /** Worker i of n: the jigsaw starts of its band of the area (and the 9 chunks around it: the structure references of the
+     *  regions around the chunks decorated), wired for the others. */
+    function jigsawStarts({x, z, radius = 256}, [i, n]) {
+        const cx0 = ((x - radius) >> 4) - 9, cx1 = ((x + radius) >> 4) + 9, cz0 = ((z - radius) >> 4) - 9, cz1 = ((z + radius) >> 4) + 9;
+        const rows = cx1 - cx0 + 1, a = cx0 + Math.floor(rows * i / n), b = cx0 + Math.floor(rows * (i + 1) / n);
+        const out = [];
+        for (let sx = a; sx < b; sx++) for (let sz = cz0; sz <= cz1; sz++) {
+            for (const s of sg.jigsawStartsIn(sx, sz, 1)) out.push(s);
+            wired.add(sx + ',' + sz);
+        }
+        sgSolo.addSharedStarts(out);
+        return out;
+    }
+    /** The other workers' jigsaw starts (both decoration orders' structure generators take them). */
+    function addStarts(list) { sg.addSharedStarts(list); sgSolo.addSharedStarts(list); }
+    function startsToSolo(list) {
+        let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (const [qx, qz] of list) { x0 = Math.min(x0, qx); x1 = Math.max(x1, qx); z0 = Math.min(z0, qz); z1 = Math.max(z1, qz); }
+        const out = [];
+        for (let sx = x0 - 9; sx <= x1 + 9; sx++) for (let sz = z0 - 9; sz <= z1 + 9; sz++) {
+            const k = sx + ',' + sz;
+            if (wired.has(k)) continue;
+            wired.add(k);
+            for (const s of sg.jigsawStartsIn(sx, sz, 1)) out.push(s);
+        }
+        if (wired.size > 30000) wired.clear();
+        sgSolo.addSharedStarts(out);
+    }
+    /** The no-features chunks this worker's share of an area will read (the 3 x 3 around each chunk it decorates): 'cx,cz'. */
+    function protoKeys(q) {
+        const keys = new Set();
+        for (const [qx, qz] of plan(q).list) for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) keys.add((qx + dx) + ',' + (qz + dz));
+        return [...keys];
+    }
+    /** Makes these no-features chunks (kept here too) and returns those in `send` as {k, blocks, heightmap} (copies). */
+    function makeProtos(keys, send = []) {
+        const out = [], give = new Set(send);
+        for (const k of keys) {
+            const [cx, cz] = k.split(',').map(Number);
+            const c = cg.generateChunkNoFeatures(cx, cz, {keepChunk: false, beardifier: sg.beardifier(cx, cz)});   // (as features/world.js newRecord)
+            if (give.has(k)) out.push({k, blocks: c.blocks, heightmap: c.heightmap});
+        }
+        return out;
+    }
+    /** No-features chunks another worker made. */
+    function addProtos(list) {
+        for (const {k, blocks, heightmap} of list) {
+            if (protos.has(k)) continue;
+            const [cx, cz] = k.split(',').map(Number);
+            protos.set(k, {cx, cz, blocks, heightmap});
+            while (protos.size > protoCache) protos.delete(protos.keys().next().value);
+        }
+    }
+
+    /** Loot containers within `radius` blocks (square) of x, z. dungeons: also every chunk's dungeons (decorates them all). */
+    function run({x, z, radius = 256, dungeons = false, maxChunks = 4000, part = null}, progress = () => {}) {
+        const t0 = performance.now();
+        const inArea = (bx, bz) => bx >= x - radius && bx <= x + radius && bz >= z - radius && bz <= z + radius;
+        const {list, starts} = plan({x, z, radius, dungeons, maxChunks, part});
+        startsToSolo(list);
         // each chunk is decorated once per world (a later search reuses what its decoration reported)
         const shared = [], alone = [];
         let mine = null;
@@ -187,5 +256,5 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         return {chests, chunks: list.length, starts: starts.size, ms: performance.now() - t0};
     }
     const biomeAt = (x, y, z) => cg.biomes.biomeAt(x, y, z) ?? null;
-    return {run, loot, sg, cg, locator, deco};
+    return {run, plan, jigsawStarts, addStarts, protoKeys, makeProtos, addProtos, protoCache, loot, sg, cg, locator, deco};
 }
