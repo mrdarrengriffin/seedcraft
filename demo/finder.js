@@ -6,6 +6,8 @@
 // workers (finder-job.js, 'find' jobs). This module is the page side, attached through three small hooks:
 //   main.js  schedule():  globalThis.__finder.jobs(list, view)    adds the finder's wanted worker jobs to the ranked list
 //   main.js  drawMap():   globalThis.__finder.drawMap(ctx, v, 'world' | 'screen')   biome highlight; structures and results
+//   main.js  frame():     globalThis.__finder.icons3D(ctx, v)   the structure icons over the 3D view and fly
+//   main.js  input:       globalThis.__finder.tap(x, y, view3d)   a click or tap on an icon opens its details
 //   ui.js    panel:       #finderStructs and #finderBiomes (the Structures and Biomes sections) are filled here
 // and reads the explorer through globalThis.__app (camera, seed, epoch, goto, mapLayers) and globalThis.__ui (say, icons).
 import {VBIOMES, BIOME_COLORS, biomeLabel} from './exact.js';
@@ -842,7 +844,7 @@ function drawStructures(ctx, v) {
     if (focus) {   // the structure in focus: its outline (any zoom), a ring round its marker
         const d = detailOf(focus.st, SEARCH_PRI + 10), p = scr(...mid(focus.st));
         if (d && layers.outlines !== false) drawBox(ctx, scr, d, focus.s.color, dpr, zc >= 0.3);
-        if (inView(p)) for (const [w, c] of [[5, '#11161b'], [2.5, '#ffffff']]) { ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(p[0], p[1], 13 * dpr, 0, Math.PI * 2); ctx.stroke(); }
+        if (inView(p)) ringAt(ctx, p, dpr);
     }
     if (flash) {   // a just-found structure: an expanding ring for a few seconds
         const t = (performance.now() - flash.t0) / 1000;
@@ -860,6 +862,10 @@ function drawStructures(ctx, v) {
         if (inView(p)) { ctx.lineWidth = 2 * dpr; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(p[0], p[1], 10 * dpr, 0, Math.PI * 2); ctx.stroke();
             ctx.beginPath(); ctx.arc(p[0], p[1], 3 * dpr, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); }
     }
+    drawLabels(ctx, labels, dpr);
+}
+/** Structure names beside their icons, [[text, x, y]…] in device px; one is left out where it would overlap one already placed. */
+function drawLabels(ctx, labels, dpr) {
     ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle';
     const placed = [];
     for (const [t, sx, sy] of labels) {
@@ -867,6 +873,63 @@ function drawStructures(ctx, v) {
         placed.push([sx, sy]); const lx = sx + (ui()?.gameIcon?.('deco/plains_village') ? 18 : 9) * dpr;   // clear of the icon (game icons are bigger than the dots)
         ctx.lineWidth = 3 * dpr; ctx.strokeStyle = '#11161b'; ctx.strokeText(t, lx, sy); ctx.fillStyle = '#fff'; ctx.fillText(t, lx, sy);
     }
+}
+/** A ring round a marker: the structure in focus (white), or the one a click would pick (hover: the structure's colour). */
+function ringAt(ctx, [sx, sy], dpr, color = '#ffffff') {
+    for (const [w, c] of [[5, '#11161b'], [2.5, color]]) { ctx.lineWidth = w * dpr; ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(sx, sy, 13 * dpr, 0, Math.PI * 2); ctx.stroke(); }
+}
+
+// ---- structure icons in 3D and fly ----------------------------------------------------------------------------------------------
+// The map's icons over the 3D view (main.js draws them on their own canvas, #icons3d, every frame in 3D and fly): the structures
+// within v.R blocks of the camera, each over its /locate spot at the surface (v.height), nearer ones on top and the far ones
+// fainter. A click or tap on one opens its details, as on the map (tap). They're never hidden by the terrain: like the world
+// spawn's marker, they say where to look.
+let drawn3D = [];   // as drawn, for the 3D view: {x, y (device px), st, s}
+let aim = null;     // main.js: where a click would land, [x, y (CSS px), reach (px)]: the icon there gets a ring (the cursor; in
+                    // fly with the mouse captured, the middle of the view)
+const ICONS_3D = 60;   // at most this many, the nearest
+function icons3D(ctx, v) {
+    drawn3D = [];
+    if (!v) return;   // the 3D view closed
+    drawnDpr = v.dpr;
+    const a = app();
+    if (!checkEpoch() || !a.exact || !a.mapLayers.structures) return;
+    const {project, x: cx, z: cz, R, dpr, height} = v, W = ctx.canvas.width, H = ctx.canvas.height, layers = a.mapLayers;
+    const near = [];
+    for (const s of SETS) {
+        if (layers.hidden.has(uidOf(s))) continue;
+        let starts = [];
+        if (s.type === 'concentric_rings') starts = ringsIn(s, cx - R, cz - R, cx + R, cz + R, ICON_PRI + 1000);
+        else {
+            const bs = blockSpan(s), n0x = fdiv(cx - R, bs), n1x = fdiv(cx + R, bs), n0z = fdiv(cz - R, bs), n1z = fdiv(cz + R, bs);
+            if ((n1x - n0x + 1) * (n1z - n0z + 1) > 100) continue;
+            for (let bz = n0z; bz <= n1z; bz++) for (let bx = n0x; bx <= n1x; bx++) {
+                const l = cellsBlock(s, bx, bz, ICON_PRI + Math.hypot((bx + 0.5) * bs - cx, (bz + 0.5) * bs - cz));
+                if (l) for (const st of l) starts.push(st);
+            }
+        }
+        for (const st of starts) {
+            if (!matches(s, st)) continue;
+            const [x, z] = mid(st), d = Math.hypot(x - cx, z - cz);
+            if (d <= R) near.push({st, s, x, z, d});
+        }
+    }
+    near.sort((p, q) => p.d - q.d);
+    const list = near.slice(0, ICONS_3D).reverse(), labels = [];   // far first: the nearer ones over them
+    const inView = ([sx, sy]) => sx > -20 && sy > -20 && sx < W + 20 && sy < H + 20;
+    for (const {st, s, x, z, d} of list) {
+        const q = project(x + 0.5, height(x, z) + 1.5, z + 0.5); if (!q) continue;
+        const p = [q[0] * dpr, q[1] * dpr]; if (!inView(p)) continue;
+        ctx.globalAlpha = 1 - 0.45 * Math.max(0, Math.min(1, (d - 0.5 * R) / (0.5 * R)));
+        marker(ctx, p, s, dpr, st);
+        drawn3D.push({x: p[0], y: p[1], st, s});
+        if (layers.labels && d < 0.5 * R) labels.push([label(st), p[0], p[1]]);
+    }
+    ctx.globalAlpha = 1;
+    drawLabels(ctx, labels.reverse(), dpr);   // the nearest names first: they win where two would overlap
+    if (focus) for (const m of drawn3D) if (sameStart(m.st, focus.st)) ringAt(ctx, [m.x, m.y], dpr);
+    const hot = aim && pick(aim[0], aim[1], true, aim[2]);
+    if (hot?.st && !(focus && sameStart(hot.st, focus.st))) ringAt(ctx, [hot.x, hot.y], dpr, hot.s.color);
 }
 // The game's own explorer-map markers (textures/map/decorations in the visitor's jar) where it has one for the structure;
 // otherwise the set's item icon as it is; a coloured dot until the game data is in.
@@ -930,16 +993,24 @@ function drawMap(ctx, v, phase) {
 useDim('overworld');   // until the explorer says which dimension it shows
 
 // ---- wiring -------------------------------------------------------------------------------------------------------------------
-/** main.js: a tap or click on the map at CSS px (x, y) — the marker under it (nearest within ~14 px) opens its details. */
-function tap(x, y) {
-    if (!app()?.exact) return false;
-    const k = drawnDpr, R = 14 * k;
+/** The marker under CSS px (x, y), nearest within r px: a numbered result pin ({i}, the map only) or a structure ({st, s}), with
+ *  where it's drawn (x, y in device px); null if none. view3d: the 3D view's icons (icons3D), else the map's. */
+function pick(x, y, view3d, r = 14) {
+    if (!app()?.exact) return null;
+    const k = drawnDpr, R = r * k;
     let best = null, bd = R;
-    for (const m of resultsDrawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
-    if (best) { structUI.pickResult(best.i); return true; }
-    for (const m of drawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
-    if (!best) return false;
-    structUI.showOne(best.s, best.st);
+    // the last drawn wins a tie: it's on top
+    if (!view3d) for (const m of resultsDrawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
+    if (best) return best;
+    for (const m of view3d ? drawn3D : drawn) { const d = Math.hypot(m.x - x * k, m.y - y * k); if (d <= bd) { bd = d; best = m; } }
+    return best;
+}
+/** main.js: a tap or click on the map or the 3D view at CSS px (x, y): the marker under it opens its details, as picking it
+ *  from the Structures list does (a result pin selects that result). True if there was one. */
+function tap(x, y, view3d = false, r = 14) {
+    const m = pick(x, y, view3d, r);
+    if (!m) return false;
+    if (m.st) structUI.showOne(m.s, m.st); else structUI.pickResult(m.i);
     return true;
 }
 /** main.js draw3D(): the structure in focus as outlines in 3D (its bounding box and pieces), once its pieces are in. */
@@ -1021,7 +1092,7 @@ setInterval(() => { if (findsUI.open.size && document.getElementById('sec-struct
 addEventListener('app-dimension', () => findsUI.render());
 addEventListener('ui-icons', () => findsUI.render());   // the game's item icons, once they're in
 
-globalThis.__finder = {jobs, drawMap, tap, boxes3D, addFinds, get finds() { return findsFor(); }, get drawn() { return drawn; }, get resultsDrawn() { return resultsDrawn; }, get focus() { return focus; }, get state() { return F; }, times,
+globalThis.__finder = {jobs, drawMap, icons3D, tap, hit: (x, y, view3d, r) => !!pick(x, y, view3d, r), set aim(p) { aim = p; }, boxes3D, addFinds, get finds() { return findsFor(); }, get drawn() { return drawn; }, get drawn3D() { return drawn3D; }, get resultsDrawn() { return resultsDrawn; }, get focus() { return focus; }, get state() { return F; }, times,
     /** Structure-placement jobs for the map still to come back (the loading indicator). */
     get loadingCells() { let n = 0; for (const k of F.wants.keys()) if (k.startsWith('cells|')) n++; return n; }, sets: SETS, nearest: (setKey, x, z, n = 10) => nearest(SETS.find(s => s.key === setKey), x, z, n, searchToken),
     locate: (setKey, x, y, z) => { const s = SETS.find(t => t.key === setKey), arg = locateArg(s); return gameLocate(s, arg?.startsWith('#') ? new Set(s.structures.map(t => t.id)) : arg ? new Set([arg]) : null, x, y, z, searchToken); },
