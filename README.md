@@ -31,7 +31,7 @@
 
 Everything is at **[seedcraft.app](https://seedcraft.app/)**. Every tool runs in your browser and every result has its own link.
 
-<a href="https://seedcraft.app/"><img src="docs/tools.webp" alt="The tool grid on seedcraft.app's home page: 18 tools in four groups (seeds and worlds, players, servers, calculators and more), each with its icon from the game" width="100%"></a>
+<a href="https://seedcraft.app/"><img src="docs/tools.webp" alt="The tool grid on seedcraft.app's home page: 19 tools in four groups (seeds and worlds, players, servers, calculators and more), each with its icon from the game" width="100%"></a>
 
 | Tool | What it does |
 |---|---|

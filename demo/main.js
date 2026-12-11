@@ -38,7 +38,11 @@ const MAX_BPP = 4 ** Math.ceil(Math.log(2 * BORDER * 1.12 / 240) / Math.log(4));
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
-const LOD_FRAME = {overworld: [-64, 62.9], nether: [0, 31.9], end: [0, -1000]};   // voxel layer 0's block y; the default fluid's surface (LOD)
+// voxel layer 0's block y; the default fluid's surface (LOD): exactly where the exact chunks draw a still sea's surface (a source
+// block's corners at 13/15, less the 0.001 FACE_VS takes off), so the two meet flush at the edge of the loaded chunks (it was
+// 0.03 higher: a step there, #80)
+const SEA_TOP = 13 / 15 - 0.001;
+const LOD_FRAME = {overworld: [-64, 62 + SEA_TOP], nether: [0, 31 + SEA_TOP], end: [0, -1000]};
 const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
 
 const $ = id => document.getElementById(id);
@@ -91,7 +95,8 @@ const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, d
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
-let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
+// camLift: blocks the orbit camera's eye is raised by to stay clear of the ground under it (orbitLift; 0 in 2D and fly)
+let ground = 70, camLift = 0, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
 const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0', auto3d: store.get('seedx-auto3d') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
 // small devices (fewer workers and less memory there)
@@ -383,6 +388,11 @@ if (showcase) {
     put(9, 0, 10, 'water[level=0]'); put(9, 1, 10, 'water[level=8]'); put(9, 2, 10, 'water[level=8]'); put(10, 0, 10, 'water[level=0]');   // a little waterfall
     for (let i = 0; i < 4; i++) put(12 + i, 0, 10, `lava[level=${i * 2}]`);
     put(17, 0, 10, 'oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]'); put(18, 0, 10, 'oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]');
+    // water and lava against blocks that don't hide a fluid's face (#72): the fluid's faces sit just inside its cell, never in the block's plane
+    ['glass', 'white_stained_glass', 'ice', 'slime_block', 'honey_block', 'oak_leaves[distance=7,persistent=true,waterlogged=false]', 'tinted_glass',
+        'oak_stairs[facing=east,half=bottom,shape=straight' + W + ']'].forEach((k, i) => { put(i * 2, 0, 12, 'water[level=0]'); put(i * 2 + 1, 0, 12, k); });
+    put(16, 0, 12, 'water[level=0]'); put(5, 1, 12, 'water[level=0]'); put(1, 1, 12, 'water[level=0]');   // and water on ice and on glass
+    put(18, 0, 12, 'lava[level=0]'); put(19, 0, 12, 'glass'); put(20, 0, 12, 'lava[level=0]'); put(21, 0, 12, 'ice'); put(22, 0, 12, 'water[level=0]');
 }
 let showcaseIds = null;
 const showcaseMsg = () => showcaseIds ? {showcase: showcaseIds} : {};
@@ -552,6 +562,7 @@ precision highp float; precision highp int; precision highp sampler2D; precision
 uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
+uniform int uSolidOnly;   // 1: only the faces of full opaque cubes (the fly camera's caps); the others collapse
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
 out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
@@ -563,6 +574,7 @@ void main() {
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);
+  if (uSolidOnly == 1 && (fl & 256) == 0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec3 cp = k.xyz;
   float u = floor(k.w / 1024.0), v = k.w - u * 1024.0;   // 1/32 texture units (16 units = the whole layer)
   bool fluid = (fl & 16) != 0;
@@ -603,7 +615,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -621,7 +633,9 @@ void main() {
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
   if (uBack == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;
   if (uBack == 2) { o = vec4(1.0, 0.0, 1.0, 1.0); return; }   // (__demo.holes: a back face, cut-outs drawn whole)
-  if (uPass == 2) { o = vec4(mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }   // a back face seen through the cut: the solid's cap
+  // a back face: seen through the Nether's cut, the solid's cap; seen from inside rock (the fly camera's caps, uSolidOnly), the rock
+  // around the eye, as dark as the game draws the block a player is stuck in, and flat (no fog), so no cave shows its shape
+  if (uPass == 2) { o = vec4(uSolidOnly == 1 ? t.rgb * vTint * 0.12 : mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }
   vec3 light;
   if (vSL.x < 0.0) light = vec3(1.0);   // emissive
   else {
@@ -744,8 +758,20 @@ async function uploadArray(unit, old, size, count, data, solid = null) {
     if (old) gl.deleteTexture(old);
     return t;
 }
+/** The quad table's flag 256 (FACE_VS uSolidOnly): the quads of full opaque cubes (payload stateFlags bit 1), every variant of
+ *  every slot. Set here rather than in assets.js, whose code is part of the generator's cache fingerprint. */
+function markSolidQuads(g, p) {
+    if (!p?.stateFlags || !p.stateSlot0) return;
+    for (let s = 1; s < p.N; s++) {
+        if (!(p.stateFlags[s] & 1)) continue;
+        for (let sl = p.stateSlot0[s], se = sl + p.stateSlotN[s]; sl < se; sl++)
+            for (let o = p.slotOpt0[sl], oe = o + p.slotOptN[sl]; o < oe; o++)
+                for (let q = p.optQ0[o], qe = q + p.optQN[o]; q < qe; q++) { const i = q * 20 + 19; if (!(g.quadTex[i] & 256)) g.quadTex[i] += 256; }
+    }
+}
 /** Upload compiled assets: texture array (every frame of every animation), quad table, animation table, biome tints. */
-async function uploadAssets(g) {
+async function uploadAssets(g, p) {
+    markSolidQuads(g, p);
     tex.array = await uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
     tex.hi = await uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
     applyFiltering();
@@ -848,7 +874,7 @@ async function install(src, label, {fresh = false} = {}) {
     exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
     checkSavedMap(); bootMap = null;
     mark('compiled');
-    await uploadAssets(compiled.gpu);
+    await uploadAssets(compiled.gpu, compiled.payload);
     warmUp();
     await loadClouds(src.files);
     mark('assets');
@@ -1030,7 +1056,7 @@ function mat(pos, r, u, d, aspect, near, far, tan) {
     return VP;
 }
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-function camera(w, h) {
+function camera(w, h, lift = camLift) {
     const aspect = w / h;
     if (fly) {
         const cp = Math.cos(fly.pitch), d = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], r = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)], u = cross3(r, d);
@@ -1040,13 +1066,30 @@ function camera(w, h) {
     const auto = cam.dist >= TILT_START ? 0 : cam.dist <= TILT_FULL ? MAX_TILT : MAX_TILT * (TILT_START - cam.dist) / (TILT_START - TILT_FULL);
     const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
     const f = [sy, 0, -cy], r = [cy, 0, sy], back = [-f[0] * st, ct, -f[2] * st];
-    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist, cam.z + back[2] * cam.dist], d = back.map(v => -v), u = cross3(r, d);
+    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist + lift, cam.z + back[2] * cam.dist];
+    // raised over high ground (orbitLift): the eye still looks at the target, from a little more overhead
+    let d = back.map(v => -v);
+    if (lift > 0) { const t = [cam.x - pos[0], ground - pos[1], cam.z - pos[2]], n = Math.hypot(...t); d = t.map(v => v / n); }
+    const u = cross3(r, d);
     const tan = TAN3;   // the 2D map uses the 3D view's field of view too: the same framing in both, no jump at the hand-off
     const halfDiag = cam.dist * tan * Math.hypot(1, aspect);
     const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
     // with the far view the fog and the far plane move out to its radius (the LOD fills everything up to there)
     const far = lodOn() ? Math.max(radius, farBlocks()) : radius, near = Math.max(0.1, cam.dist * 0.02), zfar = cam.dist + (lodOn() ? far * 1.15 : radius * 1.6) + 400;
     return {pos, r, u, d, tilt, aspect, radius, far, tan, near, zfar, VP: mat(pos, r, u, d, aspect, near, zfar, tan)};
+}
+/** How far the orbit camera's eye must rise (blocks, 0 if none) to stay clear of the ground under it and around it (#76).
+ *  The eye sits back from the target along the view, only cos(tilt) × distance above the target's own height, so at a low
+ *  tilt with higher ground behind the target (a hillside) it would be inside the hill, looking out through the backs of its
+ *  faces at the unlit caves within. The samples reach past the near plane's corners. */
+function orbitLift(W, H) {
+    const c = camera(W, H, 0), [ex, ey, ez] = c.pos, R = 2 + cam.dist * 0.03, margin = 3 + cam.dist * 0.04, k = R * 0.7;
+    let top = -Infinity;
+    for (const [dx, dz] of [[0, 0], [R, 0], [-R, 0], [0, R], [0, -R], [k, k], [-k, k], [k, -k], [-k, -k]]) {
+        const h = exact ? exactInfo(ex + dx, ez + dz)?.h : world.sample(ex + dx, ez + dz);
+        if (h != null && h > top) top = h;
+    }
+    return Math.max(0, top + margin - ey);
 }
 function groundAt(c, px, py, w, h) {
     const nx = (px / w) * 2 - 1, ny = 1 - (py / h) * 2;
@@ -1318,6 +1361,9 @@ function cancelStale() {
 }
 // exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
 const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
+// #fixedorder: decorations in a fixed order for the view (conductor.js fixedOrder), so a link's blocks come out the same on
+// every load where neighbouring chunks' features overlap (tools/readme-shots.mjs: the README's lush cave)
+conductor.fixedOrder = params.has('fixedorder');
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
 // the hand-off into 3D waits for every final chunk this close to the target (centres): the ones the view centres on; the rest
@@ -2024,13 +2070,15 @@ function sectionVisibility(c, pl) {
 const runCounts = new Int32Array(2 * GROUPS * SECTIONS), runOffsets = new Int32Array(2 * GROUPS * SECTIONS);
 const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /** The index ranges of a chunk's visible faces (visible sections; groups that can face the camera; edge faces where the
- *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count. */
-function chunkRuns(ch, ox, oz, cy, caves = true) {
+ *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count.
+ *  back: the opposite, the groups whose faces can face away from the camera (their back sides: the fly camera's caps). */
+function chunkRuns(ch, ox, oz, cy, caves = true, back = false) {
     const off = ch.groups, vis = ch.vis, ng = caves && off.length > CAVE_KEY + 1 ? GROUPS + EDGE_GROUP : GROUPS;   // groups past GROUPS: the cave faces' 0-6
     let n = 0, a0 = -1, a1 = -1, faces = 0;
     for (let gg = 0; gg < ng; gg++) {
         const g = gg < GROUPS ? gg : gg - GROUPS;
-        if (!holeTest && ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0))) continue;   // all facing away (holes: their back sides)
+        if (back ? g === 6 || (g === 0 && ox + 16 <= 0) || (g === 1 && ox >= 0) || (g === 4 && oz + 16 <= 0) || (g === 5 && oz >= 0)   // (6: no full cube faces)
+            : !holeTest && ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0))) continue;   // all facing away (holes: their back sides)
         if (gg >= EDGE_GROUP && gg < GROUPS) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
         const base = gg * SECTIONS;
         for (let sy = 0; sy < SECTIONS; sy++) {
@@ -2038,7 +2086,7 @@ function chunkRuns(ch, ox, oz, cy, caves = true) {
             const s0 = off[base + sy], s1 = off[base + sy + 1];
             if (s1 <= s0) continue;
             const y0 = MINY + sy * 16 - cy;
-            if (!holeTest && ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0))) continue;
+            if (back ? (g === 2 && y0 + 16 <= 0) || (g === 3 && y0 >= 0) : !holeTest && ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0))) continue;
             if (s0 === a1) { a1 = s1; continue; }
             if (a1 > a0) { runCounts[n] = (a1 - a0) * 6; runOffsets[n] = a0 * 24; faces += a1 - a0; n++; }
             a0 = s0; a1 = s1;
@@ -2149,6 +2197,27 @@ function draw3D(c) {
             gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex); gl.drawElements(gl.TRIANGLES, ch.opaque.count * 6, gl.UNSIGNED_INT, 0); calls++;
         }
         gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
+    }
+    if (c.fly && rockProbe.near && !sliced && !holeTest && visible.length && !params.has('nocaps')) {
+        // the fly camera goes through rock: with its eye in it (or the near plane cutting into it, pressed against a hillside),
+        // the first thing each view ray meets is the back of a face of the solid around it, and with only front faces drawn it
+        // looked straight through to the caves inside (#80). The back sides of the full opaque cubes' faces, nearer than any
+        // front face, are drawn as the solid's dark cap instead (seen from the open air there are none: their surface is closed).
+        // Only while the eye or a corner of the near plane is in rock (rockProbe): the pass costs about as much as the opaque one
+        gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.depthFunc(gl.LESS);
+        gl.uniform1i(U.uPass, 2); gl.uniform1i(U.uSolidOnly, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.opaque || !ch.vis) continue;
+            const runs = chunkRuns(ch, ox, oz, c.pos[1], caves, true);
+            if (!runs) continue;
+            gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+            if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
+            else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
+            calls++;
+        }
+        gl.cullFace(gl.BACK); gl.depthFunc(gl.LEQUAL); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uSolidOnly, 0);
     }
     gl.disable(gl.CULL_FACE);
     gpuEnd(); gpuBegin('surface');
@@ -2868,6 +2937,45 @@ function resize() {
     }
     return dpr;
 }
+/** The fly camera in rock (#80). The main thread keeps meshes, not blocks: whether a block is a full opaque cube is asked of the
+ *  worker that made its chunk (a 'column' job of one block), remembered for the blocks around the camera, one question at a
+ *  time; a block not answered yet counts as last time's answer. eye: the eye's block (the fly view's ground height, exactInfo,
+ *  is the far view's, too coarse on a hillside: in rock above it the view stayed in daylight, and every ray leaving the loaded
+ *  chunks or reaching the world's floor without meeting a face showed the sky); near: the eye's block or a near-plane corner's
+ *  (a wall within a few hundredths of a block: the near plane cuts into it; draw3D's caps); wall: all four corners' (the whole
+ *  view starts inside the wall: as dark as with the eye in it). */
+const rockProbe = {known: new Map(), busy: false, solidKeys: null, of: null, epoch: -1, eye: false, near: false, wall: false};
+function blockSolid(bx, by, bz) {
+    const R = rockProbe, key = bx + ',' + by + ',' + bz, k = R.known.get(key);
+    if (k !== undefined || R.busy) return k;
+    const cx = Math.floor(bx / 16), cz = Math.floor(bz / 16), ch = chunks.get(cx + ',' + cz);
+    if (!ch) return false;   // (asked once the chunk is in)
+    const want = epoch;
+    R.busy = !!pool.run({type: 'column', cx, cz, x: bx, z: bz, y0: by, y1: by, prefer: ch.worker ?? -1}, d => {
+        R.busy = false;
+        if (want !== epoch) return;   // (another world: asked again)
+        R.known.set(key, !d.failed && !!d.keys && R.solidKeys.has(d.keys[0]));
+        if (R.known.size > 256) R.known.delete(R.known.keys().next().value);
+    });
+    return undefined;
+}
+function probeRock(c) {
+    const R = rockProbe, p = assets?.payload;
+    if (!exact || !pool || !p?.stateFlags || !c.fly) { R.eye = R.near = R.wall = false; return; }
+    if (R.of !== p || R.epoch !== epoch) { R.of = p; R.epoch = epoch; R.known.clear(); R.solidKeys = new Set(p.keys.filter((k, s) => p.stateFlags[s] & 1)); }
+    const at = v => blockSolid(Math.floor(v[0]), Math.floor(v[1]), Math.floor(v[2]));
+    const eye = at(c.pos);
+    if (eye !== undefined) R.eye = eye;
+    let near = eye, open = eye === false, solid = 0, known = 0;
+    const w = c.near * c.tan * c.aspect, h = c.near * c.tan;
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const s = at([0, 1, 2].map(i => c.pos[i] + c.d[i] * c.near + c.r[i] * w * a + c.u[i] * h * b));
+        if (s !== undefined) known++;
+        if (s) { near = true; solid++; } else if (s === undefined) open = false;
+    }
+    if (near) R.near = true; else if (open) R.near = false;
+    if (known === 4) R.wall = solid === 4;   // the whole near plane in rock: nothing of the open air in view
+}
 function frame(now) {
     const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
     const dpr = resize(), [W, H] = sizeOf();
@@ -2899,7 +3007,8 @@ function frame(now) {
         fly.x = clampB(fly.x); fly.z = clampB(fly.z);
         cam.x = fly.x; cam.z = fly.z; cam.dist = 60; mode = '3d';
         const surf = exact ? exactInfo(fly.x, fly.z)?.h ?? -1e9 : world.sample(fly.x, fly.z);
-        underground = fly.y < surf - 3; underwater = !underground && fly.y < PAGE_SEA - 0.1 && surf < fly.y;
+        probeRock(camera(W, H));
+        underground = fly.y < surf - 3 || rockProbe.eye || rockProbe.wall; underwater = !underground && fly.y < PAGE_SEA - 0.1 && surf < fly.y;
     } else {
         underground = false; underwater = false;
         const pan = cam.dist * 0.0012 * dt, fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
@@ -2934,6 +3043,9 @@ function frame(now) {
         outFrom = cam.dist;
         const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
+        // the eye kept clear of the ground under it: up at once (never a frame inside a hill), down gently as the ground falls away
+        if (mode === '3d') { const need = orbitLift(W, H); camLift = need >= camLift ? need : camLift + (need - camLift) * Math.min(1, dt / 400); }
+        else camLift = 0;
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (opts.auto3d || ask3d) && (assets || genPack)) {
@@ -3104,7 +3216,7 @@ function holes() {
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
-    exactInfo: (x, z) => exactInfo(x, z),
+    exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; }, get rockProbe() { return rockProbe; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
         const go = () => { if (!pool.run({type: 'column', cx: Math.floor(x / 16), cz: Math.floor(z / 16), x, z, y0, y1}, d => res(d.keys))) setTimeout(go, 20); }; go(); })};

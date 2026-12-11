@@ -1,5 +1,6 @@
 // node feature-diff.mjs [seed] [world] [rects…|@areas.txt] [--mode=shared|isolated] [--limit=N]
 //   world: tools/server-<seed>-<world> (default nostruct: features on, structures off — made by refgen-features.mjs)
+//   --dir=<folder>: another reference world folder under TOOLS_DIR instead (e.g. --dir=server-loot-20261130, the loot world)
 // Compares decorate.js final chunks (block states incl. properties) with the region files. Besides the overall block match it
 // reports the feature-relevant part: blocks where the reference differs from the no-features chunk ("feature blocks") and how
 // many of those we reproduce, plus mismatches grouped by feature category of the involved block.
@@ -23,7 +24,7 @@ const [seed = '20261130', world = 'nostruct', ...rectArgs] = args.filter(a => !a
 let rects = rectArgs.length ? rectArgs : ['-7,-7,6,6'];
 if (rects[0]?.startsWith('@')) rects = fs.readFileSync(new URL(rects[0].slice(1), import.meta.url), 'utf8').trim().split(/\s+/);
 rects = rects.map(r => r.split(',').map(Number));
-const dir = regionPath(`server-${seed}${world === 'full' ? '' : '-' + world}`);
+const dir = regionPath(opts.dir ?? `server-${seed}${world === 'full' ? '' : '-' + world}`);
 const alsoDirs = (opts.also ? String(opts.also).split(',') : []).map(w => regionPath(`server-${seed}-${w}`));
 const loader = fileLoader();
 const cg = createChunkGenerator(seed, loader);

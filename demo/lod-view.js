@@ -20,7 +20,7 @@ precision highp float; precision highp int; precision highp usampler2D;
 layout(location=0) in uvec3 aQuad;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform float uScale, uFluid, uDay, uTick, uClamp; uniform vec2 uTarget, uFog; uniform int uEdges; uniform vec2 uSink;
 uniform usampler2D uFaces; uniform sampler2D uTexInfo, uTints;
-out vec2 vUV, vLocal, vNrm, vCell; out vec3 vLight; out float vFog, vGraze; flat out int vSkirt; flat out vec2 vLayer; flat out vec3 vTintA, vTintB; flat out vec4 vAO;
+out vec2 vUV, vLocal, vNrm, vCell; out vec3 vLight; out float vFog, vGraze; flat out int vSkirt, vTop; flat out vec2 vLayer; flat out vec3 vTintA, vTintB; flat out vec4 vAO;
 const float SHADE[6] = float[6](0.6, 0.6, 1.0, 0.5, 0.8, 0.8);   // the game's face shading: east/west, top, bottom, south/north
 float curve(float l) { float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b; return mix(b, 1.0 - g * g * g * g, 0.5); }   // as FACE_FS
 float layerOf(uint t) {   // texture + 1 -> its texture-array layer this tick (animated textures: the frame table)
@@ -66,7 +66,7 @@ void main() {
   // the coverage test looks at the voxel's own column: side faces are nudged into it
   vNrm = face == 0 ? vec2(1.0, 0.0) : face == 1 ? vec2(-1.0, 0.0) : face == 4 ? vec2(0.0, 1.0) : face == 5 ? vec2(0.0, -1.0) : vec2(0.0);
   vLocal = lp.xz - vNrm * 0.5;
-  vSkirt = int((a >> 27u) & 1u);
+  vSkirt = int((a >> 27u) & 1u); vTop = int((a >> 26u) & 1u);
   vec3 pos = uOrigin + lp;
   // faces only some neighbours need: a node-edge wall where the node beside is of the same level (it would hide behind it), a
   // skirt on a node no exact chunk can border: collapsed (uEdges: walls +X -X +Z -Z, skirts)
@@ -84,7 +84,7 @@ void main() {
 const LOD_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
 uniform sampler2D uCov; uniform sampler2DArray uTex; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover, uPass; uniform vec3 uFogColor; uniform vec4 uTint; uniform vec2 uFade; uniform float uTime;
-in vec2 vUV, vLocal, vNrm, vCell; in vec3 vLight; in float vFog, vGraze; flat in int vSkirt; flat in vec2 vLayer; flat in vec3 vTintA, vTintB; flat in vec4 vAO; out vec4 o;
+in vec2 vUV, vLocal, vNrm, vCell; in vec3 vLight; in float vFog, vGraze; flat in int vSkirt, vTop; flat in vec2 vLayer; flat in vec3 vTintA, vTintB; flat in vec4 vAO; out vec4 o;
 float coverAt(vec2 p) {   // the time (s + 1) an exact chunk was first drawn at this local position, or 0
   ivec2 ch = uNodeChunk + ivec2(floor(p / 16.0)), dd = abs(ch - uCamChunk);
   return max(dd.x, dd.y) < ${COV_RANGE} ? texelFetch(uCov, ch & 127, 0).r : 0.0;
@@ -104,6 +104,15 @@ void main() {
 #ifndef PLAIN
   if (uCover == 1) {
     float cv = coverAt(vLocal);   // under an exact chunk: dissolves over 0.35 s as the chunk comes in
+    if (vTop == 1) {
+      // a sea's surface (water, lava): kept a pixel's width into the exact chunks too. The test runs once per pixel (at its
+      // centre), but the edge of the exact chunks' sea covers only some of an edge pixel's samples (antialiasing): where the
+      // centre was under an exact chunk, the samples beyond its edge got no sea, a dashed dark line along the edge of the loaded
+      // chunks (#80). Lava is opaque, the overlap harmless; water draws first and nearer there (polygon offset, depth written),
+      // so the exact chunks' water fails the depth test instead of blending a second layer over it
+      vec2 m = fwidth(vLocal) + 0.02;
+      cv = min(min(coverAt(vLocal + m), coverAt(vLocal - m)), min(coverAt(vLocal + vec2(m.x, -m.y)), coverAt(vLocal - vec2(m.x, -m.y))));
+    }
     if (cv > 0.5 && n < clamp((uTime - cv + 1.0) / 0.35, 0.0, 1.0)) discard;
     if (vSkirt == 1 && !covered(vLocal + vNrm)) discard;   // a skirt only closes the seam with an exact chunk
   } else if (vSkirt == 1) discard;
@@ -351,7 +360,9 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
             };
             use(prog);
             gl.bindSampler(0, sampler); gl.enable(gl.CULL_FACE);
-            if (water) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+            // the water writes depth, a touch nearer than it is: where it overlaps the exact chunks' water at their edge (LOD_FS),
+            // theirs (drawn next, the same surface) fails the depth test instead of blending a second layer over it
+            if (water) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4); }
             const now = performance.now(), fadeOf = new Map();
             for (const l of leaving) if (nodes.get(keyOf(l.n.L, l.n.nx, l.n.nz)) === l.n) fadeOf.set(l.n, [Math.min(1, (now - l.t) / FADE), 0]);
             const list = drawList.concat([...fadeOf.keys()]).filter(n => water ? n.water : n.count).map(n => { const S = lodSize(n.L); return [n, Math.hypot(n.nx * S + S / 2 - ex, n.nz * S + S / 2 - ez)]; })
@@ -395,7 +406,7 @@ export function createLodView(gl, program, covUnit, {px = 12, faceUnit = 7} = {}
                 } else { gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, k); calls++; tris += k * 2; }
             }
             gl.bindVertexArray(null); gl.disable(gl.CULL_FACE); gl.bindSampler(0, null);
-            if (water) { gl.depthMask(true); gl.disable(gl.BLEND); }
+            if (water) { gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.BLEND); }
             return {calls, tris};
         },
     };

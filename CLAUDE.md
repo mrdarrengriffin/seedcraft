@@ -177,7 +177,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   `gh release create <version> --target main --title "<title>" --notes "$(node tools/release-notes.mjs <version>)"`.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
-  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
+  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid (the hero, caves and tool grid made by
+    `node tools/readme-shots.mjs [hero caves tools]`, with `python serve.py 8770 --prod` running; heavy; the 3D views in a fixed decoration order, so their blocks come out the same every run);
   - `public/hero.webp`: the landing page background;
   - `public/explorer-map.webp`: the landing page's map preview;
   - `public/og.jpg`: the social card (the landing page and pages without their own);
@@ -234,7 +235,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 |---|---|
 | Seed finder / speedrun spawn | Exact to the spawn **chunk** only (the game's spawn chunk; the exact block needs full decoration, done afterwards on the speedrun page). |
 | Decoration order | Where neighbouring chunks' decorations meet (jungle canopies, dripstone clusters, sculk patches, Nether fungi), the game's result depends on which chunk was decorated first, which its threads decide; the port's tree, dripstone and sculk code match the game's own exactly (NOTES.md "Determinism", "Jungles: decoration order"). Full pipeline in such areas: 99.0–99.9%. |
-| Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
+| Loot | Stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
 | World types | Large Biomes, Amplified, Single Biome and Superflat (`#type=`, `&biome=`, `&preset=` or `&layers=`; exact.js `packLoader`, `vanilla/flat.js`; the game's Superflat strings both ways, `flat-string.js`): checked against server worlds of those types (NOTES.md "World types"). A superflat world's spawn isn't worked out; the Seed finder doesn't search Superflat. |
 | Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
