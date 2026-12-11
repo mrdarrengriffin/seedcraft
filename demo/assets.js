@@ -289,14 +289,22 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // ---- fluids: one shared set of quads per fluid, shaped per block by the mesher (corner heights, flow) ----
     // [east, west, up (still), down, south, north, up (flowing)], like LiquidBlockRenderer: sides and sloped tops use
     // the flow sprite (half of it, 16 of its 32 pixels per block), flat tops and the bottom the still sprite.
-    const fluidQ0 = new Uint32Array(3);
+    // Then [east, west, south, north] again for a cell whose bottom face is drawn too. As the game, the faces sit a
+    // thousandth of a block inside the cell (sides in from the edge, the bottom up from the floor, and then the sides'
+    // lower edge with it), so a face of a block the fluid doesn't hide (ice, glass, leaves, a stair's back...) never
+    // shares their plane: without it the two z-fight.
+    const fluidQ0 = new Uint32Array(3), IN = 0.001;
     for (const [ft, still, flow, tint] of [[1, 'water_still', 'water_flow', TINT.water], [2, 'lava_still', 'lava_flow', 0]]) {
         fluidQ0[ft] = quads.length;
-        for (let k = 0; k < 7; k++) {
-            const dir = DIRS[k === 6 ? 2 : k], nd = DIRS.indexOf(dir), side = nd !== 2 && nd !== 3, flowTop = k === 6, hi = side || flowTop;
+        for (let k = 0; k < 11; k++) {
+            const dir = DIRS[k === 6 ? 2 : k < 7 ? k : [0, 1, 4, 5][k - 7]], nd = DIRS.indexOf(dir), side = nd !== 2 && nd !== 3, flowTop = k === 6, hi = side || flowTop;
+            const lift = k === 3 || k > 6 ? IN : 0;   // the bottom face, and the sides' lower edge over it
             const c = [], uv = [];
             for (const [su, sv] of [[0, 1], [1, 1], [1, 0], [0, 0]]) {
-                c.push(corner(dir, su, sv, [0, 0, 0], [16, 16, 16]).map(v => v / 16));
+                const p = corner(dir, su, sv, [0, 0, 0], [16, 16, 16]).map(v => v / 16);
+                if (side) { const a = nd < 2 ? 0 : 2; p[a] = p[a] > 0.5 ? 1 - IN : IN; }
+                if (p[1] < 0.5) p[1] = lift;
+                c.push(p);
                 uv.push([su * 16, sv * 16]);   // still: 0..16 of a 16 px sprite; flow sides: the top-left 16x16 of the 32 px sprite
             }
             quads.push({c, uv, s: 0, tex: texId(hi ? flow : still, hi), tint, shade: SHADE[nd], cull: nd, full: false, ao: false, emissive: ft === 2,
