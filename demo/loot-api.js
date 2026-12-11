@@ -35,55 +35,39 @@ export function loadLootData({version = '26.3', onProgress = () => {}, onReady =
     return p.then(d => { onReady(d.pack, d.loot); return d; });
 }
 
-/** A few workers that split an area between them (each builds its own generator: ~150 MB each). */
+/** How many workers a scan uses: up to 6 with 8 GB or more (each builds its own generator: ~150 MB), else up to 3, and one
+ *  core left for the page. A scan's answer is the same with any number. */
+export const lootWorkers = () => Math.max(1, Math.min((navigator.deviceMemory ?? 4) >= 8 ? 6 : 3, (navigator.hardwareConcurrency || 2) - 1));
+
+/** Workers that share an area between them. */
 export class LootPool {
-    constructor(n = Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1))) { this.workers = Array.from({length: n}, () => new LootWorker()); }
+    constructor(n = lootWorkers()) { this.workers = Array.from({length: n}, () => new LootWorker()); }
     data(pack, loot) { for (const w of this.workers) w.data(pack, loot); }
-    /** scan: every worker takes its share; chests merged, progress {i, n} over all of them. With several workers, what doesn't
-     *  depend on the order chunks are decorated in is shared out first, so no worker makes it again (each worker's answer is
-     *  the same as on its own): the jigsaw starts, a band of the area each, then the no-features chunks every share reads,
-     *  each made by one worker (the least busy of those that read it) and sent to the others that read it. */
+    /** scan: chests in the area, progress {i, n} over its chunks. With several workers the jigsaw starts are made first, a band
+     *  of the area each, and handed round; then the area's blocks of 8 x 8 chunks go to whichever worker is free (a block's
+     *  answer doesn't depend on which worker makes it, or after what: loot-scan.js), merged in the blocks' order. */
     async scan(q, progress = null) {
-        const n = this.workers.length, W = this.workers;
-        let before = 0, total = 0;   // progress: chunks made in the shared step, then the decorations
+        const n = this.workers.length, W = this.workers, t0 = performance.now();
         if (n > 1) {
             const wired = await Promise.all(W.map((w, i) => w.ask({...q, op: 'starts', part: [i, n]})));
-            const need = await Promise.all(W.map((w, i) => w.ask({...q, op: 'keys', part: [i, n], starts: wired.flatMap((r, j) => j === i ? [] : r.starts)})));
-            total = need.reduce((a, r) => a + r.chunks, 0);
-            if (need.every(r => r.keys.length <= r.cache)) {   // (dungeons over a big area: too many to keep; each worker makes its own)
-                const plan = splitProtos(need.map(r => r.keys), n), made = new Array(n).fill(0);
-                total += plan.total;
-                const got = await Promise.all(W.map((w, i) => w.ask({seed: q.seed, dim: q.dim, op: 'protos', make: plan.make[i], send: plan.send[i]}, p => {
-                    made[i] = p.i + 1; progress?.({i: made.reduce((a, b) => a + b, 0) - 1, n: total});
-                })));
-                const sets = need.map(r => new Set(r.keys));
-                await Promise.all(W.map((w, i) => w.ask({seed: q.seed, dim: q.dim, op: 'addProtos', protos: got.flatMap((r, j) => j === i ? [] : r.protos.filter(p => sets[i].has(p.k)))})));
-                before = plan.total;
-            }
+            await Promise.all(W.map((w, i) => w.ask({...q, op: 'addStarts', starts: wired.flatMap((r, j) => j === i ? [] : r.starts)})));
         }
-        const done = new Array(n).fill(0), totals = new Array(n).fill(0);
-        const parts = await Promise.all(W.map((w, i) => w.ask({...q, op: 'scan', part: n > 1 ? [i, n] : null}, p => {
-            done[i] = p.i + 1; totals[i] = p.n;
-            progress?.({i: before + done.reduce((a, b) => a + b, 0) - 1, n: Math.max(total, before + totals.reduce((a, b) => a + b, 0))});
-        })));
+        const {blocks, chunks, starts} = await W[0].ask({...q, op: 'blocks'});
+        const parts = new Array(blocks.length), inBlock = new Array(n).fill(0);
+        let next = 0, finished = 0;
+        const tell = () => progress?.({i: Math.max(0, finished + inBlock.reduce((a, b) => a + b, 0) - 1), n: chunks});
+        await Promise.all(W.map(async (w, wi) => {
+            while (next < blocks.length) {
+                const k = next++, b = blocks[k];
+                parts[k] = await w.ask({...q, op: 'block', bx: b.bx, bz: b.bz}, p => { inBlock[wi] = p.i + 1; tell(); });
+                inBlock[wi] = 0; finished += b.n; tell();
+            }
+        }));
         const seen = new Set(), chests = [];
-        for (const r of parts) for (const c of r.chests) { const k = c.x + ',' + c.y + ',' + c.z; if (!seen.has(k)) { seen.add(k); chests.push(c); } }
-        return {chests, chunks: parts.reduce((a, r) => a + r.chunks, 0), starts: Math.max(...parts.map(r => r.starts)), ms: Math.max(...parts.map(r => r.ms))};
+        for (const r of parts) for (const c of r.chests) { const key = c.x + ',' + c.y + ',' + c.z; if (!seen.has(key)) { seen.add(key); chests.push(c); } }
+        return {chests, chunks, starts, ms: performance.now() - t0};
     }
     terminate() { for (const w of this.workers) w.terminate(); }
-}
-
-/** Which worker makes each no-features chunk: one that reads it (the least busy so far; chunks only one worker reads first),
- *  and the ones more than one reads are sent back to be handed round. keys: per worker, the chunks it reads ('cx,cz'). */
-export function splitProtos(keys, n) {
-    const need = new Map();
-    keys.forEach((l, i) => { for (const k of l) { let s = need.get(k); if (!s) need.set(k, s = []); s.push(i); } });
-    const load = new Array(n).fill(0), make = Array.from({length: n}, () => []), send = Array.from({length: n}, () => []);
-    for (const [k, who] of [...need].sort((a, b) => a[1].length - b[1].length)) {
-        let w = who[0]; for (const j of who) if (load[j] < load[w]) w = j;
-        load[w]++; make[w].push(k); if (who.length > 1) send[w].push(k);
-    }
-    return {make, send, total: need.size};
 }
 
 /** One worker; questions are answered in order. */
