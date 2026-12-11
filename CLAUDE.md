@@ -177,7 +177,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   `gh release create <version> --target main --title "<title>" --notes "$(node tools/release-notes.mjs <version>)"`.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
-  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
+  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid (the hero, caves and tool grid made by
+    `node tools/readme-shots.mjs [hero caves tools]`, with `python serve.py 8770 --prod` running; heavy; the 3D views in a fixed decoration order, so their blocks come out the same every run);
   - `public/hero.webp`: the landing page background;
   - `public/explorer-map.webp`: the landing page's map preview;
   - `public/og.jpg`: the social card (the landing page and pages without their own);
