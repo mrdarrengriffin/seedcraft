@@ -85,9 +85,10 @@ const slug = 'seed-finder';
         </div>
         <div id="builder"></div>
         <p class="note">Distances are flat (x and z), to the spot <code>/locate</code> reports. Nether coordinates are nether blocks.
-          Biomes are the surface biome, as on the map. Spawn is the game's own spawn search, to the chunk: conditions measure from
-          that chunk's north-west corner. The game then puts the spawn on the chunk's first dry block from that corner, usually
-          right there, sometimes a few blocks along (in water it can move up to five chunks).</p>
+          Biomes are the surface biome, as on the map. Spawn is the world spawn block the game picks: its spawn search, then the
+          first dry block it finds, with trees and buildings in place. Conditions measured from spawn are checked from that block,
+          so a seed takes a second or two longer to confirm. A seed whose spawn chunk is all water (the game then moves the spawn up
+          to five chunks away) can be missed, but it is never shown wrongly.</p>
         <p class="note warn" id="problems" role="alert" hidden></p>
       </section>
     </div>
@@ -591,7 +592,9 @@ const slug = 'seed-finder';
       const dist = i.area ? ` · ${nf.format(i.area)} blocks²` : i.d != null ? ` · ${nf.format(i.d)} blocks away` : '';
       return h('li', {}, `${what} at `, h('a', {href: explorer(r.seed, i.x, i.z, i.dim)}, `${i.x}, ${i.z}`), (i.dim && i.dim !== 'overworld' ? ` (${Q.DIM_LABEL[i.dim]})` : '') + dist);
     });
-    lines.unshift(h('li', {}, 'Spawn chunk from ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
+    lines.unshift(r.spawnExact
+      ? h('li', {}, 'Spawn at ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawnY}, ${r.spawn[1]}`))
+      : h('li', {}, 'Spawn chunk from ', h('a', {href: explorer(r.seed, r.spawn[0], r.spawn[1])}, `${r.spawn[0]}, ${r.spawn[1]}`)));
     // a query with an "at least" group: its score, and the best first
     if (r.score) lines.unshift(h('li', {class: 'score'}, h('strong', {}, `Score ${r.score.got} of ${r.score.of}`), ' (how many of the “at least” conditions it has)'));
     const copy = h('button', {class: 'btn', type: 'button', onclick: async (e: any) => { try { await navigator.clipboard.writeText(r.seed); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select the seed to copy'; } setTimeout(() => { e.target.textContent = 'Copy seed'; }, 1500); }}, 'Copy seed');
