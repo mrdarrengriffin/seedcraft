@@ -18,7 +18,8 @@ export const DEFAULT_IDS: string[] = [...DEFAULT_NAMES.map(n => `slim/${n}`), ..
 export const isDefaultId = (id: string) => DEFAULT_IDS.includes(id);
 export const defaultLabel = (id: string) => { const [a, n] = id.split('/'); return `${n[0].toUpperCase()}${n.slice(1)} (${a === 'slim' ? 'slim' : 'classic'})`; };
 
-/** The default skin the game gives a player with no skin of their own: Math.floorMod(uuid.hashCode(), 18) into the table. */
+/** The default skin the game gives a player with no skin of their own: Math.floorMod(uuid.hashCode(), 18) into the table
+ * (the 26.4 client's DefaultPlayerSkin.get; test/game-skins.test.ts checks it against Java's own numbers). */
 export function defaultFor(rawUuid: string): string {
     const hex = rawUuid.replace(/-/g, '');
     const hilo = BigInt('0x' + hex.slice(0, 16)) ^ BigInt('0x' + hex.slice(16, 32));

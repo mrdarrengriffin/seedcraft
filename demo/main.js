@@ -589,7 +589,7 @@ void main() {
   float layer = ti.x;
   if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
   vUV = vec3(u / 512.0, v / 512.0, layer);
-  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn)
+  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0) | ((fl & 128) != 0 ? 4 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn); 4: a sheet
   int tint = int(info.y + 0.5);
   vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
@@ -614,6 +614,9 @@ void main() {
   vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
   if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  // caps: only a solid's back faces. A sheet (a flat element: plant crosses, fire, vines) has no inside: its back is the other
+  // face of the same plane (that one drawn already) or nothing (one-sided), so a cap there fought it or darkened it (#73)
+  if (uPass == 2 && (vHi & 4) != 0) discard;
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
