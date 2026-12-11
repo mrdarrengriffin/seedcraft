@@ -38,7 +38,11 @@ const MAX_BPP = 4 ** Math.ceil(Math.log(2 * BORDER * 1.12 / 240) / Math.log(4));
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
-const LOD_FRAME = {overworld: [-64, 62.9], nether: [0, 31.9], end: [0, -1000]};   // voxel layer 0's block y; the default fluid's surface (LOD)
+// voxel layer 0's block y; the default fluid's surface (LOD): exactly where the exact chunks draw a still sea's surface (a source
+// block's corners at 13/15, less the 0.001 FACE_VS takes off), so the two meet flush at the edge of the loaded chunks (it was
+// 0.03 higher: a step there, #80)
+const SEA_TOP = 13 / 15 - 0.001;
+const LOD_FRAME = {overworld: [-64, 62 + SEA_TOP], nether: [0, 31 + SEA_TOP], end: [0, -1000]};
 const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
 
 const $ = id => document.getElementById(id);
