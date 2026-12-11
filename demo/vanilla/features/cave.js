@@ -169,6 +169,8 @@ FEATURES.sculk_patch = (K, j) => {
   const veinSpreader = M.makeSpreader(VEIN, 'sculk', [0, 1, 2]), sameSpace = M.makeSpreader(VEIN, 'sculk', [0]);
   const replaceWG = B.tag('minecraft:sculk_replaceable_world_gen'), replaceAny = B.tag('minecraft:sculk_replaceable'), inhibitors = B.tag('minecraft:sculk_growth_inhibitors');
   const chargeCount = j.charge_count, amount = j.amount_per_charge, attempts = j.spread_attempts, growth = j.growth_rounds, spreadR = j.spread_rounds;
+  const legacyExtras = j.catalyst_chance !== undefined, catalystChance = Math.fround(j.catalyst_chance ?? 0), extraGrowths = intProvider(j.extra_rare_growths ?? 0);
+  const CATALYST = B.state('minecraft:sculk_catalyst');
   const GROWTH_COST = 50, NO_GROWTH = 1, DECAY = 5, ADD_DECAY = 10;
   const NEIGH = [];
   for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if ((x === 0 || y === 0 || z === 0) && !(x === 0 && y === 0 && z === 0)) NEIGH.push([x, y, z]);
@@ -264,7 +266,7 @@ FEATURES.sculk_patch = (K, j) => {
     let px = x, py = y, pz = z;
     for (const [a, b, c] of shuffled(NEIGH, r)) {
       const nx = x + a, ny = y + b, nz = z + c;
-      if ((ox - nx) ** 2 + (oz - nz) ** 2 > 144) continue;
+      if (!K.legacy && (ox - nx) ** 2 + (oz - nz) ** 2 > 144) continue;   // (before 26.3: no such limit, see updateCursor)
       const t = L.getBlock(nx, ny, nz);
       if (kindOf(t) !== 0 && movementOk(L, x, y, z, nx, ny, nz)) { px = nx; py = ny; pz = nz; if (substrate(L, t, nx, ny, nz)) break; }
     }
@@ -280,7 +282,15 @@ FEATURES.sculk_patch = (K, j) => {
     c.charge = useCharge(L, kind, c, ox, oy, oz, r, spreadVeins);
     if (c.charge <= 0) { if (kind === 2) veinDischarge(L, s, c.x, c.y, c.z); return; }
     const t = validMove(L, c.x, c.y, c.z, r, ox, oz);
-    if (t) { if (kind === 2) veinDischarge(L, s, c.x, c.y, c.z); [c.x, c.y, c.z] = t; s = L.getBlock(c.x, c.y, c.z); }
+    if (K.legacy) {   // before 26.3: no move keeps the cursor where it is; a move 15 or more blocks out (horizontally) ends it
+      if (t) {
+        if (kind === 2) veinDischarge(L, s, c.x, c.y, c.z);
+        [c.x, c.y, c.z] = t;
+        const dx = c.x - ox, dz = c.z - oz;
+        if (!(dx * dx + dz * dz < 225)) { c.charge = 0; return; }
+        s = L.getBlock(c.x, c.y, c.z);
+      }
+    } else if (t) { if (kind === 2) veinDischarge(L, s, c.x, c.y, c.z); [c.x, c.y, c.z] = t; s = L.getBlock(c.x, c.y, c.z); }
     else { if (kind === 2) veinDischarge(L, s, c.x, c.y, c.z); c.charge = 0; return; }
     const nk = kindOf(s);
     if (nk !== 0) c.facings = facesOf(s);   // MultifaceBlock.availableFaces (empty for sculk)
@@ -314,6 +324,14 @@ FEATURES.sculk_patch = (K, j) => {
           else { processed.push(c); if (c.charge < ex.charge) merge.set(k, c); }
         }
         cursors = processed;
+      }
+    }
+    if (legacyExtras) {   // before 26.3 the patch placed its catalyst and rare shriekers itself (26.3: the next features of a sequence)
+      if (r.nextFloat() <= catalystChance && B.fullCollision(L.getBlock(ox, oy - 1, oz))) L.setBlock(ox, oy, oz, CATALYST, 3);
+      const extra = extraGrowths(r);
+      for (let i = 0; i < extra; i++) {
+        const x = ox + r.nextIntBound(5) - 2, z = oz + r.nextIntBound(5) - 2;
+        if (B.isAir(L.getBlock(x, oy, z)) && B.sturdy(L.getBlock(x, oy - 1, z), UP, 0)) L.setBlock(x, oy, z, SHRIEKER, 3);
       }
     }
     return true;

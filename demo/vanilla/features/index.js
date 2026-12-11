@@ -82,7 +82,9 @@ export function createFeatureContext(loader, biomeSource, { seaLevel = 63, world
   if (loader.flat && biomeSource.fixedId != null) flatFeatures(K, loader, biomeSource.fixedId, featureSets);
   // FeatureSorter runs over the biome source's possible biomes: a single-biome world has only its own biome's features, so
   // their order (and with it each feature's decoration seed) differs from the normal world's
-  K.featureOrder = sortFeatures(biomeSource.fixedId != null ? [K.biomeFeatures[biomeSource.fixedId]] : K.biomeFeatures);
+  // (before 26.3 the biomes go in their own table's order: legacy versions' ids follow the 26.3 table)
+  K.featureOrder = sortFeatures(biomeSource.fixedId != null ? [K.biomeFeatures[biomeSource.fixedId]]
+    : K.legacy && biomeSource.possibleOrder ? biomeSource.possibleOrder().map(b => K.biomeFeatures[b]) : K.biomeFeatures);
   const fr = Math.fround;
   const warmEnoughToRain = (biome, x, y, z) => climates[biome].temperature(x, y, z, seaLevel) >= fr(0.15);
   const SNOW = B.state('minecraft:snow');

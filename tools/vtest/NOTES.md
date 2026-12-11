@@ -695,6 +695,73 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
 
+### Older versions (#77) — `demo/vanilla/legacy/`
+```
+node tools/version-facts.mjs <version> [--no-datagen]   # the official jars (Mojang's manifest, sha1 checked), inner jar, data/, datagen
+                                                        # reports and facts.json into ~/seedcraft-mc-data/mc-<version>/ (outside the
+                                                        # repo; SEEDCRAFT_VERSIONS=<dir> moves it); facts.json lists the data's
+                                                        # density function, feature and carver types and its data pack format
+TOOLS_DIR=~/seedcraft-mc-data/mc-<version> JAVA=<a java.exe> node tools/vtest/refgen-features.mjs …   # its reference worlds
+TOOLS_DIR=~/seedcraft-mc-data/mc-<version> node tools/vtest/surface-diff.mjs | feature-diff.mjs | starts-diff.mjs …
+node tools/vtest/gen-biome-params.mjs                   # also writes each older version's biome table as a patch (PATCHES)
+```
+Every test reads the version's data through `loader.mjs`, which notices data from before 26.3 (`surface_rule` in the noise
+settings) and wraps it in `legacy/data.js`; `chunkgen.js` then hands it to `legacy/chunkgen.js`. `VERSION=<id>` names the
+version when it matters (the data alone reads as 26.2). The tools (`refgen*`, `regionPath`) find the old save layout
+(`world/region`) by themselves; the data pack format comes from `facts.json`.
+
+What 26.3 changed in code, so the older generator has its own modules:
+- **Noise and density functions in doubles** (`legacy/noise.js`, `legacy/density.js`): ImprovedNoise, PerlinNoise (octave
+  seeds `octave_<n>` from a positional factory; BlendedNoise's three stacks with the old sequential initialisation),
+  NormalNoise (value factor 1/6 / (0.1 (1 + 1/(span + 1)))). One evaluation path: a value depends only on its position,
+  except where NoiseChunk wraps a function. A function runs with one of three contexts: the router as RandomState holds it
+  (markers do nothing), a wrapped function asked at a single point (flat_cache answers from its per-chunk quart grid, sampled
+  at y 0), or the NoiseChunk itself (interpolated answers from its cell corners: Mth.lerp3, x then y then z, while the cell is
+  being filled — the final density — and step by step, y then x then z, in the block loop — the ore veins). cache_2d,
+  cache_once and cache_all_in_cell never change a value. add/mul with an inline constant is MulOrAdd (no zero shortcut).
+  1.18–1.21's weird_scaled_sampler is in; end_islands is ported but the End isn't checked yet.
+- **The noise router holds everything** (`legacy/terrain.js`): final density, the aquifer's noises (barrier with the NoiseChunk
+  context, floodedness/spread/lava at single points; the deep dark exclusion is OverworldBiomeBuilder.isDeepDarkRegion on
+  erosion and depth) and the ore veins, which are part of the fill (vein toggle/ridged interpolated step by step; 0.4F etc.
+  as floats widened to double). The preliminary surface level is NoiseChunk's (find_top_surface at quart-quantised x/z, y 0).
+  `baseColumn` is iterateNoiseColumn's one-cell NoiseChunk (its aquifer is the cell's chunk's).
+- **Surface rules** (`legacy/surface.js`): `surface_rule` (the same condition types as 26.3's material rules), but they only
+  replace blocks that are still the default block (ore-vein granite and tuff stay), and the preliminary surface is
+  interpolated between the corners of the block's 16 × 16 cell (Mth.lerp2, float fractions).
+- **Carvers** (`legacy/carvers.js`): `configured_carver`; each block is carved as its tunnel is traced (no mask pass): below
+  `lava_level` lava, else the aquifer's substance, only for blocks in the `replaceable` tag; cave count
+  nextInt(nextInt(nextInt(15) + 1) + 1), thickness with the 1-in-10 bias in code, tunnel y scale 1; the grass fix-up per
+  ellipsoid column. Nether caves: lava up to 31 above the bottom, cave air above.
+- **Biomes**: the version's own parameter table (a patch in `biome-parameters.js`) and `Climate.RTree` with 6 children a node
+  (19 from 26.3). The climate sampler casts each value to float.
+- **Features**: `legacy/data.js` reads `configured_feature` as 26.3's `feature` (config unwrapped, `random_offset` → `offset`,
+  states `{Name, Properties}` → `{id, properties}`); the types 26.3 replaced with data have their old code
+  (`legacy/features.js`, `legacy/features-nether.js`: coral tree/claw/mushroom, kelp, seagrass, sea pickles, the desert well,
+  glowstone, basalt, weeping and twisting vines, nether forest vegetation); the heightmap tags 26.3 introduced
+  (`blocks_motion_in_heightmap…`) are worked out as the old code did (`blocks.js` CODE_TAGS).
+- **Structures**: the same code (26.3's structure classes are refactors of 26.2's); sets a version doesn't have are skipped;
+  the beardifier in doubles (`beardifier.js` compute).
+
+#### 26.2 (2026-12-11, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-26.2`
+Reference worlds made by the 26.2 server as for 26.x (`refgen-features.mjs`; the names as above), seed 20261130:
+
+| Test | 26.2 | 26.x for comparison |
+|---|---|---|
+| stripped, 256 chunks (`surface-diff … stripped surface`) | 25,165,811 / 25,165,824 (99.99995%, the same 13 flowing-water blocks) | 26.3: the same |
+| carvers, 256 chunks (`no-features-structures`) | 25,165,735 / 25,165,824 (99.99965%, 89 differ: fluid ticks) | 26.3: 99.99965% (88) |
+| areas with carvers, 320 chunks (`areas-no-features-structures @areas.txt`) | 99.99988% (39 differ: flowing water / lava) | 26.3: 99.99962% |
+| stored biomes | 100% (393,216 + 491,520 quarts) | 100% |
+| features, 256 chunks (`nostruct`, −8..7) | 99.79348%; feature blocks 98.248%; not order-dependent (`--explain`) 18,898 | 26.3 same rectangle: 99.83904%, 98.457%, 16,896 |
+| determinism set, features + structures (`det1 --also=det2,det3`, areas.txt + jungle, 300 chunks) | runs differ at 0.142%; fixed blocks 99.97264% (9,560 differ) | 26.3 today: 0.134%; 99.97675% (8,124) |
+| structure starts (`starts-diff.mjs`, the `struct` rectangles, 1,214 chunks) | 27 / 27 | |
+
+What is left is mostly the deep dark's sculk (~5,000 blocks of the 9,560, in 21,−22..24,−19 and −86,6..−83,9): sculk patches
+spread a little differently from the server's; the rest is the decoration-order noise every version has (trees, vines).
+
+The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
+fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
+server at the level 26.x does. Other tools (seed finder, finders, spawn) still treat older data as unsupported.
+
 ### Browser integration (demo/exact.js)
 First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where
 they differ: features and structures are now on by default (`#nofeatures`, `#nostructures` turn them off), the exact pipeline's

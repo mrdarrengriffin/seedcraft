@@ -288,8 +288,18 @@ export function createLegacyGenerator(seed, loader, { settings: settingsId = 'mi
     }
   }
 
+  // final density as a sampler (the Explorer's surface heights and far view sample it at noise cell corners, where it is the
+  // game's corner value: interpolation passes corners through)
+  const finalDensity = {
+    sampleValue: (ctx, x, y, z) => f.final_density(x, y, z, K_POINT),
+    sampleVolume(ctx, out, v) {
+      let i = 0;
+      for (let z = 0; z < v.sizeZ; z++) for (let x = 0; x < v.sizeX; x++) for (let y = 0; y < v.sizeY; y++, i++)
+        out[i] = f.final_density(v.minX + x * v.stepX, v.minY + y * v.stepY, v.minZ + z * v.stepZ, K_POINT);
+    },
+  };
   return T.gen = {
-    legacy: true, seed, version, settings, dimensionType: dt, density: dc, router, fns: f, fillChunk, baseColumn, preliminarySurfaceLevel,
+    legacy: true, seed, version, settings, dimensionType: dt, density: dc, router, fns: f, fillChunk, baseColumn, preliminarySurfaceLevel, finalDensity,
     minY, height, seaLevel, genDepth, noiseMinY, noiseHeight, cellW, cellH, AIR, WATER, LAVA, DEFAULT,
   };
 }

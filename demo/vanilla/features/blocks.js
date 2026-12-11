@@ -131,6 +131,7 @@ export function createBlocks(loader) {
   const CODE_TAGS = {
     'minecraft:blocks_motion_in_heightmap': motion,
     'minecraft:blocks_motion_in_heightmap_no_leaves': id => motion(id) && !/_leaves$/.test(B.blockName(id)),
+    'minecraft:sculk_growth_inhibitors': id => B.is(id, 'sculk_sensor') || B.is(id, 'sculk_shrieker'),   // SculkBlock.canPlaceGrowth
   };
   const hasTagFile = t => { try { loader.json(`minecraft/tags/block/${t.slice(10)}.json`); return true; } catch { return false; } };
   B.tag = t => {

@@ -6,12 +6,15 @@ import { readChunk } from '../anvil.mjs';
 import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';
 import { fileLoader } from './loader.mjs';
-import { regionPath } from './tools-dir.mjs';
+import { regionPath, toolsUrl } from './tools-dir.mjs';
+import fs from 'node:fs'; import zlib from 'node:zlib';
+import { parseNBT } from '../../demo/nbt.js';
 
 const [seed = '20261130', world = 'full', ...rectArgs] = process.argv.slice(2);
 const rects = (rectArgs.length ? rectArgs : ['-8,-8,7,7']).map(r => r.split(',').map(Number));
 const loader = fileLoader(), cg = createChunkGenerator(seed, loader);
-const sg = createStructureGenerator({ seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates: () => null });
+const templates = id => { const [ns, p] = id.split(':'); return parseNBT(zlib.gunzipSync(fs.readFileSync(toolsUrl(`vanilla/data/${ns}/structure/${p}.nbt`)))); };
+const sg = createStructureGenerator({ seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates });
 const dir = regionPath(`server-${seed}-${world}`);
 const ref = new Set(), ours = new Set();
 let chunks = 0;

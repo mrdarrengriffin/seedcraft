@@ -26,7 +26,7 @@ function parseNBT(buf) {
 }
 // palette entry: a plain "minecraft:name" string (26.x), {"": name, prop: value…} (26.x), or {Name, Properties} (older)
 const key = e => { if (typeof e === 'string') return e; let n = e[''] ?? e.Name ?? e.id ?? e.name, P = e.Properties ?? e.properties;
-    if (!P) { P = {}; for (const k of Object.keys(e)) if (k !== '') P[k] = e[k]; }
+    if (!P && e[''] !== undefined) { P = {}; for (const k of Object.keys(e)) if (k !== '') P[k] = e[k]; }   // 26.x: properties beside the name
     return P && Object.keys(P).length ? `${n}[${Object.keys(P).sort().map(k => k + '=' + P[k]).join(',')}]` : n; };
 /** Unpack a paletted container: `bits` per entry, entries don't span longs (1.16+). */
 function unpack(data, bits, count) {

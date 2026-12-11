@@ -26,8 +26,10 @@ if (strip.includes('carvers') || strip.includes('features')) {
     fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
   }
 }
-const region = path.join(dir, 'world/dimensions/minecraft/overworld/region');
-const missing = () => { let n = 0; for (const [x0, z0, x1, z1] of rects) for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const c = fs.existsSync(region) ? readChunk(region, x, z) : null; if (!c || c.status !== 'minecraft:full') n++; } return n; };
+// 26.x saves the overworld in world/dimensions/minecraft/overworld; older versions in world/region
+const region26 = path.join(dir, 'world/dimensions/minecraft/overworld/region'), regionOld = path.join(dir, 'world/region');
+const regionNow = () => (!fs.existsSync(region26) && fs.existsSync(regionOld) ? regionOld : region26);
+const missing = () => { let n = 0; const region = regionNow(); for (const [x0, z0, x1, z1] of rects) for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const c = fs.existsSync(region) ? readChunk(region, x, z) : null; if (!c || c.status !== 'minecraft:full') n++; } return n; };
 const p = spawn(jdkJava(), ['-Xmx2G', '-jar', serverJar(), '--nogui'], { cwd: dir });
 let buf = '', stage = 0; const t0 = Date.now();
 const send = c => { p.stdin.write(c + '\n'); };

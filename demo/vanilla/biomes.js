@@ -720,6 +720,13 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
   const names = BIOMES, ids = new Map(BIOMES.map((n, i) => [n, i]));
   return {
     names, ids, zoomSeed, qMinY, qH,
+    // MultiNoiseBiomeSource.possibleBiomes: the table's biomes in order of first appearance (FeatureSorter's order of biomes;
+    // the ids follow the first version's table, so an older version's order can differ)
+    possibleOrder: () => {
+      if (end || !table.ENTRIES) return BIOMES.map((_, i) => i);
+      const seen = new Set(); for (let e = 0; e < table.ENTRIES.length; e += 8) seen.add(table.ENTRIES[e]);
+      return [...seen];
+    },
     fixedId: FIXED >= 0 ? FIXED : null,   // a FixedBiomeSource's one biome (its possibleBiomes), else null
     getNoiseBiomeId, biomeIdsMany, tieStats: () => tieCount, slowStats: () => slowCount, isTieAt, chunkBiomes, storedBiomeId, chunkZoom, biomeWords, putChunkBiomes, takeFreshBiomes,
     getNoiseBiome: (qx, qy, qz) => names[getNoiseBiomeId(qx, qy, qz)],
