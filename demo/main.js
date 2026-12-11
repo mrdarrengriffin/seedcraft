@@ -91,7 +91,8 @@ const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, d
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
-let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
+// camLift: blocks the orbit camera's eye is raised by to stay clear of the ground under it (orbitLift; 0 in 2D and fly)
+let ground = 70, camLift = 0, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
 const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0', auto3d: store.get('seedx-auto3d') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
 // small devices (fewer workers and less memory there)
@@ -588,7 +589,7 @@ void main() {
   float layer = ti.x;
   if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
   vUV = vec3(u / 512.0, v / 512.0, layer);
-  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn)
+  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0) | ((fl & 128) != 0 ? 4 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn); 4: a sheet
   int tint = int(info.y + 0.5);
   vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
@@ -613,6 +614,9 @@ void main() {
   vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
   if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  // caps: only a solid's back faces. A sheet (a flat element: plant crosses, fire, vines) has no inside: its back is the other
+  // face of the same plane (that one drawn already) or nothing (one-sided), so a cap there fought it or darkened it (#73)
+  if (uPass == 2 && (vHi & 4) != 0) discard;
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
@@ -1027,7 +1031,7 @@ function mat(pos, r, u, d, aspect, near, far, tan) {
     return VP;
 }
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-function camera(w, h) {
+function camera(w, h, lift = camLift) {
     const aspect = w / h;
     if (fly) {
         const cp = Math.cos(fly.pitch), d = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], r = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)], u = cross3(r, d);
@@ -1037,13 +1041,30 @@ function camera(w, h) {
     const auto = cam.dist >= TILT_START ? 0 : cam.dist <= TILT_FULL ? MAX_TILT : MAX_TILT * (TILT_START - cam.dist) / (TILT_START - TILT_FULL);
     const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
     const f = [sy, 0, -cy], r = [cy, 0, sy], back = [-f[0] * st, ct, -f[2] * st];
-    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist, cam.z + back[2] * cam.dist], d = back.map(v => -v), u = cross3(r, d);
+    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist + lift, cam.z + back[2] * cam.dist];
+    // raised over high ground (orbitLift): the eye still looks at the target, from a little more overhead
+    let d = back.map(v => -v);
+    if (lift > 0) { const t = [cam.x - pos[0], ground - pos[1], cam.z - pos[2]], n = Math.hypot(...t); d = t.map(v => v / n); }
+    const u = cross3(r, d);
     const tan = TAN3;   // the 2D map uses the 3D view's field of view too: the same framing in both, no jump at the hand-off
     const halfDiag = cam.dist * tan * Math.hypot(1, aspect);
     const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
     // with the far view the fog and the far plane move out to its radius (the LOD fills everything up to there)
     const far = lodOn() ? Math.max(radius, farBlocks()) : radius, near = Math.max(0.1, cam.dist * 0.02), zfar = cam.dist + (lodOn() ? far * 1.15 : radius * 1.6) + 400;
     return {pos, r, u, d, tilt, aspect, radius, far, tan, near, zfar, VP: mat(pos, r, u, d, aspect, near, zfar, tan)};
+}
+/** How far the orbit camera's eye must rise (blocks, 0 if none) to stay clear of the ground under it and around it (#76).
+ *  The eye sits back from the target along the view, only cos(tilt) × distance above the target's own height, so at a low
+ *  tilt with higher ground behind the target (a hillside) it would be inside the hill, looking out through the backs of its
+ *  faces at the unlit caves within. The samples reach past the near plane's corners. */
+function orbitLift(W, H) {
+    const c = camera(W, H, 0), [ex, ey, ez] = c.pos, R = 2 + cam.dist * 0.03, margin = 3 + cam.dist * 0.04, k = R * 0.7;
+    let top = -Infinity;
+    for (const [dx, dz] of [[0, 0], [R, 0], [-R, 0], [0, R], [0, -R], [k, k], [-k, k], [k, -k], [-k, -k]]) {
+        const h = exact ? exactInfo(ex + dx, ez + dz)?.h : world.sample(ex + dx, ez + dz);
+        if (h != null && h > top) top = h;
+    }
+    return Math.max(0, top + margin - ey);
 }
 function groundAt(c, px, py, w, h) {
     const nx = (px / w) * 2 - 1, ny = 1 - (py / h) * 2;
@@ -2926,6 +2947,9 @@ function frame(now) {
         outFrom = cam.dist;
         const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
+        // the eye kept clear of the ground under it: up at once (never a frame inside a hill), down gently as the ground falls away
+        if (mode === '3d') { const need = orbitLift(W, H); camLift = need >= camLift ? need : camLift + (need - camLift) * Math.min(1, dt / 400); }
+        else camLift = 0;
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
         if (mode === '2d' && cam.dist < enterDist() && (opts.auto3d || ask3d) && (assets || genPack)) {
@@ -3096,7 +3120,7 @@ function holes() {
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
-    exactInfo: (x, z) => exactInfo(x, z),
+    exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
         const go = () => { if (!pool.run({type: 'column', cx: Math.floor(x / 16), cz: Math.floor(z / 16), x, z, y0, y1}, d => res(d.keys))) setTimeout(go, 20); }; go(); })};
