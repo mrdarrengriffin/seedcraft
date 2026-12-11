@@ -384,6 +384,11 @@ if (showcase) {
     put(9, 0, 10, 'water[level=0]'); put(9, 1, 10, 'water[level=8]'); put(9, 2, 10, 'water[level=8]'); put(10, 0, 10, 'water[level=0]');   // a little waterfall
     for (let i = 0; i < 4; i++) put(12 + i, 0, 10, `lava[level=${i * 2}]`);
     put(17, 0, 10, 'oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]'); put(18, 0, 10, 'oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]');
+    // water and lava against blocks that don't hide a fluid's face (#72): the fluid's faces sit just inside its cell, never in the block's plane
+    ['glass', 'white_stained_glass', 'ice', 'slime_block', 'honey_block', 'oak_leaves[distance=7,persistent=true,waterlogged=false]', 'tinted_glass',
+        'oak_stairs[facing=east,half=bottom,shape=straight' + W + ']'].forEach((k, i) => { put(i * 2, 0, 12, 'water[level=0]'); put(i * 2 + 1, 0, 12, k); });
+    put(16, 0, 12, 'water[level=0]'); put(5, 1, 12, 'water[level=0]'); put(1, 1, 12, 'water[level=0]');   // and water on ice and on glass
+    put(18, 0, 12, 'lava[level=0]'); put(19, 0, 12, 'glass'); put(20, 0, 12, 'lava[level=0]'); put(21, 0, 12, 'ice'); put(22, 0, 12, 'water[level=0]');
 }
 let showcaseIds = null;
 const showcaseMsg = () => showcaseIds ? {showcase: showcaseIds} : {};

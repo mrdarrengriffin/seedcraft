@@ -553,6 +553,7 @@ function emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, out, sec, cave = 0) 
     for (let d = 0; d < 6; d++) {
         if (!(faces & 1 << d)) continue;
         let q = q0 + d, ang = 0;
+        if (d !== 2 && d !== 3 && faces & 8) q = q0 + 7 + (d < 2 ? d : d - 2);   // a side over a drawn bottom: its lower edge lifted with it (assets.js)
         if (d === 2) {   // flowing? (FlowingFluid.getFlow, horizontally)
             let fx = 0, fz = 0;
             for (let e = 0; e < 4; e++) {
