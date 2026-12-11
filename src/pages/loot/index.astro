@@ -247,9 +247,6 @@ const tool = toolBySlug(slug);
   }
 
   let chests: Chest[] = [], seed: string | null = null, scanned: typeof state | null = null, ask = 0, selected = -1, shown = 60;
-  // the chest types checked against the official server (tools/loot/verify.mjs): others are shown as "may differ"
-  // (abandoned camps: their secret chest isn't placed yet, which shifts the seeds of the camp's other containers)
-  const APPROX = new Set<string>(['minecraft:chests/abandoned_camp_common_chest', 'minecraft:chests/abandoned_camp_secret_chest', 'minecraft:barrels/abandoned_camp_barrel']);
   async function scan() {
     const my = ++ask;
     const parseSeed = await loadParseSeed();
@@ -359,9 +356,7 @@ const tool = toolBySlug(slug);
     shared: 'Only there if the game builds the chunks next to this one first (it builds chunks in whatever order its threads get to them).',
   };
   function chestHtml(c: Chest, q: string) {
-    const approx = APPROX.has(c.table);
-    const tag = c.order ? ' <span class="tag approx" title="Depends on the order the game builds the chunks around it">depends on chunk order</span>'
-      : approx ? ' <span class="tag approx" title="Not checked item for item against the game yet">may differ</span>' : '';
+    const tag = c.order ? ' <span class="tag approx" title="Depends on the order the game builds the chunks around it">depends on chunk order</span>' : '';
     const alt = c.order === 'seed' && c.alt ? `<details class="alt"><summary>The other way round</summary><p class="note">${esc(ORDER_NOTE.seed)}</p>${invHtml(c.alt, q)}</details>`
       : c.order ? `<p class="note">${esc(ORDER_NOTE[c.order])}</p>` : '';
     return `<li class="chest${c.i === selected ? ' sel' : ''}" id="chest-${c.i}">
