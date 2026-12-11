@@ -2,8 +2,9 @@
 // reports/biome_parameters/minecraft/overworld.json, same order as the preset's ParameterList) into
 // demo/vanilla/biome-parameters.js. Values are stored quantized exactly like Climate.quantizeCoord((float)v).
 // The base table is 26.3's (TOOLS_DIR/datagen); later versions are stored as patches against it, read from
-// TOOLS_DIR/mc-<version>/datagen when present (26.4: ice_caves added, two cave biomes' humidity narrowed).
-import fs from 'node:fs'; import path from 'node:path';
+// TOOLS_DIR/mc-<version>/datagen when present (26.4: ice_caves added, two cave biomes' humidity narrowed), or for older
+// versions from <SEEDCRAFT_VERSIONS, default ~/seedcraft-mc-data>/mc-<version>/datagen (tools/version-facts.mjs sets them up).
+import fs from 'node:fs'; import path from 'node:path'; import os from 'node:os';
 import { TOOLS } from './tools-dir.mjs';
 const REPORT = 'datagen/gen/reports/biome_parameters/minecraft/overworld.json';
 const read = dir => JSON.parse(fs.readFileSync(path.join(dir, REPORT), 'utf8')).biomes;
@@ -17,8 +18,10 @@ const entry = ({ biome, parameters: P }) => {
 const base = read(TOOLS), entries = base.flatMap(entry);
 const baseBiomes = biomes.slice(), baseIntervals = ivs.length;
 const patches = {};
-for (const v of ['26.4']) {
-  const dir = path.join(TOOLS, 'mc-' + v);
+const OLDER = path.resolve(process.env.SEEDCRAFT_VERSIONS || path.join(os.homedir(), 'seedcraft-mc-data'));
+const older = fs.existsSync(OLDER) ? fs.readdirSync(OLDER).filter(n => /^mc-/.test(n) && fs.existsSync(path.join(OLDER, n, REPORT))).map(n => n.slice(3)) : [];
+for (const v of ['26.4', ...older]) {
+  const dir = fs.existsSync(path.join(TOOLS, 'mc-' + v, REPORT)) ? path.join(TOOLS, 'mc-' + v) : path.join(OLDER, 'mc-' + v);
   if (!fs.existsSync(path.join(dir, REPORT))) { console.log('no report for', v); continue; }
   const list = read(dir), set = {};
   list.forEach((e, i) => { const en = entry(e); if (i >= base.length || en.some((x, k) => x !== entries[i * 8 + k])) set[i] = en; });

@@ -20,13 +20,17 @@ import { createBiomeSource } from './biomes.js';
 import { createSurfaceSystem, STATES } from './surface.js';
 import { createCarvers } from './carvers.js';
 import { dimensionOf } from './dimensions.js';
-import { atLeast } from './version.js';
+import { atLeast, detectWorldgenVersion, isLegacyWorldgen } from './version.js';
+import { createLegacyChunkGenerator } from './legacy/chunkgen.js';
 import { createFlatChunkGenerator } from './flat.js';
 
 export function createChunkGenerator(seed, loader, { carvers: doCarvers = true, dimension = 'overworld' } = {}) {
   const dim = dimensionOf(dimension);
   // a superflat world (world preset flat): the loader carries its settings (exact.js packLoader; flat.js flatSettings)
   if (dim.id === 'overworld' && loader.flat) return createFlatChunkGenerator(seed, loader, loader.flat);
+  // data from before 26.3 (surface_rule, the whole noise router in the noise settings): the older generator (legacy/)
+  const version = detectWorldgenVersion(loader);
+  if (isLegacyWorldgen(version)) return createLegacyChunkGenerator(seed, loader, dim, version, { carvers: doCarvers });
   const gen = createGenerator(BigInt(seed), loader, { settings: dim.settings, dimensionType: dim.dimensionType });
   // a single-biome world (world preset single_biome_surface): the loader names the overworld's fixed biome (exact.js packLoader)
   const fixed = dim.id === 'overworld' ? loader.fixedBiome ?? null : null;

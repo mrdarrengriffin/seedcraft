@@ -4,6 +4,7 @@
 import { STATES } from '../surface.js';
 import { NormalNoise } from '../noise.js';
 import { Legacy } from '../random.js';
+import { Normal as LegacyNormal } from '../legacy/noise.js';
 import { stateFromJson, DIRS, dirByName } from './blocks.js';
 import { HM } from './world.js';
 
@@ -151,8 +152,8 @@ export function stateProvider(K, j) {
       const w = weightedList(j.entries ?? j.distribution, d => states([d])[0]);
       return plain(r => w(r));
     }
-    case 'noise_threshold': {
-      const n = noiseFor(j), scale = fr(j.scale), thr = fr(j.threshold), hc = fr(j.high_chance), def = states([j.default_state])[0];
+    case 'noise_threshold': case 'noise_threshold_provider': {
+      const n = noiseFor(j, K), scale = fr(j.scale), thr = fr(j.threshold), hc = fr(j.high_chance), def = states([j.default_state])[0];
       const low = states(j.low_states), high = states(j.high_states);
       return plain((r, L, x, y, z) => {
         const v = n.get(x * scale, y * scale, z * scale);
@@ -161,20 +162,20 @@ export function stateProvider(K, j) {
       });
     }
     case 'noise_provider': case 'noise': {
-      const n = noiseFor(j), scale = fr(j.scale), st = states(j.states);
-      return plain((r, L, x, y, z) => pickByNoise(st, n.get(x * scale, y * scale, z * scale)));
+      const n = noiseFor(j, K), scale = fr(j.scale), st = states(j.states), lg = !!K.legacy;
+      return plain((r, L, x, y, z) => pickByNoise(st, n.get(x * scale, y * scale, z * scale), lg));
     }
     case 'dual_noise_provider': case 'dual_noise': {
-      const n = noiseFor(j), scale = fr(j.scale), st = states(j.states);
-      const slow = new NormalNoise(j.slow_noise).create(Legacy.fromSeed(BigInt(j.seed))), slowScale = fr(j.slow_scale);
+      const n = noiseFor(j, K), scale = fr(j.scale), st = states(j.states), lg = !!K.legacy;
+      const slow = noiseFor({ noise: j.slow_noise, seed: j.seed }, K), slowScale = fr(j.slow_scale);
       const [vmin, vmax] = Array.isArray(j.variety) ? j.variety : [j.variety.min_inclusive, j.variety.max_inclusive];
       const slowAt = (x, y, z) => slow.get(x * slowScale, y * slowScale, z * slowScale);
       return plain((r, L, x, y, z) => {
         const vn = slowAt(x, y, z);
         const lv = Math.trunc(clampedMap(vn, -1.0, 1.0, vmin, vmax + 1));
         const poss = [];
-        for (let i = 0; i < lv; i++) poss.push(pickByNoise(st, slowAt(x + i * 54545, y, z + i * 34234)));
-        return pickByNoise(poss, n.get(x * scale, y * scale, z * scale));
+        for (let i = 0; i < lv; i++) poss.push(pickByNoise(st, slowAt(x + i * 54545, y, z + i * 34234), lg));
+        return pickByNoise(poss, n.get(x * scale, y * scale, z * scale), lg);
       });
     }
     case 'randomized_int_state_provider': case 'randomized_int': {
@@ -219,8 +220,10 @@ export function stateProvider(K, j) {
     default: throw new Error('block state provider ' + j.type);
   }
 }
-function noiseFor(j) { return new NormalNoise(j.noise).create(Legacy.fromSeed(BigInt(j.seed))); }
-function pickByNoise(st, v) {
+// before 26.3 the noise providers sample a double NormalNoise and pick in doubles (legacy/noise.js)
+function noiseFor(j, K) { return K?.legacy ? new LegacyNormal(Legacy.fromSeed(BigInt(j.seed)), j.noise) : new NormalNoise(j.noise).create(Legacy.fromSeed(BigInt(j.seed))); }
+function pickByNoise(st, v, legacy = false) {
+  if (legacy) { const p = Math.min(Math.max((1.0 + v) / 2.0, 0.0), 0.9999); return st[Math.trunc(p * st.length)]; }
   const p = Math.min(Math.max(fr(fr(1.0 + v) / 2.0), 0.0), fr(0.9999));
   return st[Math.trunc(fr(p * st.length))];
 }

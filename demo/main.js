@@ -802,8 +802,8 @@ async function installWorldgen(files, version, stage) {
     const level = templateLevel(files, stage), upgrade = () => !!genPack && mapOnly && level > (genPack.templates ?? 0);
     if (assets || (genPack && !upgrade()) || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
-    if (unsupportedWorldgen(files, json)) return;
-    const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json)}, files);
+    if (unsupportedWorldgen(files, json, {legacy: true})) return;
+    const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json, files)}, files);
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
@@ -849,7 +849,7 @@ function compileOffThread(src, opts, wg) {
 async function install(src, label, {fresh = false} = {}) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
     // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
-    const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
+    const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json, {legacy: true}) : null;
     if (unsupported) console.info('exact generator: unsupported', unsupported, '- approximate world for', label);
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
     mark('compile0');
@@ -868,7 +868,7 @@ async function install(src, label, {fresh = false} = {}) {
         if (saveKey) saveCompiled(saveKey, compiled);   // (cloned now, before anything hands its buffers on)
     }
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)}, src.files) : null;
+    const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json, src.files)}, src.files) : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     if (pack && genPack) mark(generatorId(pack, seed, true, true) === generatorId(genPack, seed, true, true) ? 'sameGen' : 'newGen');   // (the workers keep their worlds when the same)

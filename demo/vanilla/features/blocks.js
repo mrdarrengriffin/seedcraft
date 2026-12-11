@@ -125,8 +125,18 @@ export function createBlocks(loader) {
   }
   const tagFns = new Map();
   B.tagSet = tagSet;
+  // Tags 26.3 made out of what older versions kept in code: data from before 26.3 doesn't have them, so they are worked out as
+  // that code did (Heightmap's blocksMotion: legacy solid, but not cobweb or a bamboo sapling; the no-leaves one without leaves)
+  const motion = id => B.solid(id) && !B.is(id, 'cobweb') && !B.is(id, 'bamboo_sapling');
+  const CODE_TAGS = {
+    'minecraft:blocks_motion_in_heightmap': motion,
+    'minecraft:blocks_motion_in_heightmap_no_leaves': id => motion(id) && !/_leaves$/.test(B.blockName(id)),
+    'minecraft:sculk_growth_inhibitors': id => B.is(id, 'sculk_sensor') || B.is(id, 'sculk_shrieker'),   // SculkBlock.canPlaceGrowth
+  };
+  const hasTagFile = t => { try { loader.json(`minecraft/tags/block/${t.slice(10)}.json`); return true; } catch { return false; } };
   B.tag = t => {
     let f = tagFns.get(t);
+    if (!f && CODE_TAGS[t] && !hasTagFile(t)) { f = CODE_TAGS[t]; tagFns.set(t, f); }
     if (!f) {
       const set = tagSet(t), memo = [];
       f = id => { ensure(id); const b = baseOf[id]; let v = memo[b]; if (v === undefined) memo[b] = v = set.has(blockNames[b]); return v; };
@@ -138,15 +148,16 @@ export function createBlocks(loader) {
   return B;
 }
 
-// Parse a BlockState JSON ({Name, Properties}) or "name[k=v]" string into a STATES id (properties merged over the default state).
+// Parse a BlockState JSON ({Name, Properties}, or {id, properties} as 26.3 writes it) or "name[k=v]" string into a STATES id (properties merged over the default state).
 export function stateFromJson(s) {
   if (typeof s === 'string') return STATES.id(s.includes(':') || s.includes('[') ? s : 'minecraft:' + s);
-  const name = s.Name.includes(':') ? s.Name : 'minecraft:' + s.Name;
-  if (!s.Properties) return STATES.id(name);
+  const n = s.Name ?? s.id, P = s.Properties ?? s.properties;
+  const name = n.includes(':') ? n : 'minecraft:' + n;
+  if (!P) return STATES.id(name);
   const def = defaultState(name), i = def.indexOf('[');
   const props = {};
   if (i >= 0) for (const kv of def.slice(i + 1, -1).split(',')) { const j = kv.indexOf('='); props[kv.slice(0, j)] = kv.slice(j + 1); }
-  Object.assign(props, s.Properties);
+  Object.assign(props, P);
   const keys = Object.keys(props).sort();
   return STATES.id(keys.length ? name + '[' + keys.map(k => k + '=' + props[k]).join(',') + ']' : name);
 }

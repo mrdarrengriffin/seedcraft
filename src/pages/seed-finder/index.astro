@@ -426,7 +426,7 @@ const slug = 'seed-finder';
         const json = (p: string) => { const b = files.get(p); return b ? JSON.parse(new TextDecoder().decode(b)) : null; };
         if (!J.hasWorldgen(files)) return;
         const bad = X.unsupportedWorldgen(files, json);
-        const gv = X.worldgenVersionOf(json);
+        const gv = X.worldgenVersionOf(json, files);
         done = true;
         if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }
         basePack = X.packWorldgen(files); pack = typedPack(); packFor = want;
