@@ -13,7 +13,7 @@
 ![Built with Astro](https://img.shields.io/badge/site-Astro-bc52ee)
 ![Engine dependencies: 0](https://img.shields.io/badge/engine%20dependencies-0-success)
 ![WebGL 2](https://img.shields.io/badge/WebGL-2-990000)
-![Minecraft 26.3 and 26.4](https://img.shields.io/badge/world%20generation-26.3%20%7C%2026.4-62b47a)
+![Minecraft 26.2, 26.3 and 26.4](https://img.shields.io/badge/world%20generation-26.2%20%7C%2026.3%20%7C%2026.4-62b47a)
 
 <a href="https://seedcraft.app/explorer/#seed=20261130&x=150&z=30&dist=150&tilt=1.15&yaw=3.6">
   <img src="docs/hero.webp" alt="The Explorer's 3D view of seed 20261130: a plains village on a river bank under a cliff, with the far view running out to the sea and the horizon" width="100%">
@@ -61,7 +61,7 @@ Everything is at **[seedcraft.app](https://seedcraft.app/)**. Every tool runs in
 
 ## ⚙️ How it works
 
-- **Exact world generation.** `demo/vanilla/` is a JavaScript port of the game's 26.3 and 26.4 world generator: noise,
+- **Exact world generation.** `demo/vanilla/` is a JavaScript port of the game's 26.3 and 26.4 world generator (and, in the Explorer, 26.2's): noise,
   biomes, surface rules, carvers, features and structures, in the game's own order and float rounding. It is checked block by
   block against the official server (see [Accuracy](#-accuracy)). The Explorer, seed finder, structure finders, spawn, loot and
   seed cracker all run on it, in Web Workers.

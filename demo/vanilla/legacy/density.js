@@ -295,12 +295,12 @@ const F2 = 0.5 * (Math.sqrt(3.0) - 1.0), G2 = (3.0 - Math.sqrt(3.0)) / 6.0;
 const SG = [[1, 1], [-1, 1], [1, -1], [-1, -1], [1, 0], [-1, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0, 1], [0, -1]];
 function endIslandNoise(seed) {
   const r = Legacy.fromSeed(seed); r.consumeCount(17292);
-  const xo = r.nextDouble() * 256.0, yo = r.nextDouble() * 256.0; r.nextDouble();
+  r.nextDouble(); r.nextDouble(); r.nextDouble();   // the offsets: drawn, but the 2D getValue ignores them
   const p = new Uint8Array(256); for (let i = 0; i < 256; i++) p[i] = i;
   for (let i = 0; i < 256; i++) { const o = r.nextIntBound(256 - i), t = p[i]; p[i] = p[i + o]; p[i + o] = t; }
   const corner = (g, x, y) => { let t = 0.5 - x * x - y * y; if (t < 0.0) return 0.0; t *= t; return t * t * (SG[g][0] * x + SG[g][1] * y); };
   return (X, Y) => {
-    const xin = X + xo, yin = Y + yo, s = (xin + yin) * F2, i = Math.floor(xin + s), j = Math.floor(yin + s), t = (i + j) * G2;
+    const xin = X, yin = Y, s = (xin + yin) * F2, i = Math.floor(xin + s), j = Math.floor(yin + s), t = (i + j) * G2;
     const x0 = xin - (i - t), y0 = yin - (j - t), i1 = x0 > y0 ? 1 : 0, j1 = x0 > y0 ? 0 : 1;
     const x1 = x0 - i1 + G2, y1 = y0 - j1 + G2, x2 = x0 - 1.0 + 2.0 * G2, y2 = y0 - 1.0 + 2.0 * G2, ii = i & 255, jj = j & 255;
     const g0 = p[(ii + p[jj]) & 255] % 12, g1 = p[(ii + i1 + p[(jj + j1) & 255]) & 255] % 12, g2 = p[(ii + 1 + p[(jj + 1) & 255]) & 255] % 12;

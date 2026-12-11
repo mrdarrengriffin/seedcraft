@@ -7,7 +7,7 @@ Guidance for AI coding agents (and humans) working on this repository. Read it b
 Seedcraft ([seedcraft.app](https://seedcraft.app/), [github.com/mrdarrengriffin/seedcraft](https://github.com/mrdarrengriffin/seedcraft))
 is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 19 tools for seeds, worlds, players and servers. It is
 an Astro static site on Cloudflare Workers static assets, plus one small Worker for `/api/*`. Its core is the **Explorer**
-(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`), checked block by block against
+(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`; 26.2 too, `demo/vanilla/legacy/`), checked block by block against
 the official server, with a WebGL2 renderer and module workers (`demo/`). Several other tools (seed finder, structure finders,
 spawn, loot, seed cracker, schematic viewer) reuse the same engine. Game data is read from Mojang's jar **in the visitor's
 browser**; nothing of Mojang's is stored or hosted by the project.
@@ -253,7 +253,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `demo/exact.js`, `demo/conductor.js`, `demo/worker.js`, `demo/world.js` | Exact world in workers, job store, worker entry, mesher |
 | `demo/chunk-cache.js`, `demo/code-fp.js` | IndexedDB cache, generator code fingerprint |
 | `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js` | Far view |
-| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`) |
+| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`); `legacy/`: the generator before 26.3 (26.2 so far, #77; `tools/version-facts.mjs` sets a version up) |
 | `demo/*-api.js`, `*-worker.js` | Engine entry points for other tools (finder, spawn, loot, schematic) |
 | `demo/seedfinder/` | Seed finder query, search, 48-bit RNG, spawn |
 | `demo/game-icons.js`, `demo/icon-index.js` | Game icons read from Mojang at run time; generated offsets |

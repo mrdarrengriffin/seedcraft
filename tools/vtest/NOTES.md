@@ -755,12 +755,21 @@ Reference worlds made by the 26.2 server as for 26.x (`refgen-features.mjs`; the
 | determinism set, features + structures (`det1 --also=det2,det3`, areas.txt + jungle, 300 chunks) | runs differ at 0.142%; fixed blocks 99.97264% (9,560 differ) | 26.3 today: 0.134%; 99.97675% (8,124) |
 | structure starts (`starts-diff.mjs`, the `struct` rectangles, 1,214 chunks) | 27 / 27 | |
 
+| Nether / End terrain (`dim-diff.mjs`, `dims-nfs`) | 100% / 100% (320 / 420 chunks, stored biomes 100%) | 100% / 100% |
+| Nether / End features (`dim-feature-diff.mjs`, `dims-feat`) | 99.90938% (feature blocks 97.754%) / 100% | 99.90296% (97.857%) / 100% |
+| with structures (`dims-sf`, features on) | Nether 99.74790% (fortresses' nether bricks 100%; the rest crimson / warped forests and basalt deltas, decoration order); End with its cities 100% | |
+| the Explorer (`#version=26.2`, production build) | "26.2 · exact": map, 3D, Nether, End at 1400 and 360 px, no errors | |
+
+The 26.x suite (`suite.mjs quick`) and the 26.3 determinism diff are unchanged by these changes (99.97675%, 8,124 differ, before
+and after).
+
 What is left is mostly the deep dark's sculk (~5,000 blocks of the 9,560, in 21,−22..24,−19 and −86,6..−83,9): sculk patches
 spread a little differently from the server's; the rest is the decoration-order noise every version has (trees, vines).
 
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
-server at the level 26.x does. Other tools (seed finder, finders, spawn) still treat older data as unsupported.
+server at the level 26.x does. Other tools (seed finder, finders, spawn) still treat older data as unsupported, and the
+Explorer's world spawn marker is off for them (the older spawn search, Climate.findSpawnPosition, isn't ported).
 
 ### Browser integration (demo/exact.js)
 First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where
