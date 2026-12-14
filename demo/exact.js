@@ -424,7 +424,8 @@ export class ExactWorld {
         const A = this.A, k = renderKey(name, A.renderProps);
         let id = this.index.get(k);
         if (id !== undefined) return id;
-        const {name: block, props} = parseKey(name), cands = this.byBlock.get(block);
+        // short grass is called minecraft:grass in a jar before 1.20.3 (the generator always uses the new name)
+        const {name: block, props} = parseKey(name), cands = this.byBlock.get(block) ?? (block === 'minecraft:short_grass' ? this.byBlock.get('minecraft:grass') : undefined);
         if (block === 'minecraft:cave_air' || block === 'minecraft:void_air') return 0;   // air (no model)
         if (!cands) { if (!this.warned?.has(block)) { (this.warned ??= new Set()).add(block); console.warn('exact: no model for', name); } return 0; }
         let best = cands[0].id, bs = -1e9;
