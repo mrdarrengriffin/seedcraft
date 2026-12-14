@@ -5,6 +5,7 @@
 // tables read in the browser.
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
+import {LOOT_VERSIONS} from '@/data/versions';
 
 const slug = 'loot';
 const tool = toolBySlug(slug);
@@ -26,7 +27,7 @@ const tool = toolBySlug(slug);
     <form class="stack" id="form">
       <div class="row">
         <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" placeholder="a number or any text"></label>
-        <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+        <label class="field"><span class="label">Version</span><select id="version">{LOOT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
         <label class="field"><span class="label">Dimension</span><select id="dim"><option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option></select></label>
       </div>
       <div class="row">
@@ -76,11 +77,11 @@ const tool = toolBySlug(slug);
         anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
         enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
         decided by the world seed.</p>
-      <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the 26.x world generator
+      <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the game's world generator
         (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
         notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
         Suspicious sand and gravel get their item the same way, when brushed.</p>
-      <p>It was checked against the official 26.3 server: chests in a reference world were opened and their items compared slot by slot.</p>
+      <p>It was checked against the official servers of 26.3 and of the older versions it offers, back to 1.21: chests in a reference world were opened and their items compared slot by slot.</p>
     </div>
   </section>
   </div>
@@ -134,6 +135,7 @@ const tool = toolBySlug(slug);
 
 <script>
   import {loadParseSeed, loadGameIcons} from '@/lib/engine';
+  import {lootVersionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
@@ -201,7 +203,7 @@ const tool = toolBySlug(slug);
   const hash = new URLSearchParams(location.hash.slice(1));
   const num = (v: string | null, d: number) => { const n = Number(v); return v !== null && v !== '' && Number.isFinite(n) ? Math.round(n) : d; };
   const state = {
-    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    seedText: hash.get('seed') ?? '', version: lootVersionFrom(hash.get('v')),
     dim: ['nether', 'end'].includes(hash.get('dim') ?? '') ? hash.get('dim')! : 'overworld',
     x: num(hash.get('x'), 0), z: num(hash.get('z'), 0), r: [128, 256, 512, 1024].includes(num(hash.get('r'), 256)) ? num(hash.get('r'), 256) : 256,
     dungeons: hash.get('dg') === '1', q: hash.get('q') ?? '', within: hash.get('w') ?? '', kind: hash.get('k') ?? '',
