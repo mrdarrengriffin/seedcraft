@@ -807,9 +807,29 @@ manifest entry). What it does differently from 26.1, all switched by version:
 | Nether / End terrain | 100% / 100% (stored biomes 100%) |
 | Nether / End features | 99.96302% (feature blocks 98.619%; the rest crimson / warped forest order) / 100% |
 
-1.21.9 and 1.21.10 share one worldgen fingerprint (1012629874), not 1.21.11's: their data differs only in the biomes' effects
-(colours and sounds as numbers, before 1.21.11's environment attributes), but their code hasn't been checked against their
-servers, so they stay off.
+#### 1.21.9 and 1.21.10 (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+They share one worldgen fingerprint (1012629874), not 1.21.11's: their worldgen data differs from 1.21.11's only in the
+biomes' effects (colours and sounds as numbers, before 1.21.11's environment attributes; `assets.js` reads both), and their
+biome parameter tables are the same as 1.21.11's and 26.1.2's (`gen-biome-params.mjs` now keeps only the oldest of a run of
+identical older tables, so the patch is stored as `1.21.9`). No code change was needed. Each was checked against its own
+server with the same worlds as 1.21.11 (`stripped`, `no-features-structures`, `struct`, `det1..3`, `dims-nfs`, `dims-feat`):
+
+| Test | 1.21.9 | 1.21.10 |
+|---|---|---|
+| stripped, 256 chunks | 99.99995% (the same 13 flowing-water blocks) | the same |
+| carvers, 256 chunks; stored biomes | 99.99965% (89, fluid ticks); 100% | the same |
+| determinism set, features + structures (3 runs) | runs differ at 0.141%; fixed blocks 99.96000% (13,980 differ) | 0.131%; 99.96819% (11,119) |
+| structure starts (`struct`, 1,214 chunks) | 27 / 27 | 27 / 27 |
+| Nether / End terrain (stored biomes 100%) | 100% / 100% | 100% / 100% |
+| Nether / End features (`dims-feat`, every `FEAT_RECTS` rectangle) | 99.84670% / 100% | 99.91427% / 100% |
+
+What differs is the same as in 1.21.11: the deep dark's sculk (21,−22..24,−19: 10,424 in 1.21.9's runs, 4,914 in 1.21.10's;
+1.21.11's runs had 4,072 there and 4,660 at −86,6) and decoration order in the jungle (−137,135) and the Nether's forests.
+How much of it shows depends on the order the server's threads happened to decorate in, which the three runs share by
+chance. The Nether's lower figure is the basalt deltas at 41,−59..46,−54, which 1.21.11's `dims-feat` world is missing
+(36 chunks): there the server's own runs differ by about 2% from each other (three 1.21.9 runs), and the port matches each
+run at 99.06–99.47% (1.21.9), 99.79% (1.21.11, a run made now) and 99.47–99.60% (26.2, two runs); 26.3 99.99%. Basalt
+columns and the delta feature cross chunk borders, so their result is the decoration order's.
 
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
