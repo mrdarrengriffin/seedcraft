@@ -4,7 +4,8 @@
 // src/data/tools.ts); a tool's name or keyword lists that tool. src/lib/search.ts boxOptions decides; this file draws it.
 // A combobox (WAI-ARIA 1.2): arrows move through the suggestions, Enter opens one, Escape closes them; "/" anywhere jumps to it.
 // Phones (below 720 px): a magnifying glass button; it opens the box across the whole bar, with a close button.
-// The Explorer has its own top bar (demo/ui.js) with its own seed box, so it doesn't carry this one.
+// On the Explorer (the same bar, src/components/SiteBar.astro), picking "Open it in the Explorer" there is handed to the page
+// first: a cancelable 'seed-box-go' event on window ({href}), which demo/ui.js takes to change the seed in place, no reload.
 ---
 <div class="hs" id="hs">
   <button class="btn ghost square hs-open" type="button" id="hsOpen" aria-label="Search for a seed or a tool" aria-expanded="false" aria-controls="hsBox" title="Search for a seed or a tool">
@@ -91,7 +92,16 @@
     if (!list.hidden && active >= 0) { input.setAttribute('aria-activedescendant', 'hsO' + active); document.getElementById('hsO' + active)?.scrollIntoView({block: 'nearest'}); }
     else input.removeAttribute('aria-activedescendant');
   }
-  const go = (o?: BoxOption) => { if (o) location.href = o.href; };
+  function go(o?: BoxOption) {
+    if (!o) return;
+    // the page can take it in place (the Explorer, for its own seed): then the box just closes
+    if (!dispatchEvent(new CustomEvent('seed-box-go', {detail: {href: o.href}, cancelable: true}))) {
+      input.value = ''; options = []; show(false);
+      if (hs.classList.contains('open')) closePhone(); else input.blur();
+      return;
+    }
+    location.href = o.href;
+  }
   function openPhone() { hs.classList.add('open'); openBtn.setAttribute('aria-expanded', 'true'); input.focus(); }
   function closePhone() { if (!hs.classList.contains('open')) return; hs.classList.remove('open'); openBtn.setAttribute('aria-expanded', 'false'); show(false); openBtn.focus(); }
 

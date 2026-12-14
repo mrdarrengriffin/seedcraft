@@ -16,8 +16,8 @@ export interface PaintCache {
     fonts?: Record<string, string>;
     /** 'i:<name>' (drawn icon) or 'g:<texture path>' (game icon) → data URL. */
     icons?: Record<string, string>;
-    /** '<text>|<scale>|<dpr>' → the wordmark drawn: data URL and its CSS size. The Explorer's (demo/ui.js) are
-     *  'explorer|<text>|<device px per font px>|<dpr>', with the family drawn in. */
+    /** '<text>|<scale>|<dpr>' → the wordmark drawn: data URL and its CSS size. (Older copies may hold
+     *  the Explorer's own, 'explorer|<text>|<device px per font px>|<dpr>', with the family drawn in: no longer drawn.) */
     marks?: Record<string, {u: string; w: number; h: number; fam?: string}>;
 }
 

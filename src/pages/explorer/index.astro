@@ -4,10 +4,13 @@
 // except the paint cache's (src/lib/paint-cache.ts, as on every other page): PaintEarly puts last time's fonts on before the
 // first paint, and demo/gui-assets.js uses the rest (icons, wordmark) and hands back what this load makes.
 // The modulepreload list between the markers is written by `node tools/modulepreload.mjs`.
-// The only Astro part is the tools menu, which the wordmark in the Explorer's top bar opens ([data-tools-menu], demo/ui.js).
+// The Astro parts are the site's own top bar (src/components/SiteBar.astro: the brand and tools menu, the "Seed or tool" box,
+// What's new, coffee, GitHub; issue #121), laid over the map as every other page has it, and the tools menu it opens. Everything
+// of the Explorer's own (the panel button, game data, report, about) is in demo/ui.js, which puts its markup after the bar.
 // Title, description and JSON-LD: src/data/help.ts (as every tool page's). The short description at the end of <body> is for
 // search engines and screen readers: the app covers the whole window, so it's visually hidden.
 import ToolsMenu from '../../components/ToolsMenu.astro';
+import SiteBar from '../../components/SiteBar.astro';
 import Analytics from '../../components/Analytics.astro';
 import PaintEarly from '../../components/PaintEarly.astro';
 import {HELP} from '../../data/help';
@@ -41,7 +44,7 @@ const ld = JSON.stringify({
 }).replace(/</g, '\\u003c');
 ---
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-release={LATEST.version}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -154,6 +157,10 @@ generatorFingerprint(); prefetchFirstVisit();
 <link rel="modulepreload" href="/demo/vanilla/version.js">
 <link rel="modulepreload" href="/demo/world.js">
 <!-- /modulepreload -->
+<script is:inline>
+  // a release the visitor hasn't opened What's new for: the top bar's "What's new" button gets its "New" badge (before the first paint)
+  try { if (localStorage.getItem('seedcraft-seen-release') !== document.documentElement.dataset.release) document.documentElement.classList.add('wn-unseen'); } catch {}
+</script>
 <Analytics />
 <script>
   // what demo/gui-assets.js made this load (keepPaint), kept for the next one's first paint, here or on any other page
@@ -168,8 +175,23 @@ generatorFingerprint(); prefetchFirstVisit();
     }
   });
 </script>
+<script>
+  // the top bar's wordmark, in the project's own pixel font (as on every other page)
+  import {drawWordmarks} from '../../lib/engine';
+  drawWordmarks();
+</script>
+<style is:global>
+  /* the site's top bar (SiteBar.astro) on the Explorer: over the map, as wide as the window, its edge in line with the panel's
+     content; the type of the site's pages from 720 px (demo/ui.css keeps 13 px for the Explorer's own controls); F1 hides it
+     with the rest of the interface */
+  .site-bar { position: fixed; top: 0; left: 0; right: 0; --gutter: var(--s4); }
+  .site-bar .wrap { padding: 0 var(--gutter); }
+  @media (min-width: 720px) { .site-bar { --fs-body: 14px; --lh-body: 22px; font-size: var(--fs-body); line-height: var(--lh-body); } }
+  body.hide-gui .site-bar { display: none; }
+</style>
 </head>
 <body data-mode="2d">
+<SiteBar tool="explorer" />
 <script type="application/json" id="release" is:inline set:html={release} />
 <noscript>Seedcraft Explorer needs JavaScript and WebGL 2. It's an unofficial, open-source explorer for Minecraft: Java Edition seeds; source code: https://github.com/mrdarrengriffin/seedcraft</noscript>
 <script type="module" src="/demo/app.js" is:inline></script>
