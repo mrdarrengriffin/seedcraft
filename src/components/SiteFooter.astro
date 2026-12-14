@@ -1,0 +1,49 @@
+---
+// The footer on every page but the Explorer (Site.astro): a site map. The brand and a one-line pitch, the latest release
+// (src/data/releases.ts: "What's new in v…" with a green dot, its title muted under it), every live tool by category
+// (src/data/tools.ts) and the project's links in columns, then the disclaimer exactly as it must read.
+// On a phone (under 600 px) each column is the shared Accordion folded to one line; wider, they're plain columns, always
+// open (the script below opens them and stops their titles from folding them). Styles: .nf in src/styles/site.css.
+import Accordion from './Accordion.astro';
+import Wordmark from './Wordmark.astro';
+import {CATEGORIES, toolsIn, toolUrl, REPO, COFFEE, DISCLAIMER, NAME} from '../data/tools';
+import {LATEST} from '../data/releases';
+---
+<footer class="site-foot nf">
+  <div class="wrap">
+    <div class="nf-top">
+      <div class="nf-brand">
+        <a href="/" class="nf-logo" aria-label={`${NAME}: all tools`}><img src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /></a>
+        <p>Free, open-source tools for Java Edition seeds, worlds, players and servers. No ads, no sign-up. Game files are read in your browser, never hosted here.</p>
+        <a class="nf-ver" href="/whats-new/"><span class="nf-ver-top"><span class="nf-dot" aria-hidden="true"></span>What's new in {LATEST.version}</span><span class="nf-ver-title">{LATEST.title}</span></a>
+      </div>
+      <nav class="nf-cols" aria-label="All tools">
+        {CATEGORIES.map(c => (
+          <Accordion title={c.name} class="nf-col" open>
+            <ul>{toolsIn(c.id).filter(t => t.live).map(t => <li><a href={toolUrl(t)}>{t.name}</a></li>)}</ul>
+          </Accordion>
+        ))}
+        <Accordion title={NAME} class="nf-col" open>
+          <ul>
+            <li><a href="/">All tools</a></li>
+            <li><a href="/whats-new/">What's new</a></li>
+            <li><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a></li>
+            <li><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a></li>
+            <li><a href={COFFEE} target="_blank" rel="noopener">Buy me a coffee</a></li>
+          </ul>
+        </Accordion>
+      </nav>
+    </div>
+  </div>
+  <div class="nf-legal"><div class="wrap"><p class="disclaimer">{DISCLAIMER}</p><p>MIT licence</p></div></div>
+</footer>
+
+<script>
+  // a phone: each column folded to its line; wider: columns, always open (a click on a title doesn't fold it)
+  const phone = matchMedia('(max-width: 599px)');
+  const cols = document.querySelectorAll<HTMLDetailsElement>('.nf-col');
+  const fit = () => { for (const d of cols) { d.open = !phone.matches; d.querySelector('summary')!.tabIndex = phone.matches ? 0 : -1; } };
+  fit();
+  phone.addEventListener('change', fit);
+  for (const d of cols) d.querySelector('summary')!.addEventListener('click', e => { if (!phone.matches) e.preventDefault(); });
+</script>
