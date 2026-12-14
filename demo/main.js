@@ -201,13 +201,18 @@ class Pool {
         // one block-state registry for every worker (vanilla/surface.js STATES.share): chunk records mean the same in any of them
         this.reg = this.ctl ? reg ?? sharedRegistry() : null;
         this.cancelled = 0; this.mapOnly = mapOnly; this.idleSince = performance.now();
-        this.respawns = 0; this.n = n; this.workers = [];
+        this.respawns = 0; this.startFails = new Set(); this.broken = false; this.n = n; this.workers = [];
         if (!defer) this.start();
     }
     start() {
         if (this.workers.length || this.inline) return;
         try { this.workers = Array.from({length: this.n}, (_, idx) => this.spawn(idx)); }
-        catch (e) { console.warn('workers unavailable', e); this.goInline(); }
+        catch (e) {
+            console.warn('workers unavailable', e);
+            // the map-only workers are extras: without them the main pool makes every tile (never the main thread for them)
+            if (this.mapOnly) { this.close(); return; }
+            this.goInline();
+        }
         if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
         if (!this.mapOnly) askTree(genPack?.version ?? '26.3', this.workers[0]);   // the biome tree, built once (sharedTrees)
@@ -229,9 +234,14 @@ class Pool {
             const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
         w.onerror = e => {
             console.error('worker error', e.message, e.filename, e.lineno);
-            if (!this.answered) { this.goInline(); return; }
+            if (this.workers[idx] !== w || this.inline || this.broken) return;
+            // before any answer: only when every worker of the pool has failed (module workers don't run on this page) do its
+            // jobs go to the main thread (the map-only workers' to the main pool). One failing to start (a module request
+            // failed) is one worker lost, replaced below: going inline for it put the whole page on the approximate generator
+            // and, for the map-only pool, map tiles on the main thread (#110)
+            if (!this.answered && this.startFails.add(idx).size >= this.workers.length) { if (this.mapOnly) this.close(); else this.goInline(); return; }
             // one worker lost (e.g. a module fetch failed while 12 start at once): replace it, hand its jobs back as failed
-            if (this.workers[idx] !== w || this.inline || ++this.respawns > 8) return;
+            if (++this.respawns > 8) return;
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
             if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
@@ -240,6 +250,13 @@ class Pool {
             pump();
         };
         return w;
+    }
+    /** The map-only pool when its workers can't start: none at all (run() finds no worker), and it isn't started again. */
+    close() {
+        const cbs = [...this.cbs];
+        this.broken = true; this.terminate(); this.workers = []; this.running.clear();
+        for (const [id, cb] of cbs) cb({id, failed: true});   // its jobs handed back (the tiles go to the main pool)
+        pump();
     }
     /** Fallback when this page can't start module workers (some sandboxes): the same jobs, on the main thread. */
     goInline() {
@@ -288,7 +305,7 @@ class Pool {
                 const {msg: out} = await runJob(inlineWorld, m);
                 w.busy--; cb(out); pump();
             }, 0);
-            return true;
+            return {w, id: m.id, pool: this};   // the same record as a worker's (mapSent cancels through r.pool; inline, a no-op)
         }
         // finder searches can run for seconds: they never get the last two workers, so map tiles (and everything else) always
         // have a worker that isn't stuck behind one
@@ -342,6 +359,7 @@ const hc = navigator.hardwareConcurrency || 4;
 const MAP_EXTRA = Math.max(0, Number(params.get('mapworkers') ?? (phoneLike ? 0 : Math.min(hc - 1, (navigator.deviceMemory ?? 8) >= 8 ? 16 : 8))) - (Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1))));
 let mapPool = null;
 function manageMapPool(mapView) {
+    if (mapPool?.broken) return;   // its workers couldn't start: the main pool makes the tiles from now on
     // (only once the first screen of map is drawn and the block assets are in: started earlier, their module loading and set-up
     // held up the first tiles and, by seconds, the assets' compile on this thread)
     if (mapView && MAP_EXTRA > 0 && exact && genPack && pool?.workers.length && !pool.inline && (mapPool || (stats.mapCovered && assets))) {
@@ -1531,7 +1549,7 @@ function exactInfo(x, z) {
     }
     return null;
 }
-const mapSent = new Map();   // map tile key → the job sent for it ({w, id}), until it's answered
+const mapSent = new Map();   // map tile key → the job sent for it ({w, id, pool} from Pool.run), until it's answered
 /** Refill the pool from this frame's ranked list; also called the moment any worker finishes. */
 function pump() {
     const e = jobEpoch;
@@ -1566,7 +1584,9 @@ function pump() {
         if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if (idle >= 0) msg = {...msg, prefer: idle};
-        const sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
+        // (an answer forgets its own record only: after clearAll the same tile may have been sent again)
+        let sent = null;
+        sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap && mapSent.get(job.key) === sent) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
         if (!sent) {
             if (msg.type === 'find') { k++; continue; }   // its workers are full; the two kept free can take what follows
