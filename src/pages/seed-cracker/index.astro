@@ -10,7 +10,7 @@ import {TYPES} from '@/lib/cracker/core';
 const slug = 'seed-cracker';
 const tool = toolBySlug(slug);
 ---
-<Site
+<Site about="How the cracker works"
   ogTitle="Seed cracker · Seedcraft"
   tool={slug}
 >
@@ -95,8 +95,7 @@ const tool = toolBySlug(slug);
     </div>
   </div>
 
-  <section class="panel about" aria-labelledby="aboutTitle">
-    <h2 id="aboutTitle">How it works</h2>
+  <div class="about" slot="about">
     <p>A structure set (villages, say) splits the world into square regions, and puts at most one structure in each, in a chunk
       chosen by Java's random number generator seeded with the world seed, the region and the set's own salt. That generator
       only keeps 48 bits, so structure positions only depend on the seed's lower 48 bits, the <em>structure seed</em>. Each
@@ -108,7 +107,7 @@ const tool = toolBySlug(slug);
       tested against all 65,536 possibilities.</p>
     <p>The salts and spacings are read from Mojang's own game files in your browser, so they always match the latest release.
       Nothing you enter leaves your computer.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
@@ -153,8 +152,6 @@ const tool = toolBySlug(slug);
   :global(.result.found) { border-color: var(--accent-hover); }
   :global(.result .seed) { font-family: var(--mono); font-size: 18px; line-height: 24px; color: var(--text-strong); overflow-wrap: anywhere; user-select: all; }
   :global(.result ul) { margin: 0; padding-left: var(--s6); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
-  .about { margin-top: var(--s4); }
-  .about p { max-width: 75ch; }
 </style>
 
 <script>

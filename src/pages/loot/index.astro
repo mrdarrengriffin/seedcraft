@@ -10,7 +10,7 @@ import {LOOT_VERSIONS} from '@/data/versions';
 const slug = 'loot';
 const tool = toolBySlug(slug);
 ---
-<Site
+<Site about="How the loot is worked out"
   ogTitle="Seed-aware loot · Seedcraft"
   tool={slug}
 >
@@ -69,21 +69,19 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <section class="panel" aria-labelledby="how-h">
-    <h2 id="how-h">How it works</h2>
-    <div class="stack prose">
-      <p>When the game builds a structure, every chest, barrel or chest minecart it places gets a <b>loot table</b> and a <b>loot seed</b>,
-        a 64-bit number drawn from the world generation's random numbers at that moment. Nothing is in the chest yet. The first time
-        anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
-        enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
-        decided by the world seed.</p>
-      <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the game's world generator
-        (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
-        notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
-        Suspicious sand and gravel get their item the same way, when brushed.</p>
-      <p>It was checked against the official servers of 26.3 and of the older versions it offers, back to 1.21: chests in a reference world were opened and their items compared slot by slot.</p>
-    </div>
-  </section>
+  </div>
+
+  <div slot="about">
+    <p>When the game builds a structure, every chest, barrel or chest minecart it places gets a <b>loot table</b> and a <b>loot seed</b>,
+      a 64-bit number drawn from the world generation's random numbers at that moment. Nothing is in the chest yet. The first time
+      anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
+      enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
+      decided by the world seed.</p>
+    <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the game's world generator
+      (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
+      notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
+      Suspicious sand and gravel get their item the same way, when brushed.</p>
+    <p>It was checked against the official servers of 26.3 and of the older versions it offers, back to 1.21: chests in a reference world were opened and their items compared slot by slot.</p>
   </div>
 </Site>
 
@@ -128,7 +126,6 @@ const tool = toolBySlug(slug);
   .lt .slot:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
   .lt .items { margin-top: var(--s2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
   .lt .items b { color: var(--text); font-weight: 600; }
-  .lt .prose p { max-width: 70ch; }
   .lt details summary { cursor: pointer; color: var(--text-strong); }
   .lt details p { margin-top: var(--s2); max-width: 70ch; }
 </style>

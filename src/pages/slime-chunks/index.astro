@@ -7,7 +7,7 @@ import {SITE} from '@/data/tools';
 
 const slug = 'slime-chunks';
 ---
-<Site
+<Site about="About slime chunks"
   ogTitle="Slime chunks · Seedcraft"
   tool={slug}
 >
@@ -70,28 +70,26 @@ const slug = 'slime-chunks';
     <ol id="seedList" class="s-seeds"></ol>
   </section>
 
-  <section class="panel about" aria-labelledby="about-h">
-    <h2 id="about-h">About slime chunks</h2>
-    <h3>What they are</h3>
+  <div class="about" slot="about">
+    <h4>What they are</h4>
     <p>One chunk in ten, chosen by the world seed, is a slime chunk. Below y 40, slimes can spawn in a slime chunk in any light level and almost any biome
       (mushroom fields and the deep dark spawn no monsters at all), which makes these chunks the place for a slime farm. Slimes also spawn in swamps
       and mangrove swamps at night, whether or not the chunk is a slime chunk.</p>
-    <h3>How the game picks them</h3>
+    <h4>How the game picks them</h4>
     <p>The game mixes the world seed with the chunk's X and Z, uses that to seed Java's random number generator and asks it for a number from 0 to 9:
       a 0 means a slime chunk. This page does exactly the same sum, and we've checked it against the game's own code chunk by chunk. It doesn't depend on
       the game version, the biomes or the terrain: only the seed.</p>
-    <h3>Reading the map</h3>
+    <h4>Reading the map</h4>
     <p>Each square is a chunk (16 × 16 blocks). Hover over or tap a chunk to see its chunk coordinates and the blocks it covers. In the game, F3 shows
       the chunk you're standing in. Chunk coordinates are block coordinates divided by 16, rounded down.</p>
-    <h3>Building a farm</h3>
+    <h4>Building a farm</h4>
     <p>Slimes spawn at least 24 blocks from the player and despawn beyond 128, so a farm wants as many slime chunks as possible inside a 128-block
       circle round the AFK spot. "Find clusters" ranks spots by exactly that.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .panel { max-width: 900px; }
   .panel > h2 { margin-bottom: var(--s3); }
   .s-form { display: flex; flex-direction: column; gap: var(--s2); }
   .s-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
@@ -116,8 +114,7 @@ const slug = 'slime-chunks';
   .s-clusters h3 { margin-bottom: var(--s1); }
   .s-clusters ol, .s-seeds { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
   .s-seeds:empty { display: none; }
-  .about h3 { margin-top: var(--s4); }
-  .about p { max-width: 68ch; }
+  .about h4 { margin-top: var(--s2); }
 </style>
 <style is:global>
   .s-item { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); padding: var(--s1) var(--s2); background: var(--surface-raised);

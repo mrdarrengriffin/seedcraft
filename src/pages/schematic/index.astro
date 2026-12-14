@@ -10,7 +10,7 @@ import {toolBySlug} from '@/data/tools';
 const slug = 'schematic';
 const tool = toolBySlug(slug);
 ---
-<Site
+<Site about="A schematic viewer in your browser"
   ogTitle="Schematic viewer · Seedcraft"
   tool={slug}
 >
@@ -95,22 +95,21 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <section class="panel about">
-    <h2>A schematic viewer in your browser</h2>
+  <div class="about" slot="about">
     <p>Builds shared online come as schematics: <b>.schem</b> files from WorldEdit, <b>.litematic</b> files from Litematica,{' '}
       and <b>.nbt</b> files saved with a structure block. This viewer opens all three and shows the build in 3D with the same block
       models and textures the game uses, so stairs, fences, glass panes, chests and banners look as they do in the game. It runs
       entirely in your browser: nothing is uploaded, and big builds (256 blocks each way or so) are drawn in pieces by several
       threads at once.</p>
-    <h3>Layer by layer</h3>
+    <h4>Layer by layer</h4>
     <p>The layer slider peels the build from the top. “Up to” shows every layer to the one you choose, “One layer” just that
       layer, so you can copy a build floor by floor. Point at a block (or tap it on a phone) to see its full block state, such as{' '}
       <code>oak_stairs[facing=east,half=bottom]</code>, and its position in the build.</p>
-    <h3>Worlds and level.dat</h3>
+    <h4>Worlds and level.dat</h4>
     <p>Open a world's <b>level.dat</b> to see its seed, spawn point, game mode, version, data packs and game rules, with a button
       to open the seed in the <a href="/explorer/">Explorer</a>. Open a whole world folder, a zipped world or a region file to see
       the chunks around the player or the spawn in 3D.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
@@ -168,8 +167,7 @@ const tool = toolBySlug(slug);
   .mats th { position: sticky; top: 0; background: var(--surface-raised); color: var(--text-muted); font-weight: 600; }
   .mats .num, .mats :global(td.num) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .mats :global(td small) { display: block; color: var(--text-muted); font-family: var(--mono); font-size: 11px; }
-  .about p, .about dd { max-width: 75ch; }
-  .about h3 { margin-top: var(--s4); font-size: var(--fs-title); }
+  .about h4 { margin-top: var(--s2); }
   @media (max-width: 560px) {
     .head .btn { flex: 1 1 auto; }
     .stage { height: 62vh; }

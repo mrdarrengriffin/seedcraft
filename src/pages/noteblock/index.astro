@@ -14,7 +14,7 @@ const slug = 'noteblock';
 const tool = toolBySlug(slug);
 const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitches' : `F♯${3 + i.octave} to F♯${5 + i.octave}`;
 ---
-<Site
+<Site about="How note blocks work"
   ogTitle="Note block music maker · Seedcraft"
   tool={slug}
 >
@@ -135,8 +135,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     </div>
   </section>
 
-  <section class="panel about">
-    <h2>How note blocks work</h2>
+  <div class="about" slot="about">
     <p>A note block plays when it's powered or hit, and only if the block above it is air. Right-clicking it raises it a semitone, from
       0 clicks (F♯) up to 24 (F♯ two octaves higher); one more click goes back to 0. The note plays at 2<sup>(clicks − 12) / 12</sup>
       times the sound's own pitch, so 12 clicks is the sound as recorded.</p>
@@ -150,7 +149,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       blocks: each part gets the instrument nearest its sound and range, whole parts move by octaves to fit the note blocks' two
       octaves (and the odd stray note too), drums go to the bass drum, snare and clicks, and the notes are lined up on even steps.
       <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
-  </section>
+  </div>
   <div class="drop-hint" id="dropHint" hidden aria-hidden="true"><span>Drop a .nbs or MIDI file to open it</span></div>
   <dialog class="panel unsaved" id="unsaved" aria-labelledby="unsavedTitle">
     <h2 id="unsavedTitle">Save your song first?</h2>
@@ -241,7 +240,6 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .guide :global(.when) { color: var(--text-muted); font-size: var(--fs-meta); min-width: 15ch; }
   .guide :global(.n) { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   .guide :global(.n b) { color: var(--text-strong); }
-  .about p { max-width: 75ch; }
   .about sup { line-height: 0; }
   code { font-family: var(--mono); font-size: 0.95em; }
 </style>

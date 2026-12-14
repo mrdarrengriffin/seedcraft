@@ -10,7 +10,7 @@ import {toolBySlug} from '@/data/tools';
 const slug = 'skin';
 const tool = toolBySlug(slug);
 ---
-<Site
+<Site about="About skins"
   ogTitle="3D skin viewer · Seedcraft"
   tool={slug}
 >
@@ -193,15 +193,14 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <section class="panel about" aria-labelledby="aboutTitle">
-    <h2 id="aboutTitle">About skins</h2>
+  <div class="about" slot="about">
     <dl>
       <dt>Where do Steve and Alex come from?</dt>
       <dd>The game's own default skins (Steve, Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri) are read in your browser from Mojang's game files, the same way the <a href="/explorer/">Explorer</a> reads its textures. Seedcraft never stores or hosts them.</dd>
       <dt>Can I look up a player's UUID too?</dt>
       <dd>Yes: the <a href="/player/">Player lookup</a> shows a player's UUID, skin, cape and a command for their head.</dd>
     </dl>
-  </section>
+  </div>
 </Site>
 
 <style>
@@ -276,7 +275,7 @@ const tool = toolBySlug(slug);
   .inset { position: relative; height: 260px; border: 1px solid var(--border); border-radius: var(--radius); background: radial-gradient(ellipse at 50% 40%, #2a313b, var(--sunken) 70%); }
   #inset { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 
-  .about dl { margin: var(--s3) 0 0; display: grid; gap: var(--s1); max-width: 75ch; }
+  .about dl { margin: 0; display: grid; gap: var(--s1); }
   .about dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
   .about dd { margin: 0; color: var(--text-muted); }
 </style>

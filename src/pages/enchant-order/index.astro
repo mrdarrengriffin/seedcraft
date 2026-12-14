@@ -10,7 +10,7 @@ const slug = 'enchant-order';
 // page down when it fills in; a returning visitor's own height for the link replaces them (ReserveSpace, src/lib/reserve.ts)
 const SKELETON = 10;
 ---
-<Site
+<Site about="How anvil costs work"
   ogTitle="Enchant order calculator · Seedcraft"
   tool={slug}
 >
@@ -60,8 +60,7 @@ const SKELETON = 10;
     </section>
   </div>
 
-  <section class="panel about">
-    <h2>How it works</h2>
+  <div class="about" slot="about">
     <p>Every anvil step costs the levels of the enchantments on the right-hand book (each level times the enchantment's cost:
       1 for Sharpness, 2 for Mending, 4 for Silk Touch…), plus a <b>prior work penalty</b> for each input: 0, 1, 3, 7, 15, 31
       levels after 0, 1, 2, 3, 4, 5 anvil uses. A step of 40 levels or more is <b>Too Expensive!</b> outside Creative.</p>
@@ -71,14 +70,12 @@ const SKELETON = 10;
     <p>Which item takes which enchantment, the maximum levels, the costs and the clashes (Sharpness or Smite, Fortune or Silk
       Touch, Mending or Infinity…) come from the game's own data files, read from Mojang's servers in your browser, so they're
       right for the version you pick.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
   .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); align-items: start; }
   @media (min-width: 880px) { .layout { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); } }
-  .about { margin-top: var(--s4); }
-  .about p { max-width: 75ch; }
   select { font-size: 16px; }
   @media (min-width: 720px) { select { font-size: inherit; } }
   .field select { cursor: pointer; }
