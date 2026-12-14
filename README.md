@@ -149,8 +149,8 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 
 <br>
 
-Beyond the exact chunks the terrain is drawn the way [Voxy](https://github.com/MCRcortex/voxy) does it: coarse voxels of real
-block states, out to the **Far view** distance, straight from the world generator without generating chunks. The final density
+Beyond the exact chunks the terrain is drawn as coarse voxels of real block states, out to the **Far view** distance, straight
+from the world generator without generating chunks. The final density
 is read at the noise-cell corners, every voxel holds a block state (surface, under-layer, stone or deepslate, water, lava, ice,
 leaves), six detail levels from 2- to 64-block voxels sit in a quadtree around the camera, and the voxels are drawn with the
 blocks' own textures and kept in IndexedDB. Code: `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js`.

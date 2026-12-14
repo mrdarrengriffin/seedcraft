@@ -85,7 +85,7 @@ flowchart LR
 | Conductor | `conductor.js` | Main thread keeps proto-chunk records and lends the 3×3 around a decoration to an idle worker (buffers transferred). Each proto chunk and decoration runs once. |
 | Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data. Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
 | Meshing and rendering | `world.js` `meshChunk`, `main.js` WebGL section | One quad = 12 bytes in an RGB32UI texture, expanded in the vertex shader. |
-| Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Voxy-style voxels of real block states, from final density at noise-cell corners. |
+| Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Coarse voxels of real block states (one state per voxel), from final density at noise-cell corners. |
 | Map and finder | `main.js`, `finder.js`, `finder-job.js`, `vanilla/structures/locate.js`, `vanilla/biome-locate.js` | Structure icons, `/locate`, biome finder. |
 | Service worker | `public/sw.js`, registered by `demo/app.js` and `Site.astro` | App shell, one **generation** per deploy (see Hard rules): each page load asks for `/build.json` (a hash of the build, `integrations/build-id.mjs`) uncached; a new id means that load gets the new deploy from the network. Skips `/api/`, Range requests and `/_blob/`. Locally only with `#sw`; `#nosw` unregisters it. |
 
