@@ -3145,7 +3145,12 @@ function frame(now) {
     else if (lodOn() && fade > 0 && (cam.dist < exitDist() * 1.25 || fly)) lod.schedule(null, lodPick(c, H));   // the far picks follow the camera every frame
     uploads.sort((a, b) => a.pri - b.pri);
     const t0 = performance.now(); let up = 0;
-    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }
+    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) {
+        const u = uploads.shift(), t1 = performance.now(); upload(u); up++;
+        // per kind: count, total and longest ms on the main thread (debugging and tools/vtest/browser/upload-timing.mjs: __demo.stats.upl)
+        const ms = performance.now() - t1, k = u.kind === 'chunk' ? (u.relit ? 'relit' : u.terrain ? 'terrain' : 'chunk') : u.kind, s = (stats.upl ??= {})[k] ??= {n: 0, ms: 0, max: 0, over: 0};
+        s.n++; s.ms += ms; s.max = Math.max(s.max, ms); if (ms > 4) s.over++;
+    }
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
@@ -3308,7 +3313,7 @@ function holes() {
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
-    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
+    get desired() { return desiredChunkKeys; }, get uploadsQueued() { return uploads.length; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; }, get rockProbe() { return rockProbe; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
