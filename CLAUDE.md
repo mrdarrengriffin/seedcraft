@@ -105,6 +105,16 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
   `finder/[structure].astro` makes one page per structure from `src/data/structures.ts`.
 - Page logic lives in `src/lib/*.ts`. Engine-backed tools talk to `demo/*-api.js` modules: `finder-api.js`, `spawn-api.js`,
   `loot-api.js`, `schematic-view.js`, and the seed finder's `demo/seedfinder/`.
+- **Shared interface pieces.** Build tool interfaces from `src/styles/site.css`'s building blocks and these components (the
+  seed finder's look; each file's top comment says how to use it; their CSS is in `site.css`, never page-local):
+  - `ModeTabs.astro` (+ `src/lib/mode-tabs.ts`): a page's modes as big tabs, each with a one-line description; arrow keys,
+    Home and End; `role="tablist"`/`tab`/`tabpanel`; the page keeps the mode in its link.
+  - `Accordion.astro` (+ `src/lib/accordion.ts`): a panel folded to one line. With `choices`, the line names the current
+    choice (", changed" once edited) and opens into described cards (presets); without, a foldable section ("How it works",
+    a settings group; `level` makes its title a heading), closed by default, a `<details>` (keyboard, screen readers and
+    Ctrl+F work; printing shows the body); `quiet` for long small print folded under a muted line.
+  - `Steps.astro` (+ `src/lib/steps.ts`): a chain of steps on a numbered line from a start, each a card headed by a plain
+    sentence that opens to edit it, with add and remove; `drawSteps()` keeps the focus through a redraw.
 
 ### Cloudflare Worker (`worker/`)
 
@@ -247,7 +257,8 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `src/data/tools.ts` | The tool registry, `DISCLAIMER`, `SITE`, `REPO` |
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
 | `src/layouts/Site.astro` | Shared head, top bar, footer |
-| `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…) |
+| `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
+| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
 | `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
 | `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |

@@ -187,6 +187,69 @@ a.card:hover .name { color: var(--focus); }
 .th-related { display: flex; flex-direction: column; gap: var(--s2); }
 @media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
+/* ---- shared interface pieces (the seed finder's look, #103/#104); each component file says how to use it ----
+     .mode-tabs   ModeTabs.astro: big tabs for a page's modes, each with a line on what it's for
+     .acc         Accordion.astro: a panel folded to one line (naming the current choice) that opens into cards or a body;
+                  .acc-quiet, the small muted "more" line for long notes
+     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start */
+
+/* mode tabs: two (or more) big tabs, the open one in the accent colour, joined to what's below */
+.mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
+.mode-tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--s3) var(--s4); text-align: left; cursor: pointer;
+  color: var(--text-muted); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 -3px 0 transparent; }
+.mode-tab:hover { color: var(--text); background: var(--surface-raised); border-color: var(--border-strong); }
+.mode-tab[aria-selected="true"] { color: var(--text); background: var(--surface-raised); border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+.mt-name { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
+.mode-tab[aria-selected="false"] .mt-name { color: var(--text); }
+.mt-what { font-size: var(--fs-meta); line-height: var(--lh-meta); }
+html.mc-font .mt-name { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+
+/* accordion: one line (a caret, the title and the current choice) until opened; a choice's cards as on the landing page,
+   each with what it does */
+.acc > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); cursor: pointer; list-style: none; }
+.acc > summary::-webkit-details-marker { display: none; }
+.acc > summary::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: var(--s1); }
+.acc[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px); }
+.acc .acc-title { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
+html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+.acc:not([open]) { gap: 0; }
+.acc-list { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 560px) { .acc-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.acc-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--h); min-width: 0; padding: var(--s2) var(--s3);
+  font: inherit; text-align: left; color: var(--text-strong); font-weight: 600; cursor: pointer;
+  background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 1px 0 var(--highlight); }
+.acc-card:hover { background: var(--surface-raised); border-color: var(--border-strong); color: var(--focus); }
+.acc-card .acc-blurb { color: var(--text-muted); font-weight: 400; font-size: var(--fs-meta); line-height: var(--lh-meta);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.acc-card[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.acc-quiet > summary { cursor: pointer; color: var(--text-muted); font-size: var(--fs-meta); width: fit-content; }
+.acc-quiet > summary:hover { color: var(--text); }
+.acc-quiet[open] > summary { margin-bottom: var(--s2); }
+/* on paper, every accordion's body shows, open or not (browsers without ::details-content print the line only) */
+@media print { details.acc::details-content, details.acc-quiet::details-content { content-visibility: visible; } }
+
+/* steps: a line down the left from the start through every step, a numbered node on it; each step a card headed by a
+   sentence, opened to edit it */
+.chain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.chain > li { position: relative; padding-left: 34px; }
+.chain > li::before { content: ""; position: absolute; left: 11px; top: 0; bottom: calc(-1 * var(--s2)); width: 2px; background: var(--border-strong); }
+.chain-steps > li:last-child::before { bottom: auto; height: 22px; }
+.chain .chain-node { position: absolute; left: 0; top: 6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center;
+  font-size: var(--fs-meta); font-weight: 600; color: var(--text-strong); background: var(--accent); border: 2px solid var(--bg); z-index: 1; }
+.chain-start .chain-node { background: var(--surface-raised); border-color: var(--border-strong); }
+.chain-start .chain-node::after { content: ""; width: 8px; height: 8px; border-radius: 4px; background: var(--focus); }
+.chain-start { padding-top: 2px; }
+.step-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-solid); }
+.step-card > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); padding: var(--s2) var(--s3); cursor: pointer; list-style: none; }
+.step-card > summary::-webkit-details-marker { display: none; }
+.step-card > summary:hover { background: var(--surface-raised); }
+.step-card > summary .step-what { flex: 1 1 200px; min-width: 0; color: var(--text); }
+.step-card > summary .step-edit { color: var(--text-muted); font-size: var(--fs-meta); }
+.step-card[open] > summary .step-edit { visibility: hidden; }
+.step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
+@media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
+.step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
    Without the game's art every piece below still draws (a plain-CSS look-alike); html.mc-gui swaps in the sprites, and
