@@ -5,6 +5,7 @@
 import fs from 'node:fs'; import path from 'node:path';
 import { createLootScan } from '../../demo/loot-scan.js';
 import { TOOLS } from '../vtest/tools-dir.mjs';
+import { legacyLoader } from '../../demo/vanilla/legacy/data.js';
 
 const args = process.argv.slice(2), opts = Object.fromEntries(args.filter(a => a.startsWith('--')).map(a => { const [k, v = 'true'] = a.slice(2).split('='); return [k, v]; }));
 const [seed = '20261130'] = args.filter(a => !a.startsWith('--'));
@@ -13,11 +14,13 @@ const ref = JSON.parse(fs.readFileSync(path.join(dir, 'loot-ref.json'), 'utf8'))
 const areas = JSON.parse(fs.readFileSync(opts.areas ?? path.join(dir, 'areas.json'), 'utf8'));
 const DATA = path.join(TOOLS, 'vanilla/data');
 const cache = new Map();
-const loader = {
+const raw = {
   json(p) { let v = cache.get(p); if (v === undefined) { v = JSON.parse(fs.readFileSync(path.join(DATA, p), 'utf8')); cache.set(p, v); } return v; },
   has: p => fs.existsSync(path.join(DATA, p)), bytes: p => new Uint8Array(fs.readFileSync(path.join(DATA, p))),
 };
-const lootJson = p => { try { return loader.json(p); } catch { return null; } };
+// an older version's worldgen data is read as the Explorer reads it (legacy/data.js; VERSION=<version> names it)
+const loader = raw.json('minecraft/worldgen/noise_settings/overworld.json').surface_rule !== undefined ? Object.assign(legacyLoader(raw), { version: process.env.VERSION }) : raw;
+const lootJson = p => { try { return raw.json(p); } catch { return null; } };
 const DIMS = { overworld: 'overworld', the_nether: 'nether', the_end: 'end' };
 
 // a reference item (1.20.5+ item stack SNBT) → our stack's comparable form
