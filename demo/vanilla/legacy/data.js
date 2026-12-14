@@ -20,6 +20,8 @@ export function modernStates(v) {
   return o;
 }
 
+const PROVIDERS = new Set(['uniform', 'biased_to_bottom', 'very_biased_to_bottom', 'clamped', 'clamped_normal', 'trapezoid'].map(t => 'minecraft:' + t));
+
 /** Configured features: {type, config: {…}} → {type, …} (26.3 writes a feature's fields next to its type), nested ones too
  *  (inline features of placed features, selectors, patches…). */
 export function modernFeatures(v) {
@@ -29,6 +31,8 @@ export function modernFeatures(v) {
   for (const k of Object.keys(v)) o[k] = modernFeatures(v[k]);
   // placement: random_offset (xz_spread, y_spread; sampled x, y, z) is 26.3's offset
   if (o.type === 'minecraft:random_offset') return { type: 'minecraft:offset', x: o.xz_spread, y: o.y_spread, z: o.xz_spread };
+  // before 1.20.5 the int and float providers with bounds wrote them in a `value` object
+  if (PROVIDERS.has(o.type) && o.value && typeof o.value === 'object' && !Array.isArray(o.value) && Object.keys(o).length === 2) return { type: o.type, ...o.value };
   // before 1.21.2 a placement could read a chunk's carving mask (seagrass_simple: the liquid carvers' blocks); no biome has a
   // liquid carver, so that mask is always empty: no positions, as a count of 0 (which draws no random number)
   if (o.type === 'minecraft:carving_mask') return { type: 'minecraft:count', count: 0 };

@@ -30,6 +30,7 @@ const shEnc = new TextEncoder(), shDec = new TextDecoder();
 export const STATES = {
   names: [], ids: new Map(), air: [], fluid: [], water: [],
   id(name) {
+    if (name === 'minecraft:grass' || name === 'grass') name = 'minecraft:short_grass';   // its name before 1.20.3
     if (!name.includes('[')) name = defaultState(name.includes(':') ? name : 'minecraft:' + name);
     let i = this.ids.get(name);
     if (i === undefined) i = shared ? this.sharedId(name) : this.add(name);

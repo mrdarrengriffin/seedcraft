@@ -76,7 +76,9 @@ const dataDir = path.join(dir, 'vanilla');
 if (!fs.existsSync(path.join(dataDir, 'data', 'minecraft'))) {
   const cz = zipEntries(client); let n = 0;
   for (const name of cz.names) if (name.startsWith('data/') && !name.endsWith('/')) {
-    const f = path.join(dataDir, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, cz.read(name)); n++;
+    // before 1.21 the folders were plural: written under their 1.21 names, as demo/jar.js reads them (modernName)
+    const modern = name.replace(/^data\/minecraft\/structures\//, 'data/minecraft/structure/').replace(/^data\/minecraft\/tags\/(block|fluid)s\//, 'data/minecraft/tags/$1/');
+    const f = path.join(dataDir, modern); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, cz.read(name)); n++;
   }
   log('extracted', n, 'data files');
 }
