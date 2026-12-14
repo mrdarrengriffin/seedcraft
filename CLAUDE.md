@@ -264,7 +264,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 |---|---|
 | `src/data/tools.ts` | The tool registry, `DISCLAIMER`, `SITE`, `REPO` |
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
-| `src/layouts/Site.astro` | Shared head, top bar, footer |
+| `src/layouts/Site.astro` | Shared head, top bar (`src/components/SiteBar.astro`, which the Explorer shares), footer |
 | `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
 | `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress bar |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |

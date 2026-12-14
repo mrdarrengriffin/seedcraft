@@ -1,9 +1,9 @@
-// ui.js — the interface: an ordinary map app (top bar, collapsible side panel, map controls) drawn with the game's widgets.
+// ui.js — the interface: an ordinary map app (collapsible side panel, map controls; the site's top bar is the page's own) drawn with the game's widgets.
 // Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
 import {NAME, VERSION, REPO, COFFEE} from './brand.js';
-import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon, cachedIcon, cachedMark, earlyGameFont, keepPaint, keepIcons} from './gui-assets.js';
+import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon, cachedIcon, earlyGameFont, keepIcons} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 import {houseLoader, setHouseFiles} from './house-loader.js';
@@ -24,7 +24,7 @@ if (!document.title) document.title = NAME;   // (the site page has its own titl
 
 // ---- markup ------------------------------------------------------------------------------------------------------------
 // One small design system (ui.css): a clean UI font at 12/13/15 px, one control height, one button family. The game's look
-// is the accent: item icons, the wordmark in its bitmap font, and its tooltip.
+// is the accent: item icons, its bitmap font in the F3 overlay, and its tooltip.
 const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
 const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
 const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
@@ -33,32 +33,28 @@ const select = (id, label, options = '') => `<label class="sel"><span>${label}</
 // the panel sections a recent release changed, tagged "New" until their date
 const RELEASE = (() => { try { return JSON.parse(document.getElementById('release')?.textContent ?? 'null'); } catch { return null; } })();
 const today = new Date().toISOString().slice(0, 10);
-// a release not yet seen on the What's new page: the top bar's "New" badge (src/pages/whats-new marks it seen)
-try { if (RELEASE && localStorage.getItem('seedcraft-seen-release') !== RELEASE.version) document.documentElement.classList.add('wn-unseen'); } catch {}
 const fresh = id => RELEASE?.sections?.[id] && today <= RELEASE.sections[id] ? ' <span class="tag-new">New</span>' : '';
 const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}${fresh(id)}</summary><div class="sec-body">${body}</div></details>`;
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
-document.body.insertAdjacentHTML('afterbegin', `
+// The site's own top bar (src/components/SiteBar.astro, on the Explorer's page) comes first; this markup goes after it, so the
+// keyboard reaches the bar first, as on every other page. (The engine's development page, /demo/, has no bar.)
+const bar = document.querySelector('.site-bar');
+(bar ? bar.insertAdjacentHTML.bind(bar, 'afterend') : document.body.insertAdjacentHTML.bind(document.body, 'afterbegin'))(`
 <div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas><canvas id="icons3d"></canvas></div>
 <div id="fatal" hidden><p>${esc(NAME)} needs WebGL 2, which this browser doesn't offer.</p></div>
 
-<header id="topbar" class="surface chrome">
-  <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
-  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon brand-mark" src="/brand-mark.svg" width="16" height="16"><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
-  <span class="grow"></span>
-  ${RELEASE ? `<a class="btn ghost only-wide wn-btn" href="/whats-new/" data-tip="What's new in ${esc(NAME)}"><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>` : ''}
-  <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
-  <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
-  <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
-  ${COFFEE ? `<a class="btn ghost square tipjar" href="${esc(COFFEE)}" target="_blank" rel="noopener" aria-label="Buy me a coffee" data-tip="Buy me a coffee"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5h8.5v4a3 3 0 0 1-3 3H5.5a3 3 0 0 1-3-3z"/><path d="M11 7.5h1.25a1.75 1.75 0 0 1 0 3.5H11"/><path d="M5 1.75c-.5.75.5 1.25 0 2.25M8 1.75c-.5.75.5 1.25 0 2.25"/></svg><span class="tipjar-txt">Buy me a coffee</span></a>` : ''}
-  ${REPO ? `<a class="btn ghost square gh" id="repoLink" href="${esc(REPO)}" target="_blank" rel="noopener" aria-label="Source code on GitHub" data-tip="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>` : ''}
-</header>
 <p id="seedHelp" hidden>A number from −9223372036854775808 to 9223372036854775807, or any text (turned into a number the way the game does).</p>
 
+<button class="btn chrome" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
 <aside id="panel" class="surface chrome" aria-label="Controls">
   <div class="peek">
     <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Seed and controls</button>
+  </div>
+  <div class="panel-tools" role="group" aria-label="Game data, report and about">
+    <button class="btn ghost" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label"><span class="muted">Game data:</span> <span id="dataChipTxt">Loading…</span></span></button>
+    <button class="btn ghost square" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
+    <button class="btn ghost square" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
   </div>
   <div class="seedbox" role="group" aria-label="Seed and position">
     <div class="row"><form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
@@ -88,7 +84,7 @@ document.body.insertAdjacentHTML('afterbegin', `
       <button class="btn" id="jarPick" type="button" data-tip=".minecraft/versions/&lt;version&gt;/&lt;version&gt;.jar — or drop it on the page">Use my .jar…</button></div>
     <input type="file" id="jarFile" accept=".jar,application/java-archive" hidden>
     <p class="note" id="genStatus"></p>
-    <p class="note">Textures, models, structures, world-generation data, item icons and the wordmark's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
+    <p class="note">Textures, models, structures, world-generation data, item icons and the game's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
     <div class="save" id="saveBox">
       <p class="note strong">Open your world</p>
       <div class="row"><button class="btn" id="saveOpen" type="button" data-tip="Your world's folder: .minecraft/saves/&lt;world&gt;, or a server's world folder">Open your world…</button>
@@ -189,7 +185,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 // ---- layout class and pixel-art scale -------------------------------------------------------------------------------------
 // One layout switch (≤700 px: bottom sheet) and no per-component scaling. Pixel art is drawn at a whole number of device
 // pixels per source pixel, so it stays crisp at 125 % / 150 % display scaling: icons are 16 source px × round(dpr) device
-// px; the wordmark and the F3 font 2 CSS px per font pixel, rounded to whole device pixels.
+// px; the F3 font 2 CSS px per font pixel, rounded to whole device pixels.
 const root = document.documentElement;
 let dpr = devicePixelRatio || 1;
 const narrow = () => innerWidth <= 700;
@@ -201,27 +197,6 @@ function applyLayout() {
     const k = Math.max(1, Math.round(dpr)), f = fontScale();
     root.style.setProperty('--icon', (16 * k / dpr) + 'px');
     root.style.setProperty('--f3-fs', (8 * f / dpr) + 'px');
-    drawWordmark();
-}
-/** The wordmark: the bitmap font drawn into a canvas at device resolution (a whole number of device pixels per font pixel). */
-function drawWordmark() {
-    const c = $('wordmark'), f = fontScale(), x = c.getContext('2d');
-    const family = root.classList.contains('font-game') ? 'GuiGame' : root.classList.contains('font-fallback') ? 'GuiFallback' : '';
-    // until this load's font is in (or while it's only the stand-in and the game's may still come), last time's wordmark
-    const key = `explorer|${NAME}|${f}|${dpr}`, m = cachedMark(key);
-    if (m && family !== 'GuiGame' && family !== m.fam) {
-        c.width = c.height = 0; c.style.width = m.w + 'px'; c.style.height = m.h + 'px'; c.style.background = `url("${m.u}") 0 0 / 100% 100%`; return;
-    }
-    c.style.background = '';
-    if (!family) { c.width = c.height = 0; c.style.width = c.style.height = '0'; return; }
-    const font = `${8 * f}px ${family}`;
-    x.font = font;
-    const w = Math.ceil(x.measureText(NAME).width), h = 8 * f;
-    c.width = w; c.height = h; c.style.width = (w / dpr) + 'px'; c.style.height = (h / dpr) + 'px';
-    x.font = font; x.textBaseline = 'alphabetic';
-    x.fillStyle = getComputedStyle(root).getPropertyValue('--text-strong').trim();
-    x.fillText(NAME, 0, 7 * f);
-    if (w) keepPaint({marks: {[key]: {u: c.toDataURL(), w: w / dpr, h: h / dpr, fam: family}}});
 }
 let dprQuery = null;
 function watchDpr() { dprQuery?.removeEventListener('change', onDpr); dprQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`); dprQuery.addEventListener('change', onDpr); }
@@ -246,8 +221,8 @@ function paintIcons() {
 /** The site's game icons (the tools menu's, and every other page's through their cache) from the game files just loaded. */
 const rememberGameIcons = files => import('./game-icons.js').then(m => m.rememberIcons(files)).catch(err => console.warn('game icons', err));
 paintIcons();
-loadFallbackFont().then(drawWordmark);
-earlyGameFont().then(ok => { if (ok) drawWordmark(); });
+loadFallbackFont();   // the F3 overlay's font until the game's is in
+earlyGameFont();
 
 // ---- panel: side panel on wide screens, bottom sheet at ≤700 px --------------------------------------------------------
 // On narrow screens the sheet has three heights: a peek bar (title + view switch, the map takes the screen), half, full.
@@ -522,7 +497,16 @@ function seedFinderHref() {
 for (const ev of ['pointerenter', 'focus', 'pointerdown']) findSeeds.addEventListener(ev, () => { findSeeds.href = seedFinderHref(); });
 findSeeds.addEventListener('click', () => { findSeeds.href = seedFinderHref(); track('Explorer find seeds', {dimension: app()?.dimension ?? 'overworld'}); });
 
-// ---- the site: the wordmark ([data-tools-menu]) opens the tools menu, which the page carries (src/components/ToolsMenu.astro) --
+// ---- the site: the top bar's brand ([data-tools-menu], src/components/SiteBar.astro) opens the tools menu, which the page carries
+// (src/components/ToolsMenu.astro). Its "Seed or tool" box (HeaderSearch.astro) asks first before it opens the Explorer: here,
+// that's this page, so the seed changes in place (main.js setSeed keeps the dimension, world type and version) without a reload.
+addEventListener('seed-box-go', e => {
+    const u = new URL(e.detail?.href ?? '', location.href), seed = new URLSearchParams(u.hash.slice(1)).get('seed'), a = app();
+    if (u.pathname !== location.pathname || seed == null || !a?.setSeed) return;
+    e.preventDefault();
+    a.setSeed(seed); track('Explorer seed', {how: 'search box'});
+    say(`Seed ${a.seed}`);
+});
 
 // ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------
 
@@ -541,6 +525,7 @@ addEventListener('keydown', e => {
     if (k === 'F2') { e.preventDefault(); takeShot(); return; }
     if (k === 'F3') { e.preventDefault(); $('f3on').checked = !$('f3on').checked; $('f3').hidden = !$('f3on').checked; return; }
     if (k === 'Escape') {
+        if (e.target.closest?.('.site-bar')) return;   // the top bar's search box closes its own list (HeaderSearch.astro)
         if (typing) { e.target.blur(); e.stopPropagation(); return; }
         if (isMobile() && document.body.classList.contains('panel-open') && !app()?.fly) { setPanel(false); e.stopPropagation(); }
         return;   // otherwise main.js: leave the fly camera
@@ -562,18 +547,18 @@ addEventListener('app-early-icons', e => {
 addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
-    paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
+    paintIcons(); applyLayers(); dispatchEvent(new Event('ui-icons'));
     rememberGameIcons(files);
     setHouseFiles(/procedural/i.test(label) ? null : files);   // the loading banner's house (house-loader.js), from the same files
     // The favicon is never swapped for a game texture (it once became the game's map here): the tab icon is the site's
     // branding, and Mojang's brand guidelines don't allow their assets as anyone's branding. Game icons are content only.
     const stand = /procedural/i.test(label);
-    $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
+    $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || (app()?.exact && app()?.genVersion) || 'loaded'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
 });
 let needsJarSaid = false;
 new MutationObserver(() => {
-    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn'); }
+    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'not loaded'; $('dataChip').classList.add('warn'); }
 }).observe(document.body, {attributes: true, attributeFilter: ['class']});
 initAttach({box: $('attachBox'), status: $('attachStatus'), pick: $('attachPick'), file: $('attachFile'), remove: $('attachRemove')});
 

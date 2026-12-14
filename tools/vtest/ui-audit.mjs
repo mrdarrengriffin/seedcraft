@@ -7,8 +7,8 @@
 // headless Chrome, opens every panel section (the sheet fully open on narrow screens), and lists every visible interactive
 // element with its height, font size and font family. It fails when
 //   - a control's height isn't the control height (28 px; 40 px on coarse pointers), or 32 px (44 coarse) for map zoom,
-//   - any visible text's font size isn't 12, 13 or 15 px, or its family isn't the UI font (the wordmark is a canvas; the
-//     F3 overlay is exempt — it is the game's font by design),
+//   - any visible text's font size isn't 12, 13 or 15 px, or its family isn't the UI font (the F3 overlay is exempt — it is the
+//     game's font by design — and so is the site's top bar on /explorer/, which follows src/styles/site.css),
 //   - any computed colour (text, background, border, outline) isn't one of the :root colour tokens (or transparent).
 // Exit code 1 on any failure. Needs a server for the app (python serve.py 8766) and Chrome.
 import {spawn} from 'node:child_process';
@@ -60,7 +60,8 @@ const AUDIT = String(() => {
     probe.remove();
     const coarse = matchMedia('(pointer: coarse)').matches, H = coarse ? 40 : 28, HZ = coarse ? 44 : 32;
     const uiFont = getComputedStyle(document.body).fontFamily;
-    const exempt = el => el.closest('#view, #f3, #wordmark, script, style, #hover, #seedHelp');
+    // (the site's top bar, src/components/SiteBar.astro, and its tools menu follow the site's type scale: 14 px from 720 px)
+    const exempt = el => el.closest('#view, #f3, .site-bar, #tools-menu, script, style, #hover, #seedHelp');
     const visible = el => el.checkVisibility?.({checkOpacity: false, checkVisibilityCSS: true}) !== false && el.getClientRects().length > 0;
     const name = el => {
         const c = el.closest('.field, .check');
@@ -76,7 +77,7 @@ const AUDIT = String(() => {
         if (!visible(box)) continue;
         if (el.matches('a') && el.closest('.prose, .note')) { controls.push({name: name(el), h: '(inline link)', fs: getComputedStyle(el).fontSize, fam: 'ui'}); continue; }
         const r = box.getBoundingClientRect(), s = getComputedStyle(el);
-        const want = el.closest('#mapctl') ? HZ : H, ok = Math.abs(r.height - want) < 0.5;
+        const want = el.closest('#mapctl, #panelBtn') ? HZ : H, ok = Math.abs(r.height - want) < 0.5;
         controls.push({name: name(el), h: +r.height.toFixed(2), w: +r.width.toFixed(2), fs: s.fontSize, fam: s.fontFamily === uiFont ? 'ui' : s.fontFamily, ok});
         if (!ok) fails.push(`height ${r.height.toFixed(2)} (want ${want}): ${name(el)}`);
     }
@@ -102,11 +103,11 @@ const AUDIT = String(() => {
         for (const side of ['Top', 'Right', 'Bottom', 'Left']) if (parseFloat(s[`border${side}Width`]) > 0 && s[`border${side}Style`] !== 'none') check(`border-${side.toLowerCase()}-color`, s[`border${side}Color`]);
         if (s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) > 0) check('outline-color', s.outlineColor);
     }
-    const wm = document.getElementById('wordmark'), wr = wm.getBoundingClientRect();
+    const wm = document.querySelector('.site-bar .wordmark canvas'), wr = wm?.getBoundingClientRect();
     const icons = [...document.querySelectorAll('img.icon')].filter(visible).map(i => i.getBoundingClientRect().width * devicePixelRatio);
     return {coarse, dpr: devicePixelRatio, uiFont, controls, fails, fontSizes: Object.fromEntries(fs), families: Object.fromEntries(fams),
         colours: Object.fromEntries(colours), tokens: tokens.size,
-        wordmark: visible(wm) ? {devPxPerFontPx: wm.height / 8, drawnAtDevicePixels: wm.width === Math.round(wr.width * devicePixelRatio)} : null,
+        wordmark: wm && visible(wm) ? {devPxPerFontPx: wm.height / 8, drawnAtDevicePixels: wm.width === Math.round(wr.width * devicePixelRatio)} : null,
         iconDevicePx: [...new Set(icons.map(v => +v.toFixed(1)))], ready: !!globalThis.__app?.ready, narrow: root.classList.contains('narrow')};
 });
 
