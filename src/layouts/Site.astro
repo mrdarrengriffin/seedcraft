@@ -6,6 +6,7 @@
 // src/data/help.ts, and its help (how to use it, questions, related tools: src/components/ToolHelp.astro) goes below the tool.
 import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
+import HeaderSearch from '../components/HeaderSearch.astro';
 import Wordmark from '../components/Wordmark.astro';
 import GitHubIcon from '../components/GitHubIcon.astro';
 import CoffeeIcon from '../components/CoffeeIcon.astro';
@@ -118,6 +119,7 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
     <button class="site-brand" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label={`${NAME}: home and all tools`} title="All Seedcraft tools"><img class="brand-mark" src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /><span class="caret" aria-hidden="true"></span></button>
     {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
     <span class="grow"></span>
+    <HeaderSearch />
     <a class="btn ghost wn-btn" href="/whats-new/" aria-label={`What's new: ${LATEST.title}`} title={`What's new: ${LATEST.title}`}><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>
     <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><CoffeeIcon /><span class="tipjar-txt">Buy me a coffee</span></a>
     <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub">

@@ -372,3 +372,10 @@ html.framed .tipjar-txt { display: inline; }
 .wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
 html.wn-unseen .wn-badge { display: inline-block; }
 @media (max-width: 640px) { .wn-btn .wn-txt { display: none; } }
+/* below 400 px the bar has no room for the search button (src/components/HeaderSearch.astro) beside a worded badge: the "New"
+   becomes a green dot on the star, and the button keeps its square size */
+@media (max-width: 399px) {
+  .wn-btn { position: relative; width: var(--h); padding: 0; }
+  html.wn-unseen .wn-badge { position: absolute; top: calc(50% - 10px); right: calc(50% - 12px); width: 8px; height: 8px; padding: 0; border-radius: 50%; font-size: 0;
+    box-shadow: 0 0 0 2px var(--surface-solid); }
+}

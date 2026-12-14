@@ -1,0 +1,133 @@
+---
+// The top bar's search box (src/layouts/Site.astro; issue #121): type a seed or a tool. A seed (a number, or any text, which the
+// game turns into a number: demo/seed.js parseSeed) lists every tool that opens a seed from its link (`seed` in
+// src/data/tools.ts); a tool's name or keyword lists that tool. src/lib/search.ts boxOptions decides; this file draws it.
+// A combobox (WAI-ARIA 1.2): arrows move through the suggestions, Enter opens one, Escape closes them; "/" anywhere jumps to it.
+// Phones (below 720 px): a magnifying glass button; it opens the box across the whole bar, with a close button.
+// The Explorer has its own top bar (demo/ui.js) with its own seed box, so it doesn't carry this one.
+---
+<div class="hs" id="hs">
+  <button class="btn ghost square hs-open" type="button" id="hsOpen" aria-label="Search for a seed or a tool" aria-expanded="false" aria-controls="hsBox" title="Search for a seed or a tool">
+    <img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt="">
+  </button>
+  <div class="hs-box" id="hsBox" role="search">
+    <label class="field hs-field" for="hsQ">
+      <img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt="">
+      <input id="hsQ" type="search" placeholder="Seed or tool" spellcheck="false" autocomplete="off" enterkeyhint="go"
+        role="combobox" aria-label="A seed or a tool" aria-autocomplete="list" aria-expanded="false" aria-controls="hsList" aria-keyshortcuts="/">
+      <kbd class="hs-key" aria-hidden="true">/</kbd>
+    </label>
+    <button class="btn ghost square hs-close" type="button" id="hsClose" aria-label="Close the search">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+    </button>
+    <ul class="hs-list" id="hsList" role="listbox" aria-label="Suggestions" hidden></ul>
+  </div>
+</div>
+
+<style is:global>
+  .hs { position: static; display: flex; align-items: center; flex: none; }
+  .hs-box { position: relative; display: flex; align-items: center; gap: var(--s1); }
+  .hs-field { width: 280px; }
+  .hs-field input { font-size: 14px; }
+  .hs-field input::-webkit-search-cancel-button { filter: invert(0.7); }
+  .hs-key { flex: none; }
+  .hs-open, .hs-close { display: none; }
+  .hs-list { position: absolute; z-index: 25; top: calc(100% + 6px); right: 0; width: 420px; max-height: min(70vh, 520px); overflow-y: auto; margin: 0; padding: var(--s1);
+    list-style: none; background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .hs-list .hs-group { padding: var(--s2) var(--s2) 2px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hs-list [role="option"] { display: flex; align-items: center; gap: var(--s3); min-height: 40px; padding: var(--s1) var(--s2); border-radius: var(--radius); cursor: pointer; }
+  .hs-list [role="option"][aria-selected="true"] { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+  .hs-list .hs-text { display: flex; flex-direction: column; min-width: 0; }
+  .hs-list .hs-label { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hs-list .hs-detail { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 1000px) { .hs-field { width: 180px; } }   /* the tool's name beside the logo gives way first (it ellipsises) */
+  /* phones: a button; opened, the box covers the whole bar (the bar is sticky, so it holds the absolutely placed box) */
+  @media (max-width: 719px) {
+    .hs-open { display: inline-flex; }
+    .hs-box { display: none; }
+    .hs.open .hs-box { display: flex; position: absolute; inset: 0; z-index: 26; padding: 0 var(--gutter); background: var(--surface-solid); }
+    .hs.open .hs-field { flex: 1; width: auto; }
+    .hs.open .hs-field input { font-size: 16px; }   /* 16 px: phones don't zoom in on focus */
+    .hs.open .hs-close { display: inline-flex; }
+    .hs-key { display: none; }
+    .hs-list { position: fixed; top: calc(var(--bar-h) + 4px); left: var(--s2); right: var(--s2); width: auto; max-height: calc(100dvh - var(--bar-h) - 16px); }
+  }
+</style>
+
+<script>
+  import {boxOptions, type BoxOption} from '../lib/search';
+  import {loadParseSeed, paintIcons, paintGameIcons, type ParseSeed} from '../lib/engine';
+
+  const hs = document.getElementById('hs')!, input = document.getElementById('hsQ') as HTMLInputElement, list = document.getElementById('hsList')!;
+  const openBtn = document.getElementById('hsOpen') as HTMLButtonElement, closeBtn = document.getElementById('hsClose') as HTMLButtonElement;
+  const phone = matchMedia('(max-width: 719px)');
+  const esc = (s: string) => s.replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]!));
+  let parseSeed: ParseSeed | null = null, options: BoxOption[] = [], active = -1;
+  let ready: Promise<void> | null = null;
+  const load = () => ready ??= loadParseSeed().then(p => { parseSeed = p; });   // demo/seed.js, only once the box is used
+
+  async function render() {
+    await load();
+    options = boxOptions(input.value, parseSeed!);
+    active = options.length ? 0 : -1;
+    let group = '', html = '';
+    options.forEach((o, i) => {
+      if (o.group !== group) { group = o.group; html += `<li class="hs-group" role="presentation">${esc(group)}</li>`; }
+      html += `<li role="option" id="hsO${i}" data-i="${i}" aria-selected="${i === active}"><img class="icon" alt="" width="16" height="16" data-icon="${o.icon}"${o.item ? ` data-item="${esc(o.item)}"` : ''}>`
+        + `<span class="hs-text"><span class="hs-label">${esc(o.label)}</span><span class="hs-detail">${esc(o.detail)}</span></span></li>`;
+    });
+    list.innerHTML = html;
+    paintIcons(list); paintGameIcons(list);
+    show(options.length > 0 && document.activeElement === input);
+  }
+  function show(on: boolean) {
+    list.hidden = !on;
+    input.setAttribute('aria-expanded', String(on));
+    mark();
+  }
+  function mark() {
+    for (const li of list.querySelectorAll<HTMLElement>('[role="option"]')) li.setAttribute('aria-selected', String(Number(li.dataset.i) === active));
+    if (!list.hidden && active >= 0) { input.setAttribute('aria-activedescendant', 'hsO' + active); document.getElementById('hsO' + active)?.scrollIntoView({block: 'nearest'}); }
+    else input.removeAttribute('aria-activedescendant');
+  }
+  const go = (o?: BoxOption) => { if (o) location.href = o.href; };
+  function openPhone() { hs.classList.add('open'); openBtn.setAttribute('aria-expanded', 'true'); input.focus(); }
+  function closePhone() { if (!hs.classList.contains('open')) return; hs.classList.remove('open'); openBtn.setAttribute('aria-expanded', 'false'); show(false); openBtn.focus(); }
+
+  input.addEventListener('input', render);
+  input.addEventListener('focus', () => { load(); if (input.value.trim()) render(); });
+  input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) show(false); }, 150));
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (list.hidden && options.length) show(true);
+      else if (options.length) { active = (active + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length; mark(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (options.length && active >= 0) go(options[active]);
+      else if (input.value.trim()) render().then(() => go(options[0]));
+    } else if (e.key === 'Escape') {
+      if (!list.hidden) { e.preventDefault(); show(false); }
+      else if (phone.matches) { e.preventDefault(); closePhone(); }
+      else if (input.value) { e.preventDefault(); input.value = ''; }
+    }
+  });
+  list.addEventListener('pointerdown', e => e.preventDefault());   // keep the focus in the box
+  list.addEventListener('click', e => { const li = (e.target as Element).closest<HTMLElement>('[role="option"]'); if (li) go(options[Number(li.dataset.i)]); });
+  openBtn.addEventListener('click', openPhone);
+  closeBtn.addEventListener('click', closePhone);
+  // on a phone, tabbing out of the opened box closes it again
+  hs.addEventListener('focusout', e => {
+    if (phone.matches && hs.classList.contains('open') && !hs.contains(e.relatedTarget as Node | null) && e.relatedTarget) { hs.classList.remove('open'); openBtn.setAttribute('aria-expanded', 'false'); show(false); }
+  });
+  phone.addEventListener('change',() => { if (!phone.matches) { hs.classList.remove('open'); openBtn.setAttribute('aria-expanded', 'false'); } });
+  // "/" jumps to the box from anywhere but a text field (as many sites do)
+  addEventListener('keydown', e => {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    const t = e.target as HTMLElement;
+    if (t.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
+    e.preventDefault();
+    if (phone.matches) openPhone(); else input.focus();
+  });
+</script>
