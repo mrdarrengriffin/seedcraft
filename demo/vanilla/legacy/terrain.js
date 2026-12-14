@@ -71,8 +71,15 @@ export function createLegacyGenerator(seed, loader, { settings: settingsId = 'mi
   function preliminarySurfaceLevel(x, z) {
     const qx = (x >> 2) << 2, qz = (z >> 2) << 2, key = qx * 67108864 + qz;
     let v = prelimCache.get(key);
-    if (v === undefined) { v = Math.floor(f.preliminary_surface_level(qx, 0, qz, K_SINGLE)); prelimCache.set(key, v); }
+    if (v === undefined) { v = f.preliminary_surface_level ? Math.floor(f.preliminary_surface_level(qx, 0, qz, K_SINGLE)) : initialSurface(qx, qz); prelimCache.set(key, v); }
     return v;
+  }
+  // before 1.21.9 the router has no preliminary_surface_level: NoiseChunk.computePreliminarySurfaceLevel walks down from the
+  // top of the noise in cell-height steps to the first y where initial_density_without_jaggedness is above 0.390625 (the
+  // same test find_top_surface later made data), and gives Integer.MAX_VALUE when there's none
+  function initialSurface(x, z) {
+    for (let y = noiseMinY + noiseHeight; y >= noiseMinY; y -= cellH) if (f.initial_density_without_jaggedness(x, y, z, K_SINGLE) > 0.390625) return y;
+    return 2147483647;
   }
   /** Opens the NoiseChunk of chunk (cx, cz) (cellCountXZ 4; a single column: cellCountXZ 1 at its cell). */
   function openChunk(x0, z0, cellCountXZ, beard) {
@@ -175,11 +182,15 @@ export function createLegacyGenerator(seed, loader, { settings: settingsId = 'mi
       this.status = new Array(total).fill(null);
       this.locSet = new Uint8Array(total);
       this.locX = new Int32Array(total); this.locY = new Int32Array(total); this.locZ = new Int32Array(total);
-      // NoiseChunk.maxPreliminarySurfaceLevel over the grid's blocks, every 4 blocks
-      let max = INT_MIN;
-      const bx0 = this.minGridX << 4, bz0 = this.minGridZ << 4, bx1 = (maxGridX << 4) + 9, bz1 = (maxGridZ << 4) + 9;
-      for (let bz = bz0; bz <= bz1; bz += 4) for (let bx = bx0; bx <= bx1; bx += 4) max = Math.max(max, preliminarySurfaceLevel(bx, bz));
-      this.skipAboveY = (gridY(max + 8 + 12) + 1) * 12 + 11 - 1;
+      // NoiseChunk.maxPreliminarySurfaceLevel over the grid's blocks, every 4 blocks. Before 1.21.9 (no preliminary_surface_level
+      // in the router) the aquifer samples every height: nothing is skipped
+      this.skipAboveY = Infinity;
+      if (f.preliminary_surface_level) {
+        let max = INT_MIN;
+        const bx0 = this.minGridX << 4, bz0 = this.minGridZ << 4, bx1 = (maxGridX << 4) + 9, bz1 = (maxGridZ << 4) + 9;
+        for (let bz = bz0; bz <= bz1; bz += 4) for (let bx = bx0; bx <= bx1; bx += 4) max = Math.max(max, preliminarySurfaceLevel(bx, bz));
+        this.skipAboveY = (gridY(max + 8 + 12) + 1) * 12 + 11 - 1;
+      }
       this.shouldScheduleFluidUpdate = false;
     }
     computeSubstance(x, y, z, density, k = K_SINGLE) {
@@ -246,7 +257,7 @@ export function createLegacyGenerator(seed, loader, { settings: settingsId = 'mi
       let lowest = 2147483647, centerUnder = false;
       const top = y + 12, bottom = y - 12;
       for (const [ox, oz] of OFFSETS) {
-        const sx = x + (ox << 4), sz = z + (oz << 4), surface = preliminarySurfaceLevel(sx, sz), adjusted = surface + 8;
+        const sx = x + (ox << 4), sz = z + (oz << 4), surface = preliminarySurfaceLevel(sx, sz), adjusted = (surface + 8) | 0;
         const start = ox === 0 && oz === 0;
         if (start && bottom > adjusted) return global;
         const pokes = top > adjusted;

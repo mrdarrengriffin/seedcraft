@@ -16,7 +16,8 @@ globalThis.self = {postMessage: m => { waiting.get(m.id)?.(m); waiting.delete(m.
 await import('../../demo/finder-worker.js');
 let seq = 0;
 const ask = msg => new Promise(res => { const id = ++seq; waiting.set(id, res); self.onmessage({data: {...msg, id}}); });
-self.onmessage({data: {type: 'data', pack: packWorldgen(files)}});
+// VERSION=<version> with an older version's TOOLS_DIR: the page names it (exact.js worldgenVersionOf), as the data alone can't
+self.onmessage({data: {type: 'data', pack: {...packWorldgen(files), ...(process.env.VERSION ? {version: process.env.VERSION} : {})}}});
 
 const sets = new Map();   // structure id → set id
 for (const [n, b] of files) { const m = /^data\/minecraft\/worldgen\/structure_set\/(.+)\.json$/.exec(n); if (m) for (const s of JSON.parse(new TextDecoder().decode(b)).structures) sets.set(s.structure, 'minecraft:' + m[1]); }
