@@ -34,6 +34,19 @@ const sg = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSour
 const deco = createDecorator(cg, loader, { mode: opts.mode ?? 'shared', ...(opts.cache ? { cacheChunks: +opts.cache } : {}), ...(opts.hot ? { hot: +opts.hot } : {}), ...(opts.finals ? { finalsCache: +opts.finals } : {}) });
 const placer = createPlacer(sg, deco.B);
 if (opts.structures) deco.setStructures({ sg, placer }); else deco.setTemplatePlacer(placer);
+// --stable: a second shared world decorated in another order (the rectangles requested backwards, neighbours z-major). A block
+// whose result differs between our two orders depends on decoration order on our side too: with --also, the "stable" score
+// counts only blocks every server run and both of our orders agree on (the server's order is its own: 1.20's chunk system
+// orders decorations quite differently from 1.21's, so the plain fixed-blocks score mixes order effects into it)
+let deco2 = null;
+if (opts.stable) {
+  const sg2 = createStructureGenerator({ seed, loader, generator: cg.gen, biomeSource: cg.biomes, templates });
+  deco2 = createDecorator(cg, loader, { mode: 'shared', order: 'zx' });
+  const placer2 = createPlacer(sg2, deco2.B);
+  if (opts.structures) deco2.setStructures({ sg: sg2, placer: placer2 }); else deco2.setTemplatePlacer(placer2);
+  for (const [x0, z0, x1, z1] of [...rects].reverse()) for (let cz = z1; cz >= z0; cz--) for (let cx = x1; cx >= x0; cx--) deco2.decorateChunk(cx, cz);
+}
+let stable = 0, stableOk = 0;
 const norm = new Map();
 const refName = n => { let v = norm.get(n); if (v === undefined) norm.set(n, v = n.includes('[') ? n : defaultState(n)); return v; };
 
@@ -67,7 +80,21 @@ const bad = new Map(), byCat = new Map(), perChunk = [];
 const limit = +(opts.limit ?? 1e9);
 const t0 = performance.now();
 // --prewarm=x0,z0,x1,z1: request final chunks in the server's forceload task order (x outer, z inner) before measuring
-if (opts.prewarm) { const [a, b, c, d] = opts.prewarm.split(',').map(Number); for (let cx = a; cx <= c; cx++) for (let cz = b; cz <= d; cz++) deco.decorateChunk(cx, cz); }
+// --porder=zx|rev|hash: another request order for --prewarm (z outer; backwards; fastutil LongOpenHashSet order of the chunk longs)
+if (opts.prewarm) {
+  const [a, b, c, d] = opts.prewarm.split(',').map(Number), list = [];
+  if (opts.porder === 'zx') { for (let cz = b; cz <= d; cz++) for (let cx = a; cx <= c; cx++) list.push([cx, cz]); }
+  else for (let cx = a; cx <= c; cx++) for (let cz = b; cz <= d; cz++) list.push([cx, cz]);
+  if (opts.porder === 'rev') list.reverse();
+  if (opts.porder === 'hash') {
+    const M = (1n << 64n) - 1n, mix = x => { let h = (x * 0x9E3779B97F4A7C15n) & M; h ^= h >> 32n; return h ^ (h >> 16n); };
+    let n = 2; while (n * 0.75 < list.length) n *= 2;
+    const key = ([x, z]) => (BigInt(x) & 0xffffffffn) | ((BigInt(z) & 0xffffffffn) << 32n);
+    const slot = new Map(); for (const p of list) { let i = Number(mix(key(p)) & BigInt(n - 1)); while (slot.has(i)) i = (i + 1) & (n - 1); slot.set(i, p); }
+    list.length = 0; for (let i = n - 1; i >= 0; i--) if (slot.has(i)) list.push(slot.get(i));
+  }
+  for (const [cx, cz] of list) deco.decorateChunk(cx, cz);
+}
 outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
   if (n >= limit) break outer;
   const c = readChunk(dir, cx, cz);
@@ -75,7 +102,7 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
   const others = alsoDirs.map(d => readChunk(d, cx, cz));
   if (others.some(o => !o || o.status !== 'minecraft:full')) { missing++; continue; }
   const t = performance.now();
-  const g = deco.decorateChunk(cx, cz);
+  const g = deco.decorateChunk(cx, cz), g2 = deco2 ? deco2.decorateChunk(cx, cz) : null;
   ms += performance.now() - t; n++;
   const base = cg.generateChunkNoFeatures(cx, cz, opts.structures ? { keepChunk: false, beardifier: sg.beardifier(cx, cz) } : { keepChunk: false });
   let cb = 0;
@@ -85,6 +112,8 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
     if (others.length) {
       if (others.some(oc => refName(oc.blockAt(x, y, z)) !== r)) { varies++; if (r === o) { variesOk++; ok++; } continue; }
       fixed++; if (r === o) fixedOk++;
+      if (g2 && g2.blockAt(x, y, z) === o) { stable++; if (r === o) stableOk++; }
+      else if (g2 && opts.stable === 'only') { if (r === o) ok++; continue; }   // --stable=only: list stable mismatches alone
     }
     const isFeat = r !== b0;
     if (isFeat) featTot++;
@@ -109,6 +138,7 @@ console.log(`seed ${seed}, world server-${seed}${world === 'full' ? '' : '-' + w
 if (alsoDirs.length) {
   console.log(`varies between the ${alsoDirs.length + 1} server runs: ${varies} blocks (${(100 * varies / tot).toFixed(5)}%), set aside; we match the first run at ${variesOk}`);
   console.log(`fixed blocks (every run agrees): ${fixedOk}/${fixed} exact = ${(100 * fixedOk / Math.max(1, fixed)).toFixed(5)}%  (${fixed - fixedOk} differ: the port's)`);
+  if (deco2) console.log(`stable blocks (every run and both our orders agree): ${stableOk}/${stable} exact = ${(100 * stableOk / Math.max(1, stable)).toFixed(5)}%  (${stable - stableOk} differ)`);
 }
 console.log(`blocks: ${ok}/${tot} exact = ${(100 * ok / tot).toFixed(5)}%  (${tot - ok} differ)`);
 console.log(`feature blocks (ref != no-features): ${featTot}, reproduced ${featOk} = ${(100 * featOk / Math.max(1, featTot)).toFixed(3)}%; we changed ${ours0}`);
