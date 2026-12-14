@@ -180,7 +180,6 @@ a.card:hover .name { color: var(--focus); }
 .th-body { display: flex; flex-direction: column; gap: var(--s6); }
 .th-about { display: flex; flex-direction: column; gap: var(--s3); }
 .th-about > div { display: flex; flex-direction: column; gap: var(--s3); }
-.th-about p, .th-about dl { max-width: 75ch; }
 .th-about h4 { margin: var(--s2) 0 0; color: var(--text-strong); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
 .th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 @media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
@@ -195,7 +194,7 @@ a.card:hover .name { color: var(--focus); }
 .acc.th-q[open] > summary::before { content: "−"; transform: none; }
 .acc.th-q .acc-title { font-size: var(--fs-body); line-height: var(--lh-body); }
 html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font-size: var(--fs-body); text-shadow: none; }
-.acc.th-q > p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); max-width: 75ch; }
+.acc.th-q > p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); }
 .th-related { display: flex; flex-direction: column; gap: var(--s2); }
 @media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
