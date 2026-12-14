@@ -39,7 +39,7 @@ const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P
 export const VBIOMES = VB;
 export const biomeLabel = n => n.replace(/^minecraft:/, '').split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
 
-// Map colours: the demo's own where the names match, the rest after Amidst / cubiomes conventions.
+// Map colours: the demo's own where the names match, the rest after common seed-map conventions.
 const COLORS = {
     ocean: [0, 0, 112], deep_ocean: [0, 0, 80], beach: [250, 222, 85], plains: [141, 179, 96], forest: [5, 102, 33], desert: [250, 148, 24],
     snowy_plains: [255, 255, 255], taiga: [11, 102, 89], stony_peaks: [123, 143, 116], river: [0, 0, 255],
