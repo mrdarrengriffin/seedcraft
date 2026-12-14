@@ -92,6 +92,11 @@ async function inflateEntry(data, size) {
     return inflateRaw(data);
 }
 
+/** A jar entry's name in today's layout: before 1.21 the data folders were plural (data/minecraft/structures/,
+ *  tags/blocks/, tags/fluids/). Read under their 1.21 names, so every later step finds them where it looks. */
+const modernName = n => (n.startsWith('data/minecraft/')
+    ? n.replace(/^data\/minecraft\/structures\//, 'data/minecraft/structure/').replace(/^data\/minecraft\/tags\/(block|fluid)s\//, 'data/minecraft/tags/$1/') : n);
+
 /** Find the central directory (the zip's table of contents, at the end of the file) and list it. */
 async function listZip(readRange, size, sha1 = null) {
     // a jar jar-index.js knows (its URL names these exact bytes): only the runs of directory records that list WANTED files,
@@ -108,7 +113,7 @@ async function listZip(readRange, size, sha1 = null) {
                 while (p < cd.length) {
                     if (p + 46 > cd.length || cv.getUint32(p, true) !== 0x02014b50) throw new Error('not a directory record');
                     const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
-                    out.push({name: dec.decode(cd.subarray(p + 46, p + 46 + nl)), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
+                    out.push({name: modernName(dec.decode(cd.subarray(p + 46, p + 46 + nl))), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
                         size: cv.getUint32(p + 24, true), off: cv.getUint32(p + 42, true)});
                     p += 46 + nl + xl + cl;
                 }
@@ -129,7 +134,7 @@ async function listZip(readRange, size, sha1 = null) {
     const cd = await readRange(cdOff, cdOff + cdSize), cv = new DataView(cd.buffer, cd.byteOffset), dec = new TextDecoder(), out = [];
     for (let p = 0; p + 46 <= cd.length && cv.getUint32(p, true) === 0x02014b50;) {
         const nl = cv.getUint16(p + 28, true), xl = cv.getUint16(p + 30, true), cl = cv.getUint16(p + 32, true);
-        out.push({name: dec.decode(cd.subarray(p + 46, p + 46 + nl)), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
+        out.push({name: modernName(dec.decode(cd.subarray(p + 46, p + 46 + nl))), method: cv.getUint16(p + 10, true), csize: cv.getUint32(p + 20, true),
             size: cv.getUint32(p + 24, true), off: cv.getUint32(p + 42, true)});
         p += 46 + nl + xl + cl;
     }

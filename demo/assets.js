@@ -278,7 +278,7 @@ export async function compileAssets(src, {maxLayers = 2048, extraKeys = [], worl
     // slots -> weighted options -> quad ranges (flattened for the workers)
     const stateSlot0 = new Uint32Array(N), stateSlotN = new Uint8Array(N), slotOpt0 = [], slotOptN = [], slotTotal = [], optQ0 = [], optQN = [], optW = [];
     const stateOffset = new Uint8Array(N);   // Minecraft's OffsetType: 0 none, 1 XZ, 2 XYZ
-    const OFF_XYZ = /^minecraft:(short_grass|fern|bush|short_dry_grass|tall_dry_grass)$/;
+    const OFF_XYZ = /^minecraft:(short_grass|grass|fern|bush|short_dry_grass|tall_dry_grass)$/;
     const OFF_XZ = /^minecraft:(dandelion|poppy|blue_orchid|allium|azure_bluet|\w+_tulip|oxeye_daisy|cornflower|lily_of_the_valley|wither_rose|torchflower|open_eyeblossom|closed_eyeblossom|tall_grass|large_fern|sunflower|lilac|rose_bush|peony|pitcher_plant|bamboo|mangrove_propagule|pointed_dripstone|hanging_roots|firefly_bush|cactus_flower|wildflowers|leaf_litter)$/;
     const FLUID = {'minecraft:water': {type: 1, flag: 2}, 'minecraft:lava': {type: 2, flag: 4}};
     const SHADE = [0.6, 0.6, 1, 0.5, 0.8, 0.8];
