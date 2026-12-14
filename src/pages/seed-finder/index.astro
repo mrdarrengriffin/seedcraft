@@ -11,6 +11,7 @@ import ReserveSpace from '@/components/ReserveSpace.astro';
 import ModeTabs from '@/components/ModeTabs.astro';
 import Accordion from '@/components/Accordion.astro';
 import Steps from '@/components/Steps.astro';
+import Progress from '@/components/Progress.astro';
 // the presets are plain data (no game files): written into the page here, so they're there at the first paint
 import {PRESETS} from '../../../demo/seedfinder/query.js';
 import {PRESETS as MY_PRESETS} from '@/lib/my-seed';
@@ -132,7 +133,7 @@ const slug = 'seed-finder';
           <div><dt>Matches</dt><dd id="count">0</dd></div>
           <div class="wide"><dt>Resume from</dt><dd id="cursor">–</dd></div>
         </dl>
-        <p class="note" id="searchStatus" aria-live="polite"></p>
+        <Progress id="searchStatus" label="Seed search progress" />
       </section>
 
       <section class="panel stack" aria-labelledby="h-results" id="resultsPanel">
@@ -300,6 +301,7 @@ const slug = 'seed-finder';
   import {settleHeight} from '../../lib/reserve';
   import {miniMap, type MapPoint} from '../../lib/seed-finder-map';
   import {choiceAccordion} from '../../lib/accordion';
+  import {progressBar, type Step} from '../../lib/progress';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
   const load = (u: string) => import(/* @vite-ignore */ u);
   main();
@@ -535,11 +537,12 @@ const slug = 'seed-finder';
     if (basePack) pack = typedPack();
     info = null; workers.forEach(w => w.terminate()); workers = []; writeLink();
   };
+  let dataHook: ((t: string) => void) | null = null;   // the search's bar, while a search waits for the data
   function ensureData(): Promise<any> {
     if (pack && packFor === version) return Promise.resolve(pack);
     if (loading) return loading;
     const want = version;
-    const status = (t: string) => { $('dataStatus').textContent = t; };
+    const status = (t: string) => { $('dataStatus').textContent = t; dataHook?.(t); };
     loading = new Promise((resolve, reject) => {
       let done = false;
       const ready = (files: Map<string, Uint8Array>, v: string) => {
@@ -549,7 +552,7 @@ const slug = 'seed-finder';
         const bad = X.unsupportedWorldgen(files, json, {legacy: true});
         const gv = X.worldgenVersionOf(json, files);
         done = true;
-        if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }
+        if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick another version.`); reject(new Error(bad)); return; }
         basePack = X.packWorldgen(files); pack = typedPack(); packFor = want;
         status(`Game data: ${v} (world generation ${gv}), read in your browser from Mojang.`);
         resolve(pack);
@@ -584,21 +587,33 @@ const slug = 'seed-finder';
   const fmtRate = (r: number) => r >= 1e9 ? (r / 1e9).toFixed(1) + ' billion/s' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million/s' : nf.format(Math.round(r)) + '/s';
   const fmtBig = (r: number) => r >= 1e12 ? (r / 1e12).toFixed(2) + ' trillion' : r >= 1e9 ? (r / 1e9).toFixed(2) + ' billion' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million' : nf.format(Math.round(r));
 
+  // the search's status line: one bar for a search (the game data's bytes, the workers starting, then the search: it has no
+  // end to count towards (it runs until stopped or 200 matches), so a chunk slides in its step; the speed and seeds checked
+  // are counted beside the results), the text alone otherwise. Steps already done (data read, workers running) are left
+  // out. Usual times: a desktop, first visit (data 0.4 s on a fast line, workers 0.7 s)
+  const searchBar = progressBar($('searchStatus'));
+  const SEARCH: Step[] = [
+    {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 1000},
+    {name: 'Starting workers', short: 'Workers', colour: 'purple', ms: 700},
+    {name: 'Searching', colour: 'green'},
+  ];
   async function startSearch() {
     if (run) return;
     const probs = Q.problems(query);
-    if (probs.length) { $('searchStatus').textContent = probs.join(' '); return; }
+    if (probs.length) { searchBar.idle(probs.join(' ')); return; }
     const from = parseFrom(($('from') as HTMLInputElement).value);
-    if (from === null) { $('searchStatus').textContent = 'The start seed must be a whole number.'; return; }
+    if (from === null) { searchBar.idle('The start seed must be a whole number.'); return; }
     const me = run = {stop: false, families: [] as any[], cursor: lowerOf(from), firstU: upperOf(from), inflight: new Map(), checked: 0, t0: performance.now(), hist: [] as number[][], results: 0, nextId: 1, lowerN: 2048, upperN: 64};
     ($('go') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
-    $('searchStatus').textContent = 'Loading the game data…';
-    try { await ensureData(); $('searchStatus').textContent = 'Starting workers…'; await startWorkers(); }
-    catch (e: any) { stopSearch('error'); $('searchStatus').textContent = 'Could not start: ' + (e?.message ?? e); return; }
+    searchBar.start(SEARCH.filter((s, i) => i === 2 || (i === 0 ? !(pack && packFor === version) : workers.length !== threads)));
+    dataHook = t => { if (run === me) searchBar.loading(SEARCH[0].name, t); };
+    try { await ensureData(); searchBar.at(SEARCH[1].name); await startWorkers(); }
+    catch (e: any) { stopSearch('error'); searchBar.idle('Could not start: ' + (e?.message ?? e), true); return; }
+    finally { dataHook = null; }
     if (me.stop) return;
     await Promise.all(workers.map(w => new Promise<void>(res => { w.onmessage = () => res(); w.postMessage({op: 'query', q: query}); })));
     if (me.stop) return;
-    $('searchStatus').textContent = 'Searching…';
+    searchBar.at(SEARCH[2].name);
     // the first family starts at the start seed's upper bits
     me.families.push({L: me.cursor, u: me.firstU, retry: [], pending: 0}); me.cursor = (me.cursor + 1) % TWO48;
     me.lowerPending = false;
@@ -626,7 +641,7 @@ const slug = 'seed-finder';
   }
   function onDone(me: any, w: Worker, m: any) {
     if (me !== run || me.stop) return;
-    if (m.op === 'error') { stopSearch('error'); $('searchStatus').textContent = 'A worker failed: ' + m.error.split('\n')[0]; return; }
+    if (m.op === 'error') { stopSearch('error'); searchBar.idle('A worker failed: ' + m.error.split('\n')[0], true); return; }
     const job = me.inflight.get(m.id); me.inflight.delete(m.id);
     if (!job) return;
     if (job.kind === 'lower') {
@@ -689,12 +704,12 @@ const slug = 'seed-finder';
     // a running job can't be interrupted: start fresh workers next time (they keep their data)
     workers.forEach(w => { w.onmessage = null; w.terminate(); }); workers = [];
     ($('go') as HTMLButtonElement).disabled = false; ($('stop') as HTMLButtonElement).disabled = true;
-    $('searchStatus').textContent = `Stopped. Searching again carries on from seed ${$('cursor').textContent}.`;
+    searchBar.idle(`Stopped. Searching again carries on from seed ${$('cursor').textContent}.`);
   }
   $('go').onclick = () => { clearResults(); startSearch(); };
   $('stop').onclick = () => stopSearch('stopped');
   addEventListener('pagehide', () => { if (run) track('Seed search', {found: bucket(run.results, [1, 5, 20, 100]), ended: 'left'}); });
-  $('share').onclick = async () => { writeLink(); try { await navigator.clipboard.writeText(location.href); $('searchStatus').textContent = 'Link copied.'; } catch { $('searchStatus').textContent = 'Copy the address bar to share this search.'; } };
+  $('share').onclick = async () => { writeLink(); try { await navigator.clipboard.writeText(location.href); if (!run) searchBar.idle('Link copied.'); } catch { if (!run) searchBar.idle('Copy the address bar to share this search.'); } };
 
   // ---- results
   const seen = new Set<string>(), MAX_RESULTS = 200;
@@ -724,7 +739,7 @@ const slug = 'seed-finder';
   function addResult(me: any, r: any) {
     if (seen.has(r.seed) || seen.size >= MAX_RESULTS) return;
     seen.add(r.seed); me.results++;
-    if (seen.size >= MAX_RESULTS) setTimeout(() => { if (run === me) { stopSearch('limit'); $('searchStatus').textContent = `Stopped at ${MAX_RESULTS} matches. Search again to carry on from seed ${$('cursor').textContent}.`; } });
+    if (seen.size >= MAX_RESULTS) setTimeout(() => { if (run === me) { stopSearch('limit'); searchBar.idle(`Stopped at ${MAX_RESULTS} matches. Search again to carry on from seed ${$('cursor').textContent}.`); } });
     $('count').textContent = nf.format(seen.size); $('noResults').hidden = true;
     const ow = r.items.find((i: any) => i.dim === 'overworld');
     const pts: MapPoint[] = [{x: r.spawn[0], z: r.spawn[1], kind: 'spawn', label: 'Spawn'}];

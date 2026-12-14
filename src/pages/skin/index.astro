@@ -5,12 +5,13 @@
 // The model is src/lib/skin3d.ts, shared with the Player lookup. State in the hash: #name=… | #tex=<hash> | #default=wide/steve,
 // plus pose, bg, arms and anim.
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 import {toolBySlug} from '@/data/tools';
 
 const slug = 'skin';
 const tool = toolBySlug(slug);
 ---
-<Site
+<Site about="About skins"
   ogTitle="3D skin viewer · Seedcraft"
   tool={slug}
 >
@@ -50,7 +51,7 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+  <Progress id="status" class="panel status" textClass="" label="Skin loading progress" hidden />
 
   <div class="main">
     <section class="stage-wrap" aria-label="3D view">
@@ -193,15 +194,14 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <section class="panel about" aria-labelledby="aboutTitle">
-    <h2 id="aboutTitle">About skins</h2>
+  <div class="about" slot="about">
     <dl>
       <dt>Where do Steve and Alex come from?</dt>
       <dd>The game's own default skins (Steve, Alex, Ari, Efe, Kai, Makena, Noor, Sunny and Zuri) are read in your browser from Mojang's game files, the same way the <a href="/explorer/">Explorer</a> reads its textures. Seedcraft never stores or hosts them.</dd>
       <dt>Can I look up a player's UUID too?</dt>
       <dd>Yes: the <a href="/player/">Player lookup</a> shows a player's UUID, skin, cape and a command for their head.</dd>
     </dl>
-  </section>
+  </div>
 </Site>
 
 <style>
@@ -276,13 +276,14 @@ const tool = toolBySlug(slug);
   .inset { position: relative; height: 260px; border: 1px solid var(--border); border-radius: var(--radius); background: radial-gradient(ellipse at 50% 40%, #2a313b, var(--sunken) 70%); }
   #inset { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 
-  .about dl { margin: var(--s3) 0 0; display: grid; gap: var(--s1); max-width: 75ch; }
+  .about dl { margin: 0; display: grid; gap: var(--s1); }
   .about dt { color: var(--text-strong); font-weight: 600; margin-top: var(--s2); }
   .about dd { margin: 0; color: var(--text-muted); }
 </style>
 
 <script>
   import {SkinViewer, normaliseSkin, skinParts, boxFaces, type Pose, type PartName} from '../../lib/skin3d';
+  import {progressBar} from '../../lib/progress';
   import {loadDefault, defaultFor, defaultLabel, DEFAULT_IDS, isDefaultId} from '../../lib/game-skins';
   import {track} from '../../lib/track';
 
@@ -293,11 +294,20 @@ const tool = toolBySlug(slug);
 
   // progress that's over within a moment (a skin already in this browser's cache) never shows, so the page doesn't jump down and
   // back for it; errors, and progress that takes a while, show as before
+  // while working ('busy', or 'load' for the game-file reader's messages, which fill the bar when they name their bytes) the
+  // panel has a one-step bar: a chunk slides while nothing is counted. A job's later messages retitle the same bar, so it
+  // never starts over
   let sayTimer = 0;
-  function say(text: string, kind: 'info' | 'error' = 'info') {
+  const bar = progressBar(status);
+  function say(text: string, kind: 'info' | 'error' | 'busy' | 'load' = 'info') {
     clearTimeout(sayTimer);
-    const show = () => { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; };
-    if (text && kind === 'info' && status.hidden) sayTimer = window.setTimeout(show, 400); else show();
+    const show = () => {
+      if (kind === 'busy') { if (bar.working) bar.at(0, text); else bar.busy(text); }
+      else if (kind === 'load') { if (!bar.working) bar.busy('Reading the game files from Mojang'); bar.loading(0, text); }
+      else bar.idle(text);
+      status.dataset.kind = kind; status.hidden = !text;
+    };
+    if (text && kind !== 'error' && status.hidden) sayTimer = window.setTimeout(show, 400); else show();
   }
 
   // ---- the 3D view ----
@@ -376,7 +386,7 @@ const tool = toolBySlug(slug);
   async function loadName(q: string) {
     q = q.trim(); if (!q) return;
     const n = ++seq;
-    say(`Looking up ${q}…`);
+    say(`Looking up ${q}…`, 'busy');
     try {
       const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();
       if (n !== seq) return;
@@ -387,8 +397,8 @@ const tool = toolBySlug(slug);
         src = {kind: 'name', key: j.name, title: j.name, base: j.name, blob: await fetchBlob(j.skin.url), arms: j.skin.model};
       } else {
         const id = defaultFor(j.rawId);
-        say(`${j.name} uses a default skin. Reading it from Mojang's game files…`);
-        src = {kind: 'name', key: j.name, title: `${j.name} · default skin: ${defaultLabel(id)}`, base: j.name, blob: new Blob([await loadDefault(id, m => say(m))], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'};
+        say(`Reading ${j.name}'s default skin from Mojang`, 'busy');
+        src = {kind: 'name', key: j.name, title: `${j.name} · default skin: ${defaultLabel(id)}`, base: j.name, blob: new Blob([await loadDefault(id, m => say(m, 'load'))], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'};
       }
       if (n !== seq) return;
       await use(src);
@@ -413,7 +423,7 @@ const tool = toolBySlug(slug);
     if (!m) { say('That isn\'t a textures.minecraft.net skin link. It looks like https://textures.minecraft.net/texture/ followed by a long code.', 'error'); return; }
     const hashId = m[1].toLowerCase(), n = ++seq;
     $<HTMLInputElement>('tex').value = `https://textures.minecraft.net/texture/${hashId}`;
-    say('Loading the skin from Mojang…');
+    say('Loading the skin from Mojang…', 'busy');
     try {
       const blob = await fetchBlob(`https://textures.minecraft.net/texture/${hashId}`);
       if (n !== seq) return;
@@ -436,9 +446,9 @@ const tool = toolBySlug(slug);
   async function loadDefaultSkin(id: string, quiet = false) {
     if (!isDefaultId(id)) id = 'wide/steve';
     const n = ++seq;
-    say(`Reading ${defaultLabel(id)} from Mojang's game files…`);
+    say(`Reading ${defaultLabel(id)} from Mojang's game files…`, 'busy');
     try {
-      const bytes = await loadDefault(id, m => { if (n === seq) say(m); });
+      const bytes = await loadDefault(id, m => { if (n === seq) say(m, 'load'); });
       if (n !== seq) return;
       viewer?.setCape(null); capeOn(false);
       const name = id.split('/')[1];
@@ -470,7 +480,7 @@ const tool = toolBySlug(slug);
   async function ensureWings() {
     if (!viewer || viewer.hasWings) return;
     elytraLoading ??= (async () => {
-      try { viewer!.setElytraTexture(await createImageBitmap(new Blob([await loadDefault('elytra', m => say(m))], {type: 'image/png'}))); say(''); }
+      try { viewer!.setElytraTexture(await createImageBitmap(new Blob([await loadDefault('elytra', m => say(m, 'load'))], {type: 'image/png'}))); say(''); }
       catch { say('The elytra texture couldn\'t be read from Mojang just now.', 'error'); elytraLoading = null; }
     })();
     await elytraLoading;

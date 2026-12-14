@@ -5,7 +5,7 @@ import Site from '@/layouts/Site.astro';
 
 const slug = 'nether-portal';
 ---
-<Site
+<Site about="How portals pick where you land"
   ogTitle="Nether portal calculator · Seedcraft"
   tool={slug}
 >
@@ -58,8 +58,7 @@ const slug = 'nether-portal';
     <div class="diagram"><svg id="map" role="img" aria-label="Top-down map of the portals and their links"></svg></div>
   </section>
 
-  <section class="panel about">
-    <h2>How portals pick where you land</h2>
+  <div class="about" slot="about">
     <p>Going into the Nether, your X and Z are divided by 8; coming out, they're multiplied by 8. Y stays the same. The game
       then looks for portal blocks in a square around that point: 16 blocks either way in the Nether, 128 in the Overworld
       (the same distance once scaled), at any height. The closest portal block in a straight 3D line wins; on a tie, the lower
@@ -70,7 +69,7 @@ const slug = 'nether-portal';
     <p class="note">This follows the search as minecraft.wiki describes it for Java Edition 1.21 and later
       (<code>PortalForcer</code>). It wasn't checked against the decompiled 26.3 code, which wasn't to hand. It ignores the world
       border (portals more than 29,999,984 blocks out) and assumes default dimension settings.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
@@ -114,7 +113,6 @@ const slug = 'nether-portal';
   .key { display: inline-block; width: 10px; height: 10px; vertical-align: middle; margin: 0 2px 0 var(--s1); }
   .key.ow { border: 2px solid #5fb85f; border-radius: 50%; }
   .key.ne { background: #d9534f; }
-  .about p { max-width: 75ch; }
 </style>
 
 <script>

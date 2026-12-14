@@ -4,8 +4,18 @@
 // generator, in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
 import Site from '@/layouts/Site.astro';
 import {EXACT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
+import type {Step} from '@/lib/progress';
 
 const slug = 'spawn';
+// one bar for a lookup: the game data (left out when it's already here), the strongholds (after the climate search, a
+// moment), then the spawn chunk (after the structure templates, which are nearly always read by then). Usual times: a
+// desktop, first visit (data 1.2 s on a fast line, strongholds 1.4 s, spawn chunk 0.8 s)
+const STEPS: Step[] = [
+  {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000},
+  {name: 'Placing strongholds', short: 'Strongholds', colour: 'pink', ms: 1400},
+  {name: 'Generating the spawn chunk', short: 'Spawn chunk', colour: 'green', ms: 800},
+];
 ---
 <Site
   ogTitle="Spawn and strongholds · Seedcraft"
@@ -25,7 +35,7 @@ const slug = 'spawn';
       <label class="field"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <button class="btn primary" type="submit">Show</button>
     </form>
-    <p id="status" class="note" aria-live="polite">Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+    <Progress id="status" label="Spawn and strongholds progress" steps={STEPS} text="Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache." />
   </section>
 
   <nav class="jump row" aria-label="On this page">
@@ -204,6 +214,7 @@ const slug = 'spawn';
   import {versionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
   import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
+  import {progressBar} from '@/lib/progress';
 
   // ---- the engine (loaded at run time from /demo/, never bundled) ----
   const load = (u: string) => import(/* @vite-ignore */ u);
@@ -256,8 +267,12 @@ const slug = 'spawn';
   let seed: string | null = null, ringsDone = false, rings: Ring[] | null = null, spawn: Spawn | null = null, origin: Spawn['origin'] | null = null;
   let gateways: Gateway[] = [];
   let worker: any = null, api: any = null, ask = 0, havePack = false, haveTemplates = false;
-  const status = $('status');
-  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
+  // the status line: one bar for a lookup (STEPS: the game data's bytes, strongholds placed of 128, the spawn chunk), the
+  // text alone when done. The loader's messages drive the data step until the worldgen data is here
+  const status = progressBar($('status')), STEPS = status.own;   // the steps from the frontmatter
+  const begin = () => status.start(havePack ? STEPS.slice(1) : STEPS);
+  const setStatus = (t: string, warn = false) => status.idle(t, warn);
+
 
   async function engine() {
     if (!api) {
@@ -272,7 +287,8 @@ const slug = 'spawn';
     if (dataFor === state.version) return;
     dataFor = state.version; havePack = haveTemplates = false;
     const v = state.version;
-    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !haveTemplates) setStatus(t); },
+    if (!status.working) begin();
+    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !havePack) status.loading(STEPS[0].name, t); },
       onPack: (pack: unknown, info: {templates: boolean; id: string}) => {
         if (dataFor !== v) return;
         worker.data(pack, info.templates);
@@ -292,25 +308,27 @@ const slug = 'spawn';
     if (!seed || !havePack) return;
     const my = ask, s = seed;
     try {
+      if (!status.working && (!origin || !ringsDone || !spawn)) begin();
       if (!origin) {
+        status.at(STEPS[1].name, 'Finding the spawn area');
         const r = await worker.ask({op: 'origin', seed: s});
         if (my !== ask) return;
         origin = r.origin; drawSpawn();
       }
       if (!ringsDone) {
-        setStatus('Placing the 128 strongholds…');
+        status.at(STEPS[1].name, 'Placing strongholds 0 of 128', 0, 128);
         const r = await worker.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
           if (my !== ask) return;
           rings = p.rings; drawRings(); drawEye();
-          setStatus(`Placing the 128 strongholds… ${p.rings.length} done`);
+          status.at(STEPS[1].name, `Placing strongholds ${p.rings.length} of 128`, p.rings.length, 128);
         });
         if (my !== ask) return;
         rings = r.rings; ringsDone = true; drawRings(); drawEye();
       }
       if (!spawn) {
-        if (!haveTemplates) { setStatus('Strongholds done. Reading the structure templates for the exact spawn block…'); return; }
-        setStatus('Generating the spawn chunk (terrain, caves, trees and buildings)…');
-        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) setStatus(`No dry land in the spawn chunk: trying chunk ${p.i + 1} of 121…`); });
+        if (!haveTemplates) { status.at(STEPS[2].name, 'Reading the structure templates'); return; }
+        status.at(STEPS[2].name, STEPS[2].name);
+        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) status.at(STEPS[2].name, `No dry land: trying chunk ${p.i + 1} of 121`); });
         if (my !== ask) return;
         spawn = r.spawn; origin = spawn!.origin; drawSpawn();
         if (state.fromX === '' && state.fromZ === '') drawRings();
@@ -329,7 +347,7 @@ const slug = 'spawn';
     if (!state.seedText) { seed = null; return; }
     parseSeed ??= await loadParseSeed();
     const s = parseSeed(state.seedText).seed;
-    if (s !== seed) { seed = s; rings = null; ringsDone = false; spawn = null; origin = null; state.selected = 0; ask++; }
+    if (s !== seed) { seed = s; rings = null; ringsDone = false; spawn = null; origin = null; state.selected = 0; ask++; begin(); }
     const gw = await load('/demo/spawn.js');
     gateways = gw.gatewayOrder(seed).order;
     drawSpawn(); drawRings(); drawEnd(); drawEye();
@@ -581,6 +599,8 @@ const slug = 'spawn';
   $('version').addEventListener('change', e => {
     state.version = versionFrom((e.target as HTMLSelectElement).value);
     rings = null; ringsDone = false; spawn = null; origin = null; ask++; writeUrl();
+    if (dataFor !== state.version) havePack = false;   // that version's data is still to read: the bar includes it
+    if (seed) begin();
     if (seed) setSeed(state.seedText);
   });
   drawSpawn(); drawRings(); drawEnd(); drawEye();

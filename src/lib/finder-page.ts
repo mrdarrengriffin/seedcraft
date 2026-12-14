@@ -4,6 +4,14 @@
 import type {Structure, Variant, Dim} from '../data/structures';
 import {loadParseSeed} from './engine';
 import {track} from './track';
+import {progressBar, type Step} from './progress';
+
+// one bar for a search: the game data (left out once it's here), then the search itself (one worker job: it fills at its
+// usual pace). Usual times: a desktop, first visit (data 0.4 s on a fast line, a village search 0.3 s)
+const STEPS: Step[] = [
+    {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 1000},
+    {name: 'Searching', colour: 'green', ms: 500},
+];
 
 interface Start { id: string; x: number; y: number; z: number; lx: number; lz: number; cx: number; cz: number; d: number; info?: Record<string, string> | null }
 interface FinderApi {
@@ -30,7 +38,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
     const form = $<HTMLFormElement>('form', root), seedIn = $<HTMLInputElement>('[name=seed]', root), verIn = $<HTMLSelectElement>('[name=v]', root);
     const dimIn = root.querySelector<HTMLSelectElement>('[name=dim]'), typeIn = root.querySelector<HTMLSelectElement>('[name=type]');
     const xIn = $<HTMLInputElement>('[name=x]', root), zIn = $<HTMLInputElement>('[name=z]', root), nIn = $<HTMLSelectElement>('[name=n]', root);
-    const status = $('.f-status', root), list = $<HTMLOListElement>('.f-results', root), loc = $('.f-locate', root), btn = $<HTMLButtonElement>('button[type=submit]', root);
+    const status = progressBar($('.f-status', root)), list = $<HTMLOListElement>('.f-results', root), loc = $('.f-locate', root), btn = $<HTMLButtonElement>('button[type=submit]', root);
 
     // where the search runs: the page's own dimension, or another one the structure is also in (ruined portals: the Nether)
     const target = () => {
@@ -68,7 +76,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
     dimIn?.addEventListener('change', () => { fillTypes(); save(); });
 
     // ---- the search
-    let pool: InstanceType<FinderApi['FinderPool']> | null = null, poolKey = '', token = 0;
+    let pool: InstanceType<FinderApi['FinderPool']> | null = null, poolKey = '', token = 0, loadedFor = '';
     const filterOf = (t: ReturnType<typeof target>): {ids?: string[]; field?: string; re?: string} => {
         const v = fixed ?? t.variants.find(x => x.key === typeIn?.value);
         if (!v) return {ids: t.ids};
@@ -95,13 +103,15 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
         btn.disabled = true; list.innerHTML = ''; loc.textContent = '';
         try {
             const parseSeed = await loadParseSeed(), ps = parseSeed(seedIn.value);
-            if (ps.random || !seedIn.value.trim()) { status.textContent = 'Type a seed first (the number or text from your world\'s settings, or F3 / /seed in the game).'; return; }
+            if (ps.random || !seedIn.value.trim()) { status.idle('Type a seed first (the number or text from your world\'s settings, or F3 / /seed in the game).'); return; }
             const seed = ps.seed, t = target(), x = Math.round(Number(xIn.value) || 0), z = Math.round(Number(zIn.value) || 0), n = Number(nIn.value) || 10;
             const api = await loadApi();
-            const data = await api.loadFinderData({version: verIn.value, onProgress: m => { if (my === token) status.textContent = m; }});
+            status.start(loadedFor === verIn.value ? STEPS.slice(1) : STEPS);
+            const data = await api.loadFinderData({version: verIn.value, onProgress: m => { if (my === token) status.loading(STEPS[0].name, m); }});
+            loadedFor = verIn.value;
             if (my !== token) return;
             if (poolKey !== data.id) { pool?.terminate(); pool = new api.FinderPool(data.pack); poolKey = data.id; }
-            status.textContent = `Searching ${seedIn.value.trim() === seed ? 'seed ' + seed : `“${seedIn.value.trim()}” (seed ${seed})`} in Minecraft ${data.id}…`;
+            status.at(STEPS[1].name, `Searching ${seedIn.value.trim() === seed ? 'seed ' + seed : `“${seedIn.value.trim()}” (seed ${seed})`} in Minecraft ${data.id}…`);
             const t0 = performance.now(), filter = filterOf(t);
             const locArg = typeIn && typeIn.value !== 'any' ? (filter.field ? null : filter.ids!.length === 1 ? filter.ids![0] : null) : fixed ? null : (t.dim === s.dim ? s.locate : t.ids.length === 1 ? t.ids[0] : null);
             const [near, game] = await Promise.all([
@@ -112,8 +122,8 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
             show(near.starts, t, {seed, x, z, dim: t.dim, version: data.id});
             track('Structure find', {structure: s.slug, result: near.starts.length ? 'found' : 'none', dim: t.dim});
             const secs = ((performance.now() - t0) / 1000).toFixed(1);
-            status.textContent = near.starts.length ? `The ${near.starts.length === 1 ? 'nearest' : near.starts.length + ' nearest'} to X ${fmt(x)}, Z ${fmt(z)} in seed ${seed} (Minecraft ${data.id}), found in ${secs} s.`
-                : `None within ${fmt(near.reach)} blocks of X ${fmt(x)}, Z ${fmt(z)}.`;
+            status.idle(near.starts.length ? `The ${near.starts.length === 1 ? 'nearest' : near.starts.length + ' nearest'} to X ${fmt(x)}, Z ${fmt(z)} in seed ${seed} (Minecraft ${data.id}), found in ${secs} s.`
+                : `None within ${fmt(near.reach)} blocks of X ${fmt(x)}, Z ${fmt(z)}.`);
             if (game === undefined) loc.textContent = fixed ? 'In the game, /locate can\'t ask for this one (only the start\'s pieces show it).' : locArg === null && typeIn?.value !== 'any' ? 'In the game, /locate can\'t ask for this kind on its own.' : '';
             else if (game === null) loc.textContent = `In the game, /locate structure ${locArg} finds nothing within its search range from here.`;
             else loc.innerHTML = `In the game, <code>/locate structure ${esc(locArg!)}</code> from here answers <strong>${game.pos[0]}, ~, ${game.pos[1]}</strong> (${fmt(game.dist)} blocks away): the corner of the chunk the structure starts in.`
@@ -122,7 +132,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
             if (my !== token) return;
             console.error(e);
             track('Structure find', {structure: s.slug, result: 'error'});
-            status.textContent = `Couldn't search: ${(e as Error).message}. The game data comes from Mojang's servers; check your connection and try again.`;
+            status.idle(`Couldn't search: ${(e as Error).message}. The game data comes from Mojang's servers; check your connection and try again.`, true);
         } finally { if (my === token) btn.disabled = false; }
     }
 

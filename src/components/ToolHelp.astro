@@ -1,27 +1,50 @@
 ---
-// Below every tool (Site.astro adds it on the tool's own page): "How to use it", the questions (the same text as the page's
-// FAQPage JSON-LD, so it must stay visible) and a row of related tools. Content: src/data/help.ts.
+// Below every tool (Site.astro adds it on the tool's own page): one "How it works" line that says what's inside ("4 steps ·
+// 4 questions · 4 related tools"), folded until opened (the shared Accordion, a <details>), opening into the page's own notes
+// (the `about` slot, titled `about`), "How to use it", each question as its own fold, and a row of related tools.
+// Folded, the text is still in the page: search engines read it and Ctrl+F finds it (and opens the folds). The questions are
+// the same text as the page's FAQPage JSON-LD (Site.astro), so they must stay in the page. Content: src/data/help.ts.
+import Accordion from './Accordion.astro';
 import ToolCard from './ToolCard.astro';
 import {toolBySlug, type Tool} from '../data/tools';
 import type {ToolHelp} from '../data/help';
 
-interface Props { help: ToolHelp }
-const {help} = Astro.props;
+interface Props {
+  help: ToolHelp;
+  /** The title of the page's own notes ("How note blocks work"), given in the `about` slot; shown first inside the fold. */
+  about?: string;
+}
+const {help, about} = Astro.props;
 const related = help.related.map(toolBySlug).filter((t): t is Tool => !!t && t.live);
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const now = [
+  about,
+  help.howTo.length > 0 && plural(help.howTo.length, 'step', 'steps'),
+  help.faq.length > 0 && plural(help.faq.length, 'question', 'questions'),
+  related.length > 0 && plural(related.length, 'related tool', 'related tools'),
+].filter(Boolean).join(' · ');
 ---
-<div class="tool-help">
-  {(help.howTo.length > 0 || help.faq.length > 0) && <div class="th-cols">
-    {help.howTo.length > 0 && <section class="panel" aria-labelledby="howto-h">
-      <h2 id="howto-h">How to use it</h2>
-      <ol class="th-steps">{help.howTo.map(s => <li>{s}</li>)}</ol>
+{now && <div class="tool-help">
+  <Accordion title="How it works" level={2} now={now} class="th-fold">
+    <div class="th-body">
+    {about && <section class="th-about" aria-labelledby="th-about-h">
+      <h3 id="th-about-h">{about}</h3>
+      <slot name="about" />
     </section>}
-    {help.faq.length > 0 && <section class="panel" aria-labelledby="faq-h">
-      <h2 id="faq-h">Questions</h2>
-      <dl class="th-faq">{help.faq.map(([q, a]) => <><dt>{q}</dt><dd>{a}</dd></>)}</dl>
-    </section>}
-  </div>}
-  {related.length > 0 && <nav class="th-related" aria-labelledby="related-h">
-    <h2 id="related-h">Related tools</h2>
-    <div class="grid">{related.map(t => <ToolCard tool={t} />)}</div>
-  </nav>}
-</div>
+    {(help.howTo.length > 0 || help.faq.length > 0) && <div class="th-cols">
+      {help.howTo.length > 0 && <section class="stack" aria-labelledby="howto-h">
+        <h3 id="howto-h">How to use it</h3>
+        <ol class="th-steps">{help.howTo.map(s => <li>{s}</li>)}</ol>
+      </section>}
+      {help.faq.length > 0 && <section class="stack" aria-labelledby="faq-h">
+        <h3 id="faq-h">Questions</h3>
+        <div class="th-faq">{help.faq.map(([q, a]) => <Accordion title={q} class="th-q"><p>{a}</p></Accordion>)}</div>
+      </section>}
+    </div>}
+    {related.length > 0 && <nav class="th-related" aria-labelledby="related-h">
+      <h3 id="related-h">Related tools</h3>
+      <div class="grid">{related.map(t => <ToolCard tool={t} />)}</div>
+    </nav>}
+    </div>
+  </Accordion>
+</div>}

@@ -115,6 +115,14 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
     Ctrl+F work; printing shows the body); `quiet` for long small print folded under a muted line.
   - `Steps.astro` (+ `src/lib/steps.ts`): a chain of steps on a numbered line from a start, each a card headed by a plain
     sentence that opens to edit it, with add and remove; `drawSteps()` keeps the focus through a redraw.
+  - `Progress.astro` (+ `src/lib/progress.ts`): one game-style bar (a boss bar) per job that never starts over: a coloured
+    chunk per step (the boss bar's colours), each as wide as the step's usual time (`ms`, measured), steps to come dim. The
+    current step's name and counts are centred above it in the pixel font, the steps' names in a row under it. `start(steps)`,
+    `at(step, title, done, total)` (fills from real counts; a step without counts fills at its usual pace and never ends on
+    its own), `loading(step, message)` (a game-data loader's MB), `note()`, `idle(text)`. One step: the full width, no names,
+    the percentage in the title; `busy(title)` for work that can't know its length (a sliding chunk, still under reduced
+    motion). Leave out steps already done (cached data). `role="progressbar"` with `aria-valuetext`; `createProgress()` for
+    markup a page draws.
 
 ### Cloudflare Worker (`worker/`)
 
@@ -258,7 +266,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
 | `src/layouts/Site.astro` | Shared head, top bar, footer |
 | `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
-| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain |
+| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress bar |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
 | `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
 | `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |

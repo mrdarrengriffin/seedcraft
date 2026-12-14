@@ -12,7 +12,7 @@
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
      .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
-     .tool-help       how to use it, questions and related tools, below each tool (ToolHelp.astro, src/data/help.ts)
+     .tool-help       the "How it works" fold below each tool: notes, steps, questions, related tools (ToolHelp.astro, src/data/help.ts)
    Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
@@ -143,14 +143,45 @@ button.site-brand { border: 0; background: none; font: inherit; cursor: pointer;
 
 /* the tools menu's styles are in src/components/ToolsMenu.astro (the Explorer uses it too) */
 
-/* ---- footer (src/layouts/Site.astro) ---- */
-.site-foot { flex: none; margin-top: var(--s12); padding: var(--s6) 0 calc(var(--s6) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border);
+/* ---- footer (src/components/SiteFooter.astro): a site map; on a phone each column is an Accordion folded to one line ---- */
+.site-foot { flex: none; margin-top: var(--s12); border-top: 1px solid var(--border);
   background: var(--sunken); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
-.site-foot .wrap { display: flex; flex-direction: column; gap: var(--s3); }
-.site-foot .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
-.site-foot nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
-.site-foot a { color: var(--text-muted); }
-.site-foot a:hover { color: var(--text-strong); }
+.nf-top { display: grid; gap: var(--s6); grid-template-columns: minmax(0, 1fr); padding: var(--s8) 0 var(--s6); }
+@media (min-width: 900px) { .nf-top { grid-template-columns: 260px minmax(0, 1fr); } }
+.nf-brand { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+.nf-logo { display: flex; align-items: center; gap: var(--s2); }
+/* the latest release: plain text like the lines around it (no box), its first line with the green dot, the title under it */
+.nf-ver { display: flex; flex-direction: column; }
+.nf-ver-top { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); font-weight: 600; }
+.nf-ver-title { color: var(--text-muted); }
+.nf-ver:hover .nf-ver-top, .nf-ver:hover .nf-ver-title { color: var(--text-strong); text-decoration: underline; }
+.nf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hover); flex: none; }
+.nf-cols { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 600px) { .nf-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .nf-cols { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+/* a column: the Accordion without its panel; wider than a phone, its title is a plain heading (no caret, always open) */
+.acc.nf-col { padding: 0; gap: 0; background: none; border: 0; border-radius: 0; }
+.panel.nf-col + .panel.nf-col { margin-top: 0; }
+.acc.nf-col > summary { cursor: default; margin-bottom: var(--s2); }
+.acc.nf-col > summary::before { display: none; }
+.acc.nf-col .acc-title { color: var(--text-strong); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+html.mc-font .acc.nf-col .acc-title { font-family: inherit; font-size: var(--fs-meta); font-weight: 600; text-shadow: none; }
+.nf-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.site-foot a { color: var(--text-muted); text-decoration: none; }
+.site-foot a:hover { color: var(--text-strong); text-decoration: underline; }
+.site-foot .nf-logo, .site-foot .nf-logo:hover { color: var(--text-strong); text-decoration: none; }
+@media (max-width: 599px) {
+  .nf-cols { gap: 0; }
+  .acc.nf-col { border-top: 1px solid var(--border); }
+  .acc.nf-col > summary { cursor: pointer; flex-wrap: nowrap; justify-content: space-between; align-items: center; min-height: 44px; margin: 0; }
+  .acc.nf-col > summary::after { content: ""; width: 6px; height: 6px; flex: none; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .acc.nf-col[open] > summary::after { transform: rotate(-135deg); }
+  .nf-col ul { padding-bottom: var(--s3); }
+  .nf-col a { display: block; padding: 6px 0; }
+}
+.nf-legal { border-top: 1px solid var(--border); padding: var(--s4) 0 calc(var(--s4) + env(safe-area-inset-bottom)); }
+.nf-legal .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
+.nf-legal .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
 
 /* ---- cards (the landing page's tool grid; tool pages may reuse them) ---- */
 .grid { display: grid; grid-template-columns: 1fr; gap: var(--s2); }
@@ -173,17 +204,28 @@ a.card:hover .name { color: var(--focus); }
 .card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
 .card.soon .icon { border-style: solid; }
 
-/* ---- help below a tool (src/components/ToolHelp.astro): how to use it, questions, related tools ---- */
-.tool-help { margin-top: var(--s8); display: flex; flex-direction: column; gap: var(--s4); }
-.tool-help .panel + .panel { margin-top: 0; }
+/* ---- help below a tool (src/components/ToolHelp.astro): one "How it works" fold (Accordion.astro) holding the page's own
+   notes, how to use it, the questions (each its own fold) and related tools ---- */
+.tool-help { margin-top: var(--s8); }
+/* a <details> lays its body out in one box of its own, so the body's parts are spaced by .th-body, not the panel's gap */
+.th-body { display: flex; flex-direction: column; gap: var(--s6); }
+.th-about { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about > div { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about h4 { margin: var(--s2) 0 0; color: var(--text-strong); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
 .th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 @media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
 .th-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
 .th-steps li::marker { color: var(--text-strong); font-weight: 600; }
-.th-faq { margin: 0; max-width: 75ch; }
-.th-faq dt { color: var(--text-strong); font-weight: 600; }
-.th-faq dt + dd { margin: var(--s1) 0 0; color: var(--text-muted); }
-.th-faq dd + dt { margin-top: var(--s3); }
+/* a question: a small sunken fold, "+" closed and "−" open, its answer under it */
+.th-faq { display: flex; flex-direction: column; gap: var(--s1); }
+.th-faq .panel + .panel { margin-top: 0; }
+.acc.th-q { padding: 0; gap: 0; background: var(--sunken); }
+.acc.th-q > summary { flex-wrap: nowrap; padding: var(--s2) var(--s3); }
+.acc.th-q > summary::before { content: "+"; width: auto; height: auto; border: 0; transform: none; margin: 0; align-self: baseline; color: var(--text-muted); font-family: var(--mono); }
+.acc.th-q[open] > summary::before { content: "−"; transform: none; }
+.acc.th-q .acc-title { font-size: var(--fs-body); line-height: var(--lh-body); }
+html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font-size: var(--fs-body); text-shadow: none; }
+.acc.th-q > p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); }
 .th-related { display: flex; flex-direction: column; gap: var(--s2); }
 @media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 
@@ -191,7 +233,8 @@ a.card:hover .name { color: var(--focus); }
      .mode-tabs   ModeTabs.astro: big tabs for a page's modes, each with a line on what it's for
      .acc         Accordion.astro: a panel folded to one line (naming the current choice) that opens into cards or a body;
                   .acc-quiet, the small muted "more" line for long notes
-     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start */
+     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start
+     .progress    Progress.astro: one boss bar for a whole job, a chunk per step, the step named above and the steps under it */
 
 /* mode tabs: two (or more) big tabs, the open one in the accent colour, joined to what's below */
 .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
@@ -249,6 +292,40 @@ html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; fo
 .step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
 @media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
 .step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+
+/* progress: one boss bar for a whole job (Progress.astro, src/lib/progress.ts). The bar is 10 px tall in a 2 px black frame,
+   one chunk per step with 2 px of black between them; a chunk is its colour's dim tone until filled (a 2 px highlight over the
+   colour). The current step's name is centred above in the pixel font; the names row sits 4 px under the bar, each name at
+   its chunk's left edge (the same flex shares and 2 px gaps, padded by the frame's 2 px). Text colours keep 4.5:1 on the
+   panels. The status text shows under it (a note while working, the message when idle) */
+.progress { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.pg-job { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pg-job[hidden], .pg-steps[hidden] { display: none; }
+.pg-title { margin: 0; text-align: center; color: #fff; text-shadow: 2px 2px 0 #3f3f3f; font: 600 var(--fs-body) / 20px var(--mc-font);
+  overflow-wrap: anywhere; }
+html.mc-font .pg-title { font-size: 16px; font-weight: 400; font-synthesis: none; }
+.pg-bar { display: flex; gap: 2px; height: 10px; border: 2px solid #000; background: #000; min-width: 0; }
+.pg-seg { display: block; flex-basis: 0; min-width: 0; background: var(--dim); position: relative; overflow: hidden; }
+.pg-seg > i { display: block; height: 100%; width: 0; background: linear-gradient(var(--hi) 0 2px, var(--c) 2px); }
+.pg-seg.slide > i { position: absolute; top: 0; bottom: 0; left: -30%; width: 30%; animation: pg-slide 1.4s steps(40) infinite; }
+@keyframes pg-slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .pg-seg.slide > i { animation: none; left: 0; width: 50%; } }
+.pg-steps { list-style: none; margin: -2px 0 0; padding: 0 2px; display: flex; gap: 2px; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.pg-steps li { flex-basis: 0; min-width: 0; overflow: hidden; color: #80868f; overflow-wrap: normal; }
+.pg-steps li.done { color: #c8ccd2; }
+.pg-steps li.now { color: var(--hi); }
+/* the boss bar's colours: --hi (highlight, and the current step's name), --c (the fill), --dim (still to come) */
+.pg-pink { --hi: #ff9ce0; --c: #ec00b8; --dim: #4a1636; }
+.pg-blue { --hi: #9ce6ff; --c: #00b7ec; --dim: #0b3442; }
+.pg-red { --hi: #ffa89c; --c: #ec3a1a; --dim: #4a1810; }
+.pg-green { --hi: #8aff8a; --c: #1fc41f; --dim: #103a10; }
+.pg-yellow { --hi: #fffa8a; --c: #e2e600; --dim: #3c3d08; }
+.pg-purple { --hi: #d6a8ff; --c: #8a2cec; --dim: #2e1650; }
+.pg-white { --hi: #ffffff; --c: #d8dbe0; --dim: #3a3e45; }
+.progress-text { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.progress-text:empty { display: none; }
+.progress-text.warn { color: var(--warn); }
+.progress.working .progress-text { text-align: center; }
 
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
