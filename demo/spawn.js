@@ -24,7 +24,7 @@ import {SamplerContext} from './vanilla/density.js';
 import {Legacy} from './vanilla/random.js';
 import {HM} from './vanilla/features/world.js';
 import {UP} from './vanilla/features/blocks.js';
-import {legacySpawnSource} from './seedfinder/spawn.js';
+import {legacySpawnSource, spawnFitness} from './seedfinder/spawn.js';
 
 const f32 = Math.fround;
 /** Climate.quantizeCoord: (long) (value * 10000F), the value a float first. */
@@ -51,6 +51,7 @@ export function findSpawnOrigin(gen) {
     if (!targets.length) return {x: 0, z: 0, cx: 0, cz: 0, fitness: 0, samples: 0};
     const ctx = new SamplerContext({caches: true});
     let samples = 0;
+    const fit = spawnFitness(gen.legacy ? gen.version : null);
     const fitnessAt = (x, z) => {
         samples++;
         const qx = x >> 2 << 2, qz = z >> 2 << 2;   // QuartPos.toBlock(QuartPos.fromBlock(x))
@@ -60,8 +61,8 @@ export function findSpawnOrigin(gen) {
             for (const [s, range] of point) { const d = distance(range, quantize(s.sampleValue(ctx, qx, 0, qz))); f += d * d; }
             if (f < best) best = f;
         }
-        const bias = Math.imul(x, x) + Math.imul(z, z);   // Mth.square(int): an int
-        return best * 4194304 + bias;                     // 2048², long arithmetic (exact in a double at these sizes)
+        const bias = fit.bias(x, z);                      // Mth.square(int) + Mth.square(int); before 1.21.2 see spawnFitness
+        return best * fit.scale + bias;                   // × 2048², long arithmetic (exact in a double at these sizes)
     };
     let bx = 0, bz = 0, bf = fitnessAt(0, 0);
     const spiral = (maxRadius, step) => {

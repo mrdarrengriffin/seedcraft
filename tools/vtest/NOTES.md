@@ -831,6 +831,43 @@ chance. The Nether's lower figure is the basalt deltas at 41,−59..46,−54, wh
 run at 99.06–99.47% (1.21.9), 99.79% (1.21.11, a run made now) and 99.47–99.60% (26.2, two runs); 26.3 99.99%. Basalt
 columns and the delta feature cross chunk borders, so their result is the decoration order's.
 
+#### 1.21 to 1.21.8 (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+Five sets of worldgen data: 1.21 = 1.21.1, 1.21.2 = 1.21.3, 1.21.4, 1.21.5, 1.21.6 = 1.21.7 = 1.21.8. The versions in a set
+have the same worldgen classes too (by Mojang's mappings: every method's name, signature and source
+line span under `levelgen` and `biome`), so one server stands for its set (1.21.1, 1.21.3, 1.21.4, 1.21.5, 1.21.8). What
+changed, all switched by version or by the data:
+- **The router before 1.21.9** has `initial_density_without_jaggedness` instead of `preliminary_surface_level`:
+  NoiseChunk.computePreliminarySurfaceLevel walks down from the top of the noise in cell-height steps to the first y where it
+  is above 0.390625, else Integer.MAX_VALUE (`legacy/terrain.js` initialSurface; the int sums that use it wrap as in Java).
+  The aquifer then samples every height (its skip above the highest surface came with 1.21.9).
+- **Before 1.21.2** a biome's carvers are `{air: [...]}`, and `seagrass_simple` is placed on the carving mask of the liquid
+  carvers, which no biome has: always empty (`legacy/data.js`: a count of 0). The spawn search's fitness weighed distance
+  differently: (long) (10000F² × ((x² + z²) / 2500²)²) + the climate's fitness, not × 2048² + x² + z²
+  (`seedfinder/spawn.js` spawnFitness).
+- **1.21.5's place_on_ground decorator** (leaf litter around trees) doesn't check the heightmap; 1.21.6 added that.
+- **alter_ground** (podzol under big spruces) replaced only `#dirt` before 26.1 made the check data (Feature.isGrassOrDirt;
+  `legacy/data.js`). This also fixes 1.21.9 to 1.21.11 (1.21.11's determinism set 99.97183% → 99.97242%).
+- Biome tables: 1.21–1.21.3, 1.21.4, and 1.21.5–26.1.2 (stored as patches `1.21`, `1.21.4`, `1.21.5`).
+- The `refgen-*` scripts write `pack_format` before 1.21.9 and an empty carver map before 1.21.2 (`tools-dir.mjs` packVersion).
+
+| Test | 1.21.1 | 1.21.3 | 1.21.4 | 1.21.5 | 1.21.8 |
+|---|---|---|---|---|---|
+| stripped / carvers, 256 chunks | 99.99995% / 99.99965% | the same | the same | the same | the same |
+| stored biomes | 100% | 100% | 100% | 100% | 100% |
+| determinism set (3 runs) | 99.96052% | 99.96810% | 99.95090% | 99.98130% | 99.96988% |
+| structure starts (1,214 chunks) | 27 / 27 | 27 / 27 | 27 / 27 | 27 / 27 | 27 / 27 |
+| Nether / End terrain | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% |
+| Nether / End features | 99.86981% / 100% | 99.89739% / 100% | 99.89251% / 100% | 99.93637% / 100% | 99.90210% / 100% |
+| spawn chunk / exact x, z (9 seeds) | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 |
+| finder vs `/locate` | 66 / 66 (seed 1) | | | 66 / 66 (20261130) | |
+
+What differs is the same as in 1.21.9–1.21.11: the deep dark's sculk (21,−22: 5,970 to 11,280 depending on the runs), the
+jungle's and the Nether forests' decoration order, and up to 1.21.4 some granite / diorite / andesite blobs where two
+chunks' ores meet (−194,−46, 19,96, −130,42: every block of them is order-dependent). Seed finder: `logic-test.mjs` 25 / 25
+on 1.21.1. Determinism sets of the versions already supported: 26.3 99.97675%, 26.2 99.97264%, 26.1.2 99.97876% (unchanged),
+1.21.11 99.97242%, 1.21.10 99.96878%, 1.21.9 99.96058% (the podzol fix). Spawn checks of 26.2, 26.1.2 and 1.21.11 with the
+same nine seeds: chunks 9 / 9, x and z 9 / 9 each; y is one of the server's own values (the runs disagree on 3 of them).
+
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
 server at the level 26.x does. The other engine tools (structure finders, seed finder, spawn, speedrun) offer the same

@@ -3,7 +3,7 @@
 // older version> and TOOLS_DIR=<its folder> (tools/version-facts.mjs), every server-<seed>-* world there of the normal world
 // type: its level.dat spawn must be in the chunk the search finds (the seed finder is exact to the chunk).
 import fs from 'node:fs'; import path from 'node:path'; import zlib from 'node:zlib';
-import { findSpawnChunk, spawnBlock } from '../../demo/seedfinder/spawn.js';
+import { findSpawnChunk, spawnBlock, spawnFitness } from '../../demo/seedfinder/spawn.js';
 import { Searcher } from '../../demo/seedfinder/search.js';
 import { parseNBT } from '../../demo/nbt.js';
 import { fileLoader } from '../vtest/loader.mjs';
@@ -30,7 +30,7 @@ if (process.env.VERSION) {
 let bad = 0;
 for (const [seed, x, z] of REF) {
   const t = performance.now();
-  const [sx, sz] = spawnBlock(findSpawnChunk(source(BigInt(seed)), settings));
+  const [sx, sz] = spawnBlock(findSpawnChunk(source(BigInt(seed)), settings, S.version));
   const ok = chunkOnly ? sx === (x & ~15) && sz === (z & ~15) : sx === x && sz === z; if (!ok) bad++;
   console.log(seed, chunkOnly ? 'spawn chunk from' : 'spawn', sx, sz, ok ? 'matches the server' : `server: ${x} ${z}`, `(level.dat ${x} ${z}; ${(performance.now() - t).toFixed(1)} ms)`);
 }
@@ -46,7 +46,7 @@ function plain(dc) {
     const qx = (x >> 2) << 2, qz = (z >> 2) << 2;
     let m = Infinity;
     for (const t of T) { let f = 0; t.fns.forEach((fn, k) => { const v = q(fn.sampleValue(ctx, qx, 0, qz)); const d = v > t.hi[k] ? v - t.hi[k] : t.lo[k] > v ? t.lo[k] - v : 0; f += d * d; }); m = Math.min(m, f); }
-    return m * 4194304 + ((Math.imul(x, x) + Math.imul(z, z)) | 0);
+    const F = spawnFitness(S.version); return m * F.scale + F.bias(x, z);
   };
   let bx = 0, bz = 0, best = fit(0, 0);
   for (const [maxR, inc] of [[2048, 512], [512, 32]]) {
@@ -59,7 +59,7 @@ const RANDOM = +(process.env.SPAWN_RANDOM ?? 60);
 let same = 0, tFast = 0, tPlain = 0;
 for (let i = 0; i < RANDOM; i++) {
   const seed = BigInt.asIntN(64, BigInt(Math.floor(Math.random() * 2 ** 32)) << 32n | BigInt(Math.floor(Math.random() * 2 ** 32)));
-  let t = performance.now(); const a = findSpawnChunk(source(seed), settings); tFast += performance.now() - t;
+  let t = performance.now(); const a = findSpawnChunk(source(seed), settings, S.version); tFast += performance.now() - t;
   t = performance.now(); const b = plain(source(seed)); tPlain += performance.now() - t;
   if (a[0] === b[0] && a[1] === b[1]) same++; else { bad++; console.log('DIFFERS', seed, a, b); }
 }

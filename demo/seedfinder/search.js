@@ -705,7 +705,7 @@ class SeedCtx {
     }
     /** What the spawn search samples (seedfinder/spawn.js spawnTargets' dc): before 26.3 the climate parameters. */
     get spawnSource() { return this.S.legacy ? legacySpawnSource(k => this.fn(DIMS.indexOf(k))) : this.dc; }
-    get spawnSearch() { return this._ss ??= spawnSearch(this.spawnSource, this.S.settings); }
+    get spawnSearch() { return this._ss ??= spawnSearch(this.spawnSource, this.S.settings, this.S.version); }
     spawn() { return this._spawn ??= spawnBlock(this.spawnSearch.chunk()); }
     /** The spawn chunk's middle (corner + 8): every column of the chunk is within SPAWN_SLACK of it. */
     spawnMiddle() { const [x, z] = spawnBlock(this.spawnSearch.chunk()); return [x + 8, z + 8]; }
