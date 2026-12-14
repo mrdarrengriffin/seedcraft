@@ -2,7 +2,7 @@
 // their worker jobs, their GPU buffers and the draw. The nodes themselves are made in the workers (lod-voxel.js).
 //
 // Selection: the coarsest level's nodes (2048 blocks) within the far view radius, each split into its 4 children while one of
-// its voxels would cover more than `px` pixels of the view at its nearest point (as Voxy's traversal descends by a node's size
+// its voxels would cover more than `px` pixels of the view at its nearest point (the quadtree is descended by a node's size
 // on screen): every level covers a ring about 4x the area of the one below, the detail follows the field of view and the
 // view's height, and phones (a smaller view, a bigger px) make fewer nodes. Drawing: a wanted node that isn't made yet is stood in for by
 // its parent (zooming in) or its children (zooming out) when those are on the GPU; nodes are never drawn on top of each other.
@@ -57,7 +57,7 @@ void main() {
   vLayer = vec2(fd.x > 0u ? layerOf(fd.x) : 0.0, fd.z > 0u ? layerOf(fd.z) : -1.0);
   vTintA = tintOf(fd.y, biome); vTintB = tintOf(fd.w, biome);
   vUV = face < 2 ? vec2(face == 0 ? -lp.z : lp.z, -lp.y) : face < 4 ? vec2(lp.x, face == 2 ? lp.z : -lp.z) : vec2(face == 4 ? lp.x : -lp.x, -lp.y);
-  // light: the sky light of the voxel in front of the face (as Voxy keeps it; the far terrain has no caves), under water as dim
+  // light: the sky light of the voxel in front of the face (the far terrain has no caves), under water as dim
   // as the depth makes it, through the game's light curve; lava glows
   vec3 day = mix(vec3(0.16, 0.2, 0.34), vec3(1.0), uDay);
   float sky = float((sh >> 8u) & 15u);
@@ -79,8 +79,7 @@ void main() {
 }`;
 // The fragment shader tiles the block's texture across a merged rectangle (fract of the block coordinates) and picks its mip
 // level from the derivatives of the untiled coordinates (textureGrad), so the level is continuous across block edges: no seams
-// at the tiles' borders, and distant faces fade to the texture's average instead of shimmering (Voxy's quads.frag does the same
-// with its baked model faces).
+// at the tiles' borders, and distant faces fade to the texture's average instead of shimmering.
 const LOD_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
 uniform sampler2D uCov; uniform sampler2DArray uTex; uniform ivec2 uNodeChunk, uCamChunk; uniform int uCover, uPass; uniform vec3 uFogColor; uniform vec4 uTint; uniform vec2 uFade; uniform float uTime;
