@@ -23,10 +23,12 @@ export function gameFiles() {
     walk(root);
     return files;
 }
+// VERSION=<version> with an older version's TOOLS_DIR: the page names it (exact.js worldgenVersionOf), as the data alone can't
+const withVersion = p => (process.env.VERSION ? {...p, version: process.env.VERSION} : p);
 /** One finder worker in this process (jobs run one at a time, as on one of the page's workers). */
 async function worker() {
     if (ask) return ask;
-    pack = packWorldgen(gameFiles());
+    pack = withVersion(packWorldgen(gameFiles()));
     const waiting = new Map();
     globalThis.self ??= {};
     globalThis.self.postMessage = m => { waiting.get(m.id)?.(m); waiting.delete(m.id); };
@@ -50,7 +52,7 @@ export async function nodePool() {
 }
 /** The world spawn's chunk, as the page's spawn worker answers 'origin'. */
 export function spawnOf(seed) {
-    const cg = createChunkGenerator(String(seed), packLoader(pack ?? packWorldgen(gameFiles())));
+    const cg = createChunkGenerator(String(seed), packLoader(pack ?? withVersion(packWorldgen(gameFiles()))));
     const o = findSpawnOrigin(cg.gen);
     return {x: o.x, z: o.z};
 }
@@ -62,7 +64,7 @@ export async function nodeFindsPool() {
         const root = toolsPath('vanilla/data'), all = new Map();
         const walk = d => { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else all.set('data/' + path.relative(root, p).split(path.sep).join('/'), new Uint8Array(fs.readFileSync(p))); } };
         walk(root);
-        job.setPack(findsPack = packWorldgen(all));
+        job.setPack(findsPack = withVersion(packWorldgen(all)));
     }
     let queue = Promise.resolve();
     return {workers: [1], run: msg => (queue = queue.then(() => job.findsJob(msg))), terminate() {}};

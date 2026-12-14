@@ -612,7 +612,7 @@ const slug = 'seed-finder';
         const bad = X.unsupportedWorldgen(files, json, {legacy: true});
         const gv = X.worldgenVersionOf(json, files);
         done = true;
-        if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }
+        if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick another version.`); reject(new Error(bad)); return; }
         basePack = X.packWorldgen(files); pack = typedPack(); packFor = want;
         status(`Game data: ${v} (world generation ${gv}), read in your browser from Mojang.`);
         resolve(pack);
