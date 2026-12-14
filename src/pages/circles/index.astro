@@ -10,7 +10,7 @@ const slug = 'circles';
 const kinds = [['circle', 'Circle'], ['ellipse', 'Ellipse'], ['sphere', 'Sphere'], ['dome', 'Dome'], ['torus', 'Torus']];
 const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wall']];
 ---
-<Site
+<Site about="How the shapes are made"
   ogTitle="Circle and sphere generator · Seedcraft"
   tool={slug}
 >
@@ -85,8 +85,7 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
     <div class="layers" id="layers"></div>
   </section>
 
-  <section class="panel about">
-    <h2>How the shapes are made</h2>
+  <div class="about" slot="about">
     <p>A block is part of the shape when its middle is inside the true circle (or ellipse, sphere, torus). That's the rule the
       usual pixel-circle charts use, so a 7-wide circle has rows of 3, 5, 7, 7, 7, 5 and 3 blocks, and even sizes have a 2-block
       middle.</p>
@@ -96,7 +95,7 @@ const fills = [['filled', 'Filled'], ['thick', 'Thick wall'], ['thin', 'Thin wal
       middle layer, so a 9-wide dome 5 high is exactly half a 9-wide sphere.</p>
     <p><b>Numbers</b> count from the centre (odd sizes have a middle block, 0; even sizes have two middle blocks, −1 and +1) or
       from 1 at the edge. Grid lines mark every block, every 5 from the centre (or the edge), and every 16.</p>
-  </section>
+  </div>
 </Site>
 
 <style>

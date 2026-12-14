@@ -12,7 +12,7 @@
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
      .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
-     .tool-help       how to use it, questions and related tools, below each tool (ToolHelp.astro, src/data/help.ts)
+     .tool-help       the "How it works" fold below each tool: notes, steps, questions, related tools (ToolHelp.astro, src/data/help.ts)
    Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
@@ -173,17 +173,28 @@ a.card:hover .name { color: var(--focus); }
 .card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
 .card.soon .icon { border-style: solid; }
 
-/* ---- help below a tool (src/components/ToolHelp.astro): how to use it, questions, related tools ---- */
-.tool-help { margin-top: var(--s8); display: flex; flex-direction: column; gap: var(--s4); }
-.tool-help .panel + .panel { margin-top: 0; }
+/* ---- help below a tool (src/components/ToolHelp.astro): one "How it works" fold (Accordion.astro) holding the page's own
+   notes, how to use it, the questions (each its own fold) and related tools ---- */
+.tool-help { margin-top: var(--s8); }
+.th-fold[open] { gap: var(--s4); }
+.th-about { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about > div { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about p, .th-about dl { max-width: 75ch; }
+.th-about h4 { margin: var(--s2) 0 0; color: var(--text-strong); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
 .th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 @media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
 .th-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
 .th-steps li::marker { color: var(--text-strong); font-weight: 600; }
-.th-faq { margin: 0; max-width: 75ch; }
-.th-faq dt { color: var(--text-strong); font-weight: 600; }
-.th-faq dt + dd { margin: var(--s1) 0 0; color: var(--text-muted); }
-.th-faq dd + dt { margin-top: var(--s3); }
+/* a question: a small sunken fold, "+" closed and "−" open, its answer under it */
+.th-faq { display: flex; flex-direction: column; gap: var(--s1); }
+.th-faq .panel + .panel { margin-top: 0; }
+.acc.th-q { padding: 0; gap: 0; background: var(--sunken); }
+.acc.th-q > summary { flex-wrap: nowrap; padding: var(--s2) var(--s3); }
+.acc.th-q > summary::before { content: "+"; width: auto; height: auto; border: 0; transform: none; margin: 0; align-self: baseline; color: var(--text-muted); font-family: var(--mono); }
+.acc.th-q[open] > summary::before { content: "−"; transform: none; }
+.acc.th-q .acc-title { font-size: var(--fs-body); line-height: var(--lh-body); }
+html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font-size: var(--fs-body); text-shadow: none; }
+.acc.th-q > p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); max-width: 75ch; }
 .th-related { display: flex; flex-direction: column; gap: var(--s2); }
 @media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 

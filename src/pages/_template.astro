@@ -7,7 +7,9 @@
 //  2. Add the tool's entry to src/data/help.ts: its <title> (under ~60 characters, around what people search for, "Slime
 //     chunk finder for Minecraft: Java Edition · Seedcraft" style; "Minecraft" never leads), meta description (under ~155),
 //     how to use it, a few honest questions and answers, and related tools. Site.astro writes the head and the JSON-LD
-//     (WebApplication, FAQPage, BreadcrumbList) from it and shows the help below the tool; `npm test` checks it.
+//     (WebApplication, FAQPage, BreadcrumbList) from it and shows the help below the tool, folded into one "How it works"
+//     line; `npm test` checks it. Longer notes of the tool's own go in that fold too: <Site about="How … works"> and
+//     <div slot="about"><p>…</p></div> as a direct child of <Site>.
 //  3. State lives in the URL: what the user chose goes in the hash (#seed=…&x=…) or the query (?q=…), read back on load, so
 //     every result can be shared and bookmarked. history.replaceState while typing, not pushState.
 //  4. Use the building blocks in src/styles/site.css (.page-head .lede .panel .stack .row .btn .field .grid .card .note .tag)

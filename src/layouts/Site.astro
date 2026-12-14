@@ -3,7 +3,8 @@
 // Twitter, icons, JSON-LD), the top bar (the wordmark, which opens the tools menu; What's new; GitHub), <main>, and the footer with the
 // disclaimer. See src/pages/_template.astro for how a tool page uses it.
 // On a tool's own page (/<slug>/), the title, description and JSON-LD (WebApplication, FAQPage, BreadcrumbList) come from
-// src/data/help.ts, and its help (how to use it, questions, related tools: src/components/ToolHelp.astro) goes below the tool.
+// src/data/help.ts, and its help (one folded "How it works": the page's own notes from its `about` slot, how to use it,
+// questions, related tools: src/components/ToolHelp.astro) goes below the tool.
 import '../styles/site.css';
 import ToolsMenu from '../components/ToolsMenu.astro';
 import Wordmark from '../components/Wordmark.astro';
@@ -36,6 +37,9 @@ interface Props {
   noindex?: boolean;
   /** Wide pages (a map, a 3D view) can drop the 1080 px column: <main class="wrap"> becomes <main>. */
   fullWidth?: boolean;
+  /** The title of the tool's own notes ("How note blocks work"), put in the page as <div slot="about">…</div>: they go first
+   *  inside the folded "How it works" below the tool (ToolHelp.astro), with the steps, questions and related tools. */
+  about?: string;
 }
 const t = Astro.props.tool ? toolBySlug(Astro.props.tool) : undefined;
 const path = Astro.url.pathname.replace(/\/*$/, '/');
@@ -43,7 +47,7 @@ const path = Astro.url.pathname.replace(/\/*$/, '/');
 const help = t && path === toolUrl(t) ? helpFor(t.slug) : undefined;
 // a tool's page (the finder's structure pages too) gets the tool's card when there is one; a page's own ogImage wins
 const card = Astro.props.tool && !Astro.props.ogImage ? (OG_CARDS as Record<string, string>)[Astro.props.tool] : undefined;
-const {title = help?.title, description = help?.description, tool, ogImage = card ? `${SITE}/og/${tool}.jpg` : `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false,
+const {title = help?.title, description = help?.description, tool, ogImage = card ? `${SITE}/og/${tool}.jpg` : `${SITE}/og.jpg`, jsonLd, noindex = false, fullWidth = false, about,
   ogImageAlt = card ?? "The Seedcraft icon and name over a plains village by the sea in the Explorer's 3D view, with the line: free, open-source tools for Minecraft: Java Edition seeds, worlds, players and servers"} = Astro.props;
 if (!title || !description) throw new Error(`${Astro.url.pathname}: no title or description (props, or src/data/help.ts)`);
 const ogTitle = Astro.props.ogTitle ?? title;
@@ -127,7 +131,9 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
 </header>
 <main class={fullWidth ? undefined : 'wrap'}>
   <slot />
-  {help && (fullWidth ? <div class="wrap"><ToolHelp help={help} /></div> : <ToolHelp help={help} />)}
+  {help && (fullWidth
+    ? <div class="wrap"><ToolHelp help={help} about={about}><slot name="about" slot="about" /></ToolHelp></div>
+    : <ToolHelp help={help} about={about}><slot name="about" slot="about" /></ToolHelp>)}
 </main>
 <footer class="site-foot">
   <div class="wrap">
