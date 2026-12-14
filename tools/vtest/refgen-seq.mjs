@@ -7,7 +7,7 @@
 // Waits until every requested chunk is saved at status minecraft:full (re-saving periodically), then stops the server.
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 import { readChunk } from '../anvil.mjs';
-import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
+import { TOOLS, jdkJava, serverJar, packFormat, packVersion } from './tools-dir.mjs';
 const tools = TOOLS;
 const [seed, name, stripArg, delayArg, ...rectArgs] = process.argv.slice(2);
 const delay = +delayArg;
@@ -22,10 +22,10 @@ if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');
   const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');
   fs.mkdirSync(biomeDst, { recursive: true });
-  fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip ' + strip.join('+'), min_format: packFormat(), max_format: packFormat() } }));
+  fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip ' + strip.join('+'), ...packVersion() } }));
   for (const f of fs.readdirSync(biomeSrc).filter(f => f.endsWith('.json'))) {
     const b = JSON.parse(fs.readFileSync(path.join(biomeSrc, f), 'utf8'));
-    if (strip.includes('carvers')) b.carvers = [];
+    if (strip.includes('carvers')) b.carvers = Array.isArray(b.carvers) ? [] : {};   // before 1.21.2: {air: [...], liquid: [...]}
     if (strip.includes('features')) b.features = [];
     fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
   }

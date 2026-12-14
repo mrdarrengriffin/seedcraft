@@ -29,6 +29,9 @@ export function modernFeatures(v) {
   for (const k of Object.keys(v)) o[k] = modernFeatures(v[k]);
   // placement: random_offset (xz_spread, y_spread; sampled x, y, z) is 26.3's offset
   if (o.type === 'minecraft:random_offset') return { type: 'minecraft:offset', x: o.xz_spread, y: o.y_spread, z: o.xz_spread };
+  // before 1.21.2 a placement could read a chunk's carving mask (seagrass_simple: the liquid carvers' blocks); no biome has a
+  // liquid carver, so that mask is always empty: no positions, as a count of 0 (which draws no random number)
+  if (o.type === 'minecraft:carving_mask') return { type: 'minecraft:count', count: 0 };
   // before 26.2 the speleothem features were dripstone's own (the same code, its blocks fixed): written as 26.2 has them
   const DRIP = { base_block: { id: 'minecraft:dripstone_block' }, pointed_block: { id: 'minecraft:pointed_dripstone', properties: { thickness: 'tip', vertical_direction: 'up', waterlogged: 'false' } },
     replaceable_blocks: '#minecraft:dripstone_replaceable_blocks' };
@@ -44,9 +47,13 @@ export function modernFeatures(v) {
   // other than grass or mycelium) became below_trunk_provider; huge mushrooms' soil check (#dirt, #mushroom_grow_block) and
   // the disk's rule-based provider (no type: it wasn't a dispatched provider) moved into the data too
   if (o.type === 'minecraft:tree' && o.config && o.config.dirt_provider && !o.config.below_trunk_provider) {
-    const { dirt_provider: d, force_dirt: force, ...rest } = o.config;
+    const { dirt_provider: d, force_dirt: force, decorators, ...rest } = o.config;
     const when = { type: 'minecraft:any_of', predicates: [{ type: 'minecraft:not', predicate: tag('minecraft:dirt') }, blocks(['minecraft:grass_block', 'minecraft:mycelium'])] };
-    return { type: o.type, ...rest, below_trunk_provider: force ? d : { type: 'minecraft:rule_based_state_provider', rules: [{ if_true: when, then: d }] } };
+    // alter_ground (the podzol under big spruces) replaced only #dirt (Feature.isGrassOrDirt) before 26.1 made the check data
+    const alter = x => (x?.type === 'minecraft:alter_ground' && !/rule_based/.test(x.provider?.type ?? '')
+      ? { ...x, provider: { type: 'minecraft:rule_based_state_provider', rules: [{ if_true: tag('minecraft:dirt'), then: x.provider }] } } : x);
+    return { type: o.type, ...rest, ...(decorators ? { decorators: decorators.map(alter) } : {}),
+      below_trunk_provider: force ? d : { type: 'minecraft:rule_based_state_provider', rules: [{ if_true: when, then: d }] } };
   }
   if ((o.type === 'minecraft:huge_red_mushroom' || o.type === 'minecraft:huge_brown_mushroom') && o.config && !o.config.can_place_on)
     return { type: o.type, ...o.config, can_place_on: { type: 'minecraft:any_of', predicates: [tag('minecraft:dirt'), tag('minecraft:mushroom_grow_block')] } };

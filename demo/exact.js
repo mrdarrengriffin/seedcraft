@@ -32,7 +32,7 @@ import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, e
 import {mapShade, mapPixelsWith, decodeMapTileWith, encodeMapTile} from './map-pixels.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-1.21.11+26.1+26.2+26.3+26.4-2026-12-11';
+export const GENERATOR_VERSION = 'vanilla-1.21+26.1+26.2+26.3+26.4-2026-12-14b';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
@@ -82,7 +82,7 @@ export function legacyVersionOf(files) {
 }
 /** Whether this port generates the game data's world exactly (26.3 and 26.4): every overworld density function type and
  *  every configured feature type must be one it implements. Returns null if fine, else the first unknown type. */
-export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (the Explorer)
+export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (every tool does)
     // before 26.3 (legacy/): only the versions checked against their own server (their worldgen data, by fingerprint)
     if (isLegacyWorldgen(worldgenVersionOf(json))) return legacy && legacyVersionOf(files) ? null : 'older game version';
     for (const n of files.keys()) {

@@ -30,6 +30,12 @@ export function jdkJava() {
   for (const d of [TOOLS, path.resolve(here, '..'), path.dirname(TOOLS)]) { const j = fs.existsSync(d) && fs.readdirSync(d).find(n => n.startsWith('jdk-25')); if (j) return path.join(d, j, 'bin/java.exe'); }
   throw new Error('no jdk-25* in ' + TOOLS);
 }
+/** pack.mcmeta's version fields for a data pack the server jar accepts: min_format / max_format from 1.21.9 (format 88);
+ *  pack_format before that. */
+export function packVersion() {
+  const n = packFormat();
+  return n < 88 ? { pack_format: n } : { min_format: n, max_format: n };
+}
 /** Data pack format (major) of the server jar's version, for the stripping data packs refgen writes. */
 export function packFormat() {
   if (process.env.PACK_FORMAT) return +process.env.PACK_FORMAT;
