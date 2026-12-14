@@ -82,7 +82,7 @@ export function legacyVersionOf(files) {
 }
 /** Whether this port generates the game data's world exactly (26.3 and 26.4): every overworld density function type and
  *  every configured feature type must be one it implements. Returns null if fine, else the first unknown type. */
-export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (the Explorer)
+export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (every tool does)
     // before 26.3 (legacy/): only the versions checked against their own server (their worldgen data, by fingerprint)
     if (isLegacyWorldgen(worldgenVersionOf(json))) return legacy && legacyVersionOf(files) ? null : 'older game version';
     for (const n of files.keys()) {

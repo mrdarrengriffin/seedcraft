@@ -14,6 +14,8 @@ import { findSpawnChunk } from '../../demo/seedfinder/spawn.js';
 import { lowerOf, upperOf } from '../../demo/seedfinder/rng.js';
 import { gridStep } from '../../demo/seedfinder/search.js';
 import { createExactSpawn } from '../../demo/seedfinder/exact-spawn.js';
+import { createLegacyGenerator } from '../../demo/vanilla/legacy/terrain.js';
+import { findSpawnOrigin } from '../../demo/spawn.js';
 const S = nodeSearcher(), N = +(process.argv[2] ?? 60), K = process.argv[3] === 'k', EXACT = !!process.env.EXACT;
 const exactSpawn = EXACT ? createExactSpawn(S.loader, S.templates) : null;
 if (EXACT) S.setExactSpawn(exactSpawn);
@@ -27,9 +29,11 @@ const Q = K ? {t: 'all', c: [{t: 's', s: 'ruined_portal', n: 1, r: 1500, at: 's'
 ]};
 const q = S.setQuery(Q);
 function plain(seed) {
-  const gen = createGenerator(seed, S.loader), bs = createBiomeSource(gen);
+  // an older version (VERSION=, its TOOLS_DIR): the older generator, and the /spawn/ tool's spawn search on it (demo/spawn.js)
+  const gen = S.legacy ? createLegacyGenerator(seed, S.loader, {version: S.version}) : createGenerator(seed, S.loader), bs = createBiomeSource(gen);
   const sg = createStructureGenerator({seed, loader: S.loader, generator: gen, biomeSource: bs, templates: S.templates}), L = createLocator(sg);
-  const spawn = EXACT ? (({pos}) => [pos[0], pos[2]])(exactSpawn(seed)) : findSpawnChunk(createDensityContext(seed, S.loader, {}), S.settings).map(c => c * 16);
+  const spawn = EXACT ? (({pos}) => [pos[0], pos[2]])(exactSpawn(seed))
+    : S.legacy ? (o => [o.cx * 16, o.cz * 16])(findSpawnOrigin(gen)) : findSpawnChunk(createDensityContext(seed, S.loader, {}), S.settings).map(c => c * 16);
   const starts = new Map();
   const startsOf = n => {
     if (starts.has(n.id)) return starts.get(n.id);

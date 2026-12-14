@@ -25,6 +25,16 @@ export function spawnTargets(dc, settings) {
     });
 }
 
+/** Before 26.3 a spawn target point is a Climate.ParameterPoint (temperature, humidity, continentalness, erosion, depth,
+ *  weirdness, offset), not density functions: Climate.SpawnFinder samples the router's climate functions and asks with depth
+ *  0, and the point's offset adds its square. As a `dc` for spawnTargets: getSampler(parameter) → the climate function's
+ *  sampler (climate(name of the router function) → sampler, values cast to float as the game's Climate.Sampler does), and a
+ *  constant 0 for depth and offset (the offset's range is [offset, offset], so it adds offset²). The search itself
+ *  (start at 0, 0, then the two spirals, fitness × 2048² + distance²) is the same code. */
+const CLIMATE_OF = { temperature: 'temperature', humidity: 'vegetation', continentalness: 'continents', erosion: 'erosion', weirdness: 'ridges' };
+const ZERO = { sampleValue: () => 0 };
+export const legacySpawnSource = climate => ({ getSampler: key => (CLIMATE_OF[key] ? climate(CLIMATE_OF[key]) : ZERO) });
+
 /** NoiseSpawnFinder.findSpawnPosition → its chunk ([0, 0] when the settings have no spawn target, ChunkGenerator.getOrigin). */
 export const findSpawnChunk = (dc, settings) => spawnSearch(dc, settings).chunk();
 

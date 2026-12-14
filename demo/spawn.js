@@ -8,7 +8,8 @@
 //   findWorldSpawn({gen, chunkAt, B})   → {origin, pos, chunk, tried, fallback}: the world spawn the server stores
 //   gatewayOrder(seed)                  → [{n, index, x, y, z}…] the 20 End gateways in the order they open
 //
-// How the game does it (26.3 / 26.4; behaviour read from the server, written here from scratch):
+// How the game does it (26.3 / 26.4; before 26.3 the same, with climate parameters as the targets; behaviour read from
+// the server, written here from scratch):
 //  1. The overworld's noise settings list `spawn_target` points: ranges of some density functions (continentalness well
 //     inland, and "weirdness" away from 0, which keeps rivers and valleys away). At a block the fitness is the summed squared
 //     distance of each function's value (×10000, truncated) outside its range, for the best target point, times 2048², plus
@@ -23,6 +24,7 @@ import {SamplerContext} from './vanilla/density.js';
 import {Legacy} from './vanilla/random.js';
 import {HM} from './vanilla/features/world.js';
 import {UP} from './vanilla/features/blocks.js';
+import {legacySpawnSource} from './seedfinder/spawn.js';
 
 const f32 = Math.fround;
 /** Climate.quantizeCoord: (long) (value * 10000F), the value a float first. */
@@ -37,7 +39,9 @@ const distance = (p, v) => v > p[1] ? v - p[1] : Math.max(p[0] - v, 0);
 /** The spawn target points of a generator's noise settings, compiled: [[[sampler, [min, max]]…]…]. */
 export function spawnTargets(gen) {
     const list = gen.settings.spawn_target ?? [];
-    return list.map(point => Object.entries(point).map(([fn, range]) => [gen.density.getSampler(fn), parameter(range)]));
+    // before 26.3 (legacy/): the points are climate parameters, read from the router's climate functions
+    const src = gen.legacy ? legacySpawnSource(k => gen.router[k].sampler) : gen.density;
+    return list.map(point => Object.entries(point).map(([fn, range]) => [src.getSampler(fn), parameter(range)]));
 }
 
 /** NoiseSpawnFinder: the block the overworld's spawn search picks (its chunk is the spawn chunk). Without spawn targets
