@@ -868,6 +868,49 @@ on 1.21.1. Determinism sets of the versions already supported: 26.3 99.97675%, 2
 1.21.11 99.97242%, 1.21.10 99.96878%, 1.21.9 99.96058% (the podzol fix). Spawn checks of 26.2, 26.1.2 and 1.21.11 with the
 same nine seeds: chunks 9 / 9, x and z 9 / 9 each; y is one of the server's own values (the runs disagree on 3 of them).
 
+#### 1.20.x (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+Four sets of worldgen data, each with the same worldgen classes (by Mojang's mappings): 1.20 = 1.20.1, 1.20.2, 1.20.3 =
+1.20.4, 1.20.5 = 1.20.6. The generator needed nothing new; reading their data did:
+- **Folders**: before 1.21 the data folders are plural (`structures/`, `tags/blocks/`, `tags/fluids/`). `demo/jar.js` lists a
+  jar's entries under the 1.21 names (modernName), and `tools/version-facts.mjs` extracts them that way.
+- **Providers**: before 1.20.5 bounded int and float providers wrap their bounds in `value` (`legacy/data.js`).
+- **Short grass** is `minecraft:grass` before 1.20.3: the block registry (`surface.js` STATES.id) and the region reader take the
+  new name, and the renderer draws an older jar's `grass` model for it (`exact.js` resolveName).
+- Biome table: 1.20 to 1.21.3 share one (patch `1.20.1`).
+
+Checked against each set's server (seed 20261130; worlds as for 1.21): stripped and carvers as 1.21 (99.99995% / 99.99965%;
+1.20.2 and older 99.99964%, one more fluid-tick block), stored biomes 100%, structure starts 25 / 25 (no trial chambers
+before 1.21), Nether / End terrain 100%.
+
+Features match chunk by chunk, but the determinism set is lower than 1.21's because **the 1.20 server decorates chunks in
+another order**. Decorated alone, the port's trees, ores and plants in the chunks that differ are the server's exactly. The
+inferred order (`deco-order.mjs`): 1.21's servers decorate the later of two neighbours mostly at +x / +z, i.e. in request
+order, as the port does; 1.20's order is close to symmetric (deterministic enough that all three runs often share it). Example: a jungle tree at
+−2191, 63, 2163 stands on gravel in 1.20.4 and 1.20.6 (the tree was placed first, a neighbour's gravel blob replaced the dirt
+under it later), and isn't there in 1.21 or in the port (the gravel came first, so the sapling check fails). Requesting the
+chunks in the order of a hash set of their positions (`--prewarm … --porder=hash`) brings the jungle from 16,150 to 12,197
+mismatches, so the 1.20 order isn't simply that either. The **stable** score (`feature-diff.mjs --stable`) leaves out blocks
+the port itself gets differently when decorated in another order (rectangles backwards, neighbours z-major), on top of the
+blocks the server runs disagree on:
+
+| Version | determinism set (fixed blocks) | stable blocks |
+|---|---|---|
+| 1.20.6 | 99.85874% (49,291 differ) | 99.96621% (11,766) |
+| 1.20.4 | 99.88645% (39,603) | 99.97453% (8,865) |
+| 1.20.2 (`--leafdist=off`) | 99.87249% (44,481) | 99.96717% (11,426) |
+| 1.20.1 (`--leafdist=off`) | 99.89123% (37,935) | 99.97833% (7,543) |
+| 1.21.1 for comparison | 99.96052% (13,793) | 99.98858% (3,979) |
+
+Nether features (`dims-feat`): 1.20.6 99.61478%, 1.20.4 99.63463%, 1.20.2 99.63605%, 1.20.1 99.67991% (1.21.1: 99.86981%).
+Most of it is huge crimson and warped fungi standing elsewhere: their placement (`count_on_every_layer`) reads blocks that
+neighbouring decorations wrote, and HugeFungusFeature / NetherForestVegetationFeature are the same code as 1.21's. End:
+100% (1.20.1: 3 fire blocks with another age). Spawns: chunk 9 / 9 and the exact block's x, z 9 / 9 for each of the four
+(y as in 1.21: one of the server's own). Finder vs `/locate`: 63 / 63 (1.20.4 seed 1, 1.20.1 seed 20261130).
+
+What the stable score still counts is order too: the jungle, the deep dark's sculk and ore blobs at chunk borders, as in
+1.21. Before 1.20.3 the server can't freeze ticks (`/tick freeze` came in 1.20.3), so its leaves update their distance after
+generation: `--leafdist=off` compares leaves without it.
+
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
 server at the level 26.x does. The other engine tools (structure finders, seed finder, spawn, speedrun) offer the same

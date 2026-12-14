@@ -47,6 +47,9 @@ if (opts.stable) {
   for (const [x0, z0, x1, z1] of [...rects].reverse()) for (let cz = z1; cz >= z0; cz--) for (let cx = x1; cx >= x0; cx--) deco2.decorateChunk(cx, cz);
 }
 let stable = 0, stableOk = 0;
+// --leafdist=off: leaves compared without their distance (before 1.20.3 a server can't freeze ticks, so its leaves update
+// their distance after generation)
+const L = opts.leafdist === 'off' ? s => s.replace(/distance=\d,/, '') : s => s;
 const norm = new Map();
 const refName = n => { let v = norm.get(n); if (v === undefined) norm.set(n, v = n.includes('[') ? n : defaultState(n)); return v; };
 
@@ -107,12 +110,12 @@ outer: for (const [x0, z0, x1, z1] of rects) for (let cx = x0; cx <= x1; cx++) f
   const base = cg.generateChunkNoFeatures(cx, cz, opts.structures ? { keepChunk: false, beardifier: sg.beardifier(cx, cz) } : { keepChunk: false });
   let cb = 0;
   for (let y = g.minY; y < g.minY + g.height; y++) for (let z = 0; z < 16; z++) for (let x = 0; x < 16; x++) {
-    const r = refName(c.blockAt(x, y, z)), o = g.blockAt(x, y, z), b0 = base.blockAt(x, y, z);
+    const r = L(refName(c.blockAt(x, y, z))), o = L(g.blockAt(x, y, z)), b0 = L(base.blockAt(x, y, z));
     tot++;
     if (others.length) {
-      if (others.some(oc => refName(oc.blockAt(x, y, z)) !== r)) { varies++; if (r === o) { variesOk++; ok++; } continue; }
+      if (others.some(oc => L(refName(oc.blockAt(x, y, z))) !== r)) { varies++; if (r === o) { variesOk++; ok++; } continue; }
       fixed++; if (r === o) fixedOk++;
-      if (g2 && g2.blockAt(x, y, z) === o) { stable++; if (r === o) stableOk++; }
+      if (g2 && L(g2.blockAt(x, y, z)) === o) { stable++; if (r === o) stableOk++; }
       else if (g2 && opts.stable === 'only') { if (r === o) ok++; continue; }   // --stable=only: list stable mismatches alone
     }
     const isFeat = r !== b0;
