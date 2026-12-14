@@ -1,0 +1,104 @@
+---
+// Experiment: one result card for the whole site. Every tool's result (a seed from the seed finder, a structure from the finders,
+// a chest, a player, a server) takes the same shape: a slot for its picture, a plain sentence as its heading, a row of facts,
+// then its actions (the main one first). Above them, the seed finder's sort and filter. The values are examples, not live.
+import Site from '@/layouts/Site.astro';
+import ConceptBar from '../_ConceptBar.astro';
+const results = [
+  {kind: 'seed', icon: 'spyglass', item: 'item/spyglass', say: 'Seed -4172144997902289059: a village 96 blocks from spawn', d: 96,
+    facts: [['Village', 'plains, 96 blocks'], ['Ruined portal', '140 blocks'], ['Version', '26.4']], main: ['Open in the Explorer', '/explorer/#seed=-4172144997902289059'], more: ['Copy seed', 'Copy link']},
+  {kind: 'structure', icon: 'compass', item: 'item/compass_00', say: 'A trial chamber 212 blocks north-east of you', d: 212,
+    facts: [['At', 'x 160, y -20, z -144'], ['Biome', 'Dripstone caves'], ['Seed', '20261130']], main: ['Show it on the map', '/explorer/#seed=20261130&x=160&z=-144'], more: ['Copy /tp', 'Copy link']},
+  {kind: 'chest', icon: 'chest_minecart', item: 'item/golden_apple', say: 'An enchanted golden apple in a ruined portal chest', d: 388,
+    facts: [['At', 'x -312, z 230'], ['Also in it', 'Obsidian ×2, flint and steel'], ['Seed', '20261130']], main: ['Open in the loot tool', '/loot/#seed=20261130'], more: ['Copy /tp', 'Copy link']},
+  {kind: 'structure', icon: 'compass', item: 'item/ender_eye', say: 'The nearest stronghold, 1,404 blocks from spawn', d: 1404,
+    facts: [['At', 'x -1,180, z 760'], ['Ring', '1 of 8'], ['Seed', '20261130']], main: ['Show it on the map', '/explorer/#seed=20261130&x=-1180&z=760'], more: ['Copy /tp', 'Copy link']},
+  {kind: 'player', icon: 'name_tag', item: 'entity/player/wide/steve', say: 'MrDarrenGriffin, a Java Edition player', d: 0,
+    facts: [['UUID', 'shown on the player page'], ['Model', 'Classic arms'], ['Cape', 'None']], main: ['See their skin in 3D', '/skin/'], more: ['Copy /give for their head', 'Copy link']},
+  {kind: 'server', icon: 'comparator', item: 'block/redstone_lamp_on', say: 'play.example.net is online with 42 players', d: 0,
+    facts: [['Version', '26.4'], ['Ping', '38 ms'], ['Blocked', 'No']], main: ['Check it again', '/server/'], more: ['Copy address', 'Copy link']},
+];
+const kinds = [['all', 'Everything'], ['seed', 'Seeds'], ['structure', 'Structures'], ['chest', 'Chests'], ['player', 'Players'], ['server', 'Servers']];
+---
+<Site title="Concept: one result card · Seedcraft" description="A site-wide UI experiment for Seedcraft (not live)." noindex fullWidth>
+  <ConceptBar slug="exp-result-card" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1>One result card</h1>
+      <p class="lede">The same card for every kind of result on the site, so a result looks and works the same whichever tool found it. Example values.</p>
+    </div>
+    <section class="panel">
+      <div class="row between"><h2>Results <span class="note" id="count">{results.length}</span></h2></div>
+      <div class="res-tools">
+        <label class="field" for="sort"><span class="label">Sort</span><select id="sort"><option value="list">As found</option><option value="d">Nearest first</option><option value="az">A to Z</option></select></label>
+        <div class="chips" role="group" aria-label="Show">{kinds.map(([k, n], i) => <button type="button" class="chip" aria-pressed={i === 0 ? 'true' : 'false'} data-kind={k}>{n}</button>)}</div>
+      </div>
+      <ol class="results" id="results">
+        {results.map((r, i) => (
+          <li class="rc" data-kind={r.kind} data-d={r.d} data-i={i} data-say={r.say}>
+            <span class="rc-slot"><img class="icon" data-icon={r.icon} data-item={r.item} width="32" height="32" alt="" /></span>
+            <div class="rc-body">
+              <p class="rc-kind">{r.kind === 'chest' ? 'Loot' : r.kind[0].toUpperCase() + r.kind.slice(1)}</p>
+              <h3>{r.say}</h3>
+              <dl class="rc-facts">{r.facts.map(([k, v]) => <div><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+              <div class="rc-actions">
+                <a class="btn primary" href={r.main[1]}>{r.main[0]}</a>
+                {r.more.map(m => <button class="btn ghost" type="button">{m}</button>)}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+    <section class="panel anatomy">
+      <h2>How the card is built</h2>
+      <ol class="note">
+        <li>A slot with the result's picture (an item, a skin's face, a mini-map).</li>
+        <li>What kind of result it is, in small capitals, so a mixed list reads easily.</li>
+        <li>A plain sentence as the heading: what was found and where, the way you'd say it.</li>
+        <li>Facts as short label and value pairs, wrapping on a phone.</li>
+        <li>Actions: the main one as the green button, then copy buttons, always in the same order.</li>
+      </ol>
+    </section>
+  </div>
+</Site>
+
+<style>
+  .between { justify-content: space-between; }
+  .res-tools { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+  .res-tools .field { width: 220px; max-width: 100%; }
+  .chips { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  .chip { height: 28px; padding: 0 var(--s3); border-radius: 14px; cursor: pointer; font-size: var(--fs-meta); color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); }
+  .chip[aria-pressed="true"] { color: var(--text-strong); background: #1c2a1d; border-color: var(--accent); }
+  .results { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 900px) { .results { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .rc { display: flex; gap: var(--s3); padding: var(--s3); min-width: 0; background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+  .rc:hover { border-color: var(--border-strong); }
+  .rc-slot { flex: none; align-self: flex-start; }
+  .rc-slot .icon { width: 32px; height: 32px; box-sizing: content-box; padding: 2px; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
+  .rc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
+  .rc-kind { font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+  .rc h3 { font-size: var(--fs-title); line-height: var(--lh-title); overflow-wrap: anywhere; margin-top: -4px; }
+  .rc-facts { display: flex; flex-wrap: wrap; gap: var(--s1); margin: 0; }
+  .rc-facts div { display: flex; gap: var(--s1); padding: 2px var(--s2); font-size: var(--fs-meta); line-height: var(--lh-meta); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+  .rc-facts dt { color: var(--text-muted); }
+  .rc-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .rc-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  .anatomy ol { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s1); }
+  .panel + .panel { margin-top: var(--s4); }
+</style>
+
+<script>
+  const list = document.getElementById('results')!, items = [...list.querySelectorAll<HTMLLIElement>('.rc')];
+  const sort = document.getElementById('sort') as HTMLSelectElement, chips = [...document.querySelectorAll<HTMLButtonElement>('.chip')], count = document.getElementById('count')!;
+  let kind = 'all';
+  function render() {
+    const by = sort.value, sorted = [...items].sort((a, b) => by === 'd' ? (Number(a.dataset.d) || 1e9) - (Number(b.dataset.d) || 1e9)
+      : by === 'az' ? a.dataset.say!.localeCompare(b.dataset.say!) : Number(a.dataset.i) - Number(b.dataset.i));
+    let n = 0;
+    for (const li of sorted) { li.hidden = kind !== 'all' && li.dataset.kind !== kind; if (!li.hidden) n++; list.append(li); }
+    count.textContent = kind === 'all' ? String(items.length) : `${n} of ${items.length}`;
+  }
+  sort.addEventListener('change', render);
+  for (const c of chips) c.addEventListener('click', () => { kind = c.dataset.kind!; for (const o of chips) o.setAttribute('aria-pressed', String(o === c)); render(); });
+</script>

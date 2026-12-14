@@ -1,0 +1,82 @@
+---
+// Experiment: the help under every tool (today: "How to use it", "Questions" and "Related tools" as open panels, often longer
+// than the tool on a phone) folded into one line that says what's inside, opening into the steps, each question as its own fold,
+// and the related tools. The words are each tool's real help (src/data/help.ts); pick a tool to see it on that tool.
+// The text stays in the page when folded, so search engines and the FAQ structured data still see it.
+import Site from '@/layouts/Site.astro';
+import ToolCard from '@/components/ToolCard.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {TOOLS, toolBySlug} from '@/data/tools';
+import {HELP} from '@/data/help';
+const tools = TOOLS.filter(t => t.live && HELP[t.slug]);
+const FIRST = 'seed-finder';
+---
+<Site title="Concept: How it works fold · Seedcraft" description="A site-wide UI experiment for Seedcraft (not live)." noindex fullWidth>
+  <ConceptBar slug="exp-how" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1>"How it works" fold</h1>
+      <p class="lede">The help under each tool, folded into one line until you want it. Pick a tool to see its own help this way.</p>
+    </div>
+    <label class="field pick" for="pick"><span class="label">Show it for</span><select id="pick">{tools.map(t => <option value={t.slug} selected={t.slug === FIRST}>{t.name}</option>)}</select></label>
+    <div class="panel filler"><p class="muted">The tool would be here.</p></div>
+    {tools.map(t => { const h = HELP[t.slug]; return (
+      <section class="how" data-tool={t.slug} hidden={t.slug !== FIRST} aria-label={`Help for ${t.name}`}>
+        <details class="panel fold">
+          <summary>
+            <span class="fold-title">How it works</span>
+            <span class="note">{h.howTo.length} steps · {h.faq.length} questions · {h.related.length} related tools</span>
+          </summary>
+          <div class="cols">
+            <div class="stack">
+              <h2>How to use it</h2>
+              <ol class="steps">{h.howTo.map(s => <li>{s}</li>)}</ol>
+            </div>
+            <div class="stack">
+              <h2>Questions</h2>
+              <div class="qs">{h.faq.map(([q, a]) => <details class="q"><summary>{q}</summary><p>{a}</p></details>)}</div>
+            </div>
+          </div>
+          <div class="stack">
+            <h2>Related tools</h2>
+            <div class="grid rel">{h.related.map(s => toolBySlug(s)).filter(Boolean).map(r => <ToolCard tool={r!} />)}</div>
+          </div>
+        </details>
+      </section>
+    ); })}
+  </div>
+</Site>
+
+<style>
+  .pick { max-width: 360px; margin-bottom: var(--s4); }
+  .filler { min-height: 160px; }
+  .how { margin-top: var(--s4); }
+  .fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); cursor: pointer; list-style: none; }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: var(--s1); }
+  .fold[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px); }
+  .fold:not([open]) { gap: 0; }
+  .fold[open] { gap: var(--s4); }
+  .fold-title { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); }
+  :global(html.mc-font) .fold-title { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+  .cols { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 900px) { .cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
+  .steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
+  .steps li::marker { color: var(--text-strong); font-weight: 600; }
+  .qs { display: flex; flex-direction: column; gap: var(--s1); }
+  .q { border: 1px solid var(--border); border-radius: var(--radius); background: var(--sunken); }
+  .q > summary { cursor: pointer; padding: var(--s2) var(--s3); color: var(--text-strong); font-weight: 600; list-style: none; display: flex; gap: var(--s2); }
+  .q > summary::-webkit-details-marker { display: none; }
+  .q > summary::before { content: "+"; color: var(--text-muted); font-family: var(--mono); flex: none; }
+  .q[open] > summary::before { content: "−"; }
+  .q p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); }
+  @media (min-width: 900px) { .rel { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+</style>
+
+<script>
+  const pick = document.getElementById('pick') as HTMLSelectElement;
+  const show = () => { for (const s of document.querySelectorAll<HTMLElement>('.how')) s.hidden = s.dataset.tool !== pick.value; history.replaceState(null, '', '#' + pick.value); };
+  pick.addEventListener('change', show);
+  const h = location.hash.slice(1);
+  if (h && [...pick.options].some(o => o.value === h)) { pick.value = h; show(); }
+</script>

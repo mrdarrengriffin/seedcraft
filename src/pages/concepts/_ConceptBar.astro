@@ -1,0 +1,24 @@
+---
+// The strip at the top of every concept page: which concept this is, its idea, and links to the others. Not part of the design.
+import {CONCEPTS, conceptBySlug} from './_concepts';
+interface Props { slug: string }
+const c = conceptBySlug(Astro.props.slug);
+const i = CONCEPTS.indexOf(c);
+const prev = CONCEPTS[(i - 1 + CONCEPTS.length) % CONCEPTS.length], next = CONCEPTS[(i + 1) % CONCEPTS.length];
+const n = CONCEPTS.filter(x => x.group === c.group).indexOf(c) + 1;
+---
+<aside class="concept-bar" aria-label="About this concept">
+  <div class="wrap">
+    <p><b>Concept {`experiment ${n}`}: {c.name}.</b> <span>{c.idea}</span>{c.lookChange && <span class="cb-look"> {c.lookChange}</span>}</p>
+    <nav><a href={`/concepts/${prev.slug}/`} aria-label={`Previous: ${prev.name}`}>←</a><a href="/concepts/">All concepts</a><a href={`/concepts/${next.slug}/`} aria-label={`Next: ${next.name}`}>→</a></nav>
+  </div>
+</aside>
+<style>
+  .concept-bar { background: #2a2410; border-bottom: 1px solid #6b5a00; color: #f3e6a8; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .concept-bar .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s1) var(--s3); padding-top: var(--s2); padding-bottom: var(--s2); }
+  .concept-bar p { min-width: 0; flex: 1 1 280px; }
+  .concept-bar b { color: #fff3b8; }
+  .cb-look { color: var(--warn); }
+  .concept-bar nav { display: flex; gap: var(--s3); }
+  .concept-bar a { color: #ffe27a; }
+</style>

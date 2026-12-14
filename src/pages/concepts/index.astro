@@ -1,0 +1,51 @@
+---
+// /concepts/ — the UI concepts (not for merging): the site-wide experiments, each with its idea and a preview. Noindex, and
+// never linked from the live site.
+import Site from '@/layouts/Site.astro';
+import {CONCEPTS} from './_concepts';
+const groups = [
+  {id: 'exp', name: 'Site-wide experiments', note: 'Pieces every page shares: the header, a tool page, results, the footer and the help.'},
+] as const;
+---
+<Site title="UI concepts · Seedcraft" description="UI concepts for Seedcraft: site-wide experiments (not live)." noindex>
+  <div class="page-head">
+    <h1>UI concepts</h1>
+    <p class="lede">Mock-ups to compare, not live pages. Each one uses the real tools and the site's look (unless it says it's exploring a change) and works on a phone. Open one, then use the arrows in the yellow strip to step through them.</p>
+  </div>
+  {groups.map(g => (
+    <section class="group">
+      <h2>{g.name}</h2>
+      <p class="note">{g.note}</p>
+      <ol class="list">
+        {CONCEPTS.filter(c => c.group === g.id).map((c, i) => (
+          <li><a class="c-card" href={`/concepts/${c.slug}/`}>
+            <span class="thumb"><img src={`/concepts/thumbs/${c.slug}.webp`} alt="" width="320" height="200" loading="lazy" onerror="this.remove()"><span class="ph">{`Experiment ${i + 1}`}</span></span>
+            <span class="c-text">
+              <span class="c-name">{i + 1}. {c.name}</span>
+              <span class="c-idea">{c.idea}</span>
+              {c.lookChange && <span class="c-look">{c.lookChange}</span>}
+            </span>
+          </a></li>
+        ))}
+      </ol>
+    </section>
+  ))}
+</Site>
+
+<style>
+  .group { margin-top: var(--s6); display: flex; flex-direction: column; gap: var(--s2); }
+  .list { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: var(--s3); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 600px) { .list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (min-width: 960px) { .list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .c-card { display: flex; flex-direction: column; height: 100%; color: var(--text); text-decoration: none; background: var(--surface-solid);
+    border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .c-card:hover { border-color: var(--border-strong); background: var(--surface-raised); color: var(--text); }
+  .c-card:hover .c-name { color: var(--focus); }
+  .thumb { position: relative; display: block; aspect-ratio: 16 / 10; background: var(--sunken); border-bottom: 1px solid var(--border); overflow: hidden; }
+  .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; z-index: 1; }
+  .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--border-strong); font-weight: 600; }
+  .c-text { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s3); }
+  .c-name { color: var(--text-strong); font-weight: 600; }
+  .c-idea { color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .c-look { color: var(--warn); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+</style>

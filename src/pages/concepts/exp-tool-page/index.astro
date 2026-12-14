@@ -1,0 +1,174 @@
+---
+// Experiment: a tool-page template from the seed finder's patterns, with the slime chunk tool as the example. In order: mode tabs
+// with a one-line description; the world bar; options folded into a line naming the current choice that opens into described
+// cards; the editable item as a card headed by a sentence; long notes folded away; sortable and filterable results; a phone
+// bottom bar for the main action. The slime chunks are real (the game's formula, worked out here), only the layout is a mock-up.
+// The tabs, steps and fold are page-local copies: the shared components are being built elsewhere.
+import Site from '@/layouts/Site.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {toolBySlug} from '@/data/tools';
+const t = toolBySlug('slime-chunks')!;
+const RANGES = [
+  {r: 64, name: 'Close by', blurb: 'Within 64 blocks: what you can see from where you stand.'},
+  {r: 128, name: 'A farm\'s reach', blurb: 'Within 128 blocks: slimes only spawn this close to a player.'},
+  {r: 256, name: 'The area around', blurb: 'Within 256 blocks: for choosing where to build.'},
+];
+---
+<Site title="Concept: tool page template · Seedcraft" description="A site-wide UI experiment for Seedcraft (not live)." noindex fullWidth>
+  <ConceptBar slug="exp-tool-page" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" />{t.name}</h1>
+      <p class="lede">{t.blurb}</p>
+    </div>
+
+    <div class="mode-tabs" role="tablist" aria-label="What to do">
+      <button class="mode-tab" type="button" role="tab" aria-selected="true" id="tabNear"><span class="mt-name">Around a spot</span><span class="mt-what">Every slime chunk near a place in your world</span></button>
+      <button class="mode-tab" type="button" role="tab" aria-selected="false" tabindex="-1" id="tabFarm"><span class="mt-name">Find farm seeds</span><span class="mt-what">Seeds with big clusters of slime chunks</span></button>
+    </div>
+    <div class="world-bar">
+      <label class="field" for="seed"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" value="20261130"></label>
+      <label class="field" for="at"><span class="label">Around X, Z</span><input id="at" type="text" spellcheck="false" autocomplete="off" value="0, 0"></label>
+    </div>
+
+    <div class="layout">
+      <div class="stack">
+        <details class="panel fold" id="rangeBox">
+          <summary><span class="fold-title">How far to look</span> <span class="note" id="rangeNow">A farm's reach (128 blocks)</span></summary>
+          <div class="fold-list">
+            {RANGES.map(r => <button class="fold-btn" type="button" data-r={r.r} aria-current={r.r === 128 ? 'true' : undefined}><span class="pn">{r.name}</span><span class="pd">{r.blurb}</span></button>)}
+          </div>
+        </details>
+
+        <section class="panel">
+          <h2>Map</h2>
+          <article class="item-card">
+            <h3 id="sentence">Slime chunks within 128 blocks of 0, 0 in seed 20261130</h3>
+            <canvas id="map" width="320" height="320" aria-label="Map of slime chunks: green squares are slime chunks"></canvas>
+            <p class="note"><span class="key slime"></span> Slime chunk <span class="key you"></span> The spot you gave</p>
+          </article>
+          <details class="more">
+            <summary>How slime chunks work</summary>
+            <p class="note">Slimes spawn below Y 40 in about one chunk in ten, worked out from the seed and the chunk's position with the game's own formula, so this list is exact. They never spawn in mushroom fields, and only within 128 blocks of a player (and further than 24).</p>
+          </details>
+        </section>
+      </div>
+
+      <section class="panel" id="results">
+        <div class="row between"><h2>Slime chunks <span class="note" id="count"></span></h2></div>
+        <div class="res-tools">
+          <label class="field" for="sort"><span class="label">Sort</span><select id="sort"><option value="d">Nearest first</option><option value="x">West to east</option><option value="z">North to south</option></select></label>
+          <label class="field" for="filter"><span class="label">Show only</span><input id="filter" type="search" placeholder="e.g. -2, or 3 (a chunk number)" spellcheck="false"></label>
+        </div>
+        <ol class="results" id="list"></ol>
+      </section>
+    </div>
+  </div>
+  <div class="dock"><a class="btn ghost" href="#results" id="dockCount">Results</a><button class="btn primary" type="button" id="dockGo">Show on the map</button></div>
+</Site>
+
+<style>
+  .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
+  .mode-tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--s3) var(--s4); text-align: left; cursor: pointer;
+    color: var(--text-muted); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 -3px 0 transparent; }
+  .mode-tab:hover { color: var(--text); background: var(--surface-raised); border-color: var(--border-strong); }
+  .mode-tab[aria-selected="true"] { color: var(--text); background: var(--surface-raised); border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+  .mt-name { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
+  .mt-what { font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  :global(html.mc-font) .mt-name, :global(html.mc-font) .fold-title { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+  .world-bar { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); margin-bottom: var(--s4); }
+  @media (min-width: 560px) { .world-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 960px) { .layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
+  .layout .panel + .panel { margin-top: 0; }
+  .fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); cursor: pointer; list-style: none; }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: var(--s1); }
+  .fold[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px); }
+  .fold:not([open]) { gap: 0; }
+  .fold-title { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); }
+  .fold-list { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+  .fold-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: var(--s2) var(--s3); text-align: left; cursor: pointer; color: var(--text-strong); font-weight: 600;
+    background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); }
+  .fold-btn:hover { background: var(--surface-raised); color: var(--focus); }
+  .fold-btn[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+  .fold-btn .pd { color: var(--text-muted); font-weight: 400; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .item-card { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); background: var(--sunken); }
+  .item-card h3 { font-size: var(--fs-body); }
+  #map { width: 100%; max-width: 320px; aspect-ratio: 1; image-rendering: pixelated; border: 1px solid var(--border); align-self: center; }
+  .key { display: inline-block; width: 10px; height: 10px; vertical-align: -1px; margin-left: var(--s2); }
+  .key.slime { background: #6fcf5f; } .key.you { background: #fff; border-radius: 50%; }
+  details.more > summary { cursor: pointer; color: var(--text-muted); font-size: var(--fs-meta); width: fit-content; }
+  details.more[open] > summary { margin-bottom: var(--s2); }
+  .between { justify-content: space-between; }
+  .res-tools { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 560px) { .res-tools { grid-template-columns: 180px minmax(0, 1fr); } }
+  .results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); max-height: 520px; overflow: auto; }
+  .results :global(li) { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); padding: var(--s2) var(--s3); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); }
+  .results :global(.r-say) { color: var(--text-strong); flex: 1 1 200px; }
+  .results :global(.r-d) { color: var(--text-muted); font-size: var(--fs-meta); font-family: var(--mono); }
+  #results { scroll-margin-top: calc(var(--bar-h) + var(--s2)); }
+  .dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; display: flex; gap: var(--s2); align-items: center; justify-content: space-between;
+    padding: var(--s2) var(--gutter) calc(var(--s2) + env(safe-area-inset-bottom)); background: var(--surface-solid); border-top: 1px solid var(--border); box-shadow: 0 -6px 18px rgba(0,0,0,.45); }
+  @media (min-width: 960px) { .dock { display: none; } }
+  @media (max-width: 959px) { :global(.site-foot) { padding-bottom: 72px; } }
+</style>
+
+<script>
+  // The game's slime chunk test (java.util.Random seeded from the world seed and the chunk), in BigInt
+  const M = (1n << 48n) - 1n, MUL = 0x5DEECE66Dn;
+  const i32 = (n: number) => BigInt(Math.imul(n, 1) | 0);
+  const imul = (a: number, b: number) => BigInt(Math.imul(a, b));
+  function isSlime(seed: bigint, x: number, z: number) {
+    const s64 = BigInt.asIntN(64, seed + imul(Math.imul(x, x), 0x4c1906) +imul(x, 0x5ac0db) + i32(Math.imul(z, z)) * 0x4307a7n + imul(z, 0x5f24f)) ^ 0x3ad8025fn;
+    let r = (s64 ^ MUL) & M;
+    for (;;) {
+      r = (r * MUL + 0xBn) & M;
+      const bits = Number(r >> 17n), val = bits % 10;
+      if (bits - val + 9 < 2 ** 31) return val === 0;
+    }
+  }
+  const seedIn = document.getElementById('seed') as HTMLInputElement, atIn = document.getElementById('at') as HTMLInputElement;
+  const canvas = document.getElementById('map') as HTMLCanvasElement, ctx = canvas.getContext('2d')!;
+  const list = document.getElementById('list')!, count = document.getElementById('count')!, sentence = document.getElementById('sentence')!;
+  const sortSel = document.getElementById('sort') as HTMLSelectElement, filterIn = document.getElementById('filter') as HTMLInputElement;
+  let range = 128, found: {x: number; z: number; d: number}[] = [];
+  const seedOf = (t: string) => { try { return BigInt.asIntN(64, BigInt(t.trim() || '0')); } catch { let h = 0; for (const c of t) h = Math.imul(31, h) + c.charCodeAt(0) | 0; return BigInt(h); } };
+  function run() {
+    const seed = seedOf(seedIn.value);
+    const [px, pz] = atIn.value.split(/[ ,]+/).map(Number).map(n => Number.isFinite(n) ? n : 0);
+    const cx = Math.floor(px / 16), cz = Math.floor(pz / 16), n = Math.ceil(range / 16) + 1, cell = Math.floor(canvas.width / (2 * n + 1));
+    ctx.fillStyle = '#0b0d11'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    found = [];
+    for (let dz = -n; dz <= n; dz++) for (let dx = -n; dx <= n; dx++) {
+      const x = cx + dx, z = cz + dz, mx = x * 16 + 8 - px, mz = z * 16 + 8 - pz, d = Math.round(Math.hypot(mx, mz));
+      const inRange = d <= range, slime = isSlime(seed, x, z);
+      ctx.fillStyle = slime ? (inRange ? '#6fcf5f' : '#2d4a2e') : (inRange ? '#1a1d22' : '#111317');
+      ctx.fillRect((dx + n) * cell, (dz + n) * cell, cell - 1, cell - 1);
+      if (slime && inRange) found.push({x, z, d});
+    }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc((n + 0.5) * cell, (n + 0.5) * cell, Math.max(3, cell / 3), 0, 7); ctx.fill();
+    sentence.textContent = `Slime chunks within ${range} blocks of ${px}, ${pz} in seed ${seedIn.value.trim() || '0'}`;
+    render();
+  }
+  function render() {
+    const f = filterIn.value.trim(), by = sortSel.value as 'd' | 'x' | 'z';
+    const rows = found.filter(r => !f || `${r.x}, ${r.z}`.includes(f)).sort((a, b) => a[by] - b[by] || a.d - b.d);
+    list.innerHTML = rows.map(r => `<li><span class="r-say">Chunk ${r.x}, ${r.z}: blocks ${r.x * 16} to ${r.x * 16 + 15}, ${r.z * 16} to ${r.z * 16 + 15}</span><span class="r-d">${r.d} blocks</span></li>`).join('');
+    count.textContent = f ? `${rows.length} of ${found.length}` : `${found.length}`;
+    document.getElementById('dockCount')!.textContent = `${found.length} slime chunks`;
+  }
+  for (const b of document.querySelectorAll<HTMLButtonElement>('.fold-btn')) b.addEventListener('click', () => {
+    range = Number(b.dataset.r);
+    for (const o of document.querySelectorAll('.fold-btn')) { if (o === b) o.setAttribute('aria-current', 'true'); else o.removeAttribute('aria-current'); }
+    document.getElementById('rangeNow')!.textContent = `${b.querySelector('.pn')!.textContent} (${range} blocks)`;
+    (document.getElementById('rangeBox') as HTMLDetailsElement).open = false;
+    run();
+  });
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('.mode-tab')];
+  for (const tb of tabs) tb.addEventListener('click', () => { for (const o of tabs) { o.setAttribute('aria-selected', String(o === tb)); o.tabIndex = o === tb ? 0 : -1; } });
+  seedIn.addEventListener('input', run); atIn.addEventListener('input', run);
+  sortSel.addEventListener('change', render); filterIn.addEventListener('input', render);
+  document.getElementById('dockGo')!.addEventListener('click', () => canvas.scrollIntoView({behavior: 'smooth', block: 'center'}));
+  run();
+</script>

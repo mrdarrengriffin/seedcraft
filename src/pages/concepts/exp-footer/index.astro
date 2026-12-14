@@ -1,0 +1,92 @@
+---
+// Experiment: a footer that is also a site map. Every tool by category (folded into one line each on a phone), the project's
+// own links, the version from What's new, and the disclaimer exactly as it must read. The real footer is hidden on this page only.
+import Site from '@/layouts/Site.astro';
+import Wordmark from '@/components/Wordmark.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {CATEGORIES, toolsIn, toolUrl, REPO, COFFEE, DISCLAIMER} from '@/data/tools';
+import {LATEST} from '@/data/releases';
+---
+<Site title="Concept: footer · Seedcraft" description="A site-wide UI experiment for Seedcraft (not live)." noindex fullWidth>
+  <ConceptBar slug="exp-footer" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Footer</h1>
+      <p class="lede">Scroll down: the footer below replaces today's on this page. On a phone each group folds into one line.</p>
+    </div>
+    <div class="panel filler"><p class="muted">A tool page's content would be here.</p></div>
+  </div>
+  <footer class="nf">
+    <div class="wrap">
+      <div class="nf-top">
+        <div class="nf-brand">
+          <a href="/" class="nf-logo"><img src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /></a>
+          <p>Free, open-source tools for Java Edition seeds, worlds, players and servers. No ads, no sign-up. Game files are read in your browser, never hosted here.</p>
+          <a class="nf-ver" href="/whats-new/"><span class="nf-ver-top"><span class="dot" aria-hidden="true"></span>What's new in {LATEST.version}</span><span class="nf-ver-title">{LATEST.title}</span></a>
+        </div>
+        <nav class="nf-cols" aria-label="All tools">
+          {CATEGORIES.map(c => (
+            <details class="nf-col" open>
+              <summary>{c.name}</summary>
+              <ul>{toolsIn(c.id).filter(t => t.live).map(t => <li><a href={toolUrl(t)}>{t.name}</a></li>)}</ul>
+            </details>
+          ))}
+          <details class="nf-col" open>
+            <summary>Seedcraft</summary>
+            <ul>
+              <li><a href="/whats-new/">What's new</a></li>
+              <li><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a></li>
+              <li><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a></li>
+              <li><a href={COFFEE} target="_blank" rel="noopener">Buy me a coffee</a></li>
+            </ul>
+          </details>
+        </nav>
+      </div>
+    </div>
+    <div class="nf-legal"><div class="wrap"><p>{DISCLAIMER}</p><p class="muted">MIT licence</p></div></div>
+  </footer>
+</Site>
+
+<style is:global>
+  body > .site-foot { display: none; }
+</style>
+<style>
+  .filler { min-height: 200px; }
+  .nf { margin-top: var(--s12); background: var(--sunken); border-top: 1px solid var(--border); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
+  .nf-top { display: grid; gap: var(--s6); grid-template-columns: minmax(0, 1fr); padding: var(--s8) 0 var(--s6); }
+  @media (min-width: 900px) { .nf-top { grid-template-columns: 260px minmax(0, 1fr); } }
+  .nf-brand { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+  .nf-logo { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); text-decoration: none; }
+  /* the latest release: plain text like the lines around it (no box), its first line with the green dot, the title under it */
+  .nf-ver { display: flex; flex-direction: column; gap: 0; padding: 0; color: var(--text-muted); text-decoration: none; }
+  .nf-ver-top { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); font-weight: 600; }
+  .nf-ver-title { color: var(--text-muted); }
+  .nf-ver:hover .nf-ver-top, .nf-ver:hover .nf-ver-title { color: var(--text-strong); text-decoration: underline; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hover); flex: none; }
+  .nf-cols { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 600px) { .nf-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (min-width: 1000px) { .nf-cols { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+  .nf-col > summary { list-style: none; color: var(--text-strong); font-weight: 600; margin-bottom: var(--s2); }
+  .nf-col > summary::-webkit-details-marker { display: none; }
+  .nf-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+  .nf-col a { color: var(--text-muted); text-decoration: none; }
+  .nf-col a:hover { color: var(--text-strong); text-decoration: underline; }
+  @media (max-width: 599px) {
+    .nf-cols { gap: 0; }
+    .nf-col { border-top: 1px solid var(--border); }
+    .nf-col > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin: 0; }
+    .nf-col > summary::after { content: ""; width: 6px; height: 6px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    .nf-col[open] > summary::after { transform: rotate(-135deg); }
+    .nf-col ul { padding-bottom: var(--s3); }
+    .nf-col a { display: block; padding: 6px 0; }
+  }
+  .nf-legal { border-top: 1px solid var(--border); padding: var(--s4) 0 calc(var(--s4) + env(safe-area-inset-bottom)); }
+  .nf-legal .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
+  .nf-legal p:first-child { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
+</style>
+
+<script>
+  // on a phone the groups start folded (one line each); wider, they're columns, always open
+  if (matchMedia('(max-width: 599px)').matches) for (const d of document.querySelectorAll<HTMLDetailsElement>('.nf-col')) d.open = false;
+  for (const s of document.querySelectorAll<HTMLElement>('.nf-col > summary')) s.addEventListener('click', e => { if (!matchMedia('(max-width: 599px)').matches) e.preventDefault(); });
+</script>

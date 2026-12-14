@@ -1,0 +1,109 @@
+---
+// Experiment: the header and navigation. Desktop: the brand, the four "what do you want to do" groups as menus, a search box
+// in the bar, What's new. Phones: the brand and a search button up top, and a bottom tab bar (Explorer, Find, Tools, New) in
+// thumb reach, as the seed finder's bottom bar. The real top bar is hidden on this page only; a sample tool head sits below.
+import Site from '@/layouts/Site.astro';
+import Wordmark from '@/components/Wordmark.astro';
+import GitHubIcon from '@/components/GitHubIcon.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {INTENTS} from '../_concepts';
+import {toolBySlug, toolUrl, REPO} from '@/data/tools';
+import {LATEST} from '@/data/releases';
+const here = toolBySlug('slime-chunks')!;
+---
+<Site title="Concept: header and navigation · Seedcraft" description="A site-wide UI experiment for Seedcraft (not live)." noindex fullWidth>
+  <header class="nb">
+    <div class="wrap nb-row">
+      <a class="nb-brand" href="/"><img src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /></a>
+      <nav class="nb-menus" aria-label="Tools">
+        {INTENTS.map(m => (
+          <details class="nb-menu">
+            <summary>{m.name}</summary>
+            <div class="nb-pop">
+              <p class="note">{m.what}</p>
+              <ul>{m.tools.map(s => { const t = toolBySlug(s)!; return <li><a href={toolUrl(t)} aria-current={s === here.slug ? 'page' : undefined}><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" /><span><b>{t.name}</b><small>{t.blurb}</small></span></a></li>; })}</ul>
+            </div>
+          </details>
+        ))}
+      </nav>
+      <span class="grow"></span>
+      <label class="field nb-search" for="nbQ"><img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt=""><input id="nbQ" type="search" placeholder="Seed, player, server or tool" spellcheck="false"><kbd>/</kbd></label>
+      <button class="btn ghost square nb-q" type="button" aria-label="Search"><img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt=""></button>
+      <a class="btn ghost nb-new" href="/whats-new/" title={`What's new: ${LATEST.title}`}>What's new</a>
+      <a class="btn ghost square nb-gh" href={REPO} aria-label="Source code on GitHub"><GitHubIcon /></a>
+    </div>
+    <div class="nb-crumb"><div class="wrap"><a href="/">Seedcraft</a> <span>/</span> <a href="/concepts/exp-header/#find">Find</a> <span>/</span> <b>{here.name}</b></div></div>
+  </header>
+  <ConceptBar slug="exp-header" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1><img class="icon" data-icon={here.icon} data-item={here.item} width="32" height="32" alt="" />{here.name}</h1>
+      <p class="lede">{here.blurb} (A sample tool page, to show the header in place.)</p>
+    </div>
+    <div class="panel"><h2>The tool would be here</h2><p class="muted">Open the menus above, or narrow the window to see the phone layout with its bottom tab bar.</p></div>
+  </div>
+  <nav class="tabbar" aria-label="Main">
+    <a href="/explorer/"><img class="icon" data-icon="map" data-item="item/filled_map" width="16" height="16" alt="" />Explorer</a>
+    <a href="/seed-finder/" aria-current="page"><img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt="" />Find</a>
+    <a href="/#tools"><img class="icon" data-icon="writable_book" data-item="block/crafting_table_front" width="16" height="16" alt="" />All tools</a>
+    <a href="/whats-new/"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="#ffd84a"/></svg>New</a>
+  </nav>
+</Site>
+
+<style is:global>
+  /* this page only: the real top bar is replaced by the mock-up */
+  body > .site-bar { display: none; }
+  @media (max-width: 799px) { .site-foot { padding-bottom: 88px !important; } }
+</style>
+<style>
+  .nb { position: sticky; top: 0; z-index: 20; background: var(--surface); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); }
+  .nb-row { height: var(--bar-h); display: flex; align-items: center; gap: var(--s2); }
+  .nb-brand { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); text-decoration: none; padding: 0 var(--s2) 0 0; flex: none; }
+  .nb-menus { display: none; gap: var(--s1); margin-left: var(--s3); }
+  .nb-menu { position: relative; }
+  .nb-menu > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: var(--s1); height: var(--h); padding: 0 var(--s3); border-radius: var(--radius); color: var(--text); }
+  .nb-menu > summary::-webkit-details-marker { display: none; }
+  .nb-menu > summary::after { content: ""; width: 5px; height: 5px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); margin-left: var(--s1); }
+  .nb-menu > summary:hover, .nb-menu[open] > summary { background: var(--surface-hover); }
+  .nb-pop { position: absolute; top: calc(100% + 6px); left: 0; width: 340px; padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2);
+    background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .nb-pop ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  .nb-pop a { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2); border-radius: var(--radius); color: var(--text); text-decoration: none; }
+  .nb-pop a:hover, .nb-pop a[aria-current] { background: var(--surface-hover); }
+  .nb-pop a[aria-current] { box-shadow: inset 3px 0 0 var(--accent); }
+  .nb-pop a .icon { margin-top: 2px; }
+  .nb-pop b { display: block; color: var(--text-strong); font-weight: 600; }
+  .nb-pop small { display: block; color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+  .nb-search { display: none; width: 280px; }
+  .nb-search kbd { flex: none; }
+  .nb-new { display: none; }
+  .nb-crumb { display: none; border-top: 1px solid var(--border); background: var(--sunken); font-size: var(--fs-meta); color: var(--text-muted); }
+  .nb-crumb .wrap { padding-top: 4px; padding-bottom: 4px; }
+  .nb-crumb a { color: var(--text-muted); }
+  .nb-crumb b { color: var(--text); }
+  @media (min-width: 800px) {
+    .nb-menus, .nb-search, .nb-crumb { display: flex; }
+    .nb-crumb { display: block; }
+    .nb-q { display: none; }
+    .nb-new { display: inline-flex; }
+  }
+  .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
+    padding-bottom: env(safe-area-inset-bottom); background: var(--surface-solid); border-top: 1px solid var(--border); box-shadow: 0 -6px 18px rgba(0,0,0,.45); }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 56px; color: var(--text-muted); text-decoration: none; font-size: var(--fs-meta); }
+  .tabbar a[aria-current] { color: var(--text-strong); box-shadow: inset 0 3px 0 var(--accent); background: var(--surface-raised); }
+  .tabbar .icon, .tabbar svg { width: 20px; height: 20px; }
+  @media (min-width: 800px) { .tabbar { display: none; } }
+</style>
+
+<script>
+  // one menu open at a time; a click elsewhere or Escape closes it
+  const menus = [...document.querySelectorAll<HTMLDetailsElement>('.nb-menu')];
+  for (const m of menus) m.addEventListener('toggle', () => { if (m.open) for (const o of menus) if (o !== m) o.open = false; });
+  document.addEventListener('click', e => { if (!(e.target as Element).closest('.nb-menu')) for (const m of menus) m.open = false; });
+  addEventListener('keydown', e => {
+    if (e.key === 'Escape') for (const m of menus) m.open = false;
+    if (e.key === '/' && !(e.target as HTMLElement).closest('input, textarea')) { e.preventDefault(); (document.getElementById('nbQ') as HTMLInputElement).focus(); }
+  });
+  const q = document.getElementById('nbQ') as HTMLInputElement;
+  q.addEventListener('keydown', e => { if (e.key === 'Enter' && q.value.trim()) location.href = '/?q=' + encodeURIComponent(q.value.trim()); });
+</script>
