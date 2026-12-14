@@ -1,0 +1,28 @@
+---
+// Progress: a tool's status line with a progress bar beside it while the tool works ("Placing the 128 strongholds… 64 of
+// 128"). Styles: .progress in src/styles/site.css. Behaviour: progressBar() in src/lib/progress.ts.
+//
+// Usage:
+//   <Progress id="status" label="Spawn progress" text="Enter a seed." />
+//   const bar = progressBar($('status'));
+//   bar.busy('Placing the 128 strongholds…', done, 128);   // real counts: a bar that fills (role="progressbar", aria-valuenow)
+//   bar.busy('Generating the spawn chunk…');               // no total known: an "in progress" bar (no value)
+//   bar.loading(text);                                     // a game-data loader's message: fills when it names "1.2 / 4.8 MB"
+//   bar.idle('Seed 1, Java Edition 26.3.');                // done (or waiting): the bar goes, the text stays; idle(t, true) warns
+//
+// - Honest only: give done and total only when the work really counts them (stages, chunks, structures, bytes). If a tool
+//   can't know its total, leave them out: never a bar that guesses, jumps or sits at 99%.
+// - The text is a polite live region; the bar itself is labelled by `label` and hidden while idle.
+// - Pages that draw their own markup (a status inside a result) make one with createProgress() instead.
+// - Reduced motion: the "in progress" bar stands still (stripes) instead of sliding. Fits at 360 px: the text wraps under it.
+// `class` goes on the line (a page's scoped styles reach it: a status panel, say), `textClass` on the text ('note' by
+// default; '' for none); `hidden` hides the whole line until the page shows it; `busy` starts it working (an "in progress"
+// bar from the first paint, for a page that starts loading straight away).
+// Any other attribute goes on the line too (Astro's scoping attribute among them, so the page's scoped styles reach it).
+interface Props { id: string; label?: string; text?: string; class?: string; textClass?: string; hidden?: boolean; busy?: boolean; [attr: string]: unknown }
+const {id, label = 'Progress', text = '', class: cls, textClass = 'note', hidden = false, busy = false, ...rest} = Astro.props;
+---
+<div {...rest} class:list={['progress', cls, busy && 'working']} id={id} hidden={hidden}>
+  <div class:list={['progress-bar', busy && 'indeterminate']} role="progressbar" aria-label={label} hidden={!busy}><span class="progress-fill"></span></div>
+  <p class:list={['progress-text', textClass]} aria-live="polite">{text}</p>
+</div>

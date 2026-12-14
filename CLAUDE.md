@@ -115,6 +115,11 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
     Ctrl+F work; printing shows the body); `quiet` for long small print folded under a muted line.
   - `Steps.astro` (+ `src/lib/steps.ts`): a chain of steps on a numbered line from a start, each a card headed by a plain
     sentence that opens to edit it, with add and remove; `drawSteps()` keeps the focus through a redraw.
+  - `Progress.astro` (+ `src/lib/progress.ts`): a tool's status line with a progress bar beside it while it works. `busy(text,
+    done, total)` fills it from real counts (stages, chunks, structures); `busy(text)` is an "in progress" bar for work that
+    can't know its total; `loading(text)` takes a game-data loader's message (fills when it names its MB); `idle(text)` ends it.
+    `role="progressbar"` (a value only when it counts), still under reduced motion; `createProgress()` for markup a page draws.
+    Never fake progress: no guessed totals, no bar that jumps back or sits at 99%.
 
 ### Cloudflare Worker (`worker/`)
 
@@ -258,7 +263,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
 | `src/layouts/Site.astro` | Shared head, top bar, footer |
 | `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
-| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain |
+| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress line |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
 | `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
 | `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |

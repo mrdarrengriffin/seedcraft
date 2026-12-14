@@ -233,7 +233,8 @@ html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font
      .mode-tabs   ModeTabs.astro: big tabs for a page's modes, each with a line on what it's for
      .acc         Accordion.astro: a panel folded to one line (naming the current choice) that opens into cards or a body;
                   .acc-quiet, the small muted "more" line for long notes
-     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start */
+     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start
+     .progress    Progress.astro: a status line with a progress bar beside it while a tool works (src/lib/progress.ts) */
 
 /* mode tabs: two (or more) big tabs, the open one in the accent colour, joined to what's below */
 .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
@@ -291,6 +292,22 @@ html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; fo
 .step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
 @media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
 .step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+
+/* progress: a status line with a bar beside it while a tool works; the bar fills when the work counts (done of total), and
+   slides (stands still, striped, with reduced motion) when it can't know its total. At 360 px the text wraps under it */
+.progress { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); min-width: 0; }
+.progress-bar { display: block; position: relative; flex: 0 1 200px; min-width: 96px; height: 8px; overflow: hidden;
+  background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); }
+.progress-bar[hidden] { display: none; }
+.progress-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--accent-hover); transition: width 0.25s ease-out; }
+.progress-bar.indeterminate .progress-fill { width: 35%; transition: none; animation: progress-slide 1.4s ease-in-out infinite; }
+@keyframes progress-slide { from { left: -35%; } to { left: 100%; } }
+.progress-text { flex: 1 1 16em; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.progress-text:empty { display: none; }
+.progress-text.warn { color: var(--warn); }
+@media (prefers-reduced-motion: reduce) {
+  .progress-bar.indeterminate .progress-fill { left: 0; width: 100%; background: repeating-linear-gradient(-45deg, var(--accent) 0 6px, var(--surface-raised) 6px 12px); }
+}
 
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
