@@ -3,6 +3,7 @@
 // The engine (demo/spawn.js, demo/spawn-worker.js, demo/spawn-api.js) runs the game's own spawn search on the exact 26.3 / 26.4
 // generator, in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
 import Site from '@/layouts/Site.astro';
+import {EXACT_VERSIONS} from '@/data/versions';
 
 const slug = 'spawn';
 ---
@@ -15,13 +16,13 @@ const slug = 'spawn';
   <div class="page-head">
     <h1>Spawn and strongholds</h1>
     <p class="lede">Where a seed's world spawn is, all 128 strongholds ring by ring, a triangulator for your eye of ender throws, and
-      the End's gateways. Worked out with the game's own 26.x world generation, in your browser.</p>
+      the End's gateways. Worked out with the game's own world generation, in your browser.</p>
   </div>
 
   <section class="panel seedbar" aria-label="Seed">
     <form class="row" id="seedForm">
       <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" inputmode="text" placeholder="a number or any text"></label>
-      <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <label class="field"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <button class="btn primary" type="submit">Show</button>
     </form>
     <p id="status" class="note" aria-live="polite">Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
@@ -199,6 +200,7 @@ const slug = 'spawn';
 
 <script>
   import {loadParseSeed} from '@/lib/engine';
+  import {versionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
   import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
 
@@ -229,7 +231,7 @@ const slug = 'spawn';
   // ---- state in the URL ----
   const hash = new URLSearchParams(location.hash.slice(1));
   const state = {
-    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    seedText: hash.get('seed') ?? '', version: versionFrom(hash.get('v')),
     fromX: hash.get('fx') ?? '', fromZ: hash.get('fz') ?? '', all: hash.get('all') === '1', zoom: hash.get('zoom') === '8' ? 8 : 3,
     throws: (hash.get('t') ?? '').split(';').filter(Boolean).map(s => s.split(',').join(' ')).join('\n'), sigma: hash.get('s') ?? '0.3',
     selected: Number(hash.get('sel')) || 0,
@@ -576,7 +578,7 @@ const slug = 'spawn';
   ($('sigma') as HTMLSelectElement).value = state.sigma;
   $('seedForm').addEventListener('submit', e => { e.preventDefault(); setSeed(($('seed') as HTMLInputElement).value); });
   $('version').addEventListener('change', e => {
-    state.version = (e.target as HTMLSelectElement).value === '26.4' ? '26.4' : '26.3';
+    state.version = versionFrom((e.target as HTMLSelectElement).value);
     rings = null; ringsDone = false; spawn = null; origin = null; ask++; writeUrl();
     if (seed) setSeed(state.seedText);
   });

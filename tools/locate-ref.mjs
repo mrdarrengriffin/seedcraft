@@ -28,8 +28,12 @@ const BY_DIM = {
   end: [[[0, 64, 0], [1500, 64, 800], [-4000, 64, -2500]], ['structure minecraft:end_city', 'biome minecraft:end_highlands', 'biome minecraft:end_midlands',
     'biome minecraft:small_end_islands', 'biome minecraft:end_barrens']],
 };
+// an older version's data (TOOLS/vanilla/data) may not have every structure or biome asked about: those are left out
+const has = w => { const [kind, id] = w.split(' '), tag = id.startsWith('#'), [, name] = id.replace('#', '').split(':');
+  const f = tag ? `tags/worldgen/${kind}/${name}.json` : `worldgen/${kind}/${name}.json`, root = path.join(TOOLS, 'vanilla/data/minecraft');
+  return !fs.existsSync(root) || fs.existsSync(path.join(root, f)); };
 const queries = qFile ? fs.readFileSync(qFile, 'utf8').split('\n').map(l => l.trim()).filter(Boolean)
-  : BY_DIM[DIM][0].flatMap(([x, y, z]) => BY_DIM[DIM][1].map(w => `${x} ${y} ${z} ${w}`));
+  : BY_DIM[DIM][0].flatMap(([x, y, z]) => BY_DIM[DIM][1].filter(has).map(w => `${x} ${y} ${z} ${w}`));
 
 // LEVEL_TYPE=flat (large_biomes, amplified…): a world of that type, in its own folder (server-locate-<seed>-<type>)
 const LEVEL_TYPE = process.env.LEVEL_TYPE ?? null;
@@ -39,8 +43,9 @@ fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by th
 fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25598}`, 'enable-rcon=false', 'view-distance=2', 'simulation-distance=2',
   'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1',
   ...(LEVEL_TYPE ? [`level-type=minecraft\\:${LEVEL_TYPE}`] : [])].join('\n') + '\n');
-const jdk = fs.readdirSync(TOOLS).find(n => n.startsWith('jdk-25'));
-const p = spawn(path.join(TOOLS, jdk, 'bin/java.exe'), ['-Xmx2G', '-jar', path.join(TOOLS, 'server-26.3.jar'), '--nogui'], { cwd: dir });
+// the Java and server jar as the vtest tools find them (JAVA=, SERVER_JAR=; an older version's folder has its own server jar)
+const { jdkJava, serverJar } = await import('./vtest/tools-dir.mjs');
+const p = spawn(jdkJava(), ['-Xmx2G', '-jar', serverJar(), '--nogui'], { cwd: dir });
 const out = [], t0 = Date.now();
 let buf = '', qi = -1, waiting = false, timer = null;
 const send = c => p.stdin.write(c + '\n');

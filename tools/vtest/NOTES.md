@@ -833,8 +833,30 @@ columns and the delta feature cross chunk borders, so their result is the decora
 
 The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
 fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
-server at the level 26.x does. Other tools (seed finder, finders, spawn) still treat older data as unsupported, and the
-Explorer's world spawn marker is off for them (the older spawn search, Climate.findSpawnPosition, isn't ported).
+server at the level 26.x does. The other engine tools (structure finders, seed finder, spawn, speedrun) offer the same
+versions (`src/data/versions.ts`, which lists each version people pick, including those that share data).
+
+#### World spawn and the tools before 26.3 (2026-12-14)
+Climate.SpawnFinder (1.21.x; read through Mojang's mappings) is the same search as 26.3's NoiseSpawnFinder (0, 0, then the
+spirals 512..2048 by 512 and 32..512 by 32, fitness × 2048² + x² + z²), with `spawn_target` points of climate parameters
+instead of density functions: the router's climate functions are sampled (cast to float), depth is asked as 0 and the
+point's offset adds offset². MinecraftServer.setInitialSpawn's 11 × 11 spiral and PlayerSpawnFinder.getSpawnPosInChunk are
+the same as 26.3's. `seedfinder/spawn.js` legacySpawnSource maps the parameters; `demo/spawn.js` and the seed finder's
+SeedCtx use it, and the seed finder samples the older climate functions itself (legacy/density.js, one at a time).
+
+Checked with fresh worlds of nine seeds per version (`refgen-features.mjs <seed> spawn none`: start, stop, read level.dat):
+- `tools/seedfinder/spawn-test.mjs` (VERSION=, TOOLS_DIR=): the spawn chunk 9 / 9 in 1.21.9 and in 1.21.10; the pruned
+  search = the plain one for 20 random seeds.
+- `tools/vtest/spawn-test.mjs --full` (the /spawn/ tool's and the Explorer marker's exact block): x and z match every
+  level.dat; y matches unless the server's own runs disagree with each other. The block's height is the top of the column when
+  the server picks it, and a neighbouring chunk's tree may or may not have been placed by then: seed 2026 gave y 118 in one
+  run and 123 in another, seed 42 gave 71 and 80, and 20261130 gave 111 and 122. The port always gives one of the server's
+  values (123, 80, 111).
+- `tools/seedfinder/logic-test.mjs` (the seed finder's shortcuts against the full older engine): 40 / 40 seeds, 20 / 20 with
+  scores (`k`), 6 / 6 in exact-spawn mode.
+- `/locate` (`locate-ref.mjs` now skips structures and biomes the version's data doesn't have, such as 26.x's abandoned camps;
+  it runs the folder's own server jar): `finder-api-test.mjs` (VERSION=) 1.21.9 seed 20261130: 66 / 66;
+  1.21.10 seeds 1 and −4172144997902289642: 66 / 66 each (all in the nearest-5 list too).
 
 ### Browser integration (demo/exact.js)
 First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where
