@@ -65,8 +65,8 @@ const SKELETON = 10;
     <p>Every anvil step costs the levels of the enchantments on the right-hand book (each level times the enchantment's cost:
       1 for Sharpness, 2 for Mending, 4 for Silk Touch…), plus a <b>prior work penalty</b> for each input: 0, 1, 3, 7, 15, 31
       levels after 0, 1, 2, 3, 4, 5 anvil uses. A step of 40 levels or more is <b>Too Expensive!</b> outside Creative.</p>
-    <p>The penalty doubles with each use, so the order matters. This tool tries every order (an exact search, like iamcal's
-      enchant-order), and shows the one with the fewest levels in total, or the least experience if you choose that. Experience
+    <p>The penalty doubles with each use, so the order matters. This tool tries every possible order (an exact
+      search, not a rule of thumb), and shows the one with the fewest levels in total, or the least experience if you choose that. Experience
       assumes each step starts from an empty bar.</p>
     <p>Which item takes which enchantment, the maximum levels, the costs and the clashes (Sharpness or Smite, Fortune or Silk
       Touch, Mending or Infinity…) come from the game's own data files, read from Mojang's servers in your browser, so they're
