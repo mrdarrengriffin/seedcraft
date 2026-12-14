@@ -40,6 +40,13 @@ export function startMySeed() {
     // the game version is the page's one field for both modes (#version: 'release', 'snapshot' or a version; the other mode's
     // script reads the link's v= and fills in the list); this mode's searches need Mojang's id for it
     const versionSel = $<HTMLSelectElement>('version');
+    { // the link's version, before this mode rewrites the link (the list of versions comes later)
+        const v = params.get('v') ?? '';
+        if (/^(snapshot|[\w.-]{2,40})$/.test(v) && v !== 'release') {
+            if (![...versionSel.options].some(o => o.value === v)) versionSel.append(h('option', {value: v, 'data-early': '', text: v}));
+            versionSel.value = v;
+        }
+    }
     let manifest: Promise<any> | null = null;
     const versionId = async () => {
         const v = versionSel.value;

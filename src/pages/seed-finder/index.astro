@@ -367,6 +367,11 @@ const slug = 'seed-finder';
   if (askedType !== worldType && TYPE_NAMES[askedType]) { $('typeNote').hidden = false; $('typeNote').textContent = `The seed finder doesn't search ${TYPE_NAMES[askedType]} worlds yet, so this search is for Default worlds.`; }
   ($('worldType') as HTMLSelectElement).value = worldType;
   let version = /^(release|snapshot|[\w.-]{2,40})$/.test(params.get('v') ?? '') ? params.get('v')! : 'release';
+  { // shown at once (the full list comes later, from Mojang's): Search my seed reads this field too
+    const sel = $('version') as HTMLSelectElement;
+    if (![...sel.options].some(o => o.value === version)) sel.append(h('option', {value: version, 'data-early': ''}, version));
+    sel.value = version;
+  }
   const cores = Math.max(1, navigator.hardwareConcurrency || 4);
   let threads = Math.min(cores, Math.max(1, Number(params.get('w')) || Math.min(4, Math.max(1, cores - 1))));
   ($('from') as HTMLInputElement).value = params.get('from') ?? '';
@@ -544,6 +549,7 @@ const slug = 'seed-finder';
       const m = await (await fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-store'})).json();
       const first = m.versions.find((v: any) => v.id === '26.3');
       const sel = $('version') as HTMLSelectElement;
+      sel.querySelector('[data-early]')?.remove();   // the link's version, shown until now: in its place in the list below
       for (const v of m.versions) {
         if (!first || v.releaseTime < first.releaseTime) continue;
         sel.append(h('option', {value: v.id}, (v.type === 'release' ? '' : 'Snapshot ') + v.id));
