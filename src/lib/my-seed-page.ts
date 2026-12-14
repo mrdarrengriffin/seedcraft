@@ -37,28 +37,60 @@ export function startMySeed() {
     let manyHash = params.get('mode') === 'my' ? '' : location.hash;
     let chain: Omit<Chain, 'seed'> = (params.get('c') && decodeChain(params.get('c')!)) || structuredClone(PRESETS[4].chain);
     $<HTMLInputElement>('mySeedIn').value = params.get('seed') ?? '';
-    if (/^26\.[34]$/.test(params.get('v') ?? '')) $<HTMLSelectElement>('myVersion').value = params.get('v')!;
+    // the game version is the page's one field for both modes (#version: 'release', 'snapshot' or a version; the other mode's
+    // script reads the link's v= and fills in the list); this mode's searches need Mojang's id for it
+    const versionSel = $<HTMLSelectElement>('version');
+    let manifest: Promise<any> | null = null;
+    const versionId = async () => {
+        const v = versionSel.value;
+        if (v !== 'release' && v !== 'snapshot') return v;
+        manifest ??= fetch('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json', {cache: 'no-store'}).then(r => r.json()).catch(() => { manifest = null; return null; });
+        return (await manifest)?.latest?.[v] ?? (v === 'release' ? '26.4' : Promise.reject(new Error('Mojang\'s version list couldn\'t be read')));
+    };
     let STRUCTURES: any[] = [], BIOMES: string[] = [];
     let listed: Promise<void> | null = null;   // the lists below, loaded once this mode opens
 
+    let isMy = false;
     const setMode = (my: boolean, write = true) => {
+        if (write && my === isMy) return;
+        isMy = my;
+        document.documentElement.classList.remove('sf-my');   // the link's mode, shown before this ran (the page's inline script)
         $('mySeed').hidden = !my; $('manySeeds').hidden = my;
-        $('modeMy').setAttribute('aria-pressed', String(my)); $('modeMany').setAttribute('aria-pressed', String(!my));
+        $('mySeedWrap').hidden = !my; $('worldTypeWrap').hidden = my;   // this mode searches Default worlds only
+        for (const [id, on] of [['modeMy', my], ['modeMany', !my]] as const) {
+            $(id).setAttribute('aria-selected', String(on)); $(id).tabIndex = on ? 0 : -1;
+        }
+        if (my && write) manyHash = location.hash;   // the other mode's link, kept for coming back (before this mode writes its own)
         if (my) { lists(); changed(); }
-        if (!write) return;
-        if (my) { manyHash = location.hash; writeLink(); } else history.replaceState(null, '', manyHash || location.pathname);
+        if (!write || my) return;
+        // back to the other mode's link, with the version as it is now (it is shared)
+        const p = new URLSearchParams(manyHash.slice(1));
+        if (versionSel.value === 'release') p.delete('v'); else p.set('v', versionSel.value);
+        history.replaceState(null, '', p.toString() ? '#' + p : location.pathname);
     };
     function writeLink() {
+        if (!isMy) return;
         const p = new URLSearchParams({mode: 'my'});
         const seed = $<HTMLInputElement>('mySeedIn').value.trim(); if (seed) p.set('seed', seed);
         p.set('c', encodeChain(chain));
-        if ($<HTMLSelectElement>('myVersion').value !== '26.4') p.set('v', $<HTMLSelectElement>('myVersion').value);
+        if (versionSel.value !== 'release') p.set('v', versionSel.value);
         history.replaceState(null, '', '#' + p);
     }
     /** After any change to the seed, version or chain: the link, and a new estimate soon. */
-    const changed = () => { writeLink(); scheduleEstimate(); };
+    const changed = () => {
+        writeLink(); scheduleEstimate();
+        const p = PRESETS.find(x => x.key === presetKey);   // a preset's steps, changed: its name in the box says so
+        if (p && !presetEdited && encodeChain(chain) !== encodeChain(p.chain)) { presetEdited = true; showPreset(); }
+    };
     $('modeMy').addEventListener('click', () => setMode(true));
     $('modeMany').addEventListener('click', () => setMode(false));
+    // the tabs from the keyboard: arrows (and Home / End) move between them and open the one they land on
+    $('modeMy').parentElement!.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const to = e.key === 'Home' ? 'modeMany' : e.key === 'End' ? 'modeMy' : isMy ? 'modeMany' : 'modeMy';
+        $(to).focus(); $(to).click();
+    });
 
     // ---- the editor
     const startSel = $<HTMLSelectElement>('myStart'), point = $<HTMLInputElement>('myPoint');
@@ -72,16 +104,39 @@ export function startMySeed() {
     point.addEventListener('input', () => { const p = parsePoint(point.value); if (p) { chain.start = p; changed(); } });
     point.addEventListener('change', () => { chain.start = parsePoint(point.value) ?? [0, 0]; showStart(); changed(); });
     $('mySeedIn').addEventListener('input', changed);
-    $('myVersion').addEventListener('change', changed);
+    versionSel.addEventListener('change', () => { if (isMy) changed(); });
 
+    // controls get ids from their step and label, so focus stays put when the steps are drawn again after a change
+    let scope = '';
+    const idOf = (label: string) => `st-${scope}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     const select = (opts: [string, string][], value: string | undefined, on: (v: string) => void, label: string) =>
-        h('label', {class: 'field'}, h('span', {class: 'label', text: label}),
-            h('select', {onchange: (e: Event) => on((e.target as HTMLSelectElement).value)}, ...opts.map(([v, t]) => h('option', {value: v, selected: v === value, text: t}))));
+        h('label', {class: 'field', for: idOf(label)}, h('span', {class: 'label', text: label}),
+            h('select', {id: idOf(label), onchange: (e: Event) => on((e.target as HTMLSelectElement).value)}, ...opts.map(([v, t]) => h('option', {value: v, selected: v === value, text: t}))));
     const clampR = (v: string) => Math.min(30000, Math.max(16, Math.round(+v || 500)));
+    // which step cards are open: kept in step order; a chain from a preset or the link opens them all when it's short
+    let open: boolean[] = chain.steps.map(() => chain.steps.length <= 2);
+    let lastEstimate: Estimate | null = null;
+    /** A step in words, for its card's heading: "A village within 1,500 blocks of the start". */
+    const article = (t: string) => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t;
+    function stepWords(s: Step, i: number) {
+        const S = STRUCTURES.find(x => x.key === s.s);
+        const what = s.k === 'biome' ? pretty(s.b ?? 'plains')
+            : s.k === 'cluster' ? `${['', '', 'Two', 'Three', 'Four'][s.n ?? 2] ?? s.n} ${CLUSTERS[s.s!]?.label ?? 'structures'} close together`
+            : s.k === 'slime' ? ((s.n ?? 1) === 1 ? 'A slime chunk' : `${s.n} slime chunks within ${SLIME_RANGE} blocks of one spot`)
+            : s.k === 'height' ? (s.m === 'island' ? 'An island' : `Ground at or ${s.m === 'below' ? 'below' : 'above'} y ${s.y ?? (s.m === 'below' ? 40 : 150)}`)
+            : s.k === 'find' ? article((FINDS[s.s ?? 'dungeon']?.label ?? 'find').toLowerCase()) + (s.v ? ` with a ${SPAWNER_MOBS[s.v]?.label.toLowerCase()} spawner` : '')
+            : (S ? article(S.label.toLowerCase()) : 'A structure') + (s.v ? ` (${VARIANTS[s.s!]?.find(v => v.key === s.v)?.label.toLowerCase() ?? s.v})` : '');
+        const from = s.f === undefined ? (i ? `step ${i}` : 'the start') : s.f === 'start' ? 'the start' : typeof s.f === 'number' ? `step ${s.f + 1}`
+            : s.f === 's' ? 'the world spawn' : s.f === 'o' ? '0, 0' : `${s.f[0]}, ${s.f[1]}`;
+        return `${what} within ${nf.format(s.r)} blocks of ${from}`;
+    }
     function renderSteps() {
-        const ol = $('mySteps'); ol.replaceChildren();
+        const ol = $('mySteps'), focusId = document.activeElement?.id;
+        ol.replaceChildren();
         chain.steps.forEach((s, i) => {
+            scope = String(i);
             const set = (patch: Partial<Step>) => { Object.assign(s, patch); renderSteps(); changed(); };
+            const words = h('span', {class: 'what', text: stepWords(s, i)}), say = () => { words.textContent = stepWords(s, i); };
             const what = s.k === 'biome'
                 ? select(BIOMES.map(b => [b, pretty(b)]), s.b, v => set({b: v}), 'Biome')
                 : s.k === 'cluster'
@@ -98,17 +153,17 @@ export function startMySeed() {
             const extra = s.k === 'cluster'
                 ? select([['4', 'Four (quad)'], ['3', 'Three (triple)'], ['2', 'Two (double)']], String(s.n ?? 2), v => set({n: +v}), 'How many')
                 : s.k === 'height' && s.m !== 'island'
-                    ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'Y'}),
-                        h('input', {type: 'number', min: -64, max: 320, step: 1, value: s.y ?? (s.m === 'below' ? 40 : 150),
-                            oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v !== '' && Number.isFinite(+v)) { s.y = Math.min(320, Math.max(-64, Math.round(+v))); changed(); } },
+                    ? h('label', {class: 'field', for: idOf('y')}, h('span', {class: 'label', text: 'Y'}),
+                        h('input', {id: idOf('y'), type: 'number', min: -64, max: 320, step: 1, value: s.y ?? (s.m === 'below' ? 40 : 150),
+                            oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v !== '' && Number.isFinite(+v)) { s.y = Math.min(320, Math.max(-64, Math.round(+v))); say(); changed(); } },
                             onchange: (e: Event) => set({y: Math.min(320, Math.max(-64, Math.round(+(e.target as HTMLInputElement).value || 0)))})}))
                 : s.k === 'find' && (s.s ?? 'dungeon') === 'dungeon'
                     ? select([['', 'Any'], ...Object.entries(SPAWNER_MOBS).map(([k, m]) => [k, m.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Spawner')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
             // the distance: typing changes the chain (and the estimate) without rebuilding the editor; leaving the box tidies it
-            const r = h('label', {class: 'field'}, h('span', {class: 'label', text: 'Within (blocks)'}),
-                h('input', {type: 'number', min: 0, max: s.k === 'find' ? FIND_MAX : 30000, step: s.k === 'find' ? 10 : 50, value: s.r,
-                    oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (+v >= 16) { s.r = clampR(v); changed(); } },
+            const r = h('label', {class: 'field', for: idOf('within')}, h('span', {class: 'label', text: 'Within (blocks)'}),
+                h('input', {id: idOf('within'), type: 'number', min: 0, max: s.k === 'find' ? FIND_MAX : 30000, step: s.k === 'find' ? 10 : 50, value: s.r,
+                    oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (+v >= 16) { s.r = clampR(v); say(); changed(); } },
                     onchange: (e: Event) => set({r: clampR((e.target as HTMLInputElement).value)})}));
             // what the distance is measured from: the step before (relative), an earlier step, the start, or a fixed place (absolute)
             const fromVal = s.f === undefined ? '' : typeof s.f === 'number' ? 'n' + s.f : Array.isArray(s.f) ? 'p' : s.f;
@@ -118,16 +173,16 @@ export function startMySeed() {
                 ...Array.from({length: Math.max(0, i - 1)}, (_, k) => ['n' + k, `Step ${k + 1}`] as [string, string]),
                 ...(s.k === 'find' ? [] : [['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']] as [string, string][])], fromVal,
                 v => set({f: v === '' ? undefined : v[0] === 'n' ? +v.slice(1) : v === 'p' ? [0, 0] : v as 'start' | 's' | 'o'}), 'From');
-            const pt = Array.isArray(s.f) ? h('label', {class: 'field'}, h('span', {class: 'label', text: 'X, Z'}),
-                h('input', {type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800',
-                    oninput: (e: Event) => { const p = parsePoint((e.target as HTMLInputElement).value); if (p) { s.f = p; changed(); } },
+            const pt = Array.isArray(s.f) ? h('label', {class: 'field', for: idOf('xz')}, h('span', {class: 'label', text: 'X, Z'}),
+                h('input', {id: idOf('xz'), type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800',
+                    oninput: (e: Event) => { const p = parsePoint((e.target as HTMLInputElement).value); if (p) { s.f = p; say(); changed(); } },
                     onchange: (e: Event) => set({f: parsePoint((e.target as HTMLInputElement).value) ?? [0, 0]})})) : null;
-            ol.append(h('li', {class: 'step'},
-                h('div', {class: 'head full'}, h('span', {text: `Step ${i + 1}`}),
-                    chain.steps.length > 1 ? h('button', {class: 'btn ghost', type: 'button', text: 'Remove', onclick: () => {
-                        chain.steps.splice(i, 1);
-                        for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
-                        renderSteps(); changed(); }}) : null),
+            // a card on the chain: its number on the line, what it looks for in words (and the estimate's note for it) as the
+            // heading; open it to change it
+            const card = h('details', {class: 'step', open: open[i] ?? true},
+                h('summary', {}, h('span', {class: 'sr-only', text: `Step ${i + 1}: `}), words, h('span', {class: 'edit', 'aria-hidden': 'true', text: 'Change'}),
+                    h('p', {class: 'est', 'data-est': i, 'aria-live': 'polite'})),
+                h('div', {class: 'grid2'},
                 select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
                     ...(i ? [['find', 'Dungeons and more (slower)'] as [string, string]] : [])], s.k,
                     v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined,
@@ -135,13 +190,37 @@ export function startMySeed() {
                             : v === 'slime' ? {k: 'slime', n: 1} : v === 'height' ? {k: 'height', m: 'above', y: 150}
                             : v === 'find' ? {k: 'find', s: 'dungeon', r: Math.min(s.r, 200), f: typeof s.f === 'number' ? s.f : undefined} : {k: 'structure', s: 'village'})}), 'Find'),
                 what, extra, r, from, pt,
-                h('p', {class: 'est full', 'data-est': i, 'aria-live': 'polite'})));
+                chain.steps.length > 1 ? h('div', {class: 'head full'}, h('button', {class: 'btn ghost', type: 'button', text: `Remove step ${i + 1}`, onclick: () => {
+                    chain.steps.splice(i, 1); open.splice(i, 1);
+                    for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
+                    renderSteps(); changed(); }})) : null));
+            card.addEventListener('toggle', () => { open[i] = (card as HTMLDetailsElement).open; });
+            ol.append(h('li', {}, h('span', {class: 'node', 'aria-hidden': 'true', text: String(i + 1)}), card));
         });
         $<HTMLButtonElement>('myAdd').disabled = chain.steps.length >= 8;
+        if (focusId && focusId.startsWith('st-')) document.getElementById(focusId)?.focus();
+        lastEstimate && stepNotes(lastEstimate);   // the notes the last estimate wrote, until the next one is in
     }
-    $('myAdd').addEventListener('click', () => { chain.steps.push({k: 'structure', s: 'village', r: 500}); renderSteps(); changed(); });
-    $('myPresets').replaceChildren(...PRESETS.map(p => h('button', {class: 'btn preset-btn', type: 'button', text: p.label,
-        onclick: () => { chain = structuredClone(p.chain); showStart(); renderSteps(); changed(); track('My seed preset', {preset: p.key}); }})));
+    $('myAdd').addEventListener('click', () => {
+        chain.steps.push({k: 'structure', s: 'village', r: 500}); open[chain.steps.length - 1] = true; renderSteps(); changed();
+        document.getElementById(`st-${chain.steps.length - 1}-find`)?.focus();
+    });
+    // the presets (in the page from the start): picking one folds the box to one line naming it; an edit after that says so
+    const presetBox = $<HTMLDetailsElement>('myPresetBox');
+    let presetKey: string | null = params.get('c') ? null : PRESETS[4].key, presetEdited = false;
+    const showPreset = () => {
+        const p = PRESETS.find(x => x.key === presetKey);
+        for (const b of presetBox.querySelectorAll<HTMLButtonElement>('[data-my-preset]')) b.setAttribute('aria-current', String(b.dataset.myPreset === presetKey && !presetEdited));
+        $('myPresetNow').textContent = p ? `${p.label}${presetEdited ? ', changed' : ''}` : params.get('c') ? 'your own steps (from the link)' : `${PRESETS.length} ready-made searches`;
+    };
+    for (const b of presetBox.querySelectorAll<HTMLButtonElement>('[data-my-preset]')) b.addEventListener('click', () => {
+        const p = PRESETS.find(x => x.key === b.dataset.myPreset)!;
+        chain = structuredClone(p.chain); open = chain.steps.map(() => chain.steps.length <= 2);
+        presetKey = p.key; presetEdited = false; showPreset(); presetBox.open = false;
+        lastEstimate = null; showStart(); renderSteps(); changed(); track('My seed preset', {preset: p.key});
+        $('h-chain').scrollIntoView({block: 'nearest'});
+    });
+    showPreset();
 
     // ---- one search engine (a pool of workers) per seed and version, shared by the estimate and the search; Stop ends it and
     // the next estimate or search starts a new one
@@ -156,7 +235,7 @@ export function startMySeed() {
     async function engineFor() {
         const raw = $<HTMLInputElement>('mySeedIn').value.trim();
         if (!raw) return null;
-        const seed = (await loadParseSeed())(raw).seed, version = $<HTMLSelectElement>('myVersion').value, key = seed + '|' + version;
+        const seed = (await loadParseSeed())(raw).seed, version = await versionId(), key = seed + '|' + version;
         if (!engine || engineKey !== key) {
             engine?.stop();
             engine = new ChainSearch(seed, version, t => (running ? status : estText)(t));
@@ -173,7 +252,7 @@ export function startMySeed() {
         $('myEstimate').classList.add('stale');   // the last estimate, greyed until the new one is in
         estTimer = window.setTimeout(estimate, 500);
     }
-    const stepNotes = (e: Estimate | null) => document.querySelectorAll<HTMLElement>('#mySteps [data-est]').forEach(el => {
+    const stepNotes = (e: Estimate | null) => (lastEstimate = e, document.querySelectorAll<HTMLElement>('#mySteps [data-est]')).forEach(el => {
         const st = e?.steps[+el.dataset.est!];
         el.textContent = st ? st.note : '';
         el.classList.toggle('rare', !!st && st.expected < 0.05);
