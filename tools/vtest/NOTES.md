@@ -332,6 +332,28 @@ backlog, and two dungeons the scan doesn't report). Since #88 (copper chests in 
 and a second loot world of 16 abandoned camps (`SETS=abandoned_camp node tools/loot/areas.mjs 1 16`, then `loot/ref.mjs 1`;
 `server-loot-1`) 143/143.
 
+Loot in older versions (2026-12-14, #77; `TOOLS_DIR=~/seedcraft-mc-data/mc-<v> VERSION=<v> node tools/loot/verify.mjs 20261130`,
+each version's own loot world from `loot/ref.mjs 20261130 <26.3's areas.json>`): before 26.3 a loot table's item modifiers are
+a `functions` list of `{function}` and its conditions a `conditions` list of `{condition}` (`loot.js` modernTable writes them
+as 26.3's `modifier` / `condition`), and a treasure map is an empty `minecraft:map` the exploration_map function fills. A goat
+horn with its default instrument (ponder) is saved without it. Every container whose seed doesn't depend on decoration order
+matches slot for slot in every version; what's left is the known two (stronghold libraries next to a neighbour's decoration,
+dungeons the scan doesn't report):
+
+| Version | slot for slot | order-independent |
+|---|---|---|
+| 26.2 | 294 / 299 | 292 / 292 |
+| 26.1.2 | 293 / 297 | 292 / 292 |
+| 1.21.11 | 295 / 297 | 292 / 292 |
+| 1.21.10 | 293 / 298 | 292 / 292 |
+| 1.21.8 | 295 / 297 | 292 / 292 |
+| 1.21.5 | 295 / 297 | 292 / 292 |
+| 1.21.4 | 293 / 297 | 292 / 292 |
+| 1.21.3 | 295 / 297 | 292 / 292 |
+| 1.21.1 | 297 / 301 | 295 / 295 |
+
+26.3 is unchanged (296 / 300). 1.20 isn't offered: before 1.21 the enchantments are the game's code, not data.
+
 ---
 
 ## Port notes, stage by stage

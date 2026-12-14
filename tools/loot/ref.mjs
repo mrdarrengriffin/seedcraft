@@ -19,7 +19,13 @@ fs.writeFileSync(path.join(dir, 'eula.txt'), 'eula=true\n');   // accepted by th
 fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'online-mode=false', `server-port=${process.env.SERVER_PORT ?? 25597}`, 'enable-rcon=false', 'view-distance=3', 'simulation-distance=3',
   'spawn-protection=0', 'max-players=1', 'generate-structures=true', 'enable-query=false', 'region-file-compression=deflate', 'pause-when-empty-seconds=-1', 'difficulty=peaceful', 'max-tick-time=-1'].join('\n') + '\n');
 const DIM = { overworld: 'overworld', the_nether: 'the_nether', the_end: 'the_end' };
-const dimDir = (d, kind) => path.join(dir, 'world/dimensions/minecraft', d, kind);
+// 26.x saves every dimension under world/dimensions/minecraft/<dim>/; older versions the overworld in world/, the others in
+// world/DIM-1 and world/DIM1
+const OLD_DIMS = { overworld: '', the_nether: 'DIM-1', the_end: 'DIM1' };
+const dimDir = (d, kind) => {
+  const p = path.join(dir, 'world/dimensions/minecraft', d, kind), old = path.join(dir, 'world', OLD_DIMS[d], kind);
+  return !fs.existsSync(p) && fs.existsSync(old) ? old : p;
+};
 const chunks = function* () { const seen = new Set(); for (const [d, rects] of Object.entries(areas)) for (const [x0, z0, x1, z1] of rects) for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const k = d + x + ',' + z; if (!seen.has(k)) { seen.add(k); yield [d, x, z]; } } };
 const missing = () => { let n = 0; const cache = new Map(); for (const [d, x, z] of chunks()) { const c = readRegionChunk(dimDir(d, 'region'), x, z, cache); if (!c || (c.Status ?? c.status) !== 'minecraft:full') n++; } return n; };
 
