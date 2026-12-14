@@ -39,7 +39,7 @@ const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P
 export const VBIOMES = VB;
 export const biomeLabel = n => n.replace(/^minecraft:/, '').split('_').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
 
-// Map colours: the demo's own where the names match, the rest after Amidst / cubiomes conventions.
+// Map colours: the demo's own where the names match, the rest after common seed-map conventions.
 const COLORS = {
     ocean: [0, 0, 112], deep_ocean: [0, 0, 80], beach: [250, 222, 85], plains: [141, 179, 96], forest: [5, 102, 33], desert: [250, 148, 24],
     snowy_plains: [255, 255, 255], taiga: [11, 102, 89], stony_peaks: [123, 143, 116], river: [0, 0, 255],
@@ -676,7 +676,7 @@ export class ExactWorld {
     /** heights() on an n x n grid, through a cache of columns: a column's height doesn't depend on the grid it is part of
      *  (map-heights-test.mjs: any grid, step or single column gives the same value), so neighbouring map tiles share their
      *  edges and a level's grid points are reused by the finer levels' (each 4th point). Columns not cached are worked out
-     *  one by one, or as one grid when none is cached. */
+     *  as one grid (the rectangle round them), or one by one when only a few are missing. */
     gridHeights(x0, z0, n, step) {
         const C = this.hcols ??= new Map(), out = new Float32Array(n * n), miss = [];
         const key = (x, z) => (x + 33554432) * 67108864 + (z + 33554432);
@@ -685,7 +685,15 @@ export class ExactWorld {
             if (h === undefined) miss.push(j * n + i); else out[j * n + i] = h;
         }
         if (miss.length === n * n) out.set(this.heights(x0, z0, n, n, step));
-        else for (const p of miss) out[p] = this.heights(x0 + (p % n) * step, z0 + Math.floor(p / n) * step, 1, 1, step)[0];
+        else if (miss.length > 4) {
+            // a column alone costs ~3x its share of a grid (each makes its own volume): the rectangle round the missing columns
+            // (a neighbouring tile's: all but a shared edge) as one grid, the missing ones taken from it (any grid gives the
+            // same values: map-heights-test.mjs)
+            let i0 = n, i1 = -1, j0 = n, j1 = -1;
+            for (const p of miss) { const i = p % n, j = (p - i) / n; if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j; }
+            const w = i1 - i0 + 1, g = this.heights(x0 + i0 * step, z0 + j0 * step, w, j1 - j0 + 1, step);
+            for (const p of miss) { const i = p % n, j = (p - i) / n; out[p] = g[(j - j0) * w + i - i0]; }
+        } else for (const p of miss) out[p] = this.heights(x0 + (p % n) * step, z0 + Math.floor(p / n) * step, 1, 1, step)[0];
         for (const p of miss) C.set(key(x0 + (p % n) * step, z0 + Math.floor(p / n) * step), out[p]);
         if (C.size > 200000) { let k = C.size - 150000; for (const x of C.keys()) { if (k-- <= 0) break; C.delete(x); } }
         return out;
