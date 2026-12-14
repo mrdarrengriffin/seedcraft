@@ -4,6 +4,7 @@
 import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, SLIME_RANGE, FINDS, SPAWNER_MOBS, FIND_MAX, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
 import {loadParseSeed} from './engine';
 import {track} from './track';
+import {miniMap, type MapPoint} from './seed-finder-map';
 
 const load = (u: string) => import(/* @vite-ignore */ u);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -40,6 +41,13 @@ export function startMySeed() {
     // the game version is the page's one field for both modes (#version: 'release', 'snapshot' or a version; the other mode's
     // script reads the link's v= and fills in the list); this mode's searches need Mojang's id for it
     const versionSel = $<HTMLSelectElement>('version');
+    { // the link's version, before this mode rewrites the link (the list of versions comes later)
+        const v = params.get('v') ?? '';
+        if (/^(snapshot|[\w.-]{2,40})$/.test(v) && v !== 'release') {
+            if (![...versionSel.options].some(o => o.value === v)) versionSel.append(h('option', {value: v, 'data-early': '', text: v}));
+            versionSel.value = v;
+        }
+    }
     let manifest: Promise<any> | null = null;
     const versionId = async () => {
         const v = versionSel.value;
@@ -285,15 +293,24 @@ export function startMySeed() {
     function place(seed: string, path: Found[]) {
         shown++; $('myNone').hidden = true;
         const total = path.reduce((a, f) => a + f.d, 0);
+        // the map: the steps' finds in the Overworld, numbered as in the list and joined in order; a cluster's members; the
+        // start when it's a fixed place
+        const pts: MapPoint[] = [];
+        if (chain.start !== 's') pts.push({...(Array.isArray(chain.start) ? {x: chain.start[0], z: chain.start[1]} : {x: 0, z: 0}), kind: 'origin', label: 'The start'});
+        path.forEach((f, k) => {
+            if (f.dim !== 'overworld') return;
+            for (const m of f.members ?? []) pts.push({x: m.x, z: m.z, kind: 'cluster', label: m.label});
+            pts.push({x: f.x, z: f.z, kind: 'step', label: f.label, n: k + 1});
+        });
         $('myResults').append(h('li', {class: 'result place'},
             h('div', {class: 'row between'}, h('strong', {text: `Place ${shown}`}), h('span', {class: 'note', text: `${nf.format(Math.round(total))} blocks in all`})),
-            h('ol', {}, ...path.map(f => h('li', {},
+            h('div', {class: 'res-body'}, pts.length ? miniMap(pts, {path: true}) : null, h('ol', {}, ...path.map(f => h('li', {},
                 h('span', {text: `${f.label} at `}), h('span', {class: 'pt', text: `${f.x}, ${f.z}`}), f.dim !== 'overworld' ? h('span', {class: 'note', text: ` (${f.dim === 'nether' ? 'Nether' : 'End'})`}) : null,
                 h('span', {class: 'note', text: ` · ${nf.format(Math.round(f.d))} blocks from ${f.of ?? 'the step before'}`}),
                 f.detail ? h('div', {class: 'note', text: f.detail}) : null,
                 f.members ? h('div', {class: 'note', text: f.members.map(m => `${m.label} ${m.x}, ${m.z}`).join(' · ')}) : null,
                 h('span', {class: 'acts'}, h('a', {href: explorer(seed, f), text: 'Open in Explorer'}),
-                    h('button', {class: 'btn ghost', type: 'button', text: 'Copy /tp', onclick: () => navigator.clipboard?.writeText(tp(f)).then(() => status(`Copied: ${tp(f)}`))})))))));
+                    h('button', {class: 'btn ghost', type: 'button', text: 'Copy /tp', onclick: () => navigator.clipboard?.writeText(tp(f)).then(() => status(`Copied: ${tp(f)}`))}))))))));
     }
     const buttons = (searching: boolean) => { $<HTMLButtonElement>('myGo').disabled = searching; $<HTMLButtonElement>('myStop').disabled = !searching; };
     $('myGo').addEventListener('click', async () => {
