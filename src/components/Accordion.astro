@@ -1,0 +1,48 @@
+---
+// Accordion: a section folded to one line until opened. Styles: .acc in src/styles/site.css.
+//
+// Three uses:
+// 1. A choice ("Start from a preset"): folded, the line names the current choice; opened, a card for each choice with a short
+//    description. Pass `choices`; wire it with choiceAccordion() (src/lib/accordion.ts), which marks the chosen card, writes
+//    the line (", changed" once edited) and calls you back on a pick (fold it then).
+//      <Accordion id="presetBox" title="Start from a preset" now="6 ready-made searches" nowId="presetNow" listId="presets"
+//        choices={PRESETS.map(p => ({key: p.key, label: p.label, blurb: p.blurb}))} />
+//      const box = choiceAccordion($('presetBox'), key => { …apply it…; box.show(key, label, false, ''); box.fold(); });
+// 2. A plain foldable section ("How it works", a settings group): a panel with a title line (and an optional `now` summary,
+//    e.g. the settings in force); the slot is the body, closed by default. Give `level` (2 or 3) to make the title a real
+//    heading inside the line, so screen readers can jump to it.
+//      <Accordion title="How it works" level={2}><div class="stack"><p>…long prose…</p></div></Accordion>
+//      <Accordion title="Settings" now="Default world, 4 threads"><div class="fields">…</div></Accordion>
+// It is a <details>: the line is a button for the keyboard and screen readers (Enter or Space opens it), Ctrl+F finds text
+// in a closed one and opens it (Chrome, Edge, Firefox), and printing shows the body of every closed one (site.css).
+// 3. A quiet note (`quiet`): a small muted line inside a panel that opens into longer small print; the slot is the body.
+//      <Accordion quiet title="How distances are measured"><p class="note">…</p></Accordion>
+// `open` starts it open. Any other attribute (id, class) goes on the <details>.
+export interface AccordionChoice { key: string; label: string; blurb?: string }
+interface Props {
+  title: string;
+  now?: string;
+  nowId?: string;
+  choices?: AccordionChoice[];
+  listId?: string;
+  quiet?: boolean;
+  level?: 2 | 3 | 4;
+  open?: boolean;
+  id?: string;
+  class?: string;
+}
+const {title, now, nowId, choices, listId, quiet = false, level, open = false, id, class: cls} = Astro.props;
+const Title = level ? `h${level}` : 'span';
+---
+{quiet
+  ? <details class:list={['acc-quiet', cls]} id={id} open={open}>
+      <summary>{title}</summary>
+      <slot />
+    </details>
+  : <details class:list={['panel', 'acc', cls]} id={id} open={open}>
+      <summary><Title class="acc-title">{title}</Title> {now !== undefined && <span class="acc-now note" id={nowId}>{now}</span>}</summary>
+      {choices && <div class="acc-list" id={listId}>{choices.map(c => <button class="acc-card" type="button" data-choice={c.key}>{c.blurb
+        ? <><span class="acc-name">{c.label}</span><span class="acc-blurb">{c.blurb}</span></>
+        : c.label}</button>)}</div>}
+      <slot />
+    </details>}

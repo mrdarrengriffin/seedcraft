@@ -7,6 +7,10 @@
 // Search and the results in reach (src/lib/seed-finder-dock.ts).
 import Site from '@/layouts/Site.astro';
 import ReserveSpace from '@/components/ReserveSpace.astro';
+// the shared pieces this page's look started (src/styles/site.css; each file says how to use it)
+import ModeTabs from '@/components/ModeTabs.astro';
+import Accordion from '@/components/Accordion.astro';
+import Steps from '@/components/Steps.astro';
 // the presets are plain data (no game files): written into the page here, so they're there at the first paint
 import {PRESETS} from '../../../demo/seedfinder/query.js';
 import {PRESETS as MY_PRESETS} from '@/lib/my-seed';
@@ -26,14 +30,10 @@ const slug = 'seed-finder';
   </div>
 
   <!-- the two modes: a tab each, with a line on what it's for -->
-  <div class="mode-tabs" role="tablist" aria-label="What to search">
-    <button class="mode-tab" type="button" role="tab" id="modeMany" aria-selected="true" aria-controls="manySeeds">
-      <span class="mt-name">Find seeds</span><span class="mt-what">Search many seeds for a world like the one you describe</span>
-    </button>
-    <button class="mode-tab" type="button" role="tab" id="modeMy" aria-selected="false" aria-controls="mySeed" tabindex="-1">
-      <span class="mt-name">Search my seed</span><span class="mt-what">Find places in a seed you already play</span>
-    </button>
-  </div>
+  <ModeTabs label="What to search" tabs={[
+    {id: 'modeMany', name: 'Find seeds', what: 'Search many seeds for a world like the one you describe', controls: 'manySeeds', selected: true},
+    {id: 'modeMy', name: 'Search my seed', what: 'Find places in a seed you already play', controls: 'mySeed'},
+  ]} />
   <!-- what both modes share: the game version; my seed's seed; the world type (only searched in Find seeds) -->
   <div class="world-bar" role="group" aria-label="World">
     <label class="field seed-field" for="mySeedIn" id="mySeedWrap" hidden><span class="label">Seed</span><input id="mySeedIn" type="text" spellcheck="false" autocomplete="off" placeholder="Your world's seed (in game: /seed)"></label>
@@ -47,32 +47,24 @@ const slug = 'seed-finder';
 
   <div class="layout" id="mySeed" role="tabpanel" aria-labelledby="modeMy" hidden>
     <div class="stack">
-      <details class="panel preset-box" id="myPresetBox">
-        <summary><span class="pb-title">Start from a preset</span> <span class="pb-now note" id="myPresetNow">{MY_PRESETS.length} ready-made searches</span></summary>
-        <div class="pb-list" id="myPresets">{MY_PRESETS.map(p => <button class="preset-btn" type="button" data-my-preset={p.key}>{p.label}</button>)}</div>
-      </details>
+      <Accordion id="myPresetBox" title="Start from a preset" now={`${MY_PRESETS.length} ready-made searches`} nowId="myPresetNow" listId="myPresets"
+        choices={MY_PRESETS.map(p => ({key: p.key, label: p.label}))} />
       <section class="panel stack" aria-labelledby="h-chain">
         <h2 id="h-chain">Steps</h2>
         <p class="note">Find places in one seed: a start, then steps. Each step is measured from the step before unless you pick another: an earlier step, the start, or a fixed place.</p>
-        <ol class="chain" id="myChain">
-          <li class="chain-start">
-            <span class="node" aria-hidden="true"></span>
-            <div class="fields start-row">
-              <label class="field" for="myStart"><span class="label">Start at</span><select id="myStart"><option value="s">The world spawn</option><option value="o">0, 0</option><option value="p">A point…</option></select></label>
-              <label class="field" for="myPoint" id="myPointWrap" hidden><span class="label">X, Z</span><input id="myPoint" type="text" spellcheck="false" placeholder="e.g. 1200, -800"></label>
-            </div>
-          </li>
-        </ol>
-        <ol id="mySteps" class="steps chain" aria-label="Steps"></ol>
-        <div class="row"><button class="btn" type="button" id="myAdd">Add a step</button></div>
-        <details class="more">
-          <summary>How distances and the slower steps work</summary>
+        <Steps id="mySteps" startId="myChain" addId="myAdd">
+          <div slot="start" class="fields start-row">
+            <label class="field" for="myStart"><span class="label">Start at</span><select id="myStart"><option value="s">The world spawn</option><option value="o">0, 0</option><option value="p">A point…</option></select></label>
+            <label class="field" for="myPoint" id="myPointWrap" hidden><span class="label">X, Z</span><input id="myPoint" type="text" spellcheck="false" placeholder="e.g. 1200, -800"></label>
+          </div>
+        </Steps>
+        <Accordion quiet title="How distances and the slower steps work">
           <div class="stack">
             <p class="note">Distances are flat (x and z) to the spot <code>/locate</code> reports; biome patches measure to the patch's middle; a cluster to its AFK spot. Nether steps use Nether coordinates (the Overworld ÷ 8).</p>
             <p class="note">Slime chunks use the game's own formula, so they are exact (slimes don't spawn in mushroom fields); a farm counts the slime chunks wholly within 128 blocks of one spot, up to 8,000 blocks away. Terrain height is the game's own terrain before caves, trees and buildings, exact at every column it checks, up to 4,000 blocks away; it checks every 16 to 64 blocks (more widely the farther it looks), so a narrow peak or a tiny island in between can be missed. Use a short distance from an earlier step to check the ground near it.</p>
             <p class="note">Dungeons (and their spawner's mob), desert wells, fossils and amethyst geodes are slower: every chunk around is generated in full, as the Explorer does, so they can only be looked for within 300 blocks of an earlier step. The first one also reads the rest of the game's structure files.</p>
           </div>
-        </details>
+        </Accordion>
       </section>
     </div>
     <div class="stack">
@@ -100,10 +92,8 @@ const slug = 'seed-finder';
 
   <div class="layout" id="manySeeds" role="tabpanel" aria-labelledby="modeMany">
     <div class="stack">
-      <details class="panel preset-box" id="presetBox">
-        <summary><span class="pb-title">Start from a preset</span> <span class="pb-now note" id="presetNow">{PRESETS.length} ready-made searches</span></summary>
-        <div class="pb-list" id="presets">{PRESETS.map(p => <button class="preset-btn" type="button" data-preset={p.key}><span class="pn">{p.label}</span><span class="pd">{p.blurb}</span></button>)}</div>
-      </details>
+      <Accordion id="presetBox" title="Start from a preset" now={`${PRESETS.length} ready-made searches`} nowId="presetNow" listId="presets"
+        choices={PRESETS.map((p: any) => ({key: p.key, label: p.label, blurb: p.blurb}))} />
 
       <section class="panel stack" aria-labelledby="h-conds">
         <div class="row between">
@@ -112,14 +102,13 @@ const slug = 'seed-finder';
         </div>
         <div id="builder"></div>
         <p class="note warn" id="problems" role="alert" hidden></p>
-        <details class="more">
-          <summary>How distances and spawn are measured</summary>
+        <Accordion quiet title="How distances and spawn are measured">
           <p class="note">Distances are flat (x and z), to the spot <code>/locate</code> reports. Nether coordinates are nether blocks.
             Biomes are the surface biome, as on the map. Spawn is the world spawn block the game picks: its spawn search, then the
             first dry block it finds, with trees and buildings in place. Conditions measured from spawn are checked from that block,
             so a seed takes a second or two longer to confirm. A seed whose spawn chunk is all water (the game then moves the spawn up
             to five chunks away) can be missed, but it is never shown wrongly.</p>
-        </details>
+        </Accordion>
       </section>
     </div>
 
@@ -184,16 +173,6 @@ const slug = 'seed-finder';
   @media (max-width: 600px) { :global(.field input), :global(.field select) { font-size: 16px; } }
   .fields.two { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
 
-  /* the mode tabs: two big tabs, the open one in the accent colour, joined to the bar below */
-  .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
-  .mode-tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--s3) var(--s4); text-align: left; cursor: pointer;
-    color: var(--text-muted); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 -3px 0 transparent; }
-  .mode-tab:hover { color: var(--text); background: var(--surface-raised); border-color: var(--border-strong); }
-  .mode-tab[aria-selected="true"] { color: var(--text); background: var(--surface-raised); border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
-  .mt-name { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
-  .mode-tab[aria-selected="false"] .mt-name { color: var(--text); }
-  .mt-what { font-size: var(--fs-meta); line-height: var(--lh-meta); }
-  :global(html.mc-font) .mt-name { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
   .world-bar { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); margin-bottom: var(--s4); }
   @media (min-width: 560px) { .world-bar { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); } .world-bar .seed-field { grid-column: span 2; } }
 
@@ -209,28 +188,6 @@ const slug = 'seed-finder';
 </style>
 
 <style is:global>
-  /* the presets: one line (the box's title and the search it set up) until opened; each one a card, as on the landing page,
-     with what it looks for */
-  .preset-box > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); cursor: pointer; list-style: none; }
-  .preset-box > summary::-webkit-details-marker { display: none; }
-  .preset-box > summary::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: var(--s1); }
-  .preset-box[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px); }
-  .preset-box .pb-title { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
-  html.mc-font .preset-box .pb-title { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
-  .preset-box:not([open]) { gap: 0; }
-  .pb-list { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
-  @media (min-width: 560px) { .pb-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .preset-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--h); min-width: 0; padding: var(--s2) var(--s3);
-    font: inherit; text-align: left; color: var(--text-strong); font-weight: 600; cursor: pointer;
-    background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 1px 0 var(--highlight); }
-  .preset-btn:hover { background: var(--surface-raised); border-color: var(--border-strong); color: var(--focus); }
-  .preset-btn .pd { color: var(--text-muted); font-weight: 400; font-size: var(--fs-meta); line-height: var(--lh-meta);
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .preset-btn[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
-  details.more > summary { cursor: pointer; color: var(--text-muted); font-size: var(--fs-meta); width: fit-content; }
-  details.more > summary:hover { color: var(--text); }
-  details.more[open] > summary { margin-bottom: var(--s2); }
-
   /* the condition builder (built by the script below): each condition a card headed by what it asks for, in words; open it
      to change it */
   .cond { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s3); margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--s2); background: var(--surface-solid); }
@@ -287,27 +244,7 @@ const slug = 'seed-finder';
   .res-tools .note { grid-column: 1 / -1; }
   .res-tools .note:empty { display: none; }
 
-  /* Search my seed's steps as a chain: a line down the left from the start through every step, a numbered node on it */
-  .chain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
-  .chain > li { position: relative; padding-left: 34px; }
-  .chain > li::before { content: ""; position: absolute; left: 11px; top: 0; bottom: calc(-1 * var(--s2)); width: 2px; background: var(--border-strong); }
-  .steps.chain > li:last-child::before { bottom: auto; height: 22px; }
-  .chain .node { position: absolute; left: 0; top: 6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center;
-    font-size: var(--fs-meta); font-weight: 600; color: var(--text-strong); background: var(--accent); border: 2px solid var(--bg); z-index: 1; }
-  .chain-start .node { background: var(--surface-raised); border-color: var(--border-strong); }
-  .chain-start .node::after { content: ""; width: 8px; height: 8px; border-radius: 4px; background: var(--focus); }
-  .chain-start { padding-top: 2px; }
-  .steps { counter-reset: step; }
-  .step { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-solid); }
-  .step > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); padding: var(--s2) var(--s3); cursor: pointer; list-style: none; }
-  .step > summary::-webkit-details-marker { display: none; }
-  .step > summary:hover { background: var(--surface-raised); }
-  .step > summary .what { flex: 1 1 200px; min-width: 0; color: var(--text); }
-  .step > summary .edit { color: var(--text-muted); font-size: var(--fs-meta); }
-  .step[open] > summary .edit { visibility: hidden; }
-  .step .grid2 { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
-  @media (min-width: 560px) { .step .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step .full { grid-column: 1 / -1; } }
-  .step .head { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+  /* Search my seed's steps (the chain itself: Steps.astro, in src/styles/site.css) */
   .start-row { display: grid; gap: var(--s2); grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
   .place ol { margin: 0; padding-left: var(--s5, 20px); display: flex; flex-direction: column; gap: var(--s1); }
   .place .pt { font-family: var(--mono); }
@@ -337,9 +274,9 @@ const slug = 'seed-finder';
   html.mc-gui .estimate[data-tone="low"] { --boss-bg: var(--spr-boss-red-bg); --boss-fg: var(--spr-boss-red); }
   html.mc-gui .estimate[data-tone="running"] { --boss-bg: var(--spr-boss-pink-bg); --boss-fg: var(--spr-boss-pink); }
   html.mc-gui .estimate[data-tone="running"] .fill { transition: clip-path 0.15s linear; }
-  .step .est { margin: 0; color: var(--text-muted); font-size: var(--fs-meta); flex-basis: 100%; }
-  .step .est:empty { display: none; }
-  .step .est.rare { color: var(--warn); }
+  .step-card .est { margin: 0; color: var(--text-muted); font-size: var(--fs-meta); flex-basis: 100%; }
+  .step-card .est:empty { display: none; }
+  .step-card .est.rare { color: var(--warn); }
   @media (prefers-reduced-motion: reduce) { .estimate .fill, html.mc-gui .estimate .fill { transition: none; } }
   /* before the scripts run: the mode the link asks for (the inline script after the tabs sets it) */
   html.sf-my #manySeeds { display: none; }
@@ -362,6 +299,7 @@ const slug = 'seed-finder';
   import {EXACT_VERSIONS} from '../../data/versions';
   import {settleHeight} from '../../lib/reserve';
   import {miniMap, type MapPoint} from '../../lib/seed-finder-map';
+  import {choiceAccordion} from '../../lib/accordion';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
   const load = (u: string) => import(/* @vite-ignore */ u);
   main();
@@ -420,17 +358,16 @@ const slug = 'seed-finder';
 
   // ---- presets
   // the box folds to one line once one is picked (or the link has a search), saying which; an edit after that says so too
-  const presetBox = $('presetBox') as HTMLDetailsElement;
+  // (an accordion: src/components/Accordion.astro, src/lib/accordion.ts)
   let presetKey: string | null = params.get('q') || params.get('dim') ? null : 'village-spawn', presetEdited = false;
+  const presetBox = choiceAccordion($('presetBox') as HTMLDetailsElement, key => {
+    stopSearch(); query = Q.preset(key); presetKey = key; presetEdited = false; openState.clear(); render(); showPreset();
+    presetBox.fold(); $('h-conds').scrollIntoView({block: 'nearest'});
+  });
   function showPreset() {
     const p = Q.PRESETS.find((x: any) => x.key === presetKey);
-    for (const b of $('presets').querySelectorAll<HTMLButtonElement>('[data-preset]')) b.setAttribute('aria-current', String(b.dataset.preset === presetKey && !presetEdited));
-    $('presetNow').textContent = p ? `${p.label}${presetEdited ? ', changed' : ''}` : params.get('q') ? 'your own search (from the link)' : `${Q.PRESETS.length} ready-made searches`;
+    presetBox.show(presetKey, p?.label ?? null, presetEdited, params.get('q') ? 'your own search (from the link)' : `${Q.PRESETS.length} ready-made searches`);
   }
-  for (const b of $('presets').querySelectorAll<HTMLButtonElement>('[data-preset]')) b.onclick = () => {
-    stopSearch(); query = Q.preset(b.dataset.preset); presetKey = b.dataset.preset!; presetEdited = false; openState.clear(); render(); showPreset();
-    presetBox.open = false; $('h-conds').scrollIntoView({block: 'nearest'});
-  };
   $('clear').onclick = () => { stopSearch(); query = {t: 'all', id: 'root', c: []}; query = Q.normalise(query); presetKey = null; openState.clear(); render(); showPreset(); };
 
   // ---- the condition builder

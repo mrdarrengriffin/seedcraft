@@ -1,0 +1,32 @@
+---
+// Mode tabs: a page's big choice between ways of working ("Find seeds" / "Search my seed"), one tab each with a one-line
+// description of what it's for. Styles: .mode-tabs in src/styles/site.css. Behaviour: src/lib/mode-tabs.ts (wired here).
+//
+// Usage:
+//   <ModeTabs label="What to search" tabs={[
+//     {id: 'modeMany', name: 'Find seeds', what: 'Search many seeds for…', controls: 'manySeeds', selected: true},
+//     {id: 'modeMy', name: 'Search my seed', what: 'Find places in a seed…', controls: 'mySeed'},
+//   ]} />
+//   <div id="manySeeds" role="tabpanel" aria-labelledby="modeMany">…</div>
+//   <div id="mySeed" role="tabpanel" aria-labelledby="modeMy" hidden>…</div>
+//
+// - A click (or the arrow keys, Home and End, which move and select) selects a tab and shows its panel (aria-controls),
+//   hiding the others. Give the unselected panels `hidden` in the markup.
+// - React to a change by listening for `click` on the tabs; select one from code with selectTab() (src/lib/mode-tabs.ts).
+// - Keep the choice in the page's link if the page keeps its state there (the seed finder: #mode=my, src/lib/my-seed-page.ts),
+//   and add the mode to <html> before the first paint so the other panel doesn't flash up (see the seed finder's inline script).
+export interface ModeTab { id: string; name: string; what: string; controls: string; selected?: boolean }
+interface Props { label: string; tabs: ModeTab[] }
+const {label, tabs} = Astro.props;
+const chosen = tabs.findIndex(t => t.selected) < 0 ? 0 : tabs.findIndex(t => t.selected);
+---
+<div class="mode-tabs" role="tablist" aria-label={label}>
+  {tabs.map((t, i) => <button class="mode-tab" type="button" role="tab" id={t.id} aria-selected={String(i === chosen)} aria-controls={t.controls} tabindex={i === chosen ? undefined : '-1'}>
+    <span class="mt-name">{t.name}</span><span class="mt-what">{t.what}</span>
+  </button>)}
+</div>
+
+<script>
+  import {wireModeTabs} from '../lib/mode-tabs';
+  document.querySelectorAll<HTMLElement>('.mode-tabs[role="tablist"]').forEach(wireModeTabs);
+</script>

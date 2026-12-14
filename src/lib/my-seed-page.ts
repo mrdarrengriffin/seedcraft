@@ -5,6 +5,9 @@ import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, SLIME_RANGE, FINDS, SPAWNER_MO
 import {loadParseSeed} from './engine';
 import {track} from './track';
 import {miniMap, type MapPoint} from './seed-finder-map';
+import {selectTab} from './mode-tabs';
+import {choiceAccordion} from './accordion';
+import {stepCard, drawSteps} from './steps';
 
 const load = (u: string) => import(/* @vite-ignore */ u);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -63,11 +66,8 @@ export function startMySeed() {
         if (write && my === isMy) return;
         isMy = my;
         document.documentElement.classList.remove('sf-my');   // the link's mode, shown before this ran (the page's inline script)
-        $('mySeed').hidden = !my; $('manySeeds').hidden = my;
+        selectTab($(my ? 'modeMy' : 'modeMany'));   // the tabs and their panels (src/components/ModeTabs.astro)
         $('mySeedWrap').hidden = !my; $('worldTypeWrap').hidden = my;   // this mode searches Default worlds only
-        for (const [id, on] of [['modeMy', my], ['modeMany', !my]] as const) {
-            $(id).setAttribute('aria-selected', String(on)); $(id).tabIndex = on ? 0 : -1;
-        }
         if (my && write) manyHash = location.hash;   // the other mode's link, kept for coming back (before this mode writes its own)
         if (my) { lists(); changed(); }
         if (!write || my) return;
@@ -92,13 +92,7 @@ export function startMySeed() {
     };
     $('modeMy').addEventListener('click', () => setMode(true));
     $('modeMany').addEventListener('click', () => setMode(false));
-    // the tabs from the keyboard: arrows (and Home / End) move between them and open the one they land on
-    $('modeMy').parentElement!.addEventListener('keydown', (e: KeyboardEvent) => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-        e.preventDefault();
-        const to = e.key === 'Home' ? 'modeMany' : e.key === 'End' ? 'modeMy' : isMy ? 'modeMany' : 'modeMy';
-        $(to).focus(); $(to).click();
-    });
+    // (the arrow keys, Home and End: src/lib/mode-tabs.ts, which clicks the tab they land on)
 
     // ---- the editor
     const startSel = $<HTMLSelectElement>('myStart'), point = $<HTMLInputElement>('myPoint');
@@ -138,13 +132,12 @@ export function startMySeed() {
             : s.f === 's' ? 'the world spawn' : s.f === 'o' ? '0, 0' : `${s.f[0]}, ${s.f[1]}`;
         return `${what} within ${nf.format(s.r)} blocks of ${from}`;
     }
+    // the chain's cards (src/components/Steps.astro, src/lib/steps.ts)
     function renderSteps() {
-        const ol = $('mySteps'), focusId = document.activeElement?.id;
-        ol.replaceChildren();
-        chain.steps.forEach((s, i) => {
+        drawSteps($('mySteps'), chain.steps.map((s, i) => {
             scope = String(i);
             const set = (patch: Partial<Step>) => { Object.assign(s, patch); renderSteps(); changed(); };
-            const words = h('span', {class: 'what', text: stepWords(s, i)}), say = () => { words.textContent = stepWords(s, i); };
+            const say = () => card.say(stepWords(s, i));
             const what = s.k === 'biome'
                 ? select(BIOMES.map(b => [b, pretty(b)]), s.b, v => set({b: v}), 'Biome')
                 : s.k === 'cluster'
@@ -187,26 +180,23 @@ export function startMySeed() {
                     onchange: (e: Event) => set({f: parsePoint((e.target as HTMLInputElement).value) ?? [0, 0]})})) : null;
             // a card on the chain: its number on the line, what it looks for in words (and the estimate's note for it) as the
             // heading; open it to change it
-            const card = h('details', {class: 'step', open: open[i] ?? true},
-                h('summary', {}, h('span', {class: 'sr-only', text: `Step ${i + 1}: `}), words, h('span', {class: 'edit', 'aria-hidden': 'true', text: 'Change'}),
-                    h('p', {class: 'est', 'data-est': i, 'aria-live': 'polite'})),
-                h('div', {class: 'grid2'},
-                select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
+            const card = stepCard({n: i + 1, words: stepWords(s, i), open: open[i] ?? true,
+                extra: [h('p', {class: 'est', 'data-est': i, 'aria-live': 'polite'})],
+                fields: [select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
                     ...(i ? [['find', 'Dungeons and more (slower)'] as [string, string]] : [])], s.k,
                     v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined,
                         ...(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields'} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4}
                             : v === 'slime' ? {k: 'slime', n: 1} : v === 'height' ? {k: 'height', m: 'above', y: 150}
                             : v === 'find' ? {k: 'find', s: 'dungeon', r: Math.min(s.r, 200), f: typeof s.f === 'number' ? s.f : undefined} : {k: 'structure', s: 'village'})}), 'Find'),
-                what, extra, r, from, pt,
-                chain.steps.length > 1 ? h('div', {class: 'head full'}, h('button', {class: 'btn ghost', type: 'button', text: `Remove step ${i + 1}`, onclick: () => {
+                what, extra, r, from, pt],
+                remove: chain.steps.length > 1 ? {label: `Remove step ${i + 1}`, onClick: () => {
                     chain.steps.splice(i, 1); open.splice(i, 1);
                     for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
-                    renderSteps(); changed(); }})) : null));
-            card.addEventListener('toggle', () => { open[i] = (card as HTMLDetailsElement).open; });
-            ol.append(h('li', {}, h('span', {class: 'node', 'aria-hidden': 'true', text: String(i + 1)}), card));
-        });
+                    renderSteps(); changed(); }} : undefined,
+                onToggle: o => { open[i] = o; }});
+            return card.item;
+        }), 'st-');
         $<HTMLButtonElement>('myAdd').disabled = chain.steps.length >= 8;
-        if (focusId && focusId.startsWith('st-')) document.getElementById(focusId)?.focus();
         lastEstimate && stepNotes(lastEstimate);   // the notes the last estimate wrote, until the next one is in
     }
     $('myAdd').addEventListener('click', () => {
@@ -214,20 +204,19 @@ export function startMySeed() {
         document.getElementById(`st-${chain.steps.length - 1}-find`)?.focus();
     });
     // the presets (in the page from the start): picking one folds the box to one line naming it; an edit after that says so
-    const presetBox = $<HTMLDetailsElement>('myPresetBox');
+    // (an accordion: src/components/Accordion.astro, src/lib/accordion.ts)
     let presetKey: string | null = params.get('c') ? null : PRESETS[4].key, presetEdited = false;
-    const showPreset = () => {
-        const p = PRESETS.find(x => x.key === presetKey);
-        for (const b of presetBox.querySelectorAll<HTMLButtonElement>('[data-my-preset]')) b.setAttribute('aria-current', String(b.dataset.myPreset === presetKey && !presetEdited));
-        $('myPresetNow').textContent = p ? `${p.label}${presetEdited ? ', changed' : ''}` : params.get('c') ? 'your own steps (from the link)' : `${PRESETS.length} ready-made searches`;
-    };
-    for (const b of presetBox.querySelectorAll<HTMLButtonElement>('[data-my-preset]')) b.addEventListener('click', () => {
-        const p = PRESETS.find(x => x.key === b.dataset.myPreset)!;
+    const presetBox = choiceAccordion($<HTMLDetailsElement>('myPresetBox'), key => {
+        const p = PRESETS.find(x => x.key === key)!;
         chain = structuredClone(p.chain); open = chain.steps.map(() => chain.steps.length <= 2);
-        presetKey = p.key; presetEdited = false; showPreset(); presetBox.open = false;
+        presetKey = p.key; presetEdited = false; showPreset(); presetBox.fold();
         lastEstimate = null; showStart(); renderSteps(); changed(); track('My seed preset', {preset: p.key});
         $('h-chain').scrollIntoView({block: 'nearest'});
     });
+    function showPreset() {
+        const p = PRESETS.find(x => x.key === presetKey);
+        presetBox.show(presetKey, p?.label ?? null, presetEdited, params.get('c') ? 'your own steps (from the link)' : `${PRESETS.length} ready-made searches`);
+    }
     showPreset();
 
     // ---- one search engine (a pool of workers) per seed and version, shared by the estimate and the search; Stop ends it and
