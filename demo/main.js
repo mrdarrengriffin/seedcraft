@@ -2012,11 +2012,19 @@ function drawClouds(c, day, skyCol) {
 // and only through sections in the view frustum. Sections it never reaches are hidden behind solid ground (caves under an
 // orbit camera, the surface seen from inside a cave) and aren't drawn. Chunks not made yet count as open.
 const OPEN_CONN = new Uint16Array(SECTIONS).fill(ALL_PAIRS);
+// EXITS[f << 15 | m]: the faces d (bits) a section with connection mask m can be left by when entered through face f
+// (d !== f, m's pair bit for f and d set): a section's ways out are then the OR over the faces it was entered by
+let EXITS = null;
+function exitTable() {   // (made at the first walk, ~200 KB)
+    EXITS = new Uint8Array(6 << 15);
+    for (let f = 0; f < 6; f++) for (let m = 0; m <= ALL_PAIRS; m++) { let x = 0; for (let d = 0; d < 6; d++) if (d !== f && m >> PAIR[f * 6 + d] & 1) x |= 1 << d; EXITS[f << 15 | m] = x; }
+}
 let vg = null;
 function sectionVisibility(c, pl) {
     const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
     if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 7)};   // each section: queued once, plus at most once more per face it is entered by
     const {conn, ch, entry, dirs, state, queue} = vg;
+    if (!EXITS) exitTable();
     state.fill(0);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
         const k = (gx0 + i) + ',' + (gz0 + j), h = chunks.get(k), cell = j * G + i;
@@ -2027,14 +2035,51 @@ function sectionVisibility(c, pl) {
         conn[cell] = h ? h.conn ?? OPEN_CONN : OPEN_CONN;
     }
     let qt = 0;
+    const np = pl.length, P = vg.planes?.length >= np * 4 ? vg.planes : (vg.planes = new Float64Array(np * 4));   // boxVisible, inlined (the same sums: the same answers)
+    for (let k = 0; k < np; k++) for (let q = 0; q < 4; q++) P[k * 4 + q] = pl[k][q];
     const inView = (cell, sy) => {
         const ox = (gx0 + cell % G) * 16 - c.pos[0], oz = (gz0 + Math.floor(cell / G)) * 16 - c.pos[2], oy = MINY + sy * 16 - c.pos[1];
-        return boxVisible(pl, ox, oy, oz, ox + 16, oy + 16, oz + 16);
+        const x1 = ox + 16, y1 = oy + 16, z1 = oz + 16;
+        for (let k = 0; k < np * 4; k += 4) { const a = P[k], b = P[k + 1], e = P[k + 2]; if (a * (a > 0 ? x1 : ox) + b * (b > 0 ? y1 : oy) + e * (e > 0 ? z1 : oz) + P[k + 3] < 0) return false; }
+        return true;
     };
     const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
     const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
-    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS) {
-        if (!conn[ez * G + ex][ey]) return false;   // the camera's section is solid (or sealed): it is inside rock
+    const inside = ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS;
+    // Zoomed out, the whole box of sections is often in view, and then the walk doesn't depend on the view's direction at all:
+    // only on the box's place, where it starts and the chunks. Orbiting there (the camera turns every frame) it gave the same
+    // answer each time for ~5 ms of main thread a frame; it is kept and reused until one of those changes.
+    const key = inside ? `${G},${gx0},${gz0},${ex},${ey},${ez}` : `${G},${gx0},${gz0},${ey >= SECTIONS}`;
+    let whole = true;
+    {   // every section in view: the box's nearest corner to each plane inside it, with room for rounding (then each section's
+        // own test, the same sum over a corner of it, can't come out below 0)
+        const x0 = gx0 * 16 - c.pos[0], y0 = MINY - c.pos[1], z0 = gz0 * 16 - c.pos[2], x1 = x0 + G * 16, y1 = y0 + SECTIONS * 16, z1 = z0 + G * 16;
+        for (let k = 0; k < np * 4 && whole; k += 4) {
+            const a = P[k], b = P[k + 1], e = P[k + 2], d = P[k + 3];
+            const v = a * (a > 0 ? x0 : x1) + b * (b > 0 ? y0 : y1) + e * (e > 0 ? z0 : z1) + d;
+            const room = 1e-9 * (Math.abs(a) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(b) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(e) * (Math.abs(z0) + Math.abs(z1)) + Math.abs(d)) + 1e-12;
+            if (!(v > room)) whole = false;
+        }
+    }
+    const memo = vg.memo;
+    if (whole && memo && memo.key === key) {
+        let same = true;
+        for (let cell = 0; cell < G * G && same; cell++) if (memo.ch[cell] !== ch[cell] || memo.conn[cell] !== conn[cell]) same = false;
+        if (same) {
+            for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = memo.vis[cell];
+            if (memo.sections !== null) stats.sections = memo.sections;
+            return memo.ret;
+        }
+    }
+    const remember = ret => {   // (only a walk with every section in view is kept)
+        if (!whole) { vg.memo = null; return ret; }
+        const m = vg.memo ??= {ch: new Array(G * G), conn: new Array(G * G), vis: new Int32Array(G * G)};
+        m.key = key; m.ret = ret; m.sections = ret ? qt : null;
+        for (let cell = 0; cell < G * G; cell++) { m.ch[cell] = ch[cell]; m.conn[cell] = conn[cell]; m.vis[cell] = ch[cell] ? ch[cell].vis : 0; }
+        return ret;
+    };
+    if (inside) {
+        if (!conn[ez * G + ex][ey]) return remember(false);   // the camera's section is solid (or sealed): it is inside rock
         const n = (ez * G + ex) * SECTIONS + ey; state[n] = 1; entry[n] = 64; dirs[n] = 0; queue[qt++] = n;   // entry 64: the start, any way out
     } else {   // camera outside the walkable box (high above the world, or beyond the loaded area): enter from every side it can see
         for (let cell = 0; cell < G * G; cell++) {
@@ -2047,13 +2092,11 @@ function sectionVisibility(c, pl) {
         const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
         const h = ch[cell]; if (h) h.vis |= 1 << sy;
         const i = cell % G, j = (cell - i) / G;
+        let exits = 63;   // out only through a face connected to one it was entered by (entry 64: the start, any way out)
+        if (!(e & 64)) { exits = 0; for (let f = 0; f < 6; f++) if (e & 1 << f) exits |= EXITS[f << 15 | (m & ALL_PAIRS)]; }
         for (let d = 0; d < 6; d++) {
             if (dd & 1 << (d ^ 1)) continue;   // never back towards the camera
-            if (!(e & 64)) {   // out only through a face connected to one it was entered by
-                let ok = false;
-                for (let f = 0; f < 6 && !ok; f++) if (e & 1 << f && f !== d && m >> PAIR[f * 6 + d] & 1) ok = true;
-                if (!ok) continue;
-            }
+            if (!(exits & 1 << d)) continue;
             let ni = i, nj = j, ns = sy;
             if (d === 0) ni++; else if (d === 1) ni--; else if (d === 2) ns++; else if (d === 3) ns--; else if (d === 4) nj++; else nj--;
             if (ni < 0 || nj < 0 || ni >= G || nj >= G || ns < 0 || ns >= SECTIONS) continue;
@@ -2067,7 +2110,7 @@ function sectionVisibility(c, pl) {
         }
     }
     stats.sections = qt;
-    return true;
+    return remember(true);
 }
 const runCounts = new Int32Array(2 * GROUPS * SECTIONS), runOffsets = new Int32Array(2 * GROUPS * SECTIONS);
 const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
