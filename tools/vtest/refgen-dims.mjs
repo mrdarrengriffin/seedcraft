@@ -35,7 +35,8 @@ async function missing() {   // a fresh anvil.mjs instance each poll (it caches 
   const { readChunk } = await import(`../anvil.mjs?poll=${gen++}`);
   let n = 0;
   for (const [d, x0, z0, x1, z1] of rects) {
-    const region = path.join(dir, `world/dimensions/minecraft/${d}/region`);
+    const region26 = path.join(dir, `world/dimensions/minecraft/${d}/region`), OLD = { the_nether: "DIM-1", the_end: "DIM1", overworld: "" };
+    const region = fs.existsSync(region26) ? region26 : path.join(dir, "world", OLD[d], "region");   // before 26.1: world/DIM-1, world/DIM1
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const c = fs.existsSync(region) ? readChunk(region, x, z) : null; if (!c || c.status !== 'minecraft:full') n++; }
   }
   return n;

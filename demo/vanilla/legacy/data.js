@@ -37,6 +37,26 @@ export function modernFeatures(v) {
     return { type: 'minecraft:speleothem', ...DRIP, chance_of_taller_generation: c.chance_of_taller_dripstone, chance_of_directional_spread: c.chance_of_directional_spread,
       chance_of_spread_radius2: c.chance_of_spread_radius2, chance_of_spread_radius3: c.chance_of_spread_radius3 };
   }
+  // before 26.1: the forest rock and the ice spike had code of their own, which 26.1 made block_blob and spike (the #dirt tag
+  // later became #substrate_overworld)
+  const tag = t => ({ type: 'minecraft:matching_block_tag', tag: t }), blocks = b => ({ type: 'minecraft:matching_blocks', blocks: b });
+  // trees: dirt_provider and force_dirt (TrunkPlacer.setDirtAt: dirt goes under the trunk unless forced or the block is #dirt
+  // other than grass or mycelium) became below_trunk_provider; huge mushrooms' soil check (#dirt, #mushroom_grow_block) and
+  // the disk's rule-based provider (no type: it wasn't a dispatched provider) moved into the data too
+  if (o.type === 'minecraft:tree' && o.config && o.config.dirt_provider && !o.config.below_trunk_provider) {
+    const { dirt_provider: d, force_dirt: force, ...rest } = o.config;
+    const when = { type: 'minecraft:any_of', predicates: [{ type: 'minecraft:not', predicate: tag('minecraft:dirt') }, blocks(['minecraft:grass_block', 'minecraft:mycelium'])] };
+    return { type: o.type, ...rest, below_trunk_provider: force ? d : { type: 'minecraft:rule_based_state_provider', rules: [{ if_true: when, then: d }] } };
+  }
+  if ((o.type === 'minecraft:huge_red_mushroom' || o.type === 'minecraft:huge_brown_mushroom') && o.config && !o.config.can_place_on)
+    return { type: o.type, ...o.config, can_place_on: { type: 'minecraft:any_of', predicates: [tag('minecraft:dirt'), tag('minecraft:mushroom_grow_block')] } };
+  if (o.type === 'minecraft:disk' && o.config?.state_provider && !o.config.state_provider.type)
+    return { type: o.type, ...o.config, state_provider: { type: 'minecraft:rule_based_state_provider', ...o.config.state_provider } };
+  if (o.type === 'minecraft:forest_rock' && o.config)
+    return { type: 'minecraft:block_blob', state: o.config.state, can_place_on: { type: 'minecraft:any_of', predicates: [tag('minecraft:dirt'), tag('minecraft:base_stone_overworld')] } };
+  if (o.type === 'minecraft:ice_spike' && o.config)
+    return { type: 'minecraft:spike', state: { id: 'minecraft:packed_ice' }, can_place_on: blocks('minecraft:snow_block'),
+      can_replace: { type: 'minecraft:any_of', predicates: [tag('minecraft:dirt'), blocks('minecraft:snow_block'), blocks('minecraft:ice')] } };
   // before 26.2 the lake's checks were code (the tags), and so was large dripstone's replaceable set
   if (o.type === 'minecraft:lake' && o.config && !o.config.can_place_feature) return { type: o.type, can_place_feature: { type: 'minecraft:true' },
     can_replace_with_air_or_fluid: { type: 'minecraft:not', predicate: { type: 'minecraft:matching_block_tag', tag: 'minecraft:features_cannot_replace' } },

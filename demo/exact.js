@@ -32,7 +32,7 @@ import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, e
 import {mapShade, mapPixelsWith, decodeMapTileWith, encodeMapTile} from './map-pixels.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-26.2+26.3+26.4-2026-12-11';
+export const GENERATOR_VERSION = 'vanilla-1.21.11+26.1+26.2+26.3+26.4-2026-12-11';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */

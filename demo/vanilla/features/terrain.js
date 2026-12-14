@@ -6,6 +6,7 @@ import { DIRS, DOWN, UP, NORTH, SOUTH, WEST, EAST, HORIZONTAL, CLOCKWISE, OPPOSI
 import { HM } from './world.js';
 import { msin, mcos } from './basic.js';
 import { LOOT } from '../loot-hook.js';
+import { atLeast } from '../version.js';
 
 const fr = Math.fround;
 export const FEATURES = {};
@@ -15,10 +16,11 @@ FEATURES.lake = (K, j) => {
   const { B } = K;
   const fluidP = stateProvider(K, j.fluid), barrierP = stateProvider(K, j.barrier);
   const canPlace = blockPredicate(K, j.can_place_feature), canAirFluid = blockPredicate(K, j.can_replace_with_air_or_fluid), canBarrier = blockPredicate(K, j.can_replace_with_barrier);
+  const cornerOrigin = K.legacy && !atLeast(K.version, '26.1');
   const CAVE_AIR = B.state('minecraft:cave_air');
   return (L, r, ox, oy, oz) => {
     if (oy <= L.minY + 4) return false;
-    ox -= 8; oy -= 4; oz -= 8;
+    if (cornerOrigin) oy -= 4; else { ox -= 8; oy -= 4; oz -= 8; }   // (before 26.1 the lake started at its origin: no -8)
     const grid = new Uint8Array(2048);
     const spots = r.nextIntBound(4) + 4;
     for (let i = 0; i < spots; i++) {

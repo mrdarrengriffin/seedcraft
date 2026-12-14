@@ -49,6 +49,11 @@ export function createLegacyDensity(seed, loader, { legacyRandom = false } = {})
       // RandomState: the Nether's biome noises keep the legacy initialisation from LegacyRandomSource(seed + 0 / + 1)
       if (id === 'minecraft:nether/temperature' || id === 'minecraft:nether/vegetation')
         n = new Normal(Legacy.fromSeed(BigInt.asIntN(64, seed + (id.endsWith('temperature') ? 0n : 1n))), params, true);
+      // before 26.1 the Nether's router read the overworld's temperature, vegetation and offset noises, which a legacy random
+      // source swaps in code for the same legacy noises (first octave -7, two octaves of 1) and a flat offset (no shift)
+      else if (legacyRandom && (id === 'minecraft:temperature' || id === 'minecraft:vegetation'))
+        n = new Normal(Legacy.fromSeed(BigInt.asIntN(64, seed + (id.endsWith('temperature') ? 0n : 1n))), { firstOctave: -7, amplitudes: [1, 1] }, true);
+      else if (legacyRandom && id === 'minecraft:offset') n = new Normal(posRandom.fromHashOf(id), { firstOctave: 0, amplitudes: [0] });
       else n = new Normal(posRandom.fromHashOf(id), params);
       noises.set(id, n);
     }

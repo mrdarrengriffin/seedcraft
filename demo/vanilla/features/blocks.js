@@ -12,6 +12,7 @@
 import { STATES } from '../surface.js';
 import { INFO } from './block-info.js';
 import { defaultState } from '../block-defaults.js';
+import { CODE_TAGS as LEGACY_CODE_TAGS } from '../legacy/code-tags.js';
 
 export const DIRS = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];   // Direction.values()
 export const DOWN = 0, UP = 1, NORTH = 2, SOUTH = 3, WEST = 4, EAST = 5;
@@ -137,6 +138,12 @@ export function createBlocks(loader) {
   B.tag = t => {
     let f = tagFns.get(t);
     if (!f && CODE_TAGS[t] && !hasTagFile(t)) { f = CODE_TAGS[t]; tagFns.set(t, f); }
+    // before 26.1 more of these were code (legacy/code-tags.js: their blocks, as 26.1's tags put them)
+    if (!f && LEGACY_CODE_TAGS[t.slice(10)] && !hasTagFile(t)) {
+      const set = new Set();
+      for (const v of LEGACY_CODE_TAGS[t.slice(10)]) { if (v.startsWith('#')) for (const x of tagSet(v)) set.add(x); else set.add(v); }
+      f = id => set.has(B.blockName(id)); tagFns.set(t, f);
+    }
     if (!f) {
       const set = tagSet(t), memo = [];
       f = id => { ensure(id); const b = baseOf[id]; let v = memo[b]; if (v === undefined) memo[b] = v = set.has(blockNames[b]); return v; };

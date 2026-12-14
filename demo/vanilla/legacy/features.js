@@ -88,6 +88,22 @@ LEGACY_FEATURES.coral_mushroom = coral((L, r, ox, oy, oz, s, block) => {
   return true;
 });
 
+// ---- RandomPatchFeature (random_patch, flower, no_bonemeal_flower before 26.1): `tries` times its placed feature at an offset
+// of nextInt(xz + 1) - nextInt(xz + 1) (x, then y with y_spread, then z)
+LEGACY_FEATURES.random_patch = (K, j) => {
+  const f = K.compilePlaced(j.feature), tries = j.tries ?? 128, xz = (j.xz_spread ?? 7) + 1, y = (j.y_spread ?? 3) + 1;
+  return (L, r, ox, oy, oz) => {
+    let placed = 0;
+    for (let i = 0; i < tries; i++) {
+      const dx = r.nextIntBound(xz) - r.nextIntBound(xz), dy = r.nextIntBound(y) - r.nextIntBound(y), dz = r.nextIntBound(xz) - r.nextIntBound(xz);
+      if (f.place(L, r, ox + dx, oy + dy, oz + dz, false)) placed++;
+    }
+    return placed > 0;
+  };
+};
+LEGACY_FEATURES.flower = LEGACY_FEATURES.random_patch;
+LEGACY_FEATURES.no_bonemeal_flower = LEGACY_FEATURES.random_patch;
+
 // ---- KelpFeature
 LEGACY_FEATURES.kelp = K => {
   const B = K.B, KELP = B.state('minecraft:kelp'), PLANT = B.state('minecraft:kelp_plant');
