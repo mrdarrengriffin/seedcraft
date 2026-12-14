@@ -55,7 +55,7 @@ export function createLegacySurface(gen, biomeSource, loader) {
             this.cell[2] = p(cx << 4, (cz + 1) << 4); this.cell[3] = p((cx + 1) << 4, (cz + 1) << 4);
           }
           const a1 = fr((this.blockX & 15) / 16), a2 = fr((this.blockZ & 15) / 16), c = this.cell;
-          this.minSurface = Math.floor(lerp(a2, lerp(a1, c[0], c[1]), lerp(a1, c[2], c[3]))) + this.surfaceDepth - 8;
+          this.minSurface = ((Math.floor(lerp(a2, lerp(a1, c[0], c[1]), lerp(a1, c[2], c[3]))) | 0) + this.surfaceDepth - 8) | 0;   // Mth.floor, int sums
         }
         return this.minSurface;
       },

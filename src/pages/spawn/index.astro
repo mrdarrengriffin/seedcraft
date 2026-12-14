@@ -61,8 +61,9 @@ const slug = 'spawn';
     </details>
     <div class="callout">
       <h3>Spawn chunks</h3>
-      <p>In 26.x there are <b>no spawn chunks</b>. They were removed in Java Edition 1.21.9, together with the <code>spawnChunkRadius</code> game rule (it was 2 by default before that, keeping a small square of chunks around spawn loaded all the time). Now nothing at spawn stays loaded when no player is nearby: farms and redstone there stop like anywhere else.</p>
-      <p>To keep chunks running in 26.x, use <code>/forceload add</code>, or keep an ender pearl in flight (a thrown pearl keeps the chunks around it loaded).</p>
+      <p>Since Java Edition 1.21.9 (and in 26.x) there are <b>no spawn chunks</b>. They were removed together with the <code>spawnChunkRadius</code> game rule, so nothing at spawn stays loaded when no player is nearby: farms and redstone there stop like anywhere else.</p>
+      <p>In 1.21.8 and earlier, a small square of chunks around the world spawn stays loaded all the time (<code>spawnChunkRadius</code>, 2 by default).</p>
+      <p>To keep chunks running without spawn chunks, use <code>/forceload add</code>, or keep an ender pearl in flight (a thrown pearl keeps the chunks around it loaded).</p>
     </div>
   </section>
 
