@@ -176,7 +176,8 @@ a.card:hover .name { color: var(--focus); }
 /* ---- help below a tool (src/components/ToolHelp.astro): one "How it works" fold (Accordion.astro) holding the page's own
    notes, how to use it, the questions (each its own fold) and related tools ---- */
 .tool-help { margin-top: var(--s8); }
-.th-fold[open] { gap: var(--s4); }
+/* a <details> lays its body out in one box of its own, so the body's parts are spaced by .th-body, not the panel's gap */
+.th-body { display: flex; flex-direction: column; gap: var(--s6); }
 .th-about { display: flex; flex-direction: column; gap: var(--s3); }
 .th-about > div { display: flex; flex-direction: column; gap: var(--s3); }
 .th-about p, .th-about dl { max-width: 75ch; }

@@ -26,6 +26,7 @@ const now = [
 ---
 {now && <div class="tool-help">
   <Accordion title="How it works" level={2} now={now} class="th-fold">
+    <div class="th-body">
     {about && <section class="th-about" aria-labelledby="th-about-h">
       <h3 id="th-about-h">{about}</h3>
       <slot name="about" />
@@ -44,5 +45,6 @@ const now = [
       <h3 id="related-h">Related tools</h3>
       <div class="grid">{related.map(t => <ToolCard tool={t} />)}</div>
     </nav>}
+    </div>
   </Accordion>
 </div>}
