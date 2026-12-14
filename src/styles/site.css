@@ -143,14 +143,45 @@ button.site-brand { border: 0; background: none; font: inherit; cursor: pointer;
 
 /* the tools menu's styles are in src/components/ToolsMenu.astro (the Explorer uses it too) */
 
-/* ---- footer (src/layouts/Site.astro) ---- */
-.site-foot { flex: none; margin-top: var(--s12); padding: var(--s6) 0 calc(var(--s6) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border);
+/* ---- footer (src/components/SiteFooter.astro): a site map; on a phone each column is an Accordion folded to one line ---- */
+.site-foot { flex: none; margin-top: var(--s12); border-top: 1px solid var(--border);
   background: var(--sunken); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
-.site-foot .wrap { display: flex; flex-direction: column; gap: var(--s3); }
-.site-foot .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
-.site-foot nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
-.site-foot a { color: var(--text-muted); }
-.site-foot a:hover { color: var(--text-strong); }
+.nf-top { display: grid; gap: var(--s6); grid-template-columns: minmax(0, 1fr); padding: var(--s8) 0 var(--s6); }
+@media (min-width: 900px) { .nf-top { grid-template-columns: 260px minmax(0, 1fr); } }
+.nf-brand { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+.nf-logo { display: flex; align-items: center; gap: var(--s2); }
+/* the latest release: plain text like the lines around it (no box), its first line with the green dot, the title under it */
+.nf-ver { display: flex; flex-direction: column; }
+.nf-ver-top { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); font-weight: 600; }
+.nf-ver-title { color: var(--text-muted); }
+.nf-ver:hover .nf-ver-top, .nf-ver:hover .nf-ver-title { color: var(--text-strong); text-decoration: underline; }
+.nf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hover); flex: none; }
+.nf-cols { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 600px) { .nf-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .nf-cols { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+/* a column: the Accordion without its panel; wider than a phone, its title is a plain heading (no caret, always open) */
+.acc.nf-col { padding: 0; gap: 0; background: none; border: 0; border-radius: 0; }
+.panel.nf-col + .panel.nf-col { margin-top: 0; }
+.acc.nf-col > summary { cursor: default; margin-bottom: var(--s2); }
+.acc.nf-col > summary::before { display: none; }
+.acc.nf-col .acc-title { color: var(--text-strong); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+html.mc-font .acc.nf-col .acc-title { font-family: inherit; font-size: var(--fs-meta); font-weight: 600; text-shadow: none; }
+.nf-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.site-foot a { color: var(--text-muted); text-decoration: none; }
+.site-foot a:hover { color: var(--text-strong); text-decoration: underline; }
+.site-foot .nf-logo, .site-foot .nf-logo:hover { color: var(--text-strong); text-decoration: none; }
+@media (max-width: 599px) {
+  .nf-cols { gap: 0; }
+  .acc.nf-col { border-top: 1px solid var(--border); }
+  .acc.nf-col > summary { cursor: pointer; flex-wrap: nowrap; justify-content: space-between; align-items: center; min-height: 44px; margin: 0; }
+  .acc.nf-col > summary::after { content: ""; width: 6px; height: 6px; flex: none; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .acc.nf-col[open] > summary::after { transform: rotate(-135deg); }
+  .nf-col ul { padding-bottom: var(--s3); }
+  .nf-col a { display: block; padding: 6px 0; }
+}
+.nf-legal { border-top: 1px solid var(--border); padding: var(--s4) 0 calc(var(--s4) + env(safe-area-inset-bottom)); }
+.nf-legal .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
+.nf-legal .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
 
 /* ---- cards (the landing page's tool grid; tool pages may reuse them) ---- */
 .grid { display: grid; grid-template-columns: 1fr; gap: var(--s2); }

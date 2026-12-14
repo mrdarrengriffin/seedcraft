@@ -1,7 +1,7 @@
 ---
 // src/layouts/Site.astro — every Seedcraft page except the Explorer: <head> (title, description, canonical, Open Graph,
-// Twitter, icons, JSON-LD), the top bar (the wordmark, which opens the tools menu; What's new; GitHub), <main>, and the footer with the
-// disclaimer. See src/pages/_template.astro for how a tool page uses it.
+// Twitter, icons, JSON-LD), the top bar (the wordmark, which opens the tools menu; What's new; GitHub), <main>, and the footer (a site map with the
+// disclaimer: src/components/SiteFooter.astro). See src/pages/_template.astro for how a tool page uses it.
 // On a tool's own page (/<slug>/), the title, description and JSON-LD (WebApplication, FAQPage, BreadcrumbList) come from
 // src/data/help.ts, and its help (how to use it, questions, related tools: src/components/ToolHelp.astro) goes below the tool.
 import '../styles/site.css';
@@ -12,7 +12,8 @@ import CoffeeIcon from '../components/CoffeeIcon.astro';
 import Analytics from '../components/Analytics.astro';
 import PaintEarly from '../components/PaintEarly.astro';
 import ToolHelp from '../components/ToolHelp.astro';
-import {toolBySlug, toolUrl, REPO, COFFEE, NAME, SITE, DISCLAIMER} from '../data/tools';
+import SiteFooter from '../components/SiteFooter.astro';
+import {toolBySlug, toolUrl, REPO, COFFEE, NAME, SITE} from '../data/tools';
 import {helpFor} from '../data/help';
 import {LATEST} from '../data/releases';
 // each tool's own social card, public/og/<slug>.jpg, with its alt text: written by tools/og-cards.mjs
@@ -129,15 +130,7 @@ const ld = graph.length ? JSON.stringify({'@context': 'https://schema.org', '@gr
   <slot />
   {help && (fullWidth ? <div class="wrap"><ToolHelp help={help} /></div> : <ToolHelp help={help} />)}
 </main>
-<footer class="site-foot">
-  <div class="wrap">
-    <p class="disclaimer">{DISCLAIMER}</p>
-    <p>{NAME} is free and open source (MIT licence), with no ads and no sign-up. Game files are never hosted here: tools that need them read them in your browser, from Mojang's servers or your own copy.</p>
-    <nav aria-label="Site">
-      <a href="/">All tools</a><a href="/explorer/">Explorer</a><a href="/whats-new/">What's new ({LATEST.version})</a><a href={REPO} target="_blank" rel="noopener">Source code on GitHub</a><a href={`${REPO}/issues`} target="_blank" rel="noopener">Report a problem</a><a href={COFFEE} target="_blank" rel="noopener">☕ Buy me a coffee</a>
-    </nav>
-  </div>
-</footer>
+<SiteFooter />
 <ToolsMenu current={tool} />
 <script is:inline>
   // "New" / "Updated" tags past their date (src/data/releases.ts) go, even when the page was built before it
