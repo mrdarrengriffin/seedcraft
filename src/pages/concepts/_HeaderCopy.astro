@@ -1,0 +1,50 @@
+---
+// Today's top bar (src/layouts/Site.astro, 14 Dec), copied for the "seed and search in the header" concepts, with a slot where
+// each concept adds its seed or search. The real bar is hidden on these pages only. Its brand still opens the real tools menu.
+import Wordmark from '@/components/Wordmark.astro';
+import GitHubIcon from '@/components/GitHubIcon.astro';
+import CoffeeIcon from '@/components/CoffeeIcon.astro';
+import {REPO, COFFEE, NAME, toolBySlug} from '@/data/tools';
+import {LATEST} from '@/data/releases';
+interface Props { tool?: string }
+const t = Astro.props.tool ? toolBySlug(Astro.props.tool) : undefined;
+---
+<header class="site-bar surface hc">
+  <div class="wrap">
+    <button class="site-brand" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label={`${NAME}: home and all tools`} title="All Seedcraft tools"><img class="brand-mark" src="/brand-mark.svg" alt="" width="24" height="24"><Wordmark scale={2} /><span class="caret" aria-hidden="true"></span></button>
+    {t && <span class="here"><img class="icon" data-icon={t.icon} data-item={t.item} width="16" height="16" alt="" />{t.name}</span>}
+    <span class="grow"></span>
+    <slot />
+    <a class="btn ghost wn-btn" href="/whats-new/" aria-label={`What's new: ${LATEST.title}`} title={`What's new: ${LATEST.title}`}><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>
+    <a class="btn ghost square tipjar" href={COFFEE} target="_blank" rel="noopener" aria-label="Buy me a coffee" title="Buy me a coffee"><CoffeeIcon /><span class="tipjar-txt">Buy me a coffee</span></a>
+    <a class="btn ghost square" href={REPO} target="_blank" rel="noopener" aria-label="Source code on GitHub" title="Source code on GitHub"><GitHubIcon /></a>
+  </div>
+  <slot name="below" />
+</header>
+
+<style is:global>
+  /* these pages only: today's bar is replaced by the copy above */
+  body > .site-bar:not(.hc) { display: none; }
+  .site-bar.hc { height: auto; }
+  .site-bar.hc > .wrap { height: var(--bar-h); }
+  /* the What's new label gives way to the seed or search on narrower screens */
+  @media (max-width: 1000px) { .site-bar.hc .wn-btn .wn-txt { display: none; } }
+  @media (max-width: 720px) { .site-bar.hc .here { display: none; } }
+  /* today's bar has no room to spare below 400 px: the "New" badge becomes a dot on the star, which frees a button's width */
+  .site-bar.hc .wrap > * { flex-shrink: 0; }
+  .site-bar.hc .wrap > .site-brand { flex-shrink: 1; min-width: 0; }
+  @media (max-width: 399px) {
+    .site-bar.hc .wn-btn { position: relative; width: var(--h); padding: 0; }
+    html.wn-unseen .site-bar.hc .wn-badge { position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; padding: 0; border-radius: 50%; font-size: 0; }
+  }
+  /* suggestion lists (src/pages/concepts/_seed-ui.ts listbox) */
+  .lb { margin: 0; padding: var(--s1); list-style: none; background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); overflow-y: auto; }
+  .lb .lb-group { padding: var(--s2) var(--s2) 2px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb [role=option] { display: flex; align-items: center; gap: var(--s3); min-height: 40px; padding: var(--s1) var(--s2); border-radius: var(--radius); cursor: pointer; }
+  .lb [role=option][aria-selected="true"] { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+  .lb .lb-text { display: flex; flex-direction: column; min-width: 0; }
+  .lb .lb-label { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lb .lb-detail { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>

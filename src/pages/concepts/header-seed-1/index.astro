@@ -1,0 +1,69 @@
+---
+// Header concept 1, "Smart box": today's top bar with one box added. Type a seed (a number, or any text, hashed as the game
+// does) and it suggests where to open it; type a tool's name or a keyword and it suggests the tool. "/" jumps to it. On a phone
+// the box is an icon that opens across the whole bar, with a close button.
+import Site from '@/layouts/Site.astro';
+import HeaderCopy from '../_HeaderCopy.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {toolBySlug} from '@/data/tools';
+const t = toolBySlug('spawn')!;
+---
+<Site title="Concept: smart box in the header · Seedcraft" description="A header concept for Seedcraft (not live)." noindex fullWidth>
+  <HeaderCopy tool="spawn">
+    <div class="sb" id="sb">
+      <button class="btn ghost square sb-open" type="button" id="sbOpen" aria-label="Search seeds and tools" aria-expanded="false" aria-controls="sbBox"><img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt=""></button>
+      <div class="sb-box" id="sbBox">
+        <label class="field" for="sbQ"><img class="icon" data-icon="spyglass" data-item="item/spyglass" width="16" height="16" alt=""><span class="sr-only">Seed or tool</span>
+          <input id="sbQ" type="search" placeholder="Seed or tool" spellcheck="false" autocomplete="off" enterkeyhint="go"><kbd class="sb-key" aria-hidden="true">/</kbd></label>
+        <button class="btn ghost square sb-close" type="button" id="sbClose" aria-label="Close search">✕</button>
+        <ul class="lb sb-list" id="sbList" aria-label="Suggestions" hidden></ul>
+      </div>
+    </div>
+  </HeaderCopy>
+  <ConceptBar slug="header-seed-1" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" />{t.name}</h1>
+      <p class="lede">A sample tool page, to show the header in place. Try the box at the top: type <code>12345</code>, <code>village</code>, <code>slime</code> or <code>hello world</code> (text is a seed too). Press <kbd>/</kbd> to jump to it.</p>
+    </div>
+    <div class="panel"><h2>The tool would be here</h2><p class="muted">On a phone, the magnifying glass in the bar opens the box across the whole bar.</p></div>
+  </div>
+</Site>
+
+<style>
+  .sb { position: relative; display: flex; align-items: center; }
+  .sb-box { position: relative; display: flex; align-items: center; gap: var(--s1); }
+  .sb-box .field { width: 300px; }
+  .sb-box input { font-size: 14px; }
+  .sb-key { flex: none; }
+  .sb-open, .sb-close { display: none; }
+  .sb-list { position: absolute; top: calc(100% + 6px); right: 0; width: 420px; max-height: min(70vh, 520px); z-index: 40; }
+  @media (max-width: 1000px) { .sb-box .field { width: 220px; } }
+  /* phones: an icon; opened, the box covers the bar */
+  @media (max-width: 719px) {
+    .sb-open { display: inline-flex; }
+    .sb-box { display: none; }
+    .sb.open .sb-box { display: flex; position: fixed; left: 0; right: 0; top: 0; height: var(--bar-h); padding: 0 var(--s2); z-index: 41;
+      background: var(--surface-solid); border-bottom: 1px solid var(--border); }
+    .sb.open .sb-box .field { flex: 1; width: auto; }
+    .sb.open .sb-box input { font-size: 16px; }
+    .sb.open .sb-close { display: inline-flex; }
+    .sb-key { display: none; }
+    .sb-list { position: fixed; top: calc(var(--bar-h) + 4px); left: 8px; right: 8px; width: auto; max-height: calc(100dvh - var(--bar-h) - 16px); }
+  }
+</style>
+
+<script>
+  import {listbox, optionsFor} from '../_seed-ui';
+  const sb = document.getElementById('sb')!, q = document.getElementById('sbQ') as HTMLInputElement, list = document.getElementById('sbList')!;
+  const openBtn = document.getElementById('sbOpen') as HTMLButtonElement;
+  const close = () => { sb.classList.remove('open'); openBtn.setAttribute('aria-expanded', 'false'); lb.hide(); if (matchMedia('(max-width: 719px)').matches) openBtn.focus(); };
+  const lb = listbox(q, list, () => optionsFor(q.value), {onClose: () => { if (sb.classList.contains('open')) close(); }});
+  openBtn.addEventListener('click', () => { sb.classList.add('open'); openBtn.setAttribute('aria-expanded', 'true'); q.focus(); });
+  document.getElementById('sbClose')!.addEventListener('click', close);
+  q.addEventListener('focus', () => { if (q.value.trim()) lb.render(); });
+  q.addEventListener('blur', () => setTimeout(() => lb.hide(), 150));
+  addEventListener('keydown', e => {
+    if (e.key === '/' && !(e.target as HTMLElement).closest('input, textarea, select')) { e.preventDefault(); if (matchMedia('(max-width: 719px)').matches) openBtn.click(); else q.focus(); }
+  });
+</script>

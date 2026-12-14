@@ -1,0 +1,87 @@
+---
+// Header concept 4, "Seed row": today's top bar, unchanged, with a slim row under it: the seed, and one-tap links that open it
+// in each seed tool. The seed is remembered in this browser. On a phone the row folds into one line ("Seed 12345") that opens
+// into the box and the links.
+import Site from '@/layouts/Site.astro';
+import HeaderCopy from '../_HeaderCopy.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {SEED_DESTS} from '../_concepts';
+import {toolBySlug} from '@/data/tools';
+const t = toolBySlug('loot')!;
+const SHORT: Record<string, string> = {explorer: 'Explorer', finder: 'Structures', spawn: 'Spawn', 'slime-chunks': 'Slime', loot: 'Loot', 'seed-finder': 'Search it'};
+---
+<Site title="Concept: seed row under the header · Seedcraft" description="A header concept for Seedcraft (not live)." noindex fullWidth>
+  <HeaderCopy tool="loot">
+    <div slot="below" class="sr">
+      <div class="wrap sr-row">
+        <button class="sr-fold" type="button" id="srFold" aria-expanded="false" aria-controls="srBody">
+          <img class="icon" data-icon="map" data-item="item/wheat_seeds" width="16" height="16" alt=""><span id="srNow">Seed: none yet</span><span class="caret" aria-hidden="true"></span>
+        </button>
+        <div class="sr-body" id="srBody">
+          <label class="field sr-field" for="srIn"><span class="label">Seed</span><input id="srIn" type="text" spellcheck="false" autocomplete="off" placeholder="Number or text" enterkeyhint="done"></label>
+          <nav class="sr-links" aria-label="Open this seed in">
+            <span class="sr-in">Open in</span>
+            {SEED_DESTS.map(d => { const dt = toolBySlug(d.slug)!; return <a href={d.link('')} data-dest={d.slug} title={d.label}><img class="icon" data-icon={dt.icon} data-item={dt.item} width="16" height="16" alt="" />{SHORT[d.slug]}</a>; })}
+          </nav>
+        </div>
+      </div>
+    </div>
+  </HeaderCopy>
+  <ConceptBar slug="header-seed-4" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" />{t.name}</h1>
+      <p class="lede">A sample tool page. Type a seed in the row under the bar; the links beside it open that seed in each tool. On a phone the row is one line until you tap it.</p>
+    </div>
+    <div class="panel"><h2>The tool would be here</h2><p class="muted">On a seed tool's own page, the row's seed and the tool's seed box could be the same box.</p></div>
+  </div>
+</Site>
+
+<style>
+  .sr { border-top: 1px solid var(--border); background: var(--sunken); }
+  .sr-row { display: flex; align-items: center; min-height: 40px; }
+  .sr-fold { display: none; }
+  .sr-body { display: flex; align-items: center; gap: var(--s3); flex: 1; min-width: 0; padding: 6px 0; }
+  .sr-field { width: 260px; height: 28px; flex: none; }
+  .sr-field input { font-family: var(--mono); font-size: 14px; }
+  .sr-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s1); min-width: 0; font-size: var(--fs-meta); }
+  .sr-in { color: var(--text-muted); margin-right: var(--s1); }
+  .sr-links a { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 var(--s2); color: var(--text); text-decoration: none; border-radius: var(--radius); }
+  .sr-links a:hover, .sr-links a:focus-visible { background: var(--surface-hover); color: var(--focus); }
+  .sr-links a[aria-disabled="true"] { color: var(--text-muted); pointer-events: none; opacity: 0.6; }
+  @media (max-width: 719px) {
+    .sr-fold { display: flex; align-items: center; gap: var(--s2); width: 100%; height: 40px; padding: 0; cursor: pointer; color: var(--text); background: none; border: 0; font-size: var(--fs-meta); }
+    .sr-fold #srNow { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sr-fold .caret { width: 6px; height: 6px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+    .sr-fold[aria-expanded="true"] .caret { transform: translateY(1px) rotate(-135deg); }
+    .sr-row { flex-direction: column; align-items: stretch; }
+    .sr-body { display: none; flex-direction: column; align-items: stretch; padding: 0 0 var(--s3); }
+    .sr-fold[aria-expanded="true"] + .sr-body { display: flex; }
+    .sr-field { width: auto; height: 40px; }
+    .sr-field input { font-size: 16px; }
+    .sr-links { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s1); }
+    .sr-in { grid-column: 1 / -1; }
+    .sr-links a { height: 40px; background: var(--surface-solid); border: 1px solid var(--border); justify-content: center; }
+  }
+</style>
+
+<script>
+  import {ready, seedOf, recentSeeds, rememberSeed} from '../_seed-ui';
+  import {SEED_DESTS} from '../_concepts';
+  const input = document.getElementById('srIn') as HTMLInputElement, now = document.getElementById('srNow')!, fold = document.getElementById('srFold') as HTMLButtonElement;
+  let seed = '';
+  function show(raw: string) {
+    const p = raw.trim() ? seedOf(raw) : null;
+    seed = p?.seed ?? '';
+    now.textContent = seed ? `Seed ${p!.text ? `“${raw.trim()}” (${seed})` : seed}` : 'Seed: none yet';
+    for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dest]')) {
+      a.href = SEED_DESTS.find(d => d.slug === a.dataset.dest)!.link(seed);
+      if (seed) a.removeAttribute('aria-disabled'); else a.setAttribute('aria-disabled', 'true');
+    }
+  }
+  input.addEventListener('input', () => ready.then(() => show(input.value)));
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && seed) { rememberSeed(seed); location.href = SEED_DESTS[0].link(seed); } });
+  document.querySelector('.sr-links')!.addEventListener('click', () => { if (seed) rememberSeed(seed); });
+  fold.addEventListener('click', () => { const on = fold.getAttribute('aria-expanded') !== 'true'; fold.setAttribute('aria-expanded', String(on)); if (on) input.focus(); });
+  ready.then(() => { input.value = new URLSearchParams(location.hash.slice(1)).get('seed') ?? recentSeeds()[0] ?? ''; show(input.value); });
+</script>

@@ -9,7 +9,7 @@ const n = CONCEPTS.filter(x => x.group === c.group).indexOf(c) + 1;
 ---
 <aside class="concept-bar" aria-label="About this concept">
   <div class="wrap">
-    <p><b>Concept {`experiment ${n}`}: {c.name}.</b> <span>{c.idea}</span>{c.lookChange && <span class="cb-look"> {c.lookChange}</span>}</p>
+    <p><b>Concept {c.group === 'header' ? `header ${n}` : `experiment ${n}`}: {c.name}.</b> <span>{c.idea}</span>{c.lookChange && <span class="cb-look"> {c.lookChange}</span>}</p>
     <nav><a href={`/concepts/${prev.slug}/`} aria-label={`Previous: ${prev.name}`}>←</a><a href="/concepts/">All concepts</a><a href={`/concepts/${next.slug}/`} aria-label={`Next: ${next.name}`}>→</a></nav>
   </div>
 </aside>

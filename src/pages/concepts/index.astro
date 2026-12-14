@@ -4,6 +4,7 @@
 import Site from '@/layouts/Site.astro';
 import {CONCEPTS} from './_concepts';
 const groups = [
+  {id: 'header', name: 'Seed and search in the header', note: 'Today\'s top bar, with only a seed or a search added. Each one works on a phone in its own way.'},
   {id: 'exp', name: 'Site-wide experiments', note: 'Pieces every page shares: the header, a tool page, results, the footer and the help.'},
 ] as const;
 ---
@@ -19,7 +20,7 @@ const groups = [
       <ol class="list">
         {CONCEPTS.filter(c => c.group === g.id).map((c, i) => (
           <li><a class="c-card" href={`/concepts/${c.slug}/`}>
-            <span class="thumb"><img src={`/concepts/thumbs/${c.slug}.webp`} alt="" width="320" height="200" loading="lazy" onerror="this.remove()"><span class="ph">{`Experiment ${i + 1}`}</span></span>
+            <span class="thumb"><img src={`/concepts/thumbs/${c.slug}.webp`} alt="" width="320" height="200" loading="lazy" onerror="this.remove()"><span class="ph">{g.id === 'header' ? `Header ${i + 1}` : `Experiment ${i + 1}`}</span></span>
             <span class="c-text">
               <span class="c-name">{i + 1}. {c.name}</span>
               <span class="c-idea">{c.idea}</span>

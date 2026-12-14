@@ -1,0 +1,149 @@
+---
+// Header concept 2, "Seed chip": today's top bar with a small chip showing your seed. It remembers the last seed you used in
+// this browser (localStorage; the page works without it), and every link on the site to a seed tool (the tools menu too) opens
+// with that seed. Click it to change the seed or jump into a tool. A popover on desktop, a sheet from the bottom on a phone.
+import Site from '@/layouts/Site.astro';
+import HeaderCopy from '../_HeaderCopy.astro';
+import ConceptBar from '../_ConceptBar.astro';
+import {SEED_DESTS} from '../_concepts';
+import {toolBySlug} from '@/data/tools';
+const t = toolBySlug('slime-chunks')!;
+---
+<Site title="Concept: seed chip in the header · Seedcraft" description="A header concept for Seedcraft (not live)." noindex fullWidth>
+  <HeaderCopy tool="slime-chunks">
+    <div class="sc" id="sc">
+      <button class="sc-chip" type="button" id="scChip" aria-haspopup="dialog" aria-expanded="false" aria-controls="scPop">
+        <img class="icon" data-icon="map" data-item="item/wheat_seeds" width="16" height="16" alt="">
+        <span class="sc-val" id="scVal">Set a seed</span><span class="caret" aria-hidden="true"></span>
+      </button>
+    </div>
+  </HeaderCopy>
+  <!-- outside the header: its blurred background would trap a fixed sheet inside it -->
+  <div class="sc-back" id="scBack" hidden></div>
+      <div class="sc-pop" id="scPop" role="dialog" aria-label="Your seed" hidden>
+        <form class="sc-form" id="scForm">
+          <label class="field" for="scIn"><span class="label">Seed</span><input id="scIn" type="text" spellcheck="false" autocomplete="off" placeholder="A number or any text" enterkeyhint="done"></label>
+          <button class="btn primary" type="submit">Use</button>
+        </form>
+        <p class="note" id="scNote">Every seed tool you open will start with it. Kept in this browser only.</p>
+        <ul class="sc-dests" id="scDests">
+          {SEED_DESTS.map(d => { const dt = toolBySlug(d.slug)!; return <li><a href={d.link('')} data-dest={d.slug}><img class="icon" data-icon={dt.icon} data-item={dt.item} width="16" height="16" alt="" /><span>{d.label}</span></a></li>; })}
+        </ul>
+        <div class="sc-recent" id="scRecent"></div>
+        <button class="btn ghost sc-forget" type="button" id="scForget">Forget my seeds</button>
+      </div>
+  <ConceptBar slug="header-seed-2" />
+  <div class="wrap">
+    <div class="page-head">
+      <h1><img class="icon" data-icon={t.icon} data-item={t.item} width="32" height="32" alt="" />{t.name}</h1>
+      <p class="lede">A sample tool page. Set a seed in the chip at the top, then open a seed tool from the menu (the Seedcraft logo) or the links below: it opens with your seed.</p>
+    </div>
+    <div class="panel">
+      <h2>Links on a page carry the seed</h2>
+      <p class="muted">These are plain links with no seed in them; with a seed set, they open with it.</p>
+      <div class="row"><a class="btn" href="/explorer/">Explorer</a><a class="btn" href="/spawn/">Spawn and strongholds</a><a class="btn" href="/finder/">Structure finders</a><a class="btn" href="/loot/">Seed-aware loot</a></div>
+    </div>
+  </div>
+</Site>
+
+<style>
+  .sc { position: relative; display: flex; }
+  .sc-chip { display: inline-flex; align-items: center; gap: var(--s2); height: var(--h); max-width: 220px; padding: 0 var(--s3) 0 var(--s2); cursor: pointer;
+    color: var(--text); background: var(--sunken); border: 1px solid var(--border); border-radius: 999px; }
+  .sc-chip:hover, .sc-chip[aria-expanded="true"] { border-color: var(--border-strong); background: var(--surface-hover); }
+  .sc-chip.set { border-color: #3b5a3c; }
+  .sc-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; font-size: var(--fs-meta); }
+  .sc-chip.set .sc-val { font-family: var(--mono); color: var(--text-strong); }
+  .sc-chip .caret { width: 6px; height: 6px; flex: none; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+  .sc-pop { position: fixed; top: var(--pop-top, 50px); right: var(--pop-right, 16px); z-index: 40; width: 340px; padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2);
+    background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+  .sc-form { display: flex; gap: var(--s2); }
+  .sc-form .field { flex: 1; }
+  .sc-form input { font-size: 16px; font-family: var(--mono); }
+  .sc-dests { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1); }
+  .sc-dests a { display: flex; align-items: center; gap: var(--s2); min-height: var(--h); padding: var(--s1) var(--s2); color: var(--text); text-decoration: none;
+    background: var(--sunken); border: 1px solid var(--border); border-radius: var(--radius); font-size: var(--fs-meta); }
+  .sc-dests a:hover, .sc-dests a:focus-visible { border-color: var(--border-strong); color: var(--focus); }
+  .sc-dests a[aria-disabled="true"] { opacity: 0.5; pointer-events: none; }
+  .sc-recent { display: flex; flex-wrap: wrap; gap: var(--s1); align-items: center; font-size: var(--fs-meta); color: var(--text-muted); }
+  .sc-recent button { font: 12px var(--mono); padding: 2px var(--s2); cursor: pointer; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); border-radius: 999px; }
+  .sc-forget { align-self: flex-start; font-size: var(--fs-meta); }
+  .sc-back { position: fixed; inset: 0; z-index: 39; background: rgba(0, 0, 0, 0.5); }
+  @media (min-width: 720px) { .sc-back { display: none; } }
+  /* phones: the chip shows the seed only, and opens a sheet from the bottom */
+  @media (max-width: 719px) {
+    .sc-chip { max-width: 112px; padding: 0 var(--s2); }
+    .sc-chip .caret { display: none; }
+    .sc-pop { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto; padding: var(--s4) var(--gutter) calc(var(--s4) + env(safe-area-inset-bottom));
+      border-width: 1px 0 0; border-radius: 8px 8px 0 0; max-height: 85dvh; overflow-y: auto; }
+    .sc-pop::before { content: ""; align-self: center; width: 40px; height: 4px; border-radius: 2px; background: var(--border-strong); }
+  }
+  @media (max-width: 399px) { .sc-chip { width: var(--h); justify-content: center; padding: 0; } .sc-chip .sc-val { display: none; } .sc-chip.set { box-shadow: inset 0 -2px 0 var(--accent); } }
+</style>
+
+<script>
+  import {ready, seedOf, recentSeeds, rememberSeed, forgetSeeds, esc} from '../_seed-ui';
+  import {SEED_DESTS} from '../_concepts';
+  const chip = document.getElementById('scChip') as HTMLButtonElement, val = document.getElementById('scVal')!, pop = document.getElementById('scPop')!;
+  const back = document.getElementById('scBack')!, form = document.getElementById('scForm') as HTMLFormElement, input = document.getElementById('scIn') as HTMLInputElement;
+  const recent = document.getElementById('scRecent')!;
+  const SLUGS = new Set(SEED_DESTS.map(d => d.slug));
+  let seed = recentSeeds()[0] ?? '';
+
+  function show() {
+    chip.classList.toggle('set', !!seed);
+    val.textContent = seed || 'Set a seed';
+    chip.setAttribute('aria-label', seed ? `Your seed: ${seed}. Change it` : 'Set a seed');
+    for (const a of document.querySelectorAll<HTMLAnchorElement>('[data-dest]')) {
+      const d = SEED_DESTS.find(x => x.slug === a.dataset.dest)!;
+      a.href = d.link(seed); if (!seed) a.setAttribute('aria-disabled', 'true'); else a.removeAttribute('aria-disabled');
+    }
+    const others = recentSeeds().filter(s => s !== seed);
+    recent.innerHTML = others.length ? 'Recent: ' + others.map(s => `<button type="button" data-seed="${esc(s)}">${esc(s)}</button>`).join('') : '';
+  }
+  async function use(raw: string) {
+    await ready;
+    const p = seedOf(raw);
+    if (!p) return;
+    seed = p.seed; rememberSeed(seed); show();
+  }
+  function open() {
+    const r = chip.getBoundingClientRect();   // under the chip, right-aligned with it (a phone's sheet ignores these)
+    pop.style.setProperty('--pop-top', `${r.bottom + 6}px`); pop.style.setProperty('--pop-right', `${Math.max(8, innerWidth - r.right)}px`);
+    pop.hidden = false; back.hidden = false; chip.setAttribute('aria-expanded', 'true');
+    input.value = seed; input.focus(); input.select();
+  }
+  function close(focus = true) {
+    if (pop.hidden) return;
+    pop.hidden = true; back.hidden = true; chip.setAttribute('aria-expanded', 'false');
+    if (focus) chip.focus();
+  }
+  chip.addEventListener('click', () => pop.hidden ? open() : close());
+  back.addEventListener('click', () => close());
+  form.addEventListener('submit', async e => { e.preventDefault(); if (input.value.trim()) await use(input.value); close(); });
+  recent.addEventListener('click', e => { const b = (e.target as Element).closest<HTMLElement>('[data-seed]'); if (b) { seed = b.dataset.seed!; rememberSeed(seed); show(); input.value = seed; } });
+  document.getElementById('scForget')!.addEventListener('click', () => { forgetSeeds(); seed = ''; show(); input.value = ''; input.focus(); });
+  pop.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    if (e.key === 'Tab') {   // keep the focus inside while it's open
+      const f = [...pop.querySelectorAll<HTMLElement>('input, button, a:not([aria-disabled])')].filter(x => x.offsetParent);
+      if (e.shiftKey && document.activeElement === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && document.activeElement === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+    }
+  });
+  document.addEventListener('click', e => { if (!pop.hidden && !(e.target as Element).closest('#sc, #scPop')) close(false); });
+
+  // any link to a seed tool, without a seed of its own, opens with yours
+  document.addEventListener('click', e => {
+    const a = (e.target as Element).closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!a || !seed || a.closest('#scPop')) return;
+    const u = new URL(a.href, location.href), slug = u.pathname.split('/')[1];
+    if (u.origin !== location.origin || !SLUGS.has(slug) || u.hash) return;
+    e.preventDefault();
+    location.href = SEED_DESTS.find(d => d.slug === slug)!.link(seed);
+  }, true);
+
+  // a page opened with a seed in its link sets the chip
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get('seed');
+  if (fromHash) use(fromHash); else show();
+</script>
