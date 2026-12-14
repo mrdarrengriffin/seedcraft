@@ -6,6 +6,7 @@
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {TYPES} from '@/lib/cracker/core';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'seed-cracker';
 const tool = toolBySlug(slug);
@@ -76,9 +77,8 @@ const tool = toolBySlug(slug);
           <button class="btn primary" type="button" id="run" disabled>Crack the seed</button>
           <button class="btn" type="button" id="cancel" hidden>Cancel</button>
         </div>
-        <p class="note" id="status" aria-live="polite"></p>
+        <Progress id="status" class="cr-status" label="Seed cracking progress" />
         <div id="progressBox" hidden>
-          <progress id="progress" max="1" value="0"></progress>
           <dl class="stats">
             <div><dt>Low bits sieve</dt><dd id="stSieve">–</dd></div>
             <div><dt>Seeds checked</dt><dd id="stRate">–</dd></div>
@@ -144,7 +144,7 @@ const tool = toolBySlug(slug);
   .meter .fill.enough { background: var(--accent-hover); }
   .meter .need { position: absolute; top: 0; bottom: 0; left: calc(100% * 48 / 64); border-left: 2px solid var(--text); }
   .meter-text { margin: var(--s2) 0 var(--s3); }
-  progress { width: 100%; height: 10px; margin: var(--s3) 0; accent-color: var(--accent); }
+  .cr-status { margin: var(--s3) 0; }
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s4); margin: 0; }
   .stats dt { font-size: var(--fs-meta); color: var(--text-muted); }
   .stats dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -159,11 +159,14 @@ const tool = toolBySlug(slug);
     type Placement, type Observation, type BiomeObservation, type Problem, type Plan} from '../../lib/cracker/core';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track, bucket} from '../../lib/track';
+  import {progressBar} from '../../lib/progress';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-  const obsList = $('obsList'), biomeList = $('biomeList'), status = $('status'), meterFill = $('meterFill'), meterText = $('meterText');
+  const obsList = $('obsList'), biomeList = $('biomeList'), meterFill = $('meterFill'), meterText = $('meterText');
   const runBtn = $<HTMLButtonElement>('run'), cancelBtn = $<HTMLButtonElement>('cancel'), addBiome = $<HTMLButtonElement>('addBiome');
-  const results = $('results'), resultsPanel = $('resultsPanel'), progressBox = $('progressBox'), progress = $<HTMLProgressElement>('progress');
+  const results = $('results'), resultsPanel = $('resultsPanel'), progressBox = $('progressBox');
+  // the status line: the game data's bytes, the search's jobs done of all of them, the full-seed checks done of all of them
+  const status = progressBar($('status'));
   const hash = readHash();
   const WORKERS = Math.max(1, Math.min(16, Number(hash.get('workers')) || Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
   const SAFE = 56;   // bits to aim for: the sum overstates what similar structures tell together (core.ts topInformation)
@@ -178,7 +181,8 @@ const tool = toolBySlug(slug);
 
   async function loadData() {
     const jar = await import(/* @vite-ignore */ '/demo/jar.js');
-    const r = await jar.readJarFiles({tag: 'cracker', match: /^data\/minecraft\/(worldgen|tags)\//, onProgress: (m: string) => { meterText.textContent = m; }});
+    const r = await jar.readJarFiles({tag: 'cracker', match: /^data\/minecraft\/(worldgen|tags)\//, onProgress: (m: string) => { status.loading(m); }});
+    status.idle('');
     files = r.files; gameVersion = r.version;
     for (const t of TYPES) { const p = placementOf(t.set, json(`data/minecraft/worldgen/structure_set/${t.set.slice(10)}.json`)); if (p) placements[t.set] = p; }
     // outposts' exclusion zone names villages
@@ -194,7 +198,7 @@ const tool = toolBySlug(slug);
       const jar = await import(/* @vite-ignore */ '/demo/jar.js');
       const names = jar.startTemplateNames(files);
       class Pick extends RegExp { test(s: string) { return names.has(s); } }
-      const r = await jar.readJarFiles({version: gameVersion, tag: 'cracker-starts', match: new Pick('^data/minecraft/structure/'), onProgress: (m: string) => { status.textContent = m; }});
+      const r = await jar.readJarFiles({version: gameVersion, tag: 'cracker-starts', match: new Pick('^data/minecraft/structure/'), onProgress: (m: string) => { status.loading(m); }});
       return new Map([...files!, ...r.files]);
     })().catch(e => { startFiles = null; throw e; });
   }
@@ -336,31 +340,31 @@ const tool = toolBySlug(slug);
     for (const el of document.querySelectorAll<HTMLInputElement>('.rows input, .rows select, .rows button, #addObs, #addBiome, #example, #clearAll')) el.disabled = on;
     if (!on) refreshMeter();
   }
-  cancelBtn.onclick = () => { if (running) track(phase, {result: 'cancelled'}); cancelled = true; stopAll(); setRunning(false); status.textContent = 'Cancelled.'; };
+  cancelBtn.onclick = () => { if (running) track(phase, {result: 'cancelled'}); cancelled = true; stopAll(); setRunning(false); status.idle('Cancelled.'); };
 
   async function crack() {
     if (!problem || !estimate) return;
     const {obs, biomes} = readForm();
     cancelled = false; setRunning(true); phase = 'Seed crack';
-    results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = false; progress.value = 0;
+    results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = false;
     t0 = performance.now();
     const {plan, sieve} = estimate, P = problem;
     $('stSieve').textContent = sieve.levels.map(l => `${l.bits} bits: ${fmt(l.count)}`).join(' → ');
     $('stCands').textContent = '0'; $('stRate').textContent = '–'; $('stTime').textContent = '0 s';
-    status.textContent = `Searching ${fmt(plan.low.length * plan.mCount * 8192)} structure seeds left by the sieve…`;
+    const searching = `Searching ${fmt(plan.low.length * plan.mCount * 8192)} structure seeds left by the sieve…`;
     // jobs: a low candidate and a block of middle values, ~2–5 million tops each
     const perMiddle = Math.max(1, workEstimate(plan).tops / Math.max(1, plan.low.length * plan.mCount));
     const J = Math.max(1, Math.min(plan.mCount, 2 ** Math.round(Math.log2(Math.max(1, 3e6 / perMiddle)))));
     const perLow = Math.ceil(plan.mCount / J), total = plan.low.length * perLow;
     let next = 0, done = 0, looked = 0;
+    status.busy(searching, 0, total);
     const hits = new Set<number>();
     const tick = () => {
       const el = (performance.now() - t0) / 1000, frac = done / total;
-      progress.value = frac;
       $('stTime').textContent = el < 60 ? `${el.toFixed(1)} s` : `${Math.floor(el / 60)} min ${Math.round(el % 60)} s`;
       $('stRate').textContent = el > 0.2 ? `${fmt(2 ** 48 * frac / el)} a second` : '–';
       $('stCands').textContent = `${hits.size} structure seed${hits.size === 1 ? '' : 's'}`;
-      if (frac > 0.02 && frac < 1) status.textContent = `Searching… about ${fmtTime(el / frac - el)} to go.`;
+      status.busy(frac > 0.02 && frac < 1 ? `Searching… about ${fmtTime(el / frac - el)} to go.` : searching, done, total);
     };
     const timer = setInterval(tick, 200);
     await new Promise<void>(resolve => {
@@ -374,7 +378,7 @@ const tool = toolBySlug(slug);
         const w = new Worker(new URL('../../lib/cracker/search-worker.ts', import.meta.url), {type: 'module'});
         searchWorkers.push(w); alive++;
         w.onmessage = e => { done++; looked += e.data.looked; for (const h of e.data.hits) hits.add(h); give(w); };
-        w.onerror = e => { status.textContent = 'A search worker failed: ' + (e.message || 'unknown error'); resolve(); };
+        w.onerror = e => { status.idle('A search worker failed: ' + (e.message || 'unknown error'), true); resolve(); };
         w.postMessage({plan});
         give(w);
       }
@@ -384,18 +388,18 @@ const tool = toolBySlug(slug);
     for (const w of searchWorkers) w.terminate();
     searchWorkers = [];
     if (cancelled) return;
-    tick(); progress.value = 1;
+    tick();
     const searchSecs = (performance.now() - t0) / 1000;
     const seeds = [...hits].sort((a, b) => a - b);
     resultsPanel.hidden = false;
     if (!seeds.length) {
-      status.textContent = `No structure seed fits, after ${searchSecs.toFixed(1)} s.`;
+      status.idle(`No structure seed fits, after ${searchSecs.toFixed(1)} s.`);
       results.innerHTML = `<p>Nothing matches every structure. One of them is probably off: check the coordinates (block or chunk?), the
         structure types, and that they're all from the Overworld. Then try again, perhaps leaving out the one you're least sure of.</p>`;
       track('Seed crack', {result: 'none', seeds: '0', structures: bucket(obs.length)});
       setRunning(false); return;
     }
-    status.textContent = `${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`;
+    status.busy(`${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`);
     const fits = await lift(seeds, P, obs, biomes, searchSecs);
     if (fits !== null) track('Seed crack', fits ? {result: 'found', seeds: bucket(fits), structures: bucket(obs.length)}
       : {result: 'structure seed', seeds: bucket(seeds.length), structures: bucket(obs.length)});
@@ -435,16 +439,17 @@ const tool = toolBySlug(slug);
   /** The number of full seeds that fit (0: only structure seeds were shown), or null when cancelled. */
   async function lift(seeds: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], searchSecs: number): Promise<number | null> {
     let all: Map<string, Uint8Array>;
-    try { all = await loadStarts(); } catch (e) { status.textContent = 'Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message; showStructureSeeds(seeds, P, [], searchSecs); return 0; }
+    try { all = await loadStarts(); } catch (e) { showStructureSeeds(seeds, P, [], searchSecs); status.idle('Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message, true); return 0; }
     if (cancelled) return null;
     const w = await liftWorker(all);
     const found: Verdict[] = [];
-    for (const s48 of seeds) {
-      for (const {seed, why} of specialSeeds(BigInt(s48))) {
-        if (cancelled) return null;
-        const v = await ask(w, verifyMsg(P, s48, seed, biomes));
-        if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
-      }
+    // every full seed to check, in the same order as before, so the bar counts real checks
+    const checks = seeds.flatMap(s48 => specialSeeds(BigInt(s48)).map(({seed, why}) => ({s48, seed, why})));
+    for (const [i, {s48, seed, why}] of checks.entries()) {
+      if (cancelled) return null;
+      status.busy(`Checking full seeds with the world generator… ${i + 1} of ${checks.length}`, i, checks.length);
+      const v = await ask(w, verifyMsg(P, s48, seed, biomes));
+      if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
     }
     const secs = (performance.now() - t0) / 1000;
     if (found.length) { showFound(found, P, obs, biomes, secs); return found.length; }
@@ -454,6 +459,7 @@ const tool = toolBySlug(slug);
 
   async function sweep(s48: number, P: Problem, obs: Observation[], biomes: BiomeObservation[]) {
     setRunning(true); cancelled = false; phase = 'Seed crack sweep';
+    status.busy('Getting the workers ready to try all 65,536 full seeds…');
     const all = await loadStarts();
     const t1 = performance.now();
     // the structures' own biome checks at their chunk centres (the start chunk under this structure seed)
@@ -466,21 +472,20 @@ const tool = toolBySlug(slug);
     const skip = specialSeeds(BigInt(s48)).map(s => Number(BigInt.asUintN(64, s.seed) >> 48n));
     const per = Math.ceil(65536 / ws.length), counts = new Array(ws.length).fill(0);
     let survivorsSeen = 0;
-    progressBox.hidden = false; progress.value = 0;
-    status.textContent = 'Trying all 65,536 upper 16 bits against your biomes…';
+    progressBox.hidden = false;
+    status.busy('Trying all 65,536 upper 16 bits against your biomes…', 0, 65536);
     const surv = (await Promise.all(ws.map((w, k) => ask(w, {op: 'sweep', s48: String(s48), from: k * per, to: Math.min(65536, (k + 1) * per), biomes, columns, skip}, m => {
       counts[k] = m.progress; survivorsSeen = Math.max(survivorsSeen, m.survivors);
       const n = counts.reduce((a, b) => a + b, 0), el = (performance.now() - t1) / 1000;
-      progress.value = n / 65536;
       $('stRate').textContent = `${fmt(n / el)} full seeds a second`;
       $('stTime').textContent = `${el.toFixed(1)} s`;
-      status.textContent = `Trying all 65,536 upper 16 bits… ${n.toLocaleString('en-GB')} done${n > 2000 ? `, about ${fmtTime(el / n * 65536 - el)} to go` : ''}.`;
+      status.busy(`Trying all 65,536 upper 16 bits… ${n.toLocaleString('en-GB')} done${n > 2000 ? `, about ${fmtTime(el / n * 65536 - el)} to go` : ''}.`, n, 65536);
     })))).flatMap(r => r.survivors as number[]);
     if (cancelled) return;
-    status.textContent = `${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes. Checking each with the world generator…`;
-    const found: Verdict[] = [];
-    for (const up of surv.slice(0, 40)) {
+    const found: Verdict[] = [], tryUps = surv.slice(0, 40);
+    for (const [i, up] of tryUps.entries()) {
       if (cancelled) return;
+      status.busy(`${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes. Checking each with the world generator… ${i + 1} of ${tryUps.length}`, i, tryUps.length);
       const seed = withUpper(BigInt(s48), up), v = await ask(ws[0], verifyMsg(P, s48, seed, biomes));
       if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why: 'its biomes match', structures: v.structures, biomes: v.biomes});
     }
@@ -488,7 +493,8 @@ const tool = toolBySlug(slug);
     const secs = (performance.now() - t0) / 1000;
     track('Seed crack sweep', {result: found.length ? 'found' : 'none', seeds: bucket(found.length)});
     if (found.length) showFound(found, P, obs, biomes, secs);
-    else results.innerHTML = `<p>None of the 65,536 seeds with structure seed <code>${s48}</code> matches every biome and structure${surv.length > 40 ? ' among the first 40 that fit the biomes: add more biomes' : ''}. Check the biome names and coordinates (Y matters underground).</p>`;
+    else status.idle(`Done in ${secs.toFixed(1)} s.`);
+    if (!found.length) results.innerHTML = `<p>None of the 65,536 seeds with structure seed <code>${s48}</code> matches every biome and structure${surv.length > 40 ? ' among the first 40 that fit the biomes: add more biomes' : ''}. Check the biome names and coordinates (Y matters underground).</p>`;
     setRunning(false);
   }
 
@@ -498,7 +504,7 @@ const tool = toolBySlug(slug);
   };
   function showFound(found: Verdict[], P: Problem, obs: Observation[], biomes: BiomeObservation[], secs: number) {
     resultsPanel.hidden = false;
-    status.textContent = `Done in ${secs.toFixed(1)} s.`;
+    status.idle(`Done in ${secs.toFixed(1)} s.`);
     results.innerHTML = (found.length > 1 ? `<p>${found.length} seeds fit everything you entered. Add another structure or biome to tell them apart.</p>` : '') + found.map(f => {
       const s48 = Number(BigInt.asUintN(48, f.seed));
       return `<div class="result found">
@@ -515,7 +521,7 @@ const tool = toolBySlug(slug);
   }
   function showStructureSeeds(seeds: number[], P: Problem, biomes: BiomeObservation[], secs: number) {
     resultsPanel.hidden = false;
-    status.textContent = `Structure search done in ${secs.toFixed(1)} s.`;
+    status.idle(`Structure search done in ${secs.toFixed(1)} s.`);
     const many = seeds.length > 20;
     results.innerHTML = `<p>${seeds.length === 1 ? 'The structure seed is' : `${seeds.length} structure seeds fit`}: the lower 48 bits of your world seed.
       ${seeds.length > 1 ? 'Add another structure to narrow them down. ' : ''}It isn't a seed the game picked itself, or one typed as text or a short number,
@@ -526,7 +532,7 @@ const tool = toolBySlug(slug);
           <button class="btn copy" type="button" data-seed="${s}">Copy</button></div>
         ${biomes.length ? '' : '<p class="note">Without biomes, only the structures\' own biome checks are used: slower, and it may leave several seeds.</p>'}
       </div>`).join('') + (many ? `<p class="note">And ${seeds.length - 20} more.</p>` : '');
-    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.textContent = 'Failed: ' + e.message; track('Seed crack sweep', {result: 'error'}); stopAll(); setRunning(false); }); };
+    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.idle('Failed: ' + e.message, true); track('Seed crack sweep', {result: 'error'}); stopAll(); setRunning(false); }); };
     wireCopy();
   }
   function wireCopy() {
@@ -542,7 +548,7 @@ const tool = toolBySlug(slug);
   obsList.addEventListener('click', removeRow); biomeList.addEventListener('click', removeRow);
   $('addObs').onclick = () => { const last = obsList.lastElementChild; const li = obsRow(last ? {type: (last.querySelector('.type') as HTMLSelectElement).value, mode: (last.querySelector('.mode') as HTMLSelectElement).value as Observation['mode']} : {}); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
   addBiome.onclick = () => { const li = biomeRow(); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
-  $('clearAll').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; obsRow(); results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = true; update(); };
+  $('clearAll').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; obsRow(); results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = true; if (!running) status.idle(''); update(); };
   // seed 20261130: six structures near spawn, as a player would note them (middles in blocks; two exact start chunks)
   const EXAMPLE: Observation[] = [
     {type: 'jungle_temple', mode: 'middle', x: -1321, z: 53}, {type: 'swamp_hut', mode: 'middle', x: 1300, z: 1395},
@@ -551,8 +557,8 @@ const tool = toolBySlug(slug);
     {type: 'ruined_portal', mode: 'middle', x: 133, z: 133},
   ];
   $('example').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; for (const o of EXAMPLE) obsRow(o); update(); };
-  runBtn.onclick = () => { crack().catch(e => { status.textContent = 'Failed: ' + (e as Error).message; track('Seed crack', {result: 'error'}); stopAll(); setRunning(false); }); };
+  runBtn.onclick = () => { crack().catch(e => { status.idle('Failed: ' + (e as Error).message, true); track('Seed crack', {result: 'error'}); stopAll(); setRunning(false); }); };
 
   loadHash();
-  loadData().then(refreshMeter).catch(e => { meterText.textContent = 'Couldn\'t read the game\'s structure data from Mojang: ' + (e as Error).message + '. Check your connection and reload.'; });
+  loadData().then(refreshMeter).catch(e => { status.idle(''); meterText.textContent = 'Couldn\'t read the game\'s structure data from Mojang: ' + (e as Error).message + '. Check your connection and reload.'; });
 </script>

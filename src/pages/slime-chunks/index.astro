@@ -4,6 +4,7 @@
 // slime test is the game's own (demo/slime.js, checked against the game's code by tools/vtest/slime-test.mjs).
 import Site from '@/layouts/Site.astro';
 import {SITE} from '@/data/tools';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'slime-chunks';
 ---
@@ -63,8 +64,8 @@ const slug = 'slime-chunks';
       <div class="row">
         <button class="btn primary" type="submit" id="seedGo">Search seeds</button>
         <button class="btn" type="button" id="seedStop" disabled>Stop</button>
-        <span id="seedRate" class="note" aria-live="polite"></span>
       </div>
+      <Progress id="seedRate" label="Seed search progress" />
     </form>
     <p class="note">The 3 × 3 square is chunks −1 to 1 on both axes (centred on the origin's chunk); the 4 × 4 square is chunks −2 to 1, centred on the point X 0, Z 0.</p>
     <ol id="seedList" class="s-seeds"></ol>

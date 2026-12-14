@@ -5,6 +5,7 @@
 // workers, scene), demo/scene.js (WebGL2), meshing by the Explorer's own world.js in demo/schematic-worker.js.
 // Checks: node tools/schematic-test.mjs.
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 import {toolBySlug} from '@/data/tools';
 
 const slug = 'schematic';
@@ -32,7 +33,7 @@ const tool = toolBySlug(slug);
           <select id="example"><option value="">a structure from the game…</option></select></label>
       </div>
     </div>
-    <p class="note" id="gameStatus">Nothing is uploaded. The game's textures and models are read from Mojang when you open something, as the Explorer does, and kept in your browser.</p>
+    <Progress id="gameStatus" label="Game textures progress" text="Nothing is uploaded. The game's textures and models are read from Mojang when you open something, as the Explorer does, and kept in your browser." />
     <p class="note"><button class="linkish" type="button" id="jarBtn">Use your own .jar</button> for another version or offline.
       <input id="jar" type="file" class="sr-only" accept=".jar" tabindex="-1" aria-hidden="true"></p>
     <p class="error" id="error" role="alert" hidden></p>
@@ -50,7 +51,7 @@ const tool = toolBySlug(slug);
     <div class="stage" id="stage">
       <canvas id="gl" tabindex="0" aria-label="The schematic in 3D. Drag to turn it, right-drag or Shift-drag to move, scroll or pinch to zoom; the arrow keys turn it, Shift with them moves it, + and - zoom."></canvas>
       <div class="hover" id="hover" hidden></div>
-      <div class="progress" id="progress" hidden><span id="progressText"></span><span class="bar"><span id="progressBar"></span></span></div>
+      <Progress id="progress" class="sch-progress" textClass="" label="3D view progress" hidden />
     </div>
     <div class="row layers" id="layerRow">
       <div class="seg" role="radiogroup" aria-label="Layers">
@@ -139,10 +140,8 @@ const tool = toolBySlug(slug);
   .hover { position: absolute; left: var(--s2); bottom: var(--s2); max-width: calc(100% - 2 * var(--s2)); padding: var(--s1) var(--s2); background: rgba(13, 17, 23, 0.86);
     border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--mono); font-size: var(--fs-meta); line-height: var(--lh-meta); pointer-events: none; overflow-wrap: anywhere; }
   .hover b { font-family: var(--font); color: var(--text-strong); }
-  .progress { position: absolute; top: var(--s2); left: var(--s2); right: var(--s2); display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2);
-    background: rgba(13, 17, 23, 0.8); border-radius: var(--radius); font-size: var(--fs-meta); pointer-events: none; }
-  .progress .bar { flex: 1; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
-  .progress .bar span { display: block; height: 100%; width: 0; background: var(--accent-hover); }
+  .sch-progress { position: absolute; top: var(--s2); left: var(--s2); right: var(--s2); padding: var(--s1) var(--s2);
+    background: rgba(13, 17, 23, 0.8); border-radius: var(--radius); font-size: var(--fs-meta); line-height: var(--lh-meta); pointer-events: none; }
   .layers { gap: var(--s2); }
   .layer { flex: 1 1 160px; max-width: 360px; }
   .layer input[type="range"] { width: 100%; accent-color: var(--accent); }
@@ -181,6 +180,7 @@ const tool = toolBySlug(slug);
 <script>
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track} from '../../lib/track';
+  import {progressBar} from '../../lib/progress';
 
   type FileLike = {name: string; size: number; bytes: () => Promise<Uint8Array>; slice: (a: number, b: number) => Promise<Uint8Array>};
   const load = (url: string) => import(/* @vite-ignore */ url);
@@ -195,14 +195,16 @@ const tool = toolBySlug(slug);
   const state = {slice: h0.get('slice') ?? 'all', layer: Number(h0.get('layer') ?? -1)};
 
   const showError = (msg: string | null) => { errorEl.hidden = !msg; errorEl.textContent = msg ?? ''; };
-  const setGame = (t: string) => { $('gameStatus').textContent = t; };
+  // the game data's line: the reader's messages fill the bar when they name their bytes; done or failed, the text alone
+  const gameBar = progressBar($('gameStatus')), buildBar = progressBar($('progress'));
+  const setGame = (t: string, working = false, warn = false) => { if (working) gameBar.loading(t); else gameBar.idle(t, warn); };
 
   // ---- the 3D view and the game data ----
   function ensureView() {
     if (view) return view;
     view = V.createSchematicView(canvas, {
       onStatus: (s: any) => {
-        if (s.game) setGame(s.game);
+        if (s.game) setGame(s.game, !s.gameReady);
         if (s.compiling) progress('Preparing the block models…', 0, 0);
         if (s.error) showError(s.error);
         if (s.missing) missing(s.missing);
@@ -215,18 +217,18 @@ const tool = toolBySlug(slug);
   }
   function loadGame(file: File | null = null) {
     const v = ensureView();
-    setGame(file ? `Reading ${file.name}…` : 'Asking Mojang for the game\'s textures and models…');
+    setGame(file ? `Reading ${file.name}…` : 'Asking Mojang for the game\'s textures and models…', true);
     gameP = v.loadGame({file}).then(() => { if (current?.kind === 'blocks') applySlice(); }, (e: Error) => {
       console.error(e);
-      setGame(file ? `Couldn't read that .jar: ${e.message}` : `Couldn't reach Mojang for the game's textures (${e.message}). Pick your own Minecraft .jar (.minecraft/versions/<version>/<version>.jar) to see the blocks.`);
+      setGame(file ? `Couldn't read that .jar: ${e.message}` : `Couldn't reach Mojang for the game's textures (${e.message}). Pick your own Minecraft .jar (.minecraft/versions/<version>/<version>.jar) to see the blocks.`, false, true);
     });
     return gameP;
   }
+  // the 3D view's own line: chunks of the model built of all of them; preparing the block models has no count ("in progress")
   function progress(text: string, d: number, t: number) {
-    const el = $('progress');
-    if (t && d >= t) { el.hidden = true; return; }
-    el.hidden = false; $('progressText').textContent = t ? `${text} ${Math.round(100 * d / t)}%` : text;
-    $('progressBar').style.width = t ? `${100 * d / t}%` : '0';
+    if (t && d >= t) { buildBar.idle(''); buildBar.el.hidden = true; return; }
+    buildBar.el.hidden = false;
+    if (t) buildBar.busy(`${text} ${Math.round(100 * d / t)}%`, d, t); else buildBar.busy(text);
   }
 
   // ---- opening ----

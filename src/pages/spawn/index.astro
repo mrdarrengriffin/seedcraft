@@ -4,6 +4,7 @@
 // generator, in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
 import Site from '@/layouts/Site.astro';
 import {EXACT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'spawn';
 ---
@@ -25,7 +26,7 @@ const slug = 'spawn';
       <label class="field"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <button class="btn primary" type="submit">Show</button>
     </form>
-    <p id="status" class="note" aria-live="polite">Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+    <Progress id="status" label="Spawn and strongholds progress" text="Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache." />
   </section>
 
   <nav class="jump row" aria-label="On this page">
@@ -204,6 +205,7 @@ const slug = 'spawn';
   import {versionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
   import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
+  import {progressBar} from '@/lib/progress';
 
   // ---- the engine (loaded at run time from /demo/, never bundled) ----
   const load = (u: string) => import(/* @vite-ignore */ u);
@@ -256,8 +258,11 @@ const slug = 'spawn';
   let seed: string | null = null, ringsDone = false, rings: Ring[] | null = null, spawn: Spawn | null = null, origin: Spawn['origin'] | null = null;
   let gateways: Gateway[] = [];
   let worker: any = null, api: any = null, ask = 0, havePack = false, haveTemplates = false;
-  const status = $('status');
-  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
+  // the status line: a bar while working (strongholds placed of 128; the game data's bytes; the spawn chunk "in progress"),
+  // the text alone when done. Loader messages show only between the page's own stages, so the bar never jumps between two
+  const status = progressBar($('status'));
+  const setStatus = (t: string, warn = false) => status.idle(t, warn);
+  let stage = '', lastLoad = '';
 
   async function engine() {
     if (!api) {
@@ -272,7 +277,7 @@ const slug = 'spawn';
     if (dataFor === state.version) return;
     dataFor = state.version; havePack = haveTemplates = false;
     const v = state.version;
-    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !haveTemplates) setStatus(t); },
+    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !haveTemplates) { lastLoad = t; if (!stage) status.loading(t); } },
       onPack: (pack: unknown, info: {templates: boolean; id: string}) => {
         if (dataFor !== v) return;
         worker.data(pack, info.templates);
@@ -293,24 +298,25 @@ const slug = 'spawn';
     const my = ask, s = seed;
     try {
       if (!origin) {
+        stage = 'origin'; status.busy('Finding the spawn chunk (the climate search)…');
         const r = await worker.ask({op: 'origin', seed: s});
         if (my !== ask) return;
         origin = r.origin; drawSpawn();
       }
       if (!ringsDone) {
-        setStatus('Placing the 128 strongholds…');
+        stage = 'rings'; status.busy('Placing the 128 strongholds…', 0, 128);
         const r = await worker.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
           if (my !== ask) return;
           rings = p.rings; drawRings(); drawEye();
-          setStatus(`Placing the 128 strongholds… ${p.rings.length} done`);
+          status.busy(`Placing the 128 strongholds… ${p.rings.length} of 128`, p.rings.length, 128);
         });
         if (my !== ask) return;
         rings = r.rings; ringsDone = true; drawRings(); drawEye();
       }
       if (!spawn) {
-        if (!haveTemplates) { setStatus('Strongholds done. Reading the structure templates for the exact spawn block…'); return; }
-        setStatus('Generating the spawn chunk (terrain, caves, trees and buildings)…');
-        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) setStatus(`No dry land in the spawn chunk: trying chunk ${p.i + 1} of 121…`); });
+        if (!haveTemplates) { stage = ''; status.loading(lastLoad && lastLoad !== 'Reading the structure templates…' ? lastLoad : 'Strongholds done. Reading the structure templates for the exact spawn block…'); return; }
+        stage = 'spawn'; status.busy('Generating the spawn chunk (terrain, caves, trees and buildings)…');
+        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) status.busy(`No dry land in the spawn chunk: trying chunk ${p.i + 1} of 121…`); });
         if (my !== ask) return;
         spawn = r.spawn; origin = spawn!.origin; drawSpawn();
         if (state.fromX === '' && state.fromZ === '') drawRings();
@@ -319,7 +325,7 @@ const slug = 'spawn';
       setStatus(`Seed ${s}, Java Edition ${state.version}.`);
     } catch (e) {
       if (my === ask) { setStatus(`Something went wrong: ${(e as Error).message}`, true); track('Spawn lookup', {result: 'error', version: state.version}); }
-    }
+    } finally { stage = ''; }
   }
 
   let parseSeed: ((t: string) => {seed: string}) | null = null;

@@ -7,6 +7,7 @@ import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {PRESETS, LIMITS, START_LABEL} from '@/lib/speedrun';
 import {EXACT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'speedrun';
 const tool = toolBySlug(slug);
@@ -73,7 +74,7 @@ const groups = [
       <button class="btn primary" type="button" id="find">New practice seed</button>
       <button class="btn" type="button" id="stop" disabled>Stop</button>
     </div>
-    <p class="note" id="status" aria-live="polite">The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+    <Progress id="status" label="Practice seed progress" text="The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache." />
 
     <div class="result" id="result" hidden>
       <div class="seedline">
@@ -89,6 +90,7 @@ const groups = [
       <details id="routeBox" open>
         <summary>Route (spoilers)</summary>
         <ol class="route" id="route"></ol>
+        <Progress id="routeStatus" label="Route progress" />
         <p class="note" id="routeNote"></p>
       </details>
     </div>
@@ -202,6 +204,7 @@ const groups = [
   import {yawTo, nearestTo} from '@/lib/triangulate';
   import {paintGameIcons} from '@/lib/engine';
   import {track} from '@/lib/track';
+  import {progressBar} from '@/lib/progress';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -298,14 +301,17 @@ const groups = [
   $('version').onchange = (e: any) => { version = e.target.value; stop(); pool?.terminate(); pool = null; pack = null; spawnW?.terminate(); spawnW = null; writeUrl(); if (seed) showSeed(seed, false); };
 
   // ---- game data (demo/spawn-api.js: Mojang's jar, read in this browser and kept in its cache) and the workers
-  const status = (t: string, warn = false) => { $('status').textContent = t; $('status').classList.toggle('warn', warn); };
+  // the status line: idle text by default; busy() / loading() while working (the game data's bytes; the seed search has no end
+  // to count towards, so its bar is "in progress" with the seeds checked beside it)
+  const bar = progressBar($('status'));
+  const status = (t: string, warn = false) => bar.idle(t, warn);
   let api: any = null, pack: any = null, packFor = '', mojangId = '', pool: PracticePool | null = null, spawnW: any = null;
   async function ensureData(): Promise<void> {
     api ??= await load('/demo/spawn-api.js');
     if (pack && packFor === version) return;
     const want = version;
     await new Promise<void>((resolve, reject) => {
-      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want) status(t); },
+      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want) bar.loading(t); },
         onPack: (p: unknown, info: {templates: boolean; id: string}) => {
           if (!info.templates || version !== want) return;
           pack = p; packFor = want; mojangId = info.id; resolve();
@@ -328,12 +334,12 @@ const groups = [
     finding = true;
     ($('find') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
     try {
-      status('Reading the game data…');
+      bar.busy('Reading the game data…');
       await ensurePool();
       const slow = presetByKey(preset)?.slow ? ' This one is rare: it can take a minute or two.' : '';
-      status('Looking for a seed…' + slow);
+      bar.busy('Looking for a seed…' + slow);
       const t0 = performance.now();
-      const r = await pool!.find(toQuery(filter, {hint: true}), p => status(`Looking for a seed… ${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
+      const r = await pool!.find(toQuery(filter, {hint: true}), p => bar.busy(`Looking for a seed… ${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
       if (r) {
         status(`Found in ${((performance.now() - t0) / 1000).toFixed(1)} s. Every structure below is from the game's own ${mojangId || version} world generation.`);
         seed = r.seed; writeUrl(); showMatch(r);
@@ -354,9 +360,9 @@ const groups = [
   /** A seed from the link: check it against the filter, then show it. */
   async function showSeed(s: string, quiet = true) {
     try {
-      status('Reading the game data…');
+      bar.busy('Reading the game data…');
       await ensurePool();
-      status(`Checking seed ${s} against this filter…`);
+      bar.busy(`Checking seed ${s} against this filter…`);
       const r = await pool!.check(toQuery(filter), s);
       if (r) { status(quiet ? `Seed ${s} matches this filter in ${mojangId || version}.` : `Seed ${s} still matches in ${mojangId || version}.`); showMatch(r); }
       else { status(`Seed ${s} doesn't match this filter in ${mojangId || version}. Press "New practice seed" for one that does.`, true); $('result').hidden = true; }
@@ -371,6 +377,7 @@ const groups = [
   const yawText = (yaw: number) => `${yaw >= 0 ? '' : '−'}${Math.abs(yaw).toFixed(1)}°`;
   type Ring = {n: number; ring: number; x: number; z: number; cx: number; cz: number};
 
+  const routeBar = progressBar($('routeStatus'));
   function showMatch(r: Match) {
     const ask = ++routeAsk;
     $('result').hidden = false;
@@ -422,22 +429,33 @@ const groups = [
     const s = r.seed;
     // where you leave the Nether: the last structure's Overworld point, or where you came in
     const leave = last ? toOverworld({x: last.x, y: 64, z: last.z}) : toOverworld({x: entry.x, y: 64, z: entry.z});
+    // the route's own line: strongholds placed of 128, then the portal room and the exact spawn ("in progress")
+    const mine = () => ask === routeAsk;
+    routeBar.busy('Placing the strongholds… 0 of 128', 0, 128);
     try {
-      const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => { if (ask === routeAsk && p.rings.length <= 3) showStrongholds(p.rings, leave, null, true); });
+      const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
+        if (!mine()) return;
+        if (p.rings.length <= 3) showStrongholds(p.rings, leave, null, true);
+        routeBar.busy(`Placing the strongholds… ${p.rings.length} of 128`, p.rings.length, 128);
+      });
       if (ask !== routeAsk) return;
       const rings: Ring[] = done.rings;
       const near = nearestTo(rings, leave.x, leave.z)!.p;
       showStrongholds(rings, leave, null, false);
+      routeBar.busy('Finding the stronghold\'s portal room…');
       const pr = await spawnW.ask({op: 'portal', seed: s, cx: near.cx, cz: near.cz});
       if (ask !== routeAsk) return;
       showStrongholds(rings, leave, pr.portal, false);
-      if (r.spawnExact) return;   // the search already worked it out
+      if (r.spawnExact) { routeBar.idle(''); return; }   // the search already worked it out
+      routeBar.busy('Working out the exact spawn block (generating the spawn chunk)…');
       const sp = await spawnW.ask({op: 'spawn', seed: s});
       if (ask !== routeAsk) return;
       const [x, y, z] = sp.spawn.pos;
       const sub = $('spawnSub');
       sub.replaceChildren(`The exact world spawn block is `, at(x, z, 'overworld', y), sp.spawn.fallback ? ' (no dry land in the spawn chunk: the game moved it)' : '', '. You appear within 10 blocks of it.');
+      routeBar.idle('');
     } catch (e: any) {
+      if (ask === routeAsk) routeBar.idle('');
       if (ask === routeAsk) { const sub = document.getElementById('shSub'); if (sub) sub.textContent = 'Couldn\'t place the strongholds: ' + (e?.message ?? e); }
     }
   }

@@ -3,6 +3,7 @@
 // the search (src/lib/finder-page.ts on the Explorer's engine) and what the structure is, for people searching for it.
 import Site from '@/layouts/Site.astro';
 import Accordion from '@/components/Accordion.astro';
+import Progress from '@/components/Progress.astro';
 import {STRUCTURES, FIXED_FILTER, DIM_NAMES, structureUrl, type Structure} from '@/data/structures';
 import {SITE} from '@/data/tools';
 import {EXACT_VERSIONS} from '@/data/versions';
@@ -59,7 +60,7 @@ const jsonLd = {
         <button class="btn" type="button" data-random>Random seed</button>
       </div>
     </form>
-    <p class="f-status note" role="status" aria-live="polite">Type your seed and press Find. The first search reads the game's world generation data from Mojang into your browser (a few MB); later searches are instant to start.</p>
+    <Progress id="fStatus" class="f-status" label="Search progress" text="Type your seed and press Find. The first search reads the game's world generation data from Mojang into your browser (a few MB); later searches are instant to start." />
     <ol class="f-results" aria-label="Results"></ol>
     <p class="f-locate note"></p>
   </section>

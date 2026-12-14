@@ -3,6 +3,7 @@
 // The slime test is demo/slime.js (the game's own sum), loaded at run time from /demo/. State in the hash: #seed=…&x=…&z=…&r=…
 import {loadParseSeed} from './engine';
 import {track, bucket} from './track';
+import {progressBar} from './progress';
 
 type SlimeMod = {slimeChecker(seed: string): (cx: number, cz: number) => boolean};
 const loadSlime = (): Promise<SlimeMod> => import(/* @vite-ignore */ '/demo/slime.js');
@@ -219,29 +220,31 @@ export async function startSlimePage() {
     });
 
     // ---- seed search (a worker; src/lib/slime-seeds.worker.ts)
-    const sForm = $<HTMLFormElement>('seedForm'), go = $<HTMLButtonElement>('seedGo'), stop = $<HTMLButtonElement>('seedStop'), rate = $('seedRate'), seedList = $('seedList');
+    const sForm = $<HTMLFormElement>('seedForm'), go = $<HTMLButtonElement>('seedGo'), stop = $<HTMLButtonElement>('seedStop'), rate = progressBar($('seedRate')), seedList = $('seedList');
     let worker: Worker | null = null, found = 0;
     const halt = (ended = 'replaced') => {
         if (worker) track('Slime seed search', {found: bucket(found, [1, 5, 20, 100]), ended});
         worker?.terminate(); worker = null; go.disabled = false; stop.disabled = true;
+        if (rate.working) rate.idle(rate.text.textContent ?? '');
     };
     sForm.addEventListener('submit', e => {
         e.preventDefault(); halt();
         const size = Number((sForm.elements.namedItem('size') as HTMLSelectElement).value), min = Math.max(1, Math.min(size * size, Number((sForm.elements.namedItem('min') as HTMLInputElement).value) || 1));
         let start: string;
-        try { start = BigInt(((sForm.elements.namedItem('start') as HTMLInputElement).value || '0').trim()).toString(); } catch { rate.textContent = 'The start must be a whole number.'; return; }
-        seedList.innerHTML = ''; go.disabled = true; stop.disabled = false; rate.textContent = 'Starting…';
+        try { start = BigInt(((sForm.elements.namedItem('start') as HTMLInputElement).value || '0').trim()).toString(); } catch { rate.idle('The start must be a whole number.', true); return; }
+        seedList.innerHTML = ''; go.disabled = true; stop.disabled = false; rate.busy('Starting…');
         worker = new Worker(new URL('./slime-seeds.worker.ts', import.meta.url), {type: 'module'});
         found = 0;
         worker.onmessage = ({data: d}) => {
             if (d.found) for (const [s, n] of d.found as [string, number][]) {
-                if (++found > 200) { found = 200; halt('limit'); rate.textContent += ' Stopped after 200 seeds.'; return; }
+                if (++found > 200) { found = 200; halt('limit'); rate.idle(rate.text.textContent + ' Stopped after 200 seeds.'); return; }
                 const li = document.createElement('li'); li.className = 's-item';
                 li.innerHTML = `<span class="n">${n} of ${size * size}</span><span class="xyz">${s}</span><span class="acts"><button class="btn" type="button">Show on the map</button></span>`;
                 li.querySelector('button')!.addEventListener('click', () => { seedIn.value = s; xIn.value = '0'; zIn.value = '0'; save(); apply(); view.px = Math.min(W, H) / 14; redraw(); canvas.scrollIntoView({block: 'center'}); });
                 seedList.append(li);
             }
-            if (d.rate) rate.textContent = `${fmt(d.rate)} seeds a second · ${fmt(d.done)} checked · ${found} found · now at ${d.at}`;
+            // no end to count towards (it runs until stopped or 200 seeds): an "in progress" bar with the counts beside it
+            if (d.rate) rate.busy(`${fmt(d.rate)} seeds a second · ${fmt(d.done)} checked · ${found} found · now at ${d.at}`);
         };
         worker.postMessage({start, size, min});
     });
