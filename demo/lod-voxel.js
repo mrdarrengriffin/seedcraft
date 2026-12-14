@@ -1,5 +1,5 @@
-// lod-voxel.js — far terrain as coarse voxels of real block states, straight from the world generator (worker side), the way
-// Voxy (MCRcortex's LOD mod) draws a long render distance: every LOD voxel holds one block state (and its column's biome), its
+// lod-voxel.js — far terrain as coarse voxels of real block states, straight from the world generator (worker side), for a
+// long render distance at little cost: every LOD voxel holds one block state (and its column's biome), its
 // faces are drawn with that block's own textures, tiled once per block and mipmapped (lod-view.js). No chunk generation, no
 // features, no carvers.
 //
@@ -10,7 +10,7 @@
 //
 //   1. density: the dimension's final density at a coarse grid of noise-cell corners (cornerGrid: interpolated functions return
 //      their input there, no interpolation work), every max(cell, s) blocks; trilinear in between, at every voxel centre. In the
-//      End a voxel is solid if any grid point inside it is (Voxy's mipper keeps the most opaque child): small islands survive the
+//      End a voxel is solid if any grid point inside it is (a coarser voxel keeps its most opaque child): small islands survive the
 //      coarse levels.
 //   2. classes: solid where the density is positive, else the default fluid reaching below the sea level (water; the nether's lava
 //      sea), else air; the nether above its cut height (#cut) is air. Air and fluid not connected to the sky (caves, aquifers) are
@@ -257,7 +257,7 @@ function meshNode(world, v, tinted) {
         hgrid[k * N + i] = tf > ts ? Math.max(sea, y0 + (ts + 1) * s) : y0 + (ts + 1) * s; bgrid[k * N + i] = bio[c];
         if (tf > ts) { yMax = Math.max(yMax, sea); yMin = Math.min(yMin, sea - 1); }
     }
-    // sky light of every open voxel (Voxy keeps the light of the voxel in front of a face): 15 under the open sky, 1 less a block
+    // sky light of every open voxel (a face is lit by the voxel in front of it): 15 under the open sky, 1 less a block
     // through leaves (as the game), and sideways a block's worth less per block; inside solid ground and wood 0
     const SL = new Uint8Array((R + 1) * C);   // layers jA .. jB + 1
     SL.fill(15, R * C);
