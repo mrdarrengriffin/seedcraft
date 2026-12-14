@@ -11,7 +11,8 @@ import {packWorldgen} from './exact.js';
 import {loadSpawnData} from './spawn-api.js';
 import {resolveVersion} from './finder-api.js';
 
-/** The game versions the exact generator ports. */
+/** The newest game versions the exact generator ports (the page's full list, back to 1.21, is src/data/versions.ts
+ *  LOOT_VERSIONS: any version whose loot was checked against its server). */
 export const LOOT_VERSIONS = ['26.3', '26.4'];
 /** The loot tables, the enchantments and the tags they name. */
 export const LOOT_FILES = /^data\/minecraft\/(loot_table\/(chests|archaeology|pots|barrels|dispensers)\/.+|enchantment\/[^/]+|tags\/(item|enchantment|instrument)\/.+)\.json$/;

@@ -32,7 +32,8 @@ function refKey(it) {
   if (c['minecraft:stored_enchantments']) parts.push('E[' + ench(c['minecraft:stored_enchantments'].levels ?? c['minecraft:stored_enchantments']) + ']');
   if (c['minecraft:damage'] !== undefined) parts.push('D' + c['minecraft:damage']);
   if (c['minecraft:potion_contents']) parts.push('P' + (c['minecraft:potion_contents'].potion ?? c['minecraft:potion_contents']));
-  if (c['minecraft:instrument']) parts.push('I' + c['minecraft:instrument']);
+  // a goat horn's instrument is left out of the saved item when it is the item's default (ponder)
+  if (c['minecraft:instrument'] || it.id === 'minecraft:goat_horn') parts.push('I' + (c['minecraft:instrument'] ?? 'minecraft:ponder_goat_horn'));
   if (c['minecraft:suspicious_stew_effects']) parts.push('S' + c['minecraft:suspicious_stew_effects'].map(e => e.id + ':' + (e.duration ?? 160)).join(','));
   if (c['minecraft:ominous_bottle_amplifier'] !== undefined) parts.push('A' + c['minecraft:ominous_bottle_amplifier']);
   return parts.join(' ');

@@ -22,6 +22,24 @@ const pathOf = (id, kind) => { const [n, p] = ns(id).split(':'); return `${n}/${
 const list = v => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
 const f32 = Math.fround;
 
+/** A loot table as 26.3 writes it. Before 26.3 the item modifiers were a `functions` list of {function: …} and the conditions a
+ *  `conditions` list of {condition: …} (all of which must hold); 26.3 writes `modifier` / `condition` with a `type`, a list
+ *  meaning the same. Inverted, all_of and any_of conditions nest the same way. Tables already in 26.3's form come back as
+ *  they are. */
+export function modernTable(v) {
+    if (Array.isArray(v)) return v.map(modernTable);
+    if (!v || typeof v !== 'object') return v;
+    const o = {};
+    for (const [k, x] of Object.entries(v)) {
+        if (k === 'functions' && Array.isArray(x)) o.modifier = x.map(modernTable);
+        else if (k === 'conditions' && Array.isArray(x)) o.condition = x.map(modernTable);
+        else if (k === 'function' && typeof x === 'string' && v.type === undefined) o.type = x;
+        else if (k === 'condition' && typeof x === 'string' && v.type === undefined) o.type = x;
+        else o[k] = modernTable(x);
+    }
+    return o;
+}
+
 export function createLoot(json) {
     // ---- tags (TagLoader: entries in file order, nested tags expanded in place, duplicates kept once, optional entries skipped)
     const tagCache = new Map();
@@ -68,7 +86,7 @@ export function createLoot(json) {
     const table = v => {
         if (typeof v !== 'string') return v;
         let t = tableCache.get(v);
-        if (t === undefined) { t = json(pathOf(v, 'loot_table')); tableCache.set(v, t); }
+        if (t === undefined) { t = modernTable(json(pathOf(v, 'loot_table'))); tableCache.set(v, t); }
         return t;
     };
 
@@ -229,6 +247,7 @@ export function createLoot(json) {
                 if (target === undefined) c.warnings.add('map');
                 if (!target) return s;
                 s.map = {destination: m.destination, decoration: m.decoration, target};
+                if (s.id === 'minecraft:map') s.id = 'minecraft:filled_map';   // before 26.3 the tables name an empty map, which this fills
                 return s;
             }
             case 'filtered': {
