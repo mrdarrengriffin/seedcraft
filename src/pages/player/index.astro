@@ -90,7 +90,6 @@ const slug = 'player';
 </Site>
 
 <style>
-  .lookup { max-width: 640px; }
   /* the past names list is built by the script below, so its rules are global (Astro scopes the rest to this markup) */
   #names :global(.names) { list-style: none; margin: 0 0 var(--s2); padding: 0; }
   #names :global(.names li) { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); padding: var(--s1) 0; border-bottom: 1px solid var(--border); }
@@ -99,7 +98,7 @@ const slug = 'player';
   .lookup input { font-size: 16px; }
   .recent { gap: var(--s1) var(--s2); }
   .recent a { font-size: var(--fs-meta); }
-  .status { margin-top: var(--s4); max-width: 640px; }
+  .status { margin-top: var(--s4); }
   .status[data-kind="error"] { border-color: var(--danger); color: var(--danger); }
   .result { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); margin-top: var(--s4); }
   .result > .panel + .panel { margin-top: 0; }
