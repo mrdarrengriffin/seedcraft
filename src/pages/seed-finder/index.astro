@@ -22,7 +22,7 @@ const slug = 'seed-finder';
   <ReserveSpace slot="head" ids={['builder']} />
   <div class="page-head">
     <h1>Seed finder</h1>
-    <p class="lede">Describe the world you want and search seeds for it in your browser. Every match is checked with the game's own world generation for 26.x.</p>
+    <p class="lede">Describe the world you want and search seeds for it in your browser. Every match is checked with the game's own world generation.</p>
   </div>
 
   <!-- the two modes: a tab each, with a line on what it's for -->
@@ -359,6 +359,7 @@ const slug = 'seed-finder';
 
 <script>
   import {track, bucket} from '../../lib/track';
+  import {EXACT_VERSIONS} from '../../data/versions';
   import {settleHeight} from '../../lib/reserve';
   import {miniMap, type MapPoint} from '../../lib/seed-finder-map';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
@@ -581,7 +582,8 @@ const slug = 'seed-finder';
       const sel = $('version') as HTMLSelectElement;
       sel.querySelector('[data-early]')?.remove();   // the link's version, shown until now: in its place in the list below
       for (const v of m.versions) {
-        if (!first || v.releaseTime < first.releaseTime) continue;
+        // 26.3 and newer (snapshots too), and the older releases whose world generation is checked (src/data/versions.ts)
+        if ((!first || v.releaseTime < first.releaseTime) && !EXACT_VERSIONS.includes(v.id)) continue;
         sel.append(h('option', {value: v.id}, (v.type === 'release' ? '' : 'Snapshot ') + v.id));
       }
     } catch { /* offline: latest release / snapshot still work */ }
@@ -607,7 +609,7 @@ const slug = 'seed-finder';
         if (done || want !== version) return;
         const json = (p: string) => { const b = files.get(p); return b ? JSON.parse(new TextDecoder().decode(b)) : null; };
         if (!J.hasWorldgen(files)) return;
-        const bad = X.unsupportedWorldgen(files, json);
+        const bad = X.unsupportedWorldgen(files, json, {legacy: true});
         const gv = X.worldgenVersionOf(json, files);
         done = true;
         if (bad) { status(`Game data ${v}: this generator can't do it exactly yet (${bad}). Pick 26.3 or 26.4.`); reject(new Error(bad)); return; }

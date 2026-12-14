@@ -4,6 +4,7 @@
 import Site from '@/layouts/Site.astro';
 import {STRUCTURES, FIXED_FILTER, DIM_NAMES, structureUrl, type Structure} from '@/data/structures';
 import {SITE} from '@/data/tools';
+import {EXACT_VERSIONS} from '@/data/versions';
 
 export function getStaticPaths() {
   return STRUCTURES.map(s => ({params: {structure: s.slug}, props: {s}}));
@@ -45,7 +46,7 @@ const jsonLd = {
     <form class="f-form" autocomplete="off">
       <label class="field f-seed"><span class="label">Seed</span><input name="seed" type="text" inputmode="text" spellcheck="false" placeholder="e.g. 20261130 or any text"></label>
       <div class="f-grid">
-        <label class="field"><span class="label">Version</span><select name="v"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+        <label class="field"><span class="label">Version</span><select name="v">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
         {dims.length > 1 && <label class="field"><span class="label">Dimension</span><select name="dim">{dims.map(d => <option value={d}>{DIM_NAMES[d]}</option>)}</select></label>}
         {(s.variants?.length && !fixed) ? <label class="field"><span class="label">Type</span><select name="type"><option value="any">Any</option></select></label> : null}
         <label class="field"><span class="label">From X</span><input name="x" type="number" inputmode="numeric" step="1" value="0"></label>
@@ -74,7 +75,7 @@ const jsonLd = {
     <p>{s.contains}</p>
     {s.tip && <><h3>Good to know</h3><p>{s.tip}</p></>}
     <h3>How this finder works</h3>
-    <p>It runs the game's own structure placement for Minecraft: Java Edition 26.3 and 26.4 in your browser, with the game's data read from Mojang: the same
+    <p>It runs the game's own structure placement for Minecraft: Java Edition 26.4 back to 1.21 in your browser, with the game's data read from Mojang: the same
       placement grid, biome checks and variant choices the game uses, checked against the game's <code>/locate</code> answers. Distances are
       straight lines from your spot to where each {s.name.toLowerCase()} starts. Nothing is sent to us.</p>
   </section>
