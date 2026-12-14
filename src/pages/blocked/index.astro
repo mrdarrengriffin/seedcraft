@@ -3,6 +3,7 @@
 // cached 5 minutes); the address and its wildcard forms are hashed here in the browser, as the game does (src/lib/blocked.ts).
 // State: #q=<address>.
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'blocked';
 ---
@@ -21,7 +22,7 @@ const slug = 'blocked';
         <input id="q" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go" maxlength="260" placeholder="play.example.net" required></label>
       <button class="btn primary" type="submit">Check</button>
     </div>
-    <p class="note" id="listInfo">Loading Mojang's blocklist…</p>
+    <Progress id="listInfo" label="Blocklist progress" text="Loading Mojang's blocklist…" busy />
   </form>
 
   <section class="panel out" id="out" hidden aria-live="polite">
@@ -57,13 +58,15 @@ const slug = 'blocked';
 <script>
   import {checkBlocked} from '../../lib/blocked';
   import {track} from '../../lib/track';
+  import {progressBar} from '../../lib/progress';
   const $ = (id: string) => document.getElementById(id)!;
   const input = $('q') as HTMLInputElement;
   let list: Set<string> | null = null;
+  const info = progressBar($('listInfo'));   // one request: an "in progress" bar until it answers
 
   const load = fetch('/api/blocked').then(r => r.ok ? r.json() : Promise.reject())
-    .then(j => { list = new Set(j.hashes); $('listInfo').textContent = `Mojang's list has ${j.count.toLocaleString('en-GB')} entries (fetched ${new Date(j.fetchedAt).toLocaleString('en-GB', {dateStyle: j.stale ? 'medium' : undefined, timeStyle: 'medium'})}${j.source === 'mirror' ? ' from a public mirror of it' : ''}${j.stale ? '; the latest copy didn\'t load' : ''}).`; })
-    .catch(() => { $('listInfo').textContent = 'Mojang\'s blocklist didn\'t load. Try again in a minute.'; });
+    .then(j => { list = new Set(j.hashes); info.idle(`Mojang's list has ${j.count.toLocaleString('en-GB')} entries (fetched ${new Date(j.fetchedAt).toLocaleString('en-GB', {dateStyle: j.stale ? 'medium' : undefined, timeStyle: 'medium'})}${j.source === 'mirror' ? ' from a public mirror of it' : ''}${j.stale ? '; the latest copy didn\'t load' : ''}).`); })
+    .catch(() => { info.idle('Mojang\'s blocklist didn\'t load. Try again in a minute.', true); });
 
   async function go(raw: string) {
     const addr = raw.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '').replace(/:\d+$/, '');

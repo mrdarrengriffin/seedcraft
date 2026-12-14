@@ -3,6 +3,7 @@
 // The lookup is /api/player/<q> (worker/index.ts: Mojang, PlayerDB fallback); then its past names, /api/names/<uuid> (Crafty.gg). Skin and cape images load in the browser from
 // textures.minecraft.net (CORS *), never through Seedcraft. Recent searches stay in this browser (localStorage).
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'player';
 ---
@@ -25,7 +26,7 @@ const slug = 'player';
     <div class="row recent" id="recent" hidden><span class="note">Recent:</span></div>
   </form>
 
-  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+  <Progress id="status" class="panel status" textClass="" label="Player lookup progress" hidden />
 
   <div class="result" id="result" hidden>
     <section class="panel viewer-panel" aria-labelledby="skinTitle">
@@ -150,6 +151,7 @@ const slug = 'player';
 
   import {SkinViewer, type Pose} from '../../lib/skin3d';
   import {track, bucket} from '../../lib/track';
+  import {progressBar, createProgress} from '../../lib/progress';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const form = $<HTMLFormElement>('form'), input = $<HTMLInputElement>('q'), status = $('status'), result = $('result');
@@ -161,7 +163,8 @@ const slug = 'player';
   async function showNames(p: Player, n: number) {
     const box = $('names'), credit = $('namesCredit');
     const note = (text: string) => { const e = document.createElement('p'); e.className = 'note'; e.textContent = text; box.replaceChildren(e); };
-    note('Looking up their past names…'); credit.hidden = true;
+    const looking = createProgress({label: 'Past names progress'});
+    looking.busy('Looking up their past names…'); box.replaceChildren(looking.el); credit.hidden = true;
     let list: PastName[] | null;
     try {
       const r = await fetch(`/api/names/${p.rawId}`);
@@ -244,7 +247,12 @@ const slug = 'player';
 
   // ---- lookup ----
   let current: Player | null = null, seq = 0;
-  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+  // the status panel: 'busy' while a lookup runs (an "in progress" bar: one request, nothing to count), the text alone otherwise
+  const bar = progressBar(status);
+  function say(text: string, kind: 'info' | 'error' | 'busy' = 'info') {
+    if (kind === 'busy') bar.busy(text); else bar.idle(text);
+    status.dataset.kind = kind; status.hidden = !text;
+  }
 
   async function go(q: string) {
     q = q.trim();
@@ -252,7 +260,7 @@ const slug = 'player';
     if (!q) return;
     const n = ++seq;
     history.replaceState(null, '', `/player/${encodeURIComponent(q)}`);
-    say(`Looking up ${q}…`);
+    say(`Looking up ${q}…`, 'busy');
     let p: Player;
     try {
       const r = await fetch(`/api/player/${encodeURIComponent(q)}`), j = await r.json();

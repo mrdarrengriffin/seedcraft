@@ -6,9 +6,18 @@
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {LOOT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
+import type {Step} from '@/lib/progress';
 
 const slug = 'loot';
 const tool = toolBySlug(slug);
+// one bar for a search: the game data (left out once it's here), the structures in the area, then its chunks. Usual times:
+// a desktop, first visit; building the chunks is scaled by the area (about 3 s for 512 × 512, 13 s for 1,024 × 1,024)
+const STEPS: Step[] = [
+  {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000},
+  {name: 'Placing structures', short: 'Structures', colour: 'purple', ms: 1000},
+  {name: 'Building chunks', short: 'Chunks', colour: 'green', ms: 3200},
+];
 ---
 <Site about="How the loot is worked out"
   ogTitle="Seed-aware loot · Seedcraft"
@@ -40,8 +49,7 @@ const tool = toolBySlug(slug);
         <button class="btn primary" type="submit" id="go">Find chests</button>
       </div>
     </form>
-    <p id="status" class="note" aria-live="polite">Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache.</p>
-    <div class="bar" id="bar" hidden><div id="barFill"></div></div>
+    <Progress id="status" label="Chest search progress" steps={STEPS} text="Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache." />
   </section>
 
   <section class="panel" id="results" hidden aria-labelledby="res-h">
@@ -91,9 +99,6 @@ const tool = toolBySlug(slug);
   .lt .within { width: 190px; }
   .lt .check { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--h); cursor: pointer; }
   .lt .check input { width: 16px; height: 16px; accent-color: var(--accent); }
-  .lt #status.warn { color: var(--warn); }
-  .lt .bar { height: 4px; margin-top: var(--s2); background: var(--sunken); border-radius: var(--radius); overflow: hidden; }
-  .lt .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
   .lt .res-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); margin-bottom: var(--s3); }
   .lt .search { margin-bottom: var(--s3); }
   .lt .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
@@ -134,6 +139,7 @@ const tool = toolBySlug(slug);
   import {loadParseSeed, loadGameIcons} from '@/lib/engine';
   import {lootVersionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
+  import {progressBar} from '@/lib/progress';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   type Stack = {id: string; count: number; enchantments?: [string, number][]; stored?: boolean; damage?: number; maxDamage?: number; potion?: string;
@@ -228,18 +234,20 @@ const tool = toolBySlug(slug);
   ($('q') as HTMLInputElement).value = state.q;
   ($('within') as HTMLInputElement).value = state.within;
 
-  const status = $('status');
-  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
-  const bar = $('bar'), barFill = $('barFill');
+  // the status line: one bar for a search (STEPS: the game data's bytes, the structures placed, the area's chunks built of
+  // all of them), the text alone when done
+  const status = progressBar($('status')), STEPS = status.own;   // the steps from the frontmatter
+  const setStatus = (t: string, warn = false) => status.idle(t, warn);
 
   // ---- the engine ----
-  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null;
+  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null, dataReady = false;
   async function ensureData(v: string) {
     api ??= await load('/demo/loot-api.js');
     worker ??= new api.LootPool();
     if (dataFor !== v || !dataP) {
-      dataFor = v;
-      dataP = api.loadLootData({version: v, onProgress: (t: string) => setStatus(t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+      dataFor = v; dataReady = false;
+      dataP = api.loadLootData({version: v, onProgress: (t: string) => status.loading(STEPS[0].name, t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+        .then((x: unknown) => { if (dataFor === v) dataReady = true; return x; })
         .catch((e: Error) => { dataP = null; dataFor = null; throw e; });
     }
     return dataP;
@@ -253,21 +261,18 @@ const tool = toolBySlug(slug);
     if (!st.seedText.trim()) { setStatus('Enter a seed.'); return; }
     seed = parseSeed(st.seedText.trim()).seed;
     try {
-      setStatus('Loading the game data…');
+      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
+      status.start([...(dataReady && dataFor === st.version ? [] : [STEPS[0]]), STEPS[1], {...STEPS[2], ms: STEPS[2].ms! * (r / 256) ** 2}]);
       await ensureData(st.version);
       if (my !== ask) return;
-      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
-      if (r !== st.r) setStatus('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
-      setStatus('Building the structures in the area…');
-      bar.hidden = false; barFill.style.width = '0';
+      if (r !== st.r) status.note('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
+      status.at(STEPS[1].name);
       const t0 = performance.now();
       const res = await worker.scan({seed, dim: st.dim, x: st.x, z: st.z, radius: r, dungeons: st.dungeons && st.dim === 'overworld'}, (p: {i: number; n: number}) => {
         if (my !== ask) return;
-        barFill.style.width = ((p.i + 1) / p.n * 100).toFixed(1) + '%';
-        setStatus(`Building chunk ${nf.format(p.i + 1)} of ${nf.format(p.n)}…`);
+        status.at(STEPS[2].name, `Building chunks ${nf.format(p.i + 1)} of ${nf.format(p.n)}`, p.i + 1, p.n);
       });
       if (my !== ask) return;
-      bar.hidden = true;
       scanned = st;
       chests = (res.chests as Chest[]).map((c, i) => ({...c, i, d: Math.hypot(c.x - st.x, c.z - st.z)})).sort((a, b) => a.d! - b.d!);
       chests.forEach((c, i) => { c.i = i; });
@@ -278,7 +283,6 @@ const tool = toolBySlug(slug);
       track('Loot scan', {result: 'done', chests: bucket(chests.length, [20, 100, 500]), dim: st.dim, dungeons: st.dungeons && st.dim === 'overworld' ? 'yes' : 'no'});
       fillKinds(); fillSuggestions(); render(); loadIcons();
     } catch (e) {
-      bar.hidden = true;
       if (my === ask) track('Loot scan', {result: 'error', dim: st.dim});
       if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
     }

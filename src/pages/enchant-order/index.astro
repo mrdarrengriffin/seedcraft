@@ -3,6 +3,7 @@
 // their levels, costs and clashes) are read in the browser from Mojang's jar (demo/jar.js), never stored here.
 // The model and the exact search: src/lib/enchant.ts (checked by tools/calc-test.mjs).
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 import ReserveSpace from '@/components/ReserveSpace.astro';
 
 const slug = 'enchant-order';
@@ -49,7 +50,7 @@ const SKELETON = 10;
         <label class="field" for="ver"><span class="label">Game data</span>
           <select id="ver"><option value="release">Latest release</option><option value="snapshot">Latest snapshot</option></select></label>
       </div>
-      <p class="note" id="status" aria-live="polite">Reading the enchantments from Mojang…</p>
+      <Progress id="status" label="Game data progress" steps={[{name: 'Reading the enchantments from Mojang', colour: 'blue'}]} text="Reading the enchantments from Mojang" busy />
     </section>
 
     <section class="mc-panel anvil" aria-labelledby="planTitle">
@@ -155,10 +156,11 @@ const SKELETON = 10;
   import {settled, bucket} from '../../lib/track';
   import {paintIcons, paintGameIcons, itemIconPaths} from '../../lib/engine';
   import {settleHeight} from '../../lib/reserve';
+  import {progressBar} from '../../lib/progress';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const itemSel = $<HTMLSelectElement>('item'), usesSel = $<HTMLSelectElement>('uses'), bySel = $<HTMLSelectElement>('by'), verSel = $<HTMLSelectElement>('ver');
-  const list = $<HTMLFieldSetElement>('enchants'), status = $('status'), summary = $('summary'), stepsEl = $<HTMLOListElement>('steps');
+  const list = $<HTMLFieldSetElement>('enchants'), status = progressBar($('status')), summary = $('summary'), stepsEl = $<HTMLOListElement>('steps');
   const MATCH = /^(data\/minecraft\/(enchantment\/[^/]+|tags\/enchantment\/.+|tags\/item\/.+)\.json|assets\/minecraft\/lang\/en_us\.json)$/;
   const short = (id: string) => id.replace(/^minecraft:/, ''), long = (id: string) => id.includes(':') ? id : 'minecraft:' + id;
 
@@ -174,14 +176,14 @@ const SKELETON = 10;
   let itemId = long(h0.get('item') || 'netherite_sword');
 
   async function load() {
-    status.textContent = 'Reading the enchantments from Mojang…';
+    status.start();
     itemSel.disabled = true;
     try {
       const jar = await import(/* @vite-ignore */ '/demo/jar.js');
-      const r = await jar.readJarFiles({version, tag: 'enchant', match: MATCH, onProgress: (m: string) => { status.textContent = m; }});
+      const r = await jar.readJarFiles({version, tag: 'enchant', match: MATCH, onProgress: (m: string) => { status.loading(0, m); }});
       data = readGameData(r.files);
       if (!data.items.length) throw new Error(`${r.version} has no data-driven enchantments (they arrived in 1.21)`);
-      status.textContent = `Game data: ${r.version}, ${data.enchantments.size} enchantments, ${r.source === 'cache' ? 'from this browser\'s cache' : 'read from Mojang'}.`;
+      status.idle(`Game data: ${r.version}, ${data.enchantments.size} enchantments, ${r.source === 'cache' ? 'from this browser\'s cache' : 'read from Mojang'}.`);
       const opt = [...verSel.options].find(o => o.value === version);
       if (opt && (version === 'release' || version === 'snapshot')) opt.text = `${version === 'release' ? 'Latest release' : 'Latest snapshot'} (${r.version})`;
       itemSel.innerHTML = data.items.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
@@ -192,7 +194,7 @@ const SKELETON = 10;
       await iconsReady;
       renderList(); solve();
     } catch (e) {
-      status.textContent = `Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`;
+      status.idle(`Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`, true);
       list.querySelectorAll('.skel').forEach(s => s.remove()); list.dataset.settled = '';
     }
   }

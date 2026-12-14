@@ -3,6 +3,7 @@
 // ?edition=bedrock). The status comes from /api/server/<address> (worker/index.ts: a server list ping over TCP, or mcstatus.io
 // for Bedrock); the blocklist check hashes the address here in the browser (src/lib/blocked.ts) against /api/blocked.
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'server';
 ---
@@ -30,7 +31,7 @@ const slug = 'server';
     </div>
   </form>
 
-  <p class="panel status" id="status" role="status" aria-live="polite" hidden></p>
+  <Progress id="status" class="panel status" textClass="" label="Server check progress" hidden />
 
   <div id="result" hidden>
     <section class="panel" aria-labelledby="rTitle">
@@ -82,6 +83,7 @@ const slug = 'server';
   import {parseComponent, parseLegacy, toLegacy, componentToPlain, plainStyle} from '../../lib/mctext';
   import {drawEntry, animate, ready} from '../../lib/mctext-render';
   import {checkBlocked} from '../../lib/blocked';
+  import {progressBar} from '../../lib/progress';
   import {track} from '../../lib/track';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -107,7 +109,12 @@ const slug = 'server';
   });
   setEdition(edition);
 
-  function say(text: string, kind: 'info' | 'error' = 'info') { status.textContent = text; status.dataset.kind = kind; status.hidden = !text; }
+  // the status panel: 'busy' while a lookup runs (an "in progress" bar: one request, nothing to count), the text alone otherwise
+  const bar = progressBar(status);
+  function say(text: string, kind: 'info' | 'error' | 'busy' = 'info') {
+    if (kind === 'busy') bar.busy(text); else bar.idle(text);
+    status.dataset.kind = kind; status.hidden = !text;
+  }
   const clean = (s: string) => s.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/\/.*$/, '');
 
   // ---- the blocklist (fetched once) ----
@@ -133,7 +140,7 @@ const slug = 'server';
     if (!addr) return;
     const n = ++seq;
     history.replaceState(null, '', `/server/${encodeURIComponent(addr).replace(/%3A/gi, ':')}${edition === 'bedrock' ? '?edition=bedrock' : ''}`);
-    say(`Checking ${addr}…`);
+    say(`Checking ${addr}…`, 'busy');
     let s: Status;
     try {
       const r = await fetch(`/api/server/${encodeURIComponent(addr)}${edition === 'bedrock' ? '?edition=bedrock' : ''}`), j = await r.json();
