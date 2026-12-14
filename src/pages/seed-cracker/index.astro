@@ -159,14 +159,30 @@ const tool = toolBySlug(slug);
     type Placement, type Observation, type BiomeObservation, type Problem, type Plan} from '../../lib/cracker/core';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track, bucket} from '../../lib/track';
-  import {progressBar} from '../../lib/progress';
+  import {progressBar, type Step} from '../../lib/progress';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const obsList = $('obsList'), biomeList = $('biomeList'), meterFill = $('meterFill'), meterText = $('meterText');
   const runBtn = $<HTMLButtonElement>('run'), cancelBtn = $<HTMLButtonElement>('cancel'), addBiome = $<HTMLButtonElement>('addBiome');
   const results = $('results'), resultsPanel = $('resultsPanel'), progressBox = $('progressBox');
-  // the status line: the game data's bytes, the search's jobs done of all of them, the full-seed checks done of all of them
+  // the status line: one bar per job. Loading the page reads the game data (one step, its bytes); cracking searches the
+  // structure seeds (jobs done of all of them), reads the structure templates (the first time) and checks full seeds (done of
+  // all of them); "Try all 65,536" gets the workers ready, sweeps the upper bits (done of 65,536) and checks what's left.
+  // Usual times: the example on a desktop (search 5.8 s, templates 0.5 s, checks 0.2 s; the short steps get more, so their
+  // names fit under them in this narrow panel)
   const status = progressBar($('status'));
+  const DATA: Step[] = [{name: 'Reading game data', colour: 'blue'}];
+  const CRACK: Step[] = [
+    {name: 'Searching structure seeds', short: 'Searching', colour: 'pink', ms: 4000},
+    {name: 'Reading templates', short: 'Templates', colour: 'white', ms: 1000},
+    {name: 'Checking full seeds', short: 'Checking', colour: 'green', ms: 1000},
+  ];
+  let startsRead = false;   // the templates are read once: later cracks leave that step out
+  const SWEEP: Step[] = [
+    {name: 'Getting workers ready', short: 'Workers', colour: 'white', ms: 1500},
+    {name: 'Trying all 65,536', short: '65,536', colour: 'pink', ms: 15000},
+    {name: 'Checking full seeds', short: 'Checking', colour: 'green', ms: 2000},
+  ];
   const hash = readHash();
   const WORKERS = Math.max(1, Math.min(16, Number(hash.get('workers')) || Math.min(8, (navigator.hardwareConcurrency || 4) - 1)));
   const SAFE = 56;   // bits to aim for: the sum overstates what similar structures tell together (core.ts topInformation)
@@ -181,7 +197,8 @@ const tool = toolBySlug(slug);
 
   async function loadData() {
     const jar = await import(/* @vite-ignore */ '/demo/jar.js');
-    const r = await jar.readJarFiles({tag: 'cracker', match: /^data\/minecraft\/(worldgen|tags)\//, onProgress: (m: string) => { status.loading(m); }});
+    status.start(DATA);
+    const r = await jar.readJarFiles({tag: 'cracker', match: /^data\/minecraft\/(worldgen|tags)\//, onProgress: (m: string) => { status.loading(0, m); }});
     status.idle('');
     files = r.files; gameVersion = r.version;
     for (const t of TYPES) { const p = placementOf(t.set, json(`data/minecraft/worldgen/structure_set/${t.set.slice(10)}.json`)); if (p) placements[t.set] = p; }
@@ -198,7 +215,8 @@ const tool = toolBySlug(slug);
       const jar = await import(/* @vite-ignore */ '/demo/jar.js');
       const names = jar.startTemplateNames(files);
       class Pick extends RegExp { test(s: string) { return names.has(s); } }
-      const r = await jar.readJarFiles({version: gameVersion, tag: 'cracker-starts', match: new Pick('^data/minecraft/structure/'), onProgress: (m: string) => { status.loading(m); }});
+      const r = await jar.readJarFiles({version: gameVersion, tag: 'cracker-starts', match: new Pick('^data/minecraft/structure/'), onProgress: (m: string) => { if (status.working) status.loading(phase === 'Seed crack' ? CRACK[1].name : SWEEP[0].name, m); }});
+      startsRead = true;
       return new Map([...files!, ...r.files]);
     })().catch(e => { startFiles = null; throw e; });
   }
@@ -357,14 +375,17 @@ const tool = toolBySlug(slug);
     const J = Math.max(1, Math.min(plan.mCount, 2 ** Math.round(Math.log2(Math.max(1, 3e6 / perMiddle)))));
     const perLow = Math.ceil(plan.mCount / J), total = plan.low.length * perLow;
     let next = 0, done = 0, looked = 0;
-    status.busy(searching, 0, total);
+    status.start(startsRead ? [CRACK[0], CRACK[2]] : CRACK);
+    status.at(0, 'Searching structure seeds 0%', 0, total);
+    status.note(searching);
     const hits = new Set<number>();
     const tick = () => {
       const el = (performance.now() - t0) / 1000, frac = done / total;
       $('stTime').textContent = el < 60 ? `${el.toFixed(1)} s` : `${Math.floor(el / 60)} min ${Math.round(el % 60)} s`;
       $('stRate').textContent = el > 0.2 ? `${fmt(2 ** 48 * frac / el)} a second` : '–';
       $('stCands').textContent = `${hits.size} structure seed${hits.size === 1 ? '' : 's'}`;
-      status.busy(frac > 0.02 && frac < 1 ? `Searching… about ${fmtTime(el / frac - el)} to go.` : searching, done, total);
+      status.at(0, `Searching structure seeds ${Math.floor(100 * done / total)}%`, done, total);
+      status.note(frac > 0.02 && frac < 1 ? `About ${fmtTime(el / frac - el)} to go.` : searching);
     };
     const timer = setInterval(tick, 200);
     await new Promise<void>(resolve => {
@@ -399,7 +420,8 @@ const tool = toolBySlug(slug);
       track('Seed crack', {result: 'none', seeds: '0', structures: bucket(obs.length)});
       setRunning(false); return;
     }
-    status.busy(`${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`);
+    status.note(`${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`);
+    status.at(CRACK[1].name);
     const fits = await lift(seeds, P, obs, biomes, searchSecs);
     if (fits !== null) track('Seed crack', fits ? {result: 'found', seeds: bucket(fits), structures: bucket(obs.length)}
       : {result: 'structure seed', seeds: bucket(seeds.length), structures: bucket(obs.length)});
@@ -447,7 +469,7 @@ const tool = toolBySlug(slug);
     const checks = seeds.flatMap(s48 => specialSeeds(BigInt(s48)).map(({seed, why}) => ({s48, seed, why})));
     for (const [i, {s48, seed, why}] of checks.entries()) {
       if (cancelled) return null;
-      status.busy(`Checking full seeds with the world generator… ${i + 1} of ${checks.length}`, i, checks.length);
+      status.at(CRACK[2].name, `Checking full seeds ${i + 1} of ${checks.length}`, i, checks.length);
       const v = await ask(w, verifyMsg(P, s48, seed, biomes));
       if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
     }
@@ -459,7 +481,8 @@ const tool = toolBySlug(slug);
 
   async function sweep(s48: number, P: Problem, obs: Observation[], biomes: BiomeObservation[]) {
     setRunning(true); cancelled = false; phase = 'Seed crack sweep';
-    status.busy('Getting the workers ready to try all 65,536 full seeds…');
+    status.start(SWEEP);
+    status.note('');
     const all = await loadStarts();
     const t1 = performance.now();
     // the structures' own biome checks at their chunk centres (the start chunk under this structure seed)
@@ -473,19 +496,22 @@ const tool = toolBySlug(slug);
     const per = Math.ceil(65536 / ws.length), counts = new Array(ws.length).fill(0);
     let survivorsSeen = 0;
     progressBox.hidden = false;
-    status.busy('Trying all 65,536 upper 16 bits against your biomes…', 0, 65536);
+    status.at(1, 'Trying upper 16 bits 0 of 65,536', 0, 65536);
+    status.note('Trying all 65,536 upper 16 bits against your biomes.');
     const surv = (await Promise.all(ws.map((w, k) => ask(w, {op: 'sweep', s48: String(s48), from: k * per, to: Math.min(65536, (k + 1) * per), biomes, columns, skip}, m => {
       counts[k] = m.progress; survivorsSeen = Math.max(survivorsSeen, m.survivors);
       const n = counts.reduce((a, b) => a + b, 0), el = (performance.now() - t1) / 1000;
       $('stRate').textContent = `${fmt(n / el)} full seeds a second`;
       $('stTime').textContent = `${el.toFixed(1)} s`;
-      status.busy(`Trying all 65,536 upper 16 bits… ${n.toLocaleString('en-GB')} done${n > 2000 ? `, about ${fmtTime(el / n * 65536 - el)} to go` : ''}.`, n, 65536);
+      status.at(1, `Trying upper 16 bits ${n.toLocaleString('en-GB')} of 65,536`, n, 65536);
+      if (n > 2000) status.note(`About ${fmtTime(el / n * 65536 - el)} to go.`);
     })))).flatMap(r => r.survivors as number[]);
     if (cancelled) return;
     const found: Verdict[] = [], tryUps = surv.slice(0, 40);
     for (const [i, up] of tryUps.entries()) {
       if (cancelled) return;
-      status.busy(`${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes. Checking each with the world generator… ${i + 1} of ${tryUps.length}`, i, tryUps.length);
+      status.at(2, `Checking full seeds ${i + 1} of ${tryUps.length}`, i, tryUps.length);
+      status.note(`${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes.`);
       const seed = withUpper(BigInt(s48), up), v = await ask(ws[0], verifyMsg(P, s48, seed, biomes));
       if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why: 'its biomes match', structures: v.structures, biomes: v.biomes});
     }

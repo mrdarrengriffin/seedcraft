@@ -295,13 +295,16 @@ const tool = toolBySlug(slug);
   // progress that's over within a moment (a skin already in this browser's cache) never shows, so the page doesn't jump down and
   // back for it; errors, and progress that takes a while, show as before
   // while working ('busy', or 'load' for the game-file reader's messages, which fill the bar when they name their bytes) the
-  // panel has a progress bar; a lookup is one request, so its bar is "in progress"
+  // panel has a one-step bar: a chunk slides while nothing is counted. A job's later messages retitle the same bar, so it
+  // never starts over
   let sayTimer = 0;
   const bar = progressBar(status);
   function say(text: string, kind: 'info' | 'error' | 'busy' | 'load' = 'info') {
     clearTimeout(sayTimer);
     const show = () => {
-      if (kind === 'busy') bar.busy(text); else if (kind === 'load') bar.loading(text); else bar.idle(text);
+      if (kind === 'busy') { if (bar.working) bar.at(0, text); else bar.busy(text); }
+      else if (kind === 'load') { if (!bar.working) bar.busy('Reading the game files from Mojang'); bar.loading(0, text); }
+      else bar.idle(text);
       status.dataset.kind = kind; status.hidden = !text;
     };
     if (text && kind !== 'error' && status.hidden) sayTimer = window.setTimeout(show, 400); else show();
@@ -394,7 +397,7 @@ const tool = toolBySlug(slug);
         src = {kind: 'name', key: j.name, title: j.name, base: j.name, blob: await fetchBlob(j.skin.url), arms: j.skin.model};
       } else {
         const id = defaultFor(j.rawId);
-        say(`${j.name} uses a default skin. Reading it from Mojang's game files…`, 'busy');
+        say(`Reading ${j.name}'s default skin from Mojang`, 'busy');
         src = {kind: 'name', key: j.name, title: `${j.name} · default skin: ${defaultLabel(id)}`, base: j.name, blob: new Blob([await loadDefault(id, m => say(m, 'load'))], {type: 'image/png'}), arms: id.startsWith('slim') ? 'slim' : 'classic'};
       }
       if (n !== seq) return;

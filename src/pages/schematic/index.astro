@@ -180,7 +180,7 @@ const tool = toolBySlug(slug);
 <script>
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track} from '../../lib/track';
-  import {progressBar} from '../../lib/progress';
+  import {progressBar, type Step} from '../../lib/progress';
 
   type FileLike = {name: string; size: number; bytes: () => Promise<Uint8Array>; slice: (a: number, b: number) => Promise<Uint8Array>};
   const load = (url: string) => import(/* @vite-ignore */ url);
@@ -195,9 +195,14 @@ const tool = toolBySlug(slug);
   const state = {slice: h0.get('slice') ?? 'all', layer: Number(h0.get('layer') ?? -1)};
 
   const showError = (msg: string | null) => { errorEl.hidden = !msg; errorEl.textContent = msg ?? ''; };
-  // the game data's line: the reader's messages fill the bar when they name their bytes; done or failed, the text alone
+  // the game data's line: one step, filled by the reader's messages when they name their bytes; done or failed, the text alone
   const gameBar = progressBar($('gameStatus')), buildBar = progressBar($('progress'));
-  const setGame = (t: string, working = false, warn = false) => { if (working) gameBar.loading(t); else gameBar.idle(t, warn); };
+  const GAME: Step[] = [{name: 'Reading the game\'s textures', colour: 'blue'}];
+  const setGame = (t: string, working = false, warn = false) => {
+    if (!working) { gameBar.idle(t, warn); return; }
+    if (!gameBar.working) gameBar.start(GAME);
+    gameBar.loading(0, t);
+  };
 
   // ---- the 3D view and the game data ----
   function ensureView() {
@@ -205,11 +210,11 @@ const tool = toolBySlug(slug);
     view = V.createSchematicView(canvas, {
       onStatus: (s: any) => {
         if (s.game) setGame(s.game, !s.gameReady);
-        if (s.compiling) progress('Preparing the block models…', 0, 0);
+        if (s.compiling) progress(0, 0, 0);
         if (s.error) showError(s.error);
         if (s.missing) missing(s.missing);
       },
-      onProgress: (d: number, t: number) => progress('Building the 3D view…', d, t),
+      onProgress: (d: number, t: number) => progress(1, d, t),
       onHover: (x: number, y: number) => hover(x, y),
     });
     if (!view) throw new S.SchematicError('This browser can\'t show 3D graphics here (WebGL 2 is off or missing), so the view can\'t be drawn. The materials list still works.');
@@ -224,11 +229,16 @@ const tool = toolBySlug(slug);
     });
     return gameP;
   }
-  // the 3D view's own line: chunks of the model built of all of them; preparing the block models has no count ("in progress")
-  function progress(text: string, d: number, t: number) {
+  // the 3D view's own bar: preparing the block models (at its usual pace), then the model's chunks built of all of them
+  const BUILD: Step[] = [
+    {name: 'Preparing block models', short: 'Models', colour: 'purple', ms: 1500},
+    {name: 'Building the 3D view', short: 'Building', colour: 'green', ms: 1500},
+  ];
+  function progress(step: number, d: number, t: number) {
     if (t && d >= t) { buildBar.idle(''); buildBar.el.hidden = true; return; }
     buildBar.el.hidden = false;
-    if (t) buildBar.busy(`${text} ${Math.round(100 * d / t)}%`, d, t); else buildBar.busy(text);
+    if (!buildBar.working) buildBar.start(BUILD);
+    if (t) buildBar.at(step, `${BUILD[step].name} ${Math.round(100 * d / t)}%`, d, t); else buildBar.at(step);
   }
 
   // ---- opening ----

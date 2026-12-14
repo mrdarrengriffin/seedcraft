@@ -232,7 +232,7 @@ export async function startSlimePage() {
         const size = Number((sForm.elements.namedItem('size') as HTMLSelectElement).value), min = Math.max(1, Math.min(size * size, Number((sForm.elements.namedItem('min') as HTMLInputElement).value) || 1));
         let start: string;
         try { start = BigInt(((sForm.elements.namedItem('start') as HTMLInputElement).value || '0').trim()).toString(); } catch { rate.idle('The start must be a whole number.', true); return; }
-        seedList.innerHTML = ''; go.disabled = true; stop.disabled = false; rate.busy('Starting…');
+        seedList.innerHTML = ''; go.disabled = true; stop.disabled = false; rate.busy('Searching seeds');
         worker = new Worker(new URL('./slime-seeds.worker.ts', import.meta.url), {type: 'module'});
         found = 0;
         worker.onmessage = ({data: d}) => {
@@ -243,8 +243,8 @@ export async function startSlimePage() {
                 li.querySelector('button')!.addEventListener('click', () => { seedIn.value = s; xIn.value = '0'; zIn.value = '0'; save(); apply(); view.px = Math.min(W, H) / 14; redraw(); canvas.scrollIntoView({block: 'center'}); });
                 seedList.append(li);
             }
-            // no end to count towards (it runs until stopped or 200 seeds): an "in progress" bar with the counts beside it
-            if (d.rate) rate.busy(`${fmt(d.rate)} seeds a second · ${fmt(d.done)} checked · ${found} found · now at ${d.at}`);
+            // no end to count towards (it runs until stopped or 200 seeds): a sliding bar, with the counts under it
+            if (d.rate) rate.note(`${fmt(d.rate)} seeds a second · ${fmt(d.done)} checked · ${found} found · now at ${d.at}`);
         };
         worker.postMessage({start, size, min});
     });

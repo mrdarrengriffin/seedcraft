@@ -7,9 +7,17 @@ import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {LOOT_VERSIONS} from '@/data/versions';
 import Progress from '@/components/Progress.astro';
+import type {Step} from '@/lib/progress';
 
 const slug = 'loot';
 const tool = toolBySlug(slug);
+// one bar for a search: the game data (left out once it's here), the structures in the area, then its chunks. Usual times:
+// a desktop, first visit; building the chunks is scaled by the area (about 3 s for 512 × 512, 13 s for 1,024 × 1,024)
+const STEPS: Step[] = [
+  {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000},
+  {name: 'Placing structures', short: 'Structures', colour: 'purple', ms: 1000},
+  {name: 'Building chunks', short: 'Chunks', colour: 'green', ms: 3200},
+];
 ---
 <Site about="How the loot is worked out"
   ogTitle="Seed-aware loot · Seedcraft"
@@ -41,7 +49,7 @@ const tool = toolBySlug(slug);
         <button class="btn primary" type="submit" id="go">Find chests</button>
       </div>
     </form>
-    <Progress id="status" label="Chest search progress" text="Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache." />
+    <Progress id="status" label="Chest search progress" steps={STEPS} text="Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache." />
   </section>
 
   <section class="panel" id="results" hidden aria-labelledby="res-h">
@@ -226,19 +234,20 @@ const tool = toolBySlug(slug);
   ($('q') as HTMLInputElement).value = state.q;
   ($('within') as HTMLInputElement).value = state.within;
 
-  // the status line: the game data's bytes, then the area's chunks built of all of them (an "in progress" bar while the
-  // structures are placed first, before any chunk counts)
-  const status = progressBar($('status'));
+  // the status line: one bar for a search (STEPS: the game data's bytes, the structures placed, the area's chunks built of
+  // all of them), the text alone when done
+  const status = progressBar($('status')), STEPS = status.own;   // the steps from the frontmatter
   const setStatus = (t: string, warn = false) => status.idle(t, warn);
 
   // ---- the engine ----
-  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null;
+  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null, dataReady = false;
   async function ensureData(v: string) {
     api ??= await load('/demo/loot-api.js');
     worker ??= new api.LootPool();
     if (dataFor !== v || !dataP) {
-      dataFor = v;
-      dataP = api.loadLootData({version: v, onProgress: (t: string) => status.loading(t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+      dataFor = v; dataReady = false;
+      dataP = api.loadLootData({version: v, onProgress: (t: string) => status.loading(STEPS[0].name, t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+        .then((x: unknown) => { if (dataFor === v) dataReady = true; return x; })
         .catch((e: Error) => { dataP = null; dataFor = null; throw e; });
     }
     return dataP;
@@ -252,16 +261,16 @@ const tool = toolBySlug(slug);
     if (!st.seedText.trim()) { setStatus('Enter a seed.'); return; }
     seed = parseSeed(st.seedText.trim()).seed;
     try {
-      status.busy('Loading the game data…');
+      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
+      status.start([...(dataReady && dataFor === st.version ? [] : [STEPS[0]]), STEPS[1], {...STEPS[2], ms: STEPS[2].ms! * (r / 256) ** 2}]);
       await ensureData(st.version);
       if (my !== ask) return;
-      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
-      if (r !== st.r) setStatus('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
-      status.busy('Building the structures in the area…');
+      if (r !== st.r) status.note('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
+      status.at(STEPS[1].name);
       const t0 = performance.now();
       const res = await worker.scan({seed, dim: st.dim, x: st.x, z: st.z, radius: r, dungeons: st.dungeons && st.dim === 'overworld'}, (p: {i: number; n: number}) => {
         if (my !== ask) return;
-        status.busy(`Building chunk ${nf.format(p.i + 1)} of ${nf.format(p.n)}…`, p.i + 1, p.n);
+        status.at(STEPS[2].name, `Building chunks ${nf.format(p.i + 1)} of ${nf.format(p.n)}`, p.i + 1, p.n);
       });
       if (my !== ask) return;
       scanned = st;

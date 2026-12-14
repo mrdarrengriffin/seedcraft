@@ -4,7 +4,14 @@
 import type {Structure, Variant, Dim} from '../data/structures';
 import {loadParseSeed} from './engine';
 import {track} from './track';
-import {progressBar} from './progress';
+import {progressBar, type Step} from './progress';
+
+// one bar for a search: the game data (left out once it's here), then the search itself (one worker job: it fills at its
+// usual pace). Usual times: a desktop, first visit (data 0.4 s on a fast line, a village search 0.3 s)
+const STEPS: Step[] = [
+    {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 1000},
+    {name: 'Searching', colour: 'green', ms: 500},
+];
 
 interface Start { id: string; x: number; y: number; z: number; lx: number; lz: number; cx: number; cz: number; d: number; info?: Record<string, string> | null }
 interface FinderApi {
@@ -69,7 +76,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
     dimIn?.addEventListener('change', () => { fillTypes(); save(); });
 
     // ---- the search
-    let pool: InstanceType<FinderApi['FinderPool']> | null = null, poolKey = '', token = 0;
+    let pool: InstanceType<FinderApi['FinderPool']> | null = null, poolKey = '', token = 0, loadedFor = '';
     const filterOf = (t: ReturnType<typeof target>): {ids?: string[]; field?: string; re?: string} => {
         const v = fixed ?? t.variants.find(x => x.key === typeIn?.value);
         if (!v) return {ids: t.ids};
@@ -99,11 +106,12 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
             if (ps.random || !seedIn.value.trim()) { status.idle('Type a seed first (the number or text from your world\'s settings, or F3 / /seed in the game).'); return; }
             const seed = ps.seed, t = target(), x = Math.round(Number(xIn.value) || 0), z = Math.round(Number(zIn.value) || 0), n = Number(nIn.value) || 10;
             const api = await loadApi();
-            const data = await api.loadFinderData({version: verIn.value, onProgress: m => { if (my === token) status.loading(m); }});
+            status.start(loadedFor === verIn.value ? STEPS.slice(1) : STEPS);
+            const data = await api.loadFinderData({version: verIn.value, onProgress: m => { if (my === token) status.loading(STEPS[0].name, m); }});
+            loadedFor = verIn.value;
             if (my !== token) return;
             if (poolKey !== data.id) { pool?.terminate(); pool = new api.FinderPool(data.pack); poolKey = data.id; }
-            // one worker job with no count of its own: an "in progress" bar
-            status.busy(`Searching ${seedIn.value.trim() === seed ? 'seed ' + seed : `“${seedIn.value.trim()}” (seed ${seed})`} in Minecraft ${data.id}…`);
+            status.at(STEPS[1].name, `Searching ${seedIn.value.trim() === seed ? 'seed ' + seed : `“${seedIn.value.trim()}” (seed ${seed})`} in Minecraft ${data.id}…`);
             const t0 = performance.now(), filter = filterOf(t);
             const locArg = typeIn && typeIn.value !== 'any' ? (filter.field ? null : filter.ids!.length === 1 ? filter.ids![0] : null) : fixed ? null : (t.dim === s.dim ? s.locate : t.ids.length === 1 ? t.ids[0] : null);
             const [near, game] = await Promise.all([

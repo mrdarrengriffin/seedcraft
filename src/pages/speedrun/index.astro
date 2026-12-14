@@ -204,7 +204,7 @@ const groups = [
   import {yawTo, nearestTo} from '@/lib/triangulate';
   import {paintGameIcons} from '@/lib/engine';
   import {track} from '@/lib/track';
-  import {progressBar} from '@/lib/progress';
+  import {progressBar, type Step} from '@/lib/progress';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -301,9 +301,15 @@ const groups = [
   $('version').onchange = (e: any) => { version = e.target.value; stop(); pool?.terminate(); pool = null; pack = null; spawnW?.terminate(); spawnW = null; writeUrl(); if (seed) showSeed(seed, false); };
 
   // ---- game data (demo/spawn-api.js: Mojang's jar, read in this browser and kept in its cache) and the workers
-  // the status line: idle text by default; busy() / loading() while working (the game data's bytes; the seed search has no end
-  // to count towards, so its bar is "in progress" with the seeds checked beside it)
+  // the status line: one bar per job, the text alone when done. A new practice seed reads the game data (its bytes), then
+  // looks for a seed: that has no end to count towards (rare presets take minutes), so a chunk slides in its step, with the
+  // seeds checked under the bar. A seed from the link is read and checked instead. The data step is left out once it's here.
+  // Usual times: a desktop, first visit
   const bar = progressBar($('status'));
+  const DATA: Step = {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000};
+  const FIND: Step[] = [DATA, {name: 'Looking for a seed', short: 'Looking', colour: 'green'}];
+  const CHECK: Step[] = [DATA, {name: 'Checking the seed', short: 'Checking', colour: 'green', ms: 1000}];
+  const withData = (steps: Step[]) => pack && packFor === version ? steps.slice(1) : steps;
   const status = (t: string, warn = false) => bar.idle(t, warn);
   let api: any = null, pack: any = null, packFor = '', mojangId = '', pool: PracticePool | null = null, spawnW: any = null;
   async function ensureData(): Promise<void> {
@@ -311,7 +317,7 @@ const groups = [
     if (pack && packFor === version) return;
     const want = version;
     await new Promise<void>((resolve, reject) => {
-      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want) bar.loading(t); },
+      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want && bar.working) bar.loading(DATA.name, t); },
         onPack: (p: unknown, info: {templates: boolean; id: string}) => {
           if (!info.templates || version !== want) return;
           pack = p; packFor = want; mojangId = info.id; resolve();
@@ -334,12 +340,12 @@ const groups = [
     finding = true;
     ($('find') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
     try {
-      bar.busy('Reading the game data…');
+      bar.start(withData(FIND));
       await ensurePool();
       const slow = presetByKey(preset)?.slow ? ' This one is rare: it can take a minute or two.' : '';
-      bar.busy('Looking for a seed…' + slow);
+      bar.at(FIND[1].name); bar.note(slow.trim());
       const t0 = performance.now();
-      const r = await pool!.find(toQuery(filter, {hint: true}), p => bar.busy(`Looking for a seed… ${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
+      const r = await pool!.find(toQuery(filter, {hint: true}), p => bar.note(`${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
       if (r) {
         status(`Found in ${((performance.now() - t0) / 1000).toFixed(1)} s. Every structure below is from the game's own ${mojangId || version} world generation.`);
         seed = r.seed; writeUrl(); showMatch(r);
@@ -360,9 +366,9 @@ const groups = [
   /** A seed from the link: check it against the filter, then show it. */
   async function showSeed(s: string, quiet = true) {
     try {
-      bar.busy('Reading the game data…');
+      bar.start(withData(CHECK));
       await ensurePool();
-      bar.busy(`Checking seed ${s} against this filter…`);
+      bar.at(CHECK[1].name, `Checking seed ${s}`);
       const r = await pool!.check(toQuery(filter), s);
       if (r) { status(quiet ? `Seed ${s} matches this filter in ${mojangId || version}.` : `Seed ${s} still matches in ${mojangId || version}.`); showMatch(r); }
       else { status(`Seed ${s} doesn't match this filter in ${mojangId || version}. Press "New practice seed" for one that does.`, true); $('result').hidden = true; }
@@ -378,6 +384,12 @@ const groups = [
   type Ring = {n: number; ring: number; x: number; z: number; cx: number; cz: number};
 
   const routeBar = progressBar($('routeStatus'));
+  // the route's steps: the strongholds (then their portal room, a moment), and the exact spawn when the search didn't work it
+  // out already (strongholds 2.9 s on a desktop, the spawn chunk about 1 s)
+  const ROUTE: Step[] = [
+    {name: 'Placing strongholds', short: 'Strongholds', colour: 'pink', ms: 2900},
+    {name: 'Finding the exact spawn', short: 'Exact spawn', colour: 'green', ms: 1000},
+  ];
   function showMatch(r: Match) {
     const ask = ++routeAsk;
     $('result').hidden = false;
@@ -429,25 +441,27 @@ const groups = [
     const s = r.seed;
     // where you leave the Nether: the last structure's Overworld point, or where you came in
     const leave = last ? toOverworld({x: last.x, y: 64, z: last.z}) : toOverworld({x: entry.x, y: 64, z: entry.z});
-    // the route's own line: strongholds placed of 128, then the portal room and the exact spawn ("in progress")
-    const mine = () => ask === routeAsk;
-    routeBar.busy('Placing the strongholds… 0 of 128', 0, 128);
+    // the route's own bar: strongholds placed of 128 (then the portal room), and the exact spawn at its usual pace
+    const mine = () => ask === routeAsk, one = r.spawnExact;
+    const placing = (n: number) => one ? 'Placing strongholds' : `Placing strongholds ${n} of 128`;
+    routeBar.start(one ? ROUTE.slice(0, 1) : ROUTE);
+    routeBar.at(0, placing(0), 0, 128);
     try {
       const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
         if (!mine()) return;
         if (p.rings.length <= 3) showStrongholds(p.rings, leave, null, true);
-        routeBar.busy(`Placing the strongholds… ${p.rings.length} of 128`, p.rings.length, 128);
+        routeBar.at(0, placing(p.rings.length), p.rings.length, 128);
       });
       if (ask !== routeAsk) return;
       const rings: Ring[] = done.rings;
       const near = nearestTo(rings, leave.x, leave.z)!.p;
       showStrongholds(rings, leave, null, false);
-      routeBar.busy('Finding the stronghold\'s portal room…');
+      routeBar.at(0, 'Finding the portal room');
       const pr = await spawnW.ask({op: 'portal', seed: s, cx: near.cx, cz: near.cz});
       if (ask !== routeAsk) return;
       showStrongholds(rings, leave, pr.portal, false);
       if (r.spawnExact) { routeBar.idle(''); return; }   // the search already worked it out
-      routeBar.busy('Working out the exact spawn block (generating the spawn chunk)…');
+      routeBar.at(1);
       const sp = await spawnW.ask({op: 'spawn', seed: s});
       if (ask !== routeAsk) return;
       const [x, y, z] = sp.spawn.pos;

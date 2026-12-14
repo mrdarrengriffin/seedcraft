@@ -301,7 +301,7 @@ const slug = 'seed-finder';
   import {settleHeight} from '../../lib/reserve';
   import {miniMap, type MapPoint} from '../../lib/seed-finder-map';
   import {choiceAccordion} from '../../lib/accordion';
-  import {progressBar} from '../../lib/progress';
+  import {progressBar, type Step} from '../../lib/progress';
   // ---- engine modules, loaded at run time from /demo/ (not bundled: see src/lib/engine.ts)
   const load = (u: string) => import(/* @vite-ignore */ u);
   main();
@@ -537,11 +537,12 @@ const slug = 'seed-finder';
     if (basePack) pack = typedPack();
     info = null; workers.forEach(w => w.terminate()); workers = []; writeLink();
   };
+  let dataHook: ((t: string) => void) | null = null;   // the search's bar, while a search waits for the data
   function ensureData(): Promise<any> {
     if (pack && packFor === version) return Promise.resolve(pack);
     if (loading) return loading;
     const want = version;
-    const status = (t: string) => { $('dataStatus').textContent = t; };
+    const status = (t: string) => { $('dataStatus').textContent = t; dataHook?.(t); };
     loading = new Promise((resolve, reject) => {
       let done = false;
       const ready = (files: Map<string, Uint8Array>, v: string) => {
@@ -586,9 +587,16 @@ const slug = 'seed-finder';
   const fmtRate = (r: number) => r >= 1e9 ? (r / 1e9).toFixed(1) + ' billion/s' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million/s' : nf.format(Math.round(r)) + '/s';
   const fmtBig = (r: number) => r >= 1e12 ? (r / 1e12).toFixed(2) + ' trillion' : r >= 1e9 ? (r / 1e9).toFixed(2) + ' billion' : r >= 1e6 ? (r / 1e6).toFixed(1) + ' million' : nf.format(Math.round(r));
 
-  // the search's status line: an "in progress" bar while it loads and searches (a search has no end to count towards: it runs
-  // until stopped or 200 matches; the speed and seeds checked are counted beside it), the text alone otherwise
+  // the search's status line: one bar for a search (the game data's bytes, the workers starting, then the search: it has no
+  // end to count towards (it runs until stopped or 200 matches), so a chunk slides in its step; the speed and seeds checked
+  // are counted beside the results), the text alone otherwise. Steps already done (data read, workers running) are left
+  // out. Usual times: a desktop, first visit (data 0.4 s on a fast line, workers 0.7 s)
   const searchBar = progressBar($('searchStatus'));
+  const SEARCH: Step[] = [
+    {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 1000},
+    {name: 'Starting workers', short: 'Workers', colour: 'purple', ms: 700},
+    {name: 'Searching', colour: 'green'},
+  ];
   async function startSearch() {
     if (run) return;
     const probs = Q.problems(query);
@@ -597,13 +605,15 @@ const slug = 'seed-finder';
     if (from === null) { searchBar.idle('The start seed must be a whole number.'); return; }
     const me = run = {stop: false, families: [] as any[], cursor: lowerOf(from), firstU: upperOf(from), inflight: new Map(), checked: 0, t0: performance.now(), hist: [] as number[][], results: 0, nextId: 1, lowerN: 2048, upperN: 64};
     ($('go') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
-    searchBar.busy('Loading the game data…');
-    try { await ensureData(); searchBar.busy('Starting workers…'); await startWorkers(); }
+    searchBar.start(SEARCH.filter((s, i) => i === 2 || (i === 0 ? !(pack && packFor === version) : workers.length !== threads)));
+    dataHook = t => { if (run === me) searchBar.loading(SEARCH[0].name, t); };
+    try { await ensureData(); searchBar.at(SEARCH[1].name); await startWorkers(); }
     catch (e: any) { stopSearch('error'); searchBar.idle('Could not start: ' + (e?.message ?? e), true); return; }
+    finally { dataHook = null; }
     if (me.stop) return;
     await Promise.all(workers.map(w => new Promise<void>(res => { w.onmessage = () => res(); w.postMessage({op: 'query', q: query}); })));
     if (me.stop) return;
-    searchBar.busy('Searching…');
+    searchBar.at(SEARCH[2].name);
     // the first family starts at the start seed's upper bits
     me.families.push({L: me.cursor, u: me.firstU, retry: [], pending: 0}); me.cursor = (me.cursor + 1) % TWO48;
     me.lowerPending = false;
