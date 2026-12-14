@@ -6,7 +6,7 @@
 // material rules (surface blocks, bedrock, deepslate, ore veins), which don't change solid/fluid/air classes.
 // Output: tools/server-<seed>-stripped/world/dimensions/minecraft/overworld/region
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
-import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
+import { TOOLS, jdkJava, serverJar, packFormat, packVersion } from './tools-dir.mjs';
 const tools = TOOLS;
 // the seed stays a string: a 64-bit seed loses digits as a Number
 const seed = process.argv[2], [cx0, cz0, cx1, cz1] = process.argv.slice(3, 7).map(Number);
@@ -19,10 +19,10 @@ fs.writeFileSync(path.join(dir, 'server.properties'), [`level-seed=${seed}`, 'on
 const pack = path.join(dir, 'world/datapacks/strip');
 const biomeSrc = path.join(tools, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');
 fs.mkdirSync(biomeDst, { recursive: true });
-fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip carvers+features', min_format: packFormat(), max_format: packFormat() } }));
+fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip carvers+features', ...packVersion() } }));
 for (const f of fs.readdirSync(biomeSrc).filter(f => f.endsWith('.json'))) {
   const b = JSON.parse(fs.readFileSync(path.join(biomeSrc, f), 'utf8'));
-  if (strip.includes('carvers')) b.carvers = [];
+  if (strip.includes('carvers')) b.carvers = Array.isArray(b.carvers) ? [] : {};   // before 1.21.2: {air: [...], liquid: [...]}
   if (strip.includes('features')) b.features = [];
   fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
 }

@@ -17,8 +17,7 @@ const t1 = performance.now(), c1 = process.cpuUsage();
 // STARTS=1: the structure starts over the area first, timed on their own (run() then finds them cached)
 let ts = 0;
 if (process.env.STARTS === '1') { const R = +radius; for (let sx = ((+x - R) >> 4) - 8; sx <= ((+x + R) >> 4) + 8; sx++) for (let sz = ((+z - R) >> 4) - 8; sz <= ((+z + R) >> 4) + 8; sz++) scan.sg.startsInChunk(sx, sz); ts = performance.now() - t1; console.log(`starts ${Math.round(ts)} ms`); }
-const part = process.env.PART ? process.env.PART.split('/').map(Number) : null;   // PART=i/n: one worker's share
-const r = scan.run({x: +x, z: +z, radius: +radius, dungeons: process.env.DUNGEONS === '1', part});
+const r = scan.run({x: +x, z: +z, radius: +radius, dungeons: process.env.DUNGEONS === "1"});
 const t2 = performance.now(), c2 = process.cpuUsage(c1);
 const key = c => c.x + ',' + c.y + ',' + c.z;
 const chests = r.chests.slice().sort((a, b) => key(a) < key(b) ? -1 : 1);

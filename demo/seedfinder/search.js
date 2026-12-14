@@ -22,7 +22,9 @@ import { createDensityContext, SamplerContext } from '../vanilla/density.js';
 import { createBiomeSource, overworldTable } from '../vanilla/biomes.js';
 import { createGenerator } from '../vanilla/terrain.js';
 import { createChunkGenerator } from '../vanilla/chunkgen.js';
-import { detectWorldgenVersion } from '../vanilla/version.js';
+import { detectWorldgenVersion, isLegacyWorldgen } from '../vanilla/version.js';
+import { createLegacyDensity, K_POINT } from '../vanilla/legacy/density.js';
+import { createLegacyGenerator } from '../vanilla/legacy/terrain.js';
 import { createStructureGenerator, STRUCTURE_SETS } from '../vanilla/structures/index.js';
 import { createLocator } from '../vanilla/structures/locate.js';
 import { StructurePlacement, generateRingPositions } from '../vanilla/structures/placement.js';
@@ -30,7 +32,7 @@ import { STRUCTURE_TYPES } from '../vanilla/structures/types.js';
 import { largeFeatureRandom } from '../vanilla/structures/util.js';
 import { createTags } from '../vanilla/structures/tags.js';
 import { setLower, potential, OUT, seedOf } from './rng.js';
-import { spawnSearch, spawnBlock } from './spawn.js';
+import { spawnSearch, spawnBlock, legacySpawnSource } from './spawn.js';
 import { STRUCTURE_BY_KEY, CAVE_BIOMES, normalise, nodes, gridStep } from './query.js';
 
 const F = 0, T = 1, M = 2;                     // no, yes, maybe
@@ -66,6 +68,7 @@ export class Searcher {
     constructor(loader, templates) {
         this.loader = loader; this.templates = templates;
         this.version = detectWorldgenVersion(loader);
+        this.legacy = isLegacyWorldgen(this.version);   // before 26.3: the older generator (vanilla/legacy/), in doubles
         this.settings = loader.json('minecraft/worldgen/noise_settings/overworld.json');
         this.tags = createTags(loader);
         // structure sets of every dimension, with the engine's placements (the exclusion zones look each other up here)
@@ -641,8 +644,23 @@ function circum(a, b, c) {
 /** One seed's climate (built lazily, parameter by parameter) and, when needed, its full world. */
 class SeedCtx {
     constructor(S, seed) { this.S = S; this.seed = seed; this.fns = new Array(6); this.memo = new Map(); this.sctx = new SamplerContext(); }
-    get dc() { return this._dc ??= createDensityContext(this.seed, this.S.loader, {}); }
-    fn(d) { return this.fns[d] ??= this.S.settings.noise_router[DIMS[d]] !== undefined ? this.dc.getSampler(this.S.settings.noise_router[DIMS[d]]) : null; }
+    get dc() {
+        return this._dc ??= this.S.legacy ? createLegacyDensity(this.seed, this.S.loader, {legacyRandom: !!this.S.settings.legacy_random_source})
+            : createDensityContext(this.seed, this.S.loader, {});
+    }
+    fn(d) {
+        if (this.fns[d] !== undefined) return this.fns[d];
+        const R = this.S.settings.noise_router;
+        if (R[DIMS[d]] === undefined) return this.fns[d] = null;
+        if (!this.S.legacy) return this.fns[d] = this.dc.getSampler(R[DIMS[d]]);
+        // before 26.3: the router's function at a single point, cast to float as Climate.Sampler does (legacy/terrain.js)
+        const g = this.dc.fn(R[DIMS[d]]);
+        return this.fns[d] = {sampleValue: (ctx, x, y, z) => Math.fround(g(x, y, z, K_POINT)), sampleVolume(ctx, out, v) {
+            let i = 0;
+            for (let z = 0; z < v.sizeZ; z++) for (let x = 0; x < v.sizeX; x++) for (let y = 0; y < v.sizeY; y++, i++)
+                out[i] = Math.fround(g(v.minX + x * v.stepX, v.minY + y * v.stepY, v.minZ + z * v.stepZ, K_POINT));
+        }};
+    }
     /** The quantised climate parameter d at block x, z (the five y-independent ones: sampled at y 0). */
     param(d, x, z) { return quant(this.fn(d).sampleValue(this.sctx, x, 0, z)); }
     get bs() {
@@ -685,7 +703,9 @@ class SeedCtx {
         }
         return false;
     }
-    get spawnSearch() { return this._ss ??= spawnSearch(this.dc, this.S.settings); }
+    /** What the spawn search samples (seedfinder/spawn.js spawnTargets' dc): before 26.3 the climate parameters. */
+    get spawnSource() { return this.S.legacy ? legacySpawnSource(k => this.fn(DIMS.indexOf(k))) : this.dc; }
+    get spawnSearch() { return this._ss ??= spawnSearch(this.spawnSource, this.S.settings, this.S.version); }
     spawn() { return this._spawn ??= spawnBlock(this.spawnSearch.chunk()); }
     /** The spawn chunk's middle (corner + 8): every column of the chunk is within SPAWN_SLACK of it. */
     spawnMiddle() { const [x, z] = spawnBlock(this.spawnSearch.chunk()); return [x + 8, z + 8]; }
@@ -701,7 +721,8 @@ class SeedCtx {
     /** The full engine for this seed: terrain generator, biome source, structure generator and locator (as the Explorer's finder). */
     full() {
         if (this._full) return this._full;
-        const gen = createGenerator(this.seed, this.S.loader), bs = createBiomeSource(gen);
+        const gen = this.S.legacy ? createLegacyGenerator(this.seed, this.S.loader, {version: this.S.version}) : createGenerator(this.seed, this.S.loader);
+        const bs = createBiomeSource(gen);
         const sg = createStructureGenerator({seed: this.seed, loader: this.S.loader, generator: gen, biomeSource: bs, templates: this.S.templates});
         return this._full = {gen, bs, sg, L: createLocator(sg)};
     }

@@ -6,6 +6,7 @@
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {PRESETS, LIMITS, START_LABEL} from '@/lib/speedrun';
+import {EXACT_VERSIONS} from '@/data/versions';
 
 const slug = 'speedrun';
 const tool = toolBySlug(slug);
@@ -67,7 +68,7 @@ const groups = [
     </details>
 
     <div class="row go">
-      <label class="field" for="version"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <label class="field" for="version"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <label class="field" for="threads"><span class="label">Threads</span><select id="threads"></select></label>
       <button class="btn primary" type="button" id="find">New practice seed</button>
       <button class="btn" type="button" id="stop" disabled>Stop</button>
@@ -195,6 +196,7 @@ const groups = [
   import {PRESETS, presetByKey, toQuery, readFilter, writeFilter, compass, START_LABEL, type Filter} from '@/lib/speedrun';
   import {PracticePool, type Match, type Item} from '@/lib/speedrun-search';
   import {toNether} from '@/lib/portal';
+  import {versionFrom} from '@/data/versions';
   /** A Nether block's Overworld counterpart: x and z × 8 (the 8 × 8 patch from there to +7 all lead to it). */
   const toOverworld = (p: {x: number; y: number; z: number}) => ({x: p.x * 8, y: p.y, z: p.z * 8});
   import {yawTo, nearestTo} from '@/lib/triangulate';
@@ -220,7 +222,7 @@ const groups = [
   // ---- state in the link: the filter (#p=<preset> or its fields), &v=26.4, &seed=<the practice seed>, &w=<threads>
   const hash = new URLSearchParams(location.hash.slice(1));
   let {filter, preset} = readFilter(hash);
-  let version = hash.get('v') === '26.4' ? '26.4' : '26.3';
+  let version = versionFrom(hash.get('v'));
   let seed: string | null = /^-?\d{1,20}$/.test(hash.get('seed') ?? '') ? hash.get('seed') : null;
   const cores = Math.max(1, navigator.hardwareConcurrency || 4);
   const defThreads = Math.min(4, Math.max(1, cores - 1));

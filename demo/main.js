@@ -2012,11 +2012,19 @@ function drawClouds(c, day, skyCol) {
 // and only through sections in the view frustum. Sections it never reaches are hidden behind solid ground (caves under an
 // orbit camera, the surface seen from inside a cave) and aren't drawn. Chunks not made yet count as open.
 const OPEN_CONN = new Uint16Array(SECTIONS).fill(ALL_PAIRS);
+// EXITS[f << 15 | m]: the faces d (bits) a section with connection mask m can be left by when entered through face f
+// (d !== f, m's pair bit for f and d set): a section's ways out are then the OR over the faces it was entered by
+let EXITS = null;
+function exitTable() {   // (made at the first walk, ~200 KB)
+    EXITS = new Uint8Array(6 << 15);
+    for (let f = 0; f < 6; f++) for (let m = 0; m <= ALL_PAIRS; m++) { let x = 0; for (let d = 0; d < 6; d++) if (d !== f && m >> PAIR[f * 6 + d] & 1) x |= 1 << d; EXITS[f << 15 | m] = x; }
+}
 let vg = null;
 function sectionVisibility(c, pl) {
     const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
     if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 7)};   // each section: queued once, plus at most once more per face it is entered by
     const {conn, ch, entry, dirs, state, queue} = vg;
+    if (!EXITS) exitTable();
     state.fill(0);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
         const k = (gx0 + i) + ',' + (gz0 + j), h = chunks.get(k), cell = j * G + i;
@@ -2027,14 +2035,79 @@ function sectionVisibility(c, pl) {
         conn[cell] = h ? h.conn ?? OPEN_CONN : OPEN_CONN;
     }
     let qt = 0;
-    const inView = (cell, sy) => {
-        const ox = (gx0 + cell % G) * 16 - c.pos[0], oz = (gz0 + Math.floor(cell / G)) * 16 - c.pos[2], oy = MINY + sy * 16 - c.pos[1];
-        return boxVisible(pl, ox, oy, oz, ox + 16, oy + 16, oz + 16);
+    const np = pl.length, P = vg.planes?.length >= np * 4 ? vg.planes : (vg.planes = new Float64Array(np * 4));
+    for (let k = 0; k < np; k++) for (let q = 0; q < 4; q++) P[k * 4 + q] = pl[k][q];
+    // boxVisible for a section, its three products worked out once per column / layer (the same products, summed in the same
+    // order: the same answers): AX[k * G + i], BY[k * SECTIONS + sy], EZ[k * G + j]
+    if (!vg.AX || vg.AX.length < np * G) { vg.AX = new Float64Array(np * G); vg.EZ = new Float64Array(np * G); vg.BY = new Float64Array(np * SECTIONS); }
+    const {AX, BY, EZ} = vg;
+    for (let k = 0; k < np; k++) {
+        const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2];
+        for (let i = 0; i < G; i++) { const o = (gx0 + i) * 16 - c.pos[0]; AX[k * G + i] = a * (a > 0 ? o + 16 : o); }
+        for (let j = 0; j < G; j++) { const o = (gz0 + j) * 16 - c.pos[2]; EZ[k * G + j] = e * (e > 0 ? o + 16 : o); }
+        for (let sy = 0; sy < SECTIONS; sy++) { const o = MINY + sy * 16 - c.pos[1]; BY[k * SECTIONS + sy] = b * (b > 0 ? o + 16 : o); }
+    }
+    // which sections are in view (0 not yet known, 1 out, 2 in): worked out as the walk asks, or for every section at once
+    // (fillView) when a walk is to be kept or compared with a kept one; the walk depends only on these, the chunks and where it starts
+    if (!vg.view || vg.view.length !== N) vg.view = new Uint8Array(N);
+    const view = vg.view;
+    view.fill(0);
+    const sectionIn = (i, j, sy) => { for (let k = 0; k < np; k++) if (AX[k * G + i] + BY[k * SECTIONS + sy] + EZ[k * G + j] + P[k * 4 + 3] < 0) return 1; return 2; };
+    const inView = n => { let v = view[n]; if (!v) { const sy = n % SECTIONS, cell = (n - sy) / SECTIONS, i = cell % G; v = view[n] = sectionIn(i, (cell - i) / G, sy); } return v === 2; };
+    let full = false;
+    const fillView = () => {
+        if (full) return; full = true;
+        const y0 = MINY - c.pos[1], y1 = y0 + SECTIONS * 16;
+        for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+            const base = (j * G + i) * SECTIONS;
+            // the whole column first: clearly outside a plane (all its sections out) or clearly inside every plane (all in), with
+            // room for rounding, so a section's own sum can't come out on the other side; otherwise section by section
+            const x0 = (gx0 + i) * 16 - c.pos[0], z0 = (gz0 + j) * 16 - c.pos[2], x1 = x0 + 16, z1 = z0 + 16;
+            let out = false, all = true;
+            for (let k = 0; k < np && !out; k++) {
+                const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2], d = P[k * 4 + 3];
+                const room = 1e-9 * (Math.abs(a) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(b) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(e) * (Math.abs(z0) + Math.abs(z1)) + Math.abs(d)) + 1e-12;
+                if (a * (a > 0 ? x1 : x0) + b * (b > 0 ? y1 : y0) + e * (e > 0 ? z1 : z0) + d < -room) out = true;
+                else if (!(a * (a > 0 ? x0 : x1) + b * (b > 0 ? y0 : y1) + e * (e > 0 ? z0 : z1) + d > room)) all = false;
+            }
+            if (out || all) { view.fill(out ? 1 : 2, base, base + SECTIONS); continue; }
+            for (let sy = 0; sy < SECTIONS; sy++) if (!view[base + sy]) view[base + sy] = sectionIn(i, j, sy);
+        }
     };
-    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
+    // each section's connection mask in one array, and the visible sections of each column (bits) until the end
+    if (!vg.cf || vg.cf.length !== N) { vg.cf = new Uint16Array(N); vg.vis = new Int32Array(G * G); }
+    const {cf, vis} = vg;
+    for (let cell = 0; cell < G * G; cell++) { const m = conn[cell]; for (let sy = 0; sy < SECTIONS; sy++) cf[cell * SECTIONS + sy] = m[sy]; }
+    vis.fill(0);
+    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(n)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
     const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
-    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS) {
-        if (!conn[ez * G + ex][ey]) return false;   // the camera's section is solid (or sealed): it is inside rock
+    const inside = ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS;
+    // Orbiting, the camera turns every frame, but which sections are in view changes only every few frames, and zoomed out
+    // (the whole box in view) not at all: a long walk (~5 ms zoomed out) is kept and reused while its start, the chunks and the
+    // sections in view are the same as its.
+    const key = inside ? `${G},${gx0},${gz0},${ex},${ey},${ez}` : `${G},${gx0},${gz0},${ey >= SECTIONS}`;
+    const memo = vg.memo;
+    if (memo && memo.key === key) {
+        let same = true;
+        for (let cell = 0; cell < G * G && same; cell++) if (memo.ch[cell] !== ch[cell] || memo.conn[cell] !== conn[cell]) same = false;
+        if (same) fillView();
+        for (let n = 0; n < N && same; n++) if (memo.view[n] !== view[n]) same = false;
+        if (same) {
+            for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = memo.vis[cell];
+            if (memo.sections !== null) stats.sections = memo.sections;
+            return memo.ret;
+        }
+    }
+    const remember = ret => {   // (a short walk isn't kept: comparing would cost about as much)
+        if (!ret || qt < 8192) { vg.memo = null; return ret; }
+        fillView();
+        const m = vg.memo ??= {ch: new Array(G * G), conn: new Array(G * G), vis: new Int32Array(G * G), view: new Uint8Array(N)};
+        m.key = key; m.ret = ret; m.sections = ret ? qt : null; m.view.set(view);
+        for (let cell = 0; cell < G * G; cell++) { m.ch[cell] = ch[cell]; m.conn[cell] = conn[cell]; m.vis[cell] = ch[cell] ? ch[cell].vis : 0; }
+        return ret;
+    };
+    if (inside) {
+        if (!conn[ez * G + ex][ey]) return remember(false);   // the camera's section is solid (or sealed): it is inside rock
         const n = (ez * G + ex) * SECTIONS + ey; state[n] = 1; entry[n] = 64; dirs[n] = 0; queue[qt++] = n;   // entry 64: the start, any way out
     } else {   // camera outside the walkable box (high above the world, or beyond the loaded area): enter from every side it can see
         for (let cell = 0; cell < G * G; cell++) {
@@ -2044,16 +2117,14 @@ function sectionVisibility(c, pl) {
         }
     }
     for (let qh = 0, qn = queue.length; qh < qt && qh < qn; qh++) {   // the queue is bounded: a re-entry past its end is dropped (that section stays as already seen)
-        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
-        const h = ch[cell]; if (h) h.vis |= 1 << sy;
+        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = cf[n], e = entry[n], dd = dirs[n];
+        vis[cell] |= 1 << sy;
         const i = cell % G, j = (cell - i) / G;
+        let exits = 63;   // out only through a face connected to one it was entered by (entry 64: the start, any way out)
+        if (!(e & 64)) { exits = 0; for (let f = 0; f < 6; f++) if (e & 1 << f) exits |= EXITS[f << 15 | (m & ALL_PAIRS)]; }
         for (let d = 0; d < 6; d++) {
             if (dd & 1 << (d ^ 1)) continue;   // never back towards the camera
-            if (!(e & 64)) {   // out only through a face connected to one it was entered by
-                let ok = false;
-                for (let f = 0; f < 6 && !ok; f++) if (e & 1 << f && f !== d && m >> PAIR[f * 6 + d] & 1) ok = true;
-                if (!ok) continue;
-            }
+            if (!(exits & 1 << d)) continue;
             let ni = i, nj = j, ns = sy;
             if (d === 0) ni++; else if (d === 1) ni--; else if (d === 2) ns++; else if (d === 3) ns--; else if (d === 4) nj++; else nj--;
             if (ni < 0 || nj < 0 || ni >= G || nj >= G || ns < 0 || ns >= SECTIONS) continue;
@@ -2062,12 +2133,13 @@ function sectionVisibility(c, pl) {
                 if (!(entry[nn] & ef) && !(entry[nn] & 64)) { entry[nn] |= ef; dirs[nn] &= dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; }
                 continue;
             }
-            if (!conn[nc] || !inView(nc, ns)) continue;
-            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else if (ch[nc]) ch[nc].vis |= 1 << ns;
+            if (!conn[nc] || !inView(nn)) continue;
+            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else vis[nc] |= 1 << ns;
         }
     }
+    for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = vis[cell];
     stats.sections = qt;
-    return true;
+    return remember(true);
 }
 const runCounts = new Int32Array(2 * GROUPS * SECTIONS), runOffsets = new Int32Array(2 * GROUPS * SECTIONS);
 const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -3102,7 +3174,12 @@ function frame(now) {
     else if (lodOn() && fade > 0 && (cam.dist < exitDist() * 1.25 || fly)) lod.schedule(null, lodPick(c, H));   // the far picks follow the camera every frame
     uploads.sort((a, b) => a.pri - b.pri);
     const t0 = performance.now(); let up = 0;
-    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }
+    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) {
+        const u = uploads.shift(), t1 = performance.now(); upload(u); up++;
+        // per kind: count, total and longest ms on the main thread (debugging and tools/vtest/browser/upload-timing.mjs: __demo.stats.upl)
+        const ms = performance.now() - t1, k = u.kind === 'chunk' ? (u.relit ? 'relit' : u.terrain ? 'terrain' : 'chunk') : u.kind, s = (stats.upl ??= {})[k] ??= {n: 0, ms: 0, max: 0, over: 0};
+        s.n++; s.ms += ms; s.max = Math.max(s.max, ms); if (ms > 4) s.over++;
+    }
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
@@ -3265,7 +3342,7 @@ function holes() {
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
-    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
+    get desired() { return desiredChunkKeys; }, get uploadsQueued() { return uploads.length; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; }, get rockProbe() { return rockProbe; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
