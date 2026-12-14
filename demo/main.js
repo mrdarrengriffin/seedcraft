@@ -2035,46 +2035,74 @@ function sectionVisibility(c, pl) {
         conn[cell] = h ? h.conn ?? OPEN_CONN : OPEN_CONN;
     }
     let qt = 0;
-    const np = pl.length, P = vg.planes?.length >= np * 4 ? vg.planes : (vg.planes = new Float64Array(np * 4));   // boxVisible, inlined (the same sums: the same answers)
+    const np = pl.length, P = vg.planes?.length >= np * 4 ? vg.planes : (vg.planes = new Float64Array(np * 4));
     for (let k = 0; k < np; k++) for (let q = 0; q < 4; q++) P[k * 4 + q] = pl[k][q];
-    const inView = (cell, sy) => {
-        const ox = (gx0 + cell % G) * 16 - c.pos[0], oz = (gz0 + Math.floor(cell / G)) * 16 - c.pos[2], oy = MINY + sy * 16 - c.pos[1];
-        const x1 = ox + 16, y1 = oy + 16, z1 = oz + 16;
-        for (let k = 0; k < np * 4; k += 4) { const a = P[k], b = P[k + 1], e = P[k + 2]; if (a * (a > 0 ? x1 : ox) + b * (b > 0 ? y1 : oy) + e * (e > 0 ? z1 : oz) + P[k + 3] < 0) return false; }
-        return true;
+    // boxVisible for a section, its three products worked out once per column / layer (the same products, summed in the same
+    // order: the same answers): AX[k * G + i], BY[k * SECTIONS + sy], EZ[k * G + j]
+    if (!vg.AX || vg.AX.length < np * G) { vg.AX = new Float64Array(np * G); vg.EZ = new Float64Array(np * G); vg.BY = new Float64Array(np * SECTIONS); }
+    const {AX, BY, EZ} = vg;
+    for (let k = 0; k < np; k++) {
+        const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2];
+        for (let i = 0; i < G; i++) { const o = (gx0 + i) * 16 - c.pos[0]; AX[k * G + i] = a * (a > 0 ? o + 16 : o); }
+        for (let j = 0; j < G; j++) { const o = (gz0 + j) * 16 - c.pos[2]; EZ[k * G + j] = e * (e > 0 ? o + 16 : o); }
+        for (let sy = 0; sy < SECTIONS; sy++) { const o = MINY + sy * 16 - c.pos[1]; BY[k * SECTIONS + sy] = b * (b > 0 ? o + 16 : o); }
+    }
+    // which sections are in view (0 not yet known, 1 out, 2 in): worked out as the walk asks, or for every section at once
+    // (fillView) when a walk is to be kept or compared with a kept one; the walk depends only on these, the chunks and where it starts
+    if (!vg.view || vg.view.length !== N) vg.view = new Uint8Array(N);
+    const view = vg.view;
+    view.fill(0);
+    const sectionIn = (i, j, sy) => { for (let k = 0; k < np; k++) if (AX[k * G + i] + BY[k * SECTIONS + sy] + EZ[k * G + j] + P[k * 4 + 3] < 0) return 1; return 2; };
+    const inView = n => { let v = view[n]; if (!v) { const sy = n % SECTIONS, cell = (n - sy) / SECTIONS, i = cell % G; v = view[n] = sectionIn(i, (cell - i) / G, sy); } return v === 2; };
+    let full = false;
+    const fillView = () => {
+        if (full) return; full = true;
+        const y0 = MINY - c.pos[1], y1 = y0 + SECTIONS * 16;
+        for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+            const base = (j * G + i) * SECTIONS;
+            // the whole column first: clearly outside a plane (all its sections out) or clearly inside every plane (all in), with
+            // room for rounding, so a section's own sum can't come out on the other side; otherwise section by section
+            const x0 = (gx0 + i) * 16 - c.pos[0], z0 = (gz0 + j) * 16 - c.pos[2], x1 = x0 + 16, z1 = z0 + 16;
+            let out = false, all = true;
+            for (let k = 0; k < np && !out; k++) {
+                const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2], d = P[k * 4 + 3];
+                const room = 1e-9 * (Math.abs(a) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(b) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(e) * (Math.abs(z0) + Math.abs(z1)) + Math.abs(d)) + 1e-12;
+                if (a * (a > 0 ? x1 : x0) + b * (b > 0 ? y1 : y0) + e * (e > 0 ? z1 : z0) + d < -room) out = true;
+                else if (!(a * (a > 0 ? x0 : x1) + b * (b > 0 ? y0 : y1) + e * (e > 0 ? z0 : z1) + d > room)) all = false;
+            }
+            if (out || all) { view.fill(out ? 1 : 2, base, base + SECTIONS); continue; }
+            for (let sy = 0; sy < SECTIONS; sy++) if (!view[base + sy]) view[base + sy] = sectionIn(i, j, sy);
+        }
     };
-    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
+    // each section's connection mask in one array, and the visible sections of each column (bits) until the end
+    if (!vg.cf || vg.cf.length !== N) { vg.cf = new Uint16Array(N); vg.vis = new Int32Array(G * G); }
+    const {cf, vis} = vg;
+    for (let cell = 0; cell < G * G; cell++) { const m = conn[cell]; for (let sy = 0; sy < SECTIONS; sy++) cf[cell * SECTIONS + sy] = m[sy]; }
+    vis.fill(0);
+    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(n)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
     const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
     const inside = ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS;
-    // Zoomed out, the whole box of sections is often in view, and then the walk doesn't depend on the view's direction at all:
-    // only on the box's place, where it starts and the chunks. Orbiting there (the camera turns every frame) it gave the same
-    // answer each time for ~5 ms of main thread a frame; it is kept and reused until one of those changes.
+    // Orbiting, the camera turns every frame, but which sections are in view changes only every few frames, and zoomed out
+    // (the whole box in view) not at all: a long walk (~5 ms zoomed out) is kept and reused while its start, the chunks and the
+    // sections in view are the same as its.
     const key = inside ? `${G},${gx0},${gz0},${ex},${ey},${ez}` : `${G},${gx0},${gz0},${ey >= SECTIONS}`;
-    let whole = true;
-    {   // every section in view: the box's nearest corner to each plane inside it, with room for rounding (then each section's
-        // own test, the same sum over a corner of it, can't come out below 0)
-        const x0 = gx0 * 16 - c.pos[0], y0 = MINY - c.pos[1], z0 = gz0 * 16 - c.pos[2], x1 = x0 + G * 16, y1 = y0 + SECTIONS * 16, z1 = z0 + G * 16;
-        for (let k = 0; k < np * 4 && whole; k += 4) {
-            const a = P[k], b = P[k + 1], e = P[k + 2], d = P[k + 3];
-            const v = a * (a > 0 ? x0 : x1) + b * (b > 0 ? y0 : y1) + e * (e > 0 ? z0 : z1) + d;
-            const room = 1e-9 * (Math.abs(a) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(b) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(e) * (Math.abs(z0) + Math.abs(z1)) + Math.abs(d)) + 1e-12;
-            if (!(v > room)) whole = false;
-        }
-    }
     const memo = vg.memo;
-    if (whole && memo && memo.key === key) {
+    if (memo && memo.key === key) {
         let same = true;
         for (let cell = 0; cell < G * G && same; cell++) if (memo.ch[cell] !== ch[cell] || memo.conn[cell] !== conn[cell]) same = false;
+        if (same) fillView();
+        for (let n = 0; n < N && same; n++) if (memo.view[n] !== view[n]) same = false;
         if (same) {
             for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = memo.vis[cell];
             if (memo.sections !== null) stats.sections = memo.sections;
             return memo.ret;
         }
     }
-    const remember = ret => {   // (only a walk with every section in view is kept)
-        if (!whole) { vg.memo = null; return ret; }
-        const m = vg.memo ??= {ch: new Array(G * G), conn: new Array(G * G), vis: new Int32Array(G * G)};
-        m.key = key; m.ret = ret; m.sections = ret ? qt : null;
+    const remember = ret => {   // (a short walk isn't kept: comparing would cost about as much)
+        if (!ret || qt < 8192) { vg.memo = null; return ret; }
+        fillView();
+        const m = vg.memo ??= {ch: new Array(G * G), conn: new Array(G * G), vis: new Int32Array(G * G), view: new Uint8Array(N)};
+        m.key = key; m.ret = ret; m.sections = ret ? qt : null; m.view.set(view);
         for (let cell = 0; cell < G * G; cell++) { m.ch[cell] = ch[cell]; m.conn[cell] = conn[cell]; m.vis[cell] = ch[cell] ? ch[cell].vis : 0; }
         return ret;
     };
@@ -2089,8 +2117,8 @@ function sectionVisibility(c, pl) {
         }
     }
     for (let qh = 0, qn = queue.length; qh < qt && qh < qn; qh++) {   // the queue is bounded: a re-entry past its end is dropped (that section stays as already seen)
-        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
-        const h = ch[cell]; if (h) h.vis |= 1 << sy;
+        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = cf[n], e = entry[n], dd = dirs[n];
+        vis[cell] |= 1 << sy;
         const i = cell % G, j = (cell - i) / G;
         let exits = 63;   // out only through a face connected to one it was entered by (entry 64: the start, any way out)
         if (!(e & 64)) { exits = 0; for (let f = 0; f < 6; f++) if (e & 1 << f) exits |= EXITS[f << 15 | (m & ALL_PAIRS)]; }
@@ -2105,10 +2133,11 @@ function sectionVisibility(c, pl) {
                 if (!(entry[nn] & ef) && !(entry[nn] & 64)) { entry[nn] |= ef; dirs[nn] &= dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; }
                 continue;
             }
-            if (!conn[nc] || !inView(nc, ns)) continue;
-            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else if (ch[nc]) ch[nc].vis |= 1 << ns;
+            if (!conn[nc] || !inView(nn)) continue;
+            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else vis[nc] |= 1 << ns;
         }
     }
+    for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = vis[cell];
     stats.sections = qt;
     return remember(true);
 }
