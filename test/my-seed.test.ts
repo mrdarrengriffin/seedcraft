@@ -2,12 +2,12 @@
 // the finder and finds workers are replaced by fixed answers). Run: npm test
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ChainSearch, PRESETS, FINDS, LAVA_LAKE_RATE, encodeChain, decodeChain, type Chain, type Found} from '../src/lib/my-seed.ts';
+import {ChainSearch, PRESETS, FINDS, LAVA_LAKE_RATE, ORES, veinsOf, encodeChain, decodeChain, type Chain, type Found} from '../src/lib/my-seed.ts';
 // @ts-ignore: the engine's plain JS module
 import * as Q from '../demo/seedfinder/query.js';
 
 /** A ChainSearch on fixed answers: `starts` for every structure search, `finds` (finds-job.js's records) for the finds workers. */
-async function stand(starts: {x: number; z: number}[], finds: any[]) {
+async function stand(starts: {x: number; z: number}[], finds: any[], blocks: any[] = []) {
     const asked: any[] = [];
     const pool = {
         workers: [1],
@@ -15,7 +15,7 @@ async function stand(starts: {x: number; z: number}[], finds: any[]) {
         nearest: async (q: any) => ({starts: starts.map((p, i) => ({...p, cx: p.x >> 4, cz: p.z >> 4, d: Math.hypot(p.x - q.x, p.z - q.z), id: 'minecraft:ruined_portal' + i})), ms: 5, reach: q.maxDist}),
         terminate() {},
     };
-    const findsPool = async () => ({workers: [1], run: async (m: any) => { asked.push(m); const out = finds; finds = []; return {finds: out}; }, terminate() {}});
+    const findsPool = async () => ({workers: [1], run: async (m: any) => { asked.push(m); const out = {finds, blocks}; finds = []; blocks = []; return out; }, terminate() {}});
     const s = new ChainSearch('1', 'test', () => {});
     await s.ready({pool, Q, VBIOMES: [], spiralLength: (r: number) => (2 * r + 1) ** 2, spawn: async () => ({x: 0, z: 0}), findsPool});
     return {s, asked};
@@ -76,4 +76,47 @@ test('a lava lake step can ask for lakes at the surface only', async () => {
     const {s} = await stand([{x: 100, z: 100}], finds);
     const out = await run(s, {start: 's', steps: [{k: 'structure', s: 'ruined_portal', r: 1000}, {k: 'find', s: 'lava_lake', v: 'surface', r: 100}]});
     assert.deepEqual(out.map(p => p[1].label), ['Lava lake (at the surface)']);
+});
+
+test('ore blocks that touch (faces, edges or corners) make one vein, highest block first', () => {
+    const v = veinsOf([[0, 10, 0], [1, 11, 1], [5, 10, 5], [1, 12, 1], [0, 10, 3]]);
+    assert.deepEqual(v.map(x => x.length).sort(), [1, 1, 3]);
+    assert.deepEqual(v.find(x => x.length === 3)![0], [1, 12, 1]);
+});
+
+test('an ore step keeps its block and vein size in the link, and can\'t come first', () => {
+    const back = decodeChain(encodeChain({start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'ancient_debris', n: 3, r: 120}]}))!;
+    assert.deepEqual([back.steps[1].k, back.steps[1].s, back.steps[1].n, back.steps[1].r], ['ore', 'ancient_debris', 3, 120]);
+    assert.equal(decodeChain(encodeChain({start: 's', steps: [{k: 'ore', s: 'diamond', r: 100}]})), null);
+});
+
+test('the estimate counts ore veins of at least n blocks at their rate a chunk', async () => {
+    const {s} = await stand([{x: 100, z: 100}], []);
+    const e = await s.estimate({start: 's', steps: [{k: 'structure', s: 'village', r: 4000}, {k: 'ore', s: 'diamond', n: 4, r: 100}]});
+    assert.ok(Math.abs(e.steps[1].expected - Math.PI * 100 ** 2 / 256 * ORES.diamond.veins[3]) < 1e-9);
+});
+
+test('diamond veins near the step before: nearest first, at their highest block, with every block listed', async () => {
+    const blocks = [
+        ['diamond', 110, -50, 100], ['diamond', 111, -51, 100], ['diamond', 111, -52, 101],   // a vein of 3, 10 blocks away
+        ['diamond', 104, -58, 104],   // one block, 6 away
+        ['diamond', 400, -58, 400],   // too far
+        ['gold', 101, 0, 101],
+    ];
+    const {s} = await stand([{x: 100, z: 100}], [], blocks);
+    const any = await run(s, {start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'diamond', r: 50}]});
+    assert.deepEqual(any.map(p => [p[1].x, p[1].y, p[1].z, p[1].label]), [[104, -58, 104, 'Diamond ore (one block)'], [110, -50, 100, 'Diamond ore (a vein of 3)']]);
+    assert.match(any[1][1].detail!, /110 -50 100 · 111 -51 100 · 111 -52 101/);
+    assert.match(any[1][1].detail!, /4 diamond ore blocks in 2 veins/);
+    assert.equal(any[1][1].block, true);
+    const {s: s2} = await stand([{x: 100, z: 100}], [], blocks);
+    const big = await run(s2, {start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'diamond', n: 2, r: 50}]});
+    assert.deepEqual(big.map(p => p[1].label), ['Diamond ore (a vein of 3)']);
+});
+
+test('ancient debris is looked for in the Nether, from the step before divided by 8', async () => {
+    const {s, asked} = await stand([{x: 800, z: 800}], [], [['ancient_debris', 105, 15, 100]]);
+    const out = await run(s, {start: 's', steps: [{k: 'structure', s: 'village', r: 2000}, {k: 'ore', s: 'ancient_debris', r: 20}]});
+    assert.deepEqual(out.map(p => [p[1].dim, p[1].x, p[1].y, p[1].z, Math.round(p[1].d)]), [['nether', 105, 15, 100, 5]]);
+    assert.ok(asked.every(m => m.dim === 'nether'));
 });
