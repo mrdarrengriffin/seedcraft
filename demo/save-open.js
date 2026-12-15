@@ -20,8 +20,12 @@ const TYPES = {normal: 'Default', large_biomes: 'Large Biomes', amplified: 'Ampl
 const fmt = v => (v < 0 ? '−' : '') + Math.abs(Math.floor(v)).toLocaleString('en-GB');
 const label = b => b.replace(/^minecraft:/, '').split('_').map((w, i) => i ? w : w[0].toUpperCase() + w.slice(1)).join(' ');
 const playersBucket = n => n === 0 ? '0' : n === 1 ? '1' : n <= 5 ? '2–5' : n <= 20 ? '6–20' : '21+';
-/** The versions whose worlds the Explorer generates exactly: a save from another is shown as 26.x makes its seed. */
-const exactVersion = v => /^26\.[34](\.\d+)?(-(pre|rc)-?\d+)?$/.test(v ?? '');
+/** The older releases the Explorer generates exactly (demo/vanilla/version.js EXACT_LEGACY_VERSIONS; the same list as
+ *  src/data/versions.ts EXACT_VERSIONS): a save from one of them opens in its own version. */
+const OLDER = ['26.2', '26.1.2', '26.1.1', '26.1', '1.21.11', '1.21.10', '1.21.9', '1.21.8', '1.21.7', '1.21.6', '1.21.5', '1.21.4', '1.21.3',
+  '1.21.2', '1.21.1', '1.21', '1.20.6', '1.20.5', '1.20.4', '1.20.3', '1.20.2', '1.20.1', '1.20'];
+/** The versions whose worlds the Explorer generates exactly: a save from another is shown as the version in use makes its seed. */
+const exactVersion = v => /^26\.[34](\.\d+)?(-(pre|rc)-?\d+)?$/.test(v ?? '') || OLDER.includes(v);
 const major = v => /^26\.[34]/.exec(v ?? '')?.[0] ?? null;
 
 let save = null;   // what was read: save.js readSave()
@@ -55,7 +59,9 @@ async function open(s, from) {
     const params = new URLSearchParams(location.hash.slice(1));
     // the version: the save's own when the Explorer generates it (else the one in use, with a word about it)
     const curVersion = params.get('version') ?? 'release';
-    const sameGen = exactVersion(s.version) && major(s.version) === a.genVersion && (curVersion === s.version || /^(release|snapshot)$/.test(curVersion));
+    // (an older release is the same world only when it's the version already open: "release" is 26.x)
+    const sameGen = exactVersion(s.version) && (curVersion === s.version
+        || (!!major(s.version) && major(s.version) === a.genVersion && /^(release|snapshot)$/.test(curVersion)));
     const version = !exactVersion(s.version) || sameGen ? null : s.version;
     // the world type, when it's one the Explorer makes
     const type = TYPES[s.worldType] ? s.worldType : 'normal', biome = type === 'single_biome' ? s.biome.replace(/^minecraft:/, '') : null;
@@ -100,7 +106,7 @@ function show(s, open = true) {
     if (s.version) words.push(s.version);
     if (s.worldType !== 'normal' && TYPES[s.worldType]) words.push(TYPES[s.worldType] + (s.biome ? ` (${label(s.biome)})` : ''));
     let text = words.join(' · ') + '.';
-    if (s.version && !exactVersion(s.version)) text += ` The Explorer generates 26.3 and 26.4 worlds, so the map shows this seed as 26.x makes it: it won't match a world saved in ${s.version}.`;
+    if (s.version && !exactVersion(s.version)) text += ` The Explorer generates worlds exactly for every release from 1.20 to 26.4, so the map shows this seed as ${app()?.genVersion ?? 'the version in use'} makes it: it won't match a world saved in ${s.version}.`;
     if (!s.players.length) text += ' No players have joined it yet.';
     for (const w of s.warnings) text += ' ' + w;
     if (s.worldType === 'flat' && s.flat) text += ` Its Superflat string (also under View, World type): ${flatString(s.flat)}`;

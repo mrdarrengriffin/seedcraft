@@ -151,7 +151,7 @@ function updateExact() {
     const el = $('genStatus');
     if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${typeName(genPack)} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)'
-        : standInFor ? `Stand-in world: exact generation covers 26.3 and 26.4 so far, not ${standInFor}`
+        : standInFor ? `Stand-in world: exact generation covers every release from 1.20 to 26.4, not ${standInFor}`
         : 'Approximate generator (load the game data for the real world)';
 }
 let standInFor = null;   // the game version whose data is loaded but isn't generated exactly (install)
@@ -892,7 +892,7 @@ function compileOffThread(src, opts, wg) {
 }
 async function install(src, label, {fresh = false} = {}) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
-    // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
+    // the exact generator ports 26.3 and 26.4, and the older releases back to 1.20 (legacy/): other versions' data (unknown density function or feature types) get the approximate one
     const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json, {legacy: true}) : null;
     if (unsupported) console.info('exact generator: unsupported', unsupported, '- approximate world for', label);
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
@@ -932,7 +932,7 @@ async function install(src, label, {fresh = false} = {}) {
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
         (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
-    if (src.files && !wg && !params.has('approx')) { standInFor = label.replace(/^Minecraft /, '').replace(/ \(.*$/, ''); updateExact(); $('dataStatus').textContent = `Exact world generation covers Minecraft 26.3 and 26.4 so far: this is a stand-in world, built from ${standInFor}'s own blocks. ` + $('dataStatus').textContent; }
+    if (src.files && !wg && !params.has('approx')) { standInFor = label.replace(/^Minecraft /, '').replace(/ \(.*$/, ''); updateExact(); $('dataStatus').textContent = `Exact world generation covers every Minecraft release from 1.20 to 26.4: this is a stand-in world, built from ${standInFor}'s own blocks. ` + $('dataStatus').textContent; }
     else standInFor = null;
     document.body.classList.toggle('has-structures', structuresOn);
     // the UI (ui.js) takes its GUI sprites and font from the same files, and redraws its structure list
