@@ -2672,8 +2672,9 @@ function drawChunkBorders3D(c) {
     // starburst; fly has no fade (uNear below zero)
     const near = fly ? [-2, -1] : [cam.dist * 0.3, cam.dist * 0.7];
     // in 3D the walls are strongest by the ground at the view's centre and fainter higher up, so where they meet the terrain
-    // stands out (and the posts don't read as a starburst); in fly they're even all the way up
-    const high = (lo, f) => fly ? [1e5, 2e5, 1] : [ground + lo, ground + 120, f];
+    // stands out (and the posts don't read as a starburst); in fly they're even all the way up. Full strength for `lo` blocks
+    // over the ground, then easing to `f` at the top of the world (#137: by ground + 120 they had looked cut short)
+    const high = (lo, f) => fly ? [1e5, 2e5, 1] : [ground + lo, Math.max(yMax, ground + 120), f];
     const shift = [borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]];
     const hasDepth = copyDepth();   // before anything of ours is drawn
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
@@ -2682,7 +2683,7 @@ function drawChunkBorders3D(c) {
     gl.useProgram(planeProg.p); gl.bindVertexArray(planeVao);
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
     gl.uniform1f(U.uFall, fly ? 64 : 120); gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8);
-    gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uCull, 0.015); gl.uniform1f(U.uGround, 0); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(8, 0.3));
+    gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uCull, 0.015); gl.uniform1f(U.uGround, 0); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(40, 0.4));
     // at most two walls on any pixel in 3D, one in fly (the nearest, as they're sorted): looking through many of them would
     // build up a haze
     gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.GREATER, fly ? 1 : 2, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
@@ -2708,7 +2709,7 @@ function drawChunkBorders3D(c) {
     gl.useProgram(wideProg.p); gl.bindVertexArray(wideVao);
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
     gl.uniform2f(U.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(U.uPx, devicePixelRatio || 1);
-    gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(16, 0.25));
+    gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(48, 0.45));
     const pass = (widen, edge, alpha) => { gl.uniform1f(U.uWiden, widen); gl.uniform4f(U.uEdge, ...edge); gl.uniform1f(U.uAlpha, alpha); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.lines); stats.calls++; };
     gl.disable(gl.DEPTH_TEST); pass(0, [0, 0, 0, 0], 0.2); gl.enable(gl.DEPTH_TEST);   // faint, through terrain
     pass(1.5, [0.04, 0.05, 0.08, 0.5], 1);   // each with a thin dark edge (0.75 px a side) so they read on snow, water and sky
