@@ -8,7 +8,7 @@ import {miniMap, type MapPoint} from './seed-finder-map';
 import {selectTab} from './mode-tabs';
 import {choiceAccordion} from './accordion';
 import {stepCard, drawSteps} from './steps';
-import {itemIcons} from './item-icons';
+import {itemIcons, standInIcon} from './item-icons';
 import {combo, type ComboOption} from './combo';
 
 const load = (u: string) => import(/* @vite-ignore */ u);
@@ -122,16 +122,23 @@ export function startMySeed() {
     let lastEstimate: Estimate | null = null;
     // ---- the chest step's items: every item a container's loot table can give, from the game version's own tables (read once
     // a chain has a chest step: src/lib/my-seed.ts lootCatalog, demo/loot-catalog.js)
-    let cat: Catalog | null = null, catFor = '', catNote = '';
+    let cat: Catalog | null = null, catFor = '', catNote = '', catWait = 2000;
     async function needCatalog() {
         if (!chain.steps.some(s => s.k === 'loot')) return;
         const v = await versionId().catch(() => '');
-        if (!v || v === catFor) return;
+        if (!v || v === catFor || catFor === v + ' failed') return;   // (after a failure: the timer below asks again)
         catFor = v; cat = null;
         if (!lootWorks(v)) { catNote = 'Chest loot works on 1.21 and later: pick a newer version.'; renderSteps(); return; }
         catNote = 'Reading the game\'s loot tables…'; renderSteps();
-        try { const c = await lootCatalog(v); if (catFor === v) { cat = c; catNote = ''; renderSteps(); scheduleEstimate(); } }
-        catch (e) { if (catFor === v) { catFor = ''; catNote = `The loot tables couldn't be read (${e instanceof Error ? e.message : 'error'}).`; renderSteps(); } }
+        try { const c = await lootCatalog(v); if (catFor === v) { cat = c; catNote = ''; catWait = 2000; renderSteps(); scheduleEstimate(); } }
+        catch (e) {
+            if (catFor !== v) return;
+            // asked again after a pause that grows, not straight away: drawing the steps asks for the tables, so an immediate
+            // retry kept the page asking Mojang hundreds of times a second while it couldn't be reached
+            catFor = v + ' failed'; catNote = `The loot tables couldn't be read (${e instanceof Error ? e.message : 'error'}). Trying again shortly…`; renderSteps();
+            setTimeout(() => { if (catFor === v + ' failed') { catFor = ''; needCatalog(); } }, catWait);
+            catWait = Math.min(catWait * 2, 30000);
+        }
     }
     const GROUPS: [string, RegExp][] = [
         ['Tools and weapons', /_(sword|axe|pickaxe|shovel|hoe)$|^(bow|crossbow|trident|mace|shield|fishing_rod|shears|flint_and_steel|carrot_on_a_stick|brush|spyglass|compass|clock|lead)$/],
@@ -157,7 +164,12 @@ export function startMySeed() {
         };
         return [combo({id: idOf('item'), label: 'Item', value: item, options, placeholder: cat ? `${ids().length} items: type to narrow` : 'Loading the items…',
             onPick: v => set({s: v, v: undefined, n: undefined, w: undefined}),
-            icons: values => itemIcons(values.map(v => 'minecraft:' + v)).then(got => Object.fromEntries(Object.entries(got).map(([k, u]) => [k.replace('minecraft:', ''), u])))})];
+            icons: (values, some) => {
+                // streamed in as they arrive, misses asked again; an item still without one gets a stand-in, never a blank
+                const strip = (got: Record<string, string>) => Object.fromEntries(Object.entries(got).map(([k, u]) => [k.replace('minecraft:', ''), u]));
+                return itemIcons(values.map(v => 'minecraft:' + v), some && (got => some(strip(got))))
+                    .then(got => { const out = strip(got); for (const v of values) out[v] ||= standInIcon(); return out; });
+            }})];
     }
     /** Enchanted or not (and which enchantment, and how high) for an item a table can enchant. */
     function enchFields(s: Step, set: (p: Partial<Step>) => void) {

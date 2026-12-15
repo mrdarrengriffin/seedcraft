@@ -15,7 +15,8 @@
 //   4. otherwise the drawn icons stay.
 // Mojang's files never pass through the service worker (other origin) and are never cached by HTTP (cache: 'no-store').
 //
-//   loadGameIcons(paths) → Promise<{path: objectURL}>          paintGameIcons(root?) → Promise<{path: objectURL}>
+//   loadGameIcons(paths, onSome?) → Promise<{path: objectURL}>  paintGameIcons(root?) → Promise<{path: objectURL}>
+//   gameIconUrl(path), gameIconMissing(path)  (synchronous: this page has it / the jar has no such texture)
 //   rememberIcons(files)  (the Explorer: a Map of jar paths → bytes)
 //   loadGameFiles(paths) → Promise<Map(full jar path → bytes)>  (other files, e.g. the font's JSON: INDEX.files, same sources)
 // window fires 'game-icons' ({detail: {icons, source, ms}}) each time icons are painted.
@@ -98,13 +99,19 @@ async function iconsFrom(getBytes, paths) {
 }
 
 // ---- Mojang ---------------------------------------------------------------------------------------------------------------
-const range = (url, a, b) => fetch(url, {headers: {Range: `bytes=${a}-${b - 1}`}, cache: 'no-store'}).then(async r => {
+/** A range read gives up after this long, so one stalled request can't keep every icon waiting on it for the whole visit
+ *  (the caller asks again for what's missing). */
+const RANGE_TIMEOUT = 15000;
+const range = (url, a, b) => fetch(url, {headers: {Range: `bytes=${a}-${b - 1}`}, cache: 'no-store', signal: AbortSignal.timeout?.(RANGE_TIMEOUT)}).then(async r => {
     if (r.status !== 206) throw new Error(`Mojang range read failed (HTTP ${r.status})`);
     return new Uint8Array(await r.arrayBuffer());
 });
-/** Mojang's version manifest, once per page (the landing page's "Latest" line shares its request: globalThis.__scManifest). */
+/** Mojang's version manifest, once per page (the landing page's "Latest" line shares its request: globalThis.__scManifest).
+ *  A failed read isn't kept: the next call asks again (one dropped request used to leave icons blank for the rest of the visit). */
 let manifestP = null;
-const manifest = () => manifestP ??= (globalThis.__scManifest ?? fetch(MANIFEST, {cache: 'no-cache'}).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))));
+const manifest = () => manifestP ??= Promise.resolve(globalThis.__scManifest ?? fetch(MANIFEST, {cache: 'no-cache'}).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+    .then(m => m ?? Promise.reject(new Error('No manifest')))
+    .catch(e => { manifestP = null; globalThis.__scManifest = null; throw e; });
 /** The latest release's client jar: {sha1, size, url}. Index-named when the manifest's release entry is the very version file
  *  the index was made from (content-addressed by its SHA-1, so it names the same jar): one request, not two. */
 async function latestJar() {
@@ -114,8 +121,10 @@ async function latestJar() {
     const c = (await (await fetch(v.url, {cache: 'no-cache'})).json()).downloads.client;
     return TEST === 'mismatch' ? {...c, sha1: c.sha1 + '-forced-mismatch'} : c;
 }
-/** Read entries [{path, off, hdr (null: unknown), csize, size, method}] with as few requests as the gaps allow. → Map(path → bytes) */
-async function readEntries(url, entries) {
+/** Read entries [{path, off, hdr (null: unknown), csize, size, method}] with as few requests as the gaps allow. → Map(path → bytes)
+ *  onGroup(files) as each request lands. A request that fails leaves its entries out (the caller can ask again for them); it
+ *  throws only when every request fails. */
+async function readEntries(url, entries, onGroup) {
     entries = [...entries].sort((a, b) => a.off - b.off);
     let groups = entries.map(e => ({start: e.off, end: e.off + (e.hdr ?? 30 + 256 + e.path.length) + e.csize, items: [e]}));
     while (groups.length > MAX_REQUESTS) {   // merge the two neighbours with the smallest gap
@@ -125,16 +134,23 @@ async function readEntries(url, entries) {
         groups.splice(best, 2, {start: a.start, end: Math.max(a.end, b.end), items: [...a.items, ...b.items]});
     }
     const out = new Map();
+    let failed = 0, error = null;
     await Promise.all(groups.map(async g => {
-        const buf = await range(url, g.start, g.end), dv = new DataView(buf.buffer, buf.byteOffset);
-        for (const e of g.items) {
-            const at = e.off - g.start;
-            if (dv.getUint32(at, true) !== 0x04034b50) throw new Error('Bad local header for ' + e.path);
-            const start = at + 30 + dv.getUint16(at + 26, true) + dv.getUint16(at + 28, true), data = buf.subarray(start, start + e.csize);
-            if (data.length < e.csize) continue;
-            out.set(e.path, e.method === 8 ? inflateRawSync(data, e.size) : data.slice());
-        }
+        try {
+            const buf = await range(url, g.start, g.end), dv = new DataView(buf.buffer, buf.byteOffset), mine = new Map();
+            for (const e of g.items) {
+                const at = e.off - g.start;
+                if (dv.getUint32(at, true) !== 0x04034b50) throw new Error('Bad local header for ' + e.path);
+                const start = at + 30 + dv.getUint16(at + 26, true) + dv.getUint16(at + 28, true), data = buf.subarray(start, start + e.csize);
+                if (data.length < e.csize) continue;
+                mine.set(e.path, e.method === 8 ? inflateRawSync(data, e.size) : data.slice());
+            }
+            for (const [p, b] of mine) out.set(p, b);
+            if (onGroup && mine.size) await onGroup(mine);
+        } catch (e) { failed++; error ??= e; }
     }));
+    if (failed && failed === groups.length) throw error;
+    if (failed) console.warn(`game icons: ${failed} of ${groups.length} Mojang reads failed`, error);
     return {files: out, requests: groups.length, bytes: groups.reduce((s, g) => s + g.end - g.start, 0)};
 }
 /** A jar's table of contents (the end-of-central-directory record, then the directory itself: ~3.5 MB for 26.x). */
@@ -162,7 +178,10 @@ let tocP = null;   // one table of contents per page
  *  if the manifest then names a newer release, they're replaced from it, and only checked icons are kept in the cache.
  *  false: nothing shows until the check is done. */
 const SHOW_BEFORE_CHECK = true;
-async function fromMojang(paths, onEarly) {
+/** Textures the current jar doesn't have (from its table of contents): asking again for them would never help. */
+const absent = new Set();
+/** onEarly(blobs): the index's textures before the manifest is checked; onGroup(blobs): checked textures as each read lands. */
+async function fromMojang(paths, onEarly, onGroup) {
     const indexed = paths.filter(p => INDEX.entries[p]);
     // the index's bytes, fetched while the manifest is checked (the jar's URL names its content, so they're right for that jar)
     const spec = indexed.length ? readEntries(INDEX.url, indexed.map(p => { const [off, hdr, csize, size, method] = INDEX.entries[p]; return {path: p, off, hdr, csize, size, method}; })) : null;
@@ -172,13 +191,17 @@ async function fromMojang(paths, onEarly) {
     const jar = await latestJar();
     checked = jar.sha1 === INDEX.sha1 ? 'same' : 'other';
     let files = new Map(), how = 'index';
-    if (jar.sha1 === INDEX.sha1 && spec) files = (await spec).files;
+    if (jar.sha1 === INDEX.sha1 && spec) files = await spec.then(r => r.files, () => new Map());   // (failed reads: from the jar below)
     const rest = paths.filter(p => !files.has(p));
-    if (rest.length) {   // a newer release than the index, or textures it doesn't list: the jar's table of contents first
+    if (rest.length) {   // a newer release than the index, or textures it doesn't list (or reads that failed): the jar's table of contents first
         how = files.size ? 'index+toc' : 'toc';
-        const toc = await (tocP ??= listJar(jar).catch(e => { tocP = null; throw e; }));
-        const got = await readEntries(jar.url, rest.filter(p => toc.has(T + p + '.png')).map(p => ({path: p, ...toc.get(T + p + '.png')})));
-        for (const [p, b] of got.files) files.set(p, b);
+        try {
+            const toc = await (tocP ??= listJar(jar).catch(e => { tocP = null; throw e; }));
+            for (const p of rest) if (!toc.has(T + p + '.png')) absent.add(p);
+            const got = await readEntries(jar.url, rest.filter(p => toc.has(T + p + '.png')).map(p => ({path: p, ...toc.get(T + p + '.png')})),
+                onGroup && (async g => onGroup(await iconsFrom(p => g.get(p), [...g.keys()]))));
+            for (const [p, b] of got.files) files.set(p, b);
+        } catch (e) { if (!files.size) throw e; console.warn('game icons: Mojang', e); }   // keep what the index gave
     }
     return {blobs: await iconsFrom(p => files.get(p), paths), how, sha1: jar.sha1};
 }
@@ -199,12 +222,14 @@ function paintPage(info) {
 const result = paths => Object.fromEntries(paths.filter(p => urls.has(p)).map(p => [p, urls.get(p)]));
 
 /** The game's textures for `paths` ('item/spyglass', 'block/…', 'entity/player/wide/steve'), as object URLs; those it can't get
- *  are left out (show the drawn icon). Resolves with {path: url}. */
-export async function loadGameIcons(paths) {
+ *  are left out (show the drawn icon). Resolves with {path: url}. onSome({path: url}) hands over icons as they arrive (from the
+ *  caches, then each read from Mojang), for a long list that shouldn't wait for its slowest part; those URLs stay valid. */
+export async function loadGameIcons(paths, onSome) {
     paths = [...new Set(paths)].filter(p => typeof p === 'string' && /^[a-z0-9_/]+$/.test(p));
     if (TEST === 'off' || !paths.length) return result(paths);
     const want = paths.filter(p => !urls.has(p) && !pending.has(p));
     if (want.length) {
+        const some = list => { if (!onSome) return; const r = result(list); if (Object.keys(r).length) try { onSome(r); } catch { /* the caller's */ } };
         const job = (async () => {
             const t0 = performance.now();
             mark('start');
@@ -220,11 +245,14 @@ export async function loadGameIcons(paths) {
                         left = left.filter(p => !urls.has(p));
                     }
                 }
+                if (left.length < want.length) some(want);
             }
             if (left.length && typeof fetch === 'function') {
+                const streamed = new Set();   // checked textures already handed over: kept as they are (their URLs are in use)
                 try {
-                    const {blobs, how, sha1} = await fromMojang(left, b => { publish(b); mark('shown'); paintPage({source: 'mojang-index-unchecked', ms: Math.round(performance.now() - t0)}); });
-                    storeIcons(blobs, sha1); publish(blobs, how !== 'index'); source = 'mojang-' + how;
+                    const {blobs, how, sha1} = await fromMojang(left, b => { publish(b); mark('shown'); paintPage({source: 'mojang-index-unchecked', ms: Math.round(performance.now() - t0)}); },
+                        b => { publish(b, true); for (const p of b.keys()) streamed.add(p); some([...b.keys()]); });
+                    storeIcons(blobs, sha1); publish(new Map([...blobs].filter(([p]) => !streamed.has(p))), how !== 'index'); source = 'mojang-' + how;
                 } catch (e) { console.warn('game icons: Mojang', e); source = 'drawn'; }
             }
             mark('done');
@@ -263,6 +291,8 @@ function paint(imgs, icons) {
 }
 /** The game texture's URL if this page already has it (synchronous; null otherwise). */
 export const gameIconUrl = path => urls.get(path) ?? null;
+/** True when the latest release's jar is known not to have this texture (asking again won't find it). */
+export const gameIconMissing = path => absent.has(path);
 
 /** The Explorer, whenever it has game files (a Map of jar paths → bytes): the site's icons from them, painted now and kept in
  *  the icon cache for every other page. */

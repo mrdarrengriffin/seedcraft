@@ -23,7 +23,8 @@ export interface ComboOption { value: string; label: string; group?: string; det
 export interface ComboSpec {
     id: string; label: string; value?: string; options: () => ComboOption[]; onPick?: (value: string) => void;
     /** Icons for some options: their values → image URLs (drawn when they arrive; options without one get none). A long list
-     *  can hand over what it has so far with some(got), drawn at once. */
+     *  can hand over what it has so far with some(got), drawn at once; it should also retry what fails and give a stand-in
+     *  for what has no icon (src/lib/item-icons.ts itemIcons, standInIcon), as the list asks once per value. */
     icons?: (values: string[], some?: (got: Record<string, string>) => void) => Promise<Record<string, string>>;
     placeholder?: string;
     /** Several choices: values, shown as removable chips; onChange after each change. */
@@ -85,7 +86,8 @@ export function combo(spec: ComboSpec): HTMLElement & {refresh: () => void} {
             if (multi) { if (spec.values!.some(v => g[v])) drawChips(); }   // (never the box: the visitor may be typing)
             else if (g[spec.value!]) showChoice();
         };
-        spec.icons(need, got).then(got).catch(() => {});
+        // (if the whole call fails, the ones it didn't bring are asked for again when the list is next drawn)
+        spec.icons(need, got).then(got).catch(() => { for (const v of need) if (iconOf.get(v) === '') iconOf.delete(v); });
     };
     function render() {
         const q = typed ? input.value.trim().toLowerCase() : '';
