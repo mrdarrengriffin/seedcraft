@@ -123,6 +123,10 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
     the percentage in the title; `busy(title)` for work that can't know its length (a sliding chunk, still under reduced
     motion). Leave out steps already done (cached data). `role="progressbar"` with `aria-valuetext`; `createProgress()` for
     markup a page draws.
+  - `src/lib/combo.ts` `combo()`: a searchable dropdown for one of many options (more than a dozen) in a form a script builds:
+    a `.field` showing the choice and its icon; a click, tap, ↓ or typing opens its list (grouped, icons, narrowed as you
+    type), ↑/↓/Home/End move, Enter picks, Escape closes; a WAI-ARIA 1.2 combobox with a listbox, as the top bar's search
+    (`HeaderSearch.astro`). Short lists stay a plain `<select>`.
 
 ### Cloudflare Worker (`worker/`)
 
@@ -266,7 +270,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
 | `src/layouts/Site.astro` | Shared head, top bar (`src/components/SiteBar.astro`, which the Explorer shares), footer |
 | `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
-| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress bar |
+| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro`, `src/lib/combo.ts` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress bar, searchable dropdown |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
 | `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
 | `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |

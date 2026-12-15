@@ -1,13 +1,15 @@
 // src/lib/my-seed-page.ts — the Seed finder page's "Search my seed" mode (#10): the switch between the two modes, the chain
 // editor (a start and steps), the estimate bar, and the places found (src/lib/my-seed.ts searches). State in the link:
 // #mode=my&seed=<seed>&c=<chain>&v=<version>. The other mode keeps its own link while this one is closed.
-import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, SLIME_RANGE, FINDS, SPAWNER_MOBS, FIND_MAX, ORES, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
+import {ChainSearch, PRESETS, CLUSTERS, VARIANTS, SLIME_RANGE, FINDS, SPAWNER_MOBS, FIND_MAX, ORES, POPULAR_ITEMS, lootCatalog, lootDim, lootWords, lootSources, lootWorks, neverIn, itemName, enchName, structureName, tableStructure, type Catalog, encodeChain, decodeChain, type Chain, type Step, type Found, type Estimate} from './my-seed';
 import {loadParseSeed} from './engine';
 import {track} from './track';
 import {miniMap, type MapPoint} from './seed-finder-map';
 import {selectTab} from './mode-tabs';
 import {choiceAccordion} from './accordion';
 import {stepCard, drawSteps} from './steps';
+import {itemIcons} from './item-icons';
+import {combo, type ComboOption} from './combo';
 
 const load = (u: string) => import(/* @vite-ignore */ u);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -118,6 +120,68 @@ export function startMySeed() {
     // which step cards are open: kept in step order; a chain from a preset or the link opens them all when it's short
     let open: boolean[] = chain.steps.map(() => chain.steps.length <= 2);
     let lastEstimate: Estimate | null = null;
+    // ---- the chest step's items: every item a container's loot table can give, from the game version's own tables (read once
+    // a chain has a chest step: src/lib/my-seed.ts lootCatalog, demo/loot-catalog.js)
+    let cat: Catalog | null = null, catFor = '', catNote = '';
+    async function needCatalog() {
+        if (!chain.steps.some(s => s.k === 'loot')) return;
+        const v = await versionId().catch(() => '');
+        if (!v || v === catFor) return;
+        catFor = v; cat = null;
+        if (!lootWorks(v)) { catNote = 'Chest loot works on 1.21 and later: pick a newer version.'; renderSteps(); return; }
+        catNote = 'Reading the game\'s loot tables…'; renderSteps();
+        try { const c = await lootCatalog(v); if (catFor === v) { cat = c; catNote = ''; renderSteps(); scheduleEstimate(); } }
+        catch (e) { if (catFor === v) { catFor = ''; catNote = `The loot tables couldn't be read (${e instanceof Error ? e.message : 'error'}).`; renderSteps(); } }
+    }
+    const GROUPS: [string, RegExp][] = [
+        ['Tools and weapons', /_(sword|axe|pickaxe|shovel|hoe)$|^(bow|crossbow|trident|mace|shield|fishing_rod|shears|flint_and_steel|carrot_on_a_stick|brush|spyglass|compass|clock|lead)$/],
+        ['Armour', /_(helmet|chestplate|leggings|boots)$|horse_armor$|^(elytra|saddle)$/],
+        ['Books and enchanting', /book|experience_bottle|lapis_lazuli$/],
+        ['Ores, ingots and gems', /ingot$|nugget$|^(diamond|emerald|coal|redstone|quartz|amethyst_shard|echo_shard|ancient_debris|netherite_scrap|heart_of_the_sea)$|^raw_/],
+        ['Smithing templates', /smithing_template$/],
+        ['Music discs and horns', /music_disc|disc_fragment|goat_horn/],
+        ['Food', /apple$|bread|carrot$|potato$|beetroot|melon|pumpkin_pie|cookie|stew$|cod$|salmon$|beef$|porkchop$|chicken$|mutton$|rabbit$|berries$|cake$|honey|wheat$|^kelp|dried_kelp|^sugar$|egg$/],
+    ];
+    const groupOf = (id: string) => GROUPS.find(([, re]) => re.test(id))?.[0] ?? 'Blocks and everything else';
+    /** The item picker: one searchable dropdown (src/lib/combo.ts), its list in groups with the quick picks first, each item
+     *  with its icon; typing narrows it. */
+    function itemFields(s: Step, set: (p: Partial<Step>) => void) {
+        const item = s.s ?? 'enchanted_golden_apple';
+        const ids = () => cat ? cat.items().filter(x => x.tables.some(t => tableStructure(t))).map(x => x.id.replace('minecraft:', '')) : [...new Set([...POPULAR_ITEMS, item])];
+        const cap = (id: string) => itemName(id)[0].toUpperCase() + itemName(id).slice(1);
+        const options = (): ComboOption[] => {
+            const all = ids(), popular = POPULAR_ITEMS.filter(id => all.includes(id)), rest = all.filter(id => !popular.includes(id)).sort((a, b) => itemName(a).localeCompare(itemName(b)));
+            const order = [...GROUPS.map(g => g[0]), 'Blocks and everything else'];
+            return [...popular.map(id => ({value: id, label: cap(id), group: 'Popular'})),
+                ...rest.map(id => ({value: id, label: cap(id), group: groupOf(id)})).sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))];
+        };
+        return [combo({id: idOf('item'), label: 'Item', value: item, options, placeholder: cat ? `${ids().length} items: type to narrow` : 'Loading the items…',
+            onPick: v => set({s: v, v: undefined, n: undefined, w: undefined}),
+            icons: values => itemIcons(values.map(v => 'minecraft:' + v)).then(got => Object.fromEntries(Object.entries(got).map(([k, u]) => [k.replace('minecraft:', ''), u])))})];
+    }
+    /** Enchanted or not (and which enchantment, and how high) for an item a table can enchant. */
+    function enchFields(s: Step, set: (p: Partial<Step>) => void) {
+        const item = s.s ?? 'enchanted_golden_apple', info = cat?.items().find(x => x.id === 'minecraft:' + item);
+        if (!info?.ench.size) return [];
+        const book = item === 'enchanted_book', ench = [...info.ench].map(e => e.replace('minecraft:', '')).sort((a, b) => enchName(a).localeCompare(enchName(b)));
+        const max = s.v && s.v !== '*' ? cat!.maxLevel(s.v) : 1;
+        const opts: [string, string][] = [['', book ? 'Any enchantment' : 'Enchanted or not'], ...(book ? [] : [['*', 'Enchanted (any)'] as [string, string]]), ...ench.map(e => [e, enchName(e)] as [string, string])];
+        const pickE = (v: string) => set({v: v || undefined, n: undefined});
+        return [
+            // a long list (an enchanted book's) is a searchable dropdown too; a short one stays a plain select
+            opts.length > 12 ? combo({id: idOf('enchantment'), label: 'Enchantment', value: s.v ?? '', onPick: pickE,
+                options: () => opts.map(([value, label], k) => ({value, label, group: k < (book ? 1 : 2) ? 'Any' : 'Enchantments'}))}) : select(opts, s.v ?? '', pickE, 'Enchantment'),
+            max > 1 ? select([['1', 'Any level'], ...Array.from({length: max - 1}, (_, k) => [String(k + 2), `${['', 'I', 'II', 'III', 'IV', 'V'][k + 2] ?? k + 2} or better`] as [string, string])],
+                String(s.n ?? 1), v => set({n: +v > 1 ? +v : undefined}), 'Level') : null,
+        ];
+    }
+    /** Which structures' containers can hold it, and whether the step before's can't. */
+    function lootNote(s: Step, i: number) {
+        if (!cat) return h('p', {class: 'note full', text: catNote});
+        const src = lootSources(cat, s.s ?? 'enchanted_golden_apple', s.v).map(([k]) => structureName(k, true));
+        const a = chain.steps[typeof s.f === 'number' ? s.f : i - 1], never = a?.k === 'structure' ? neverIn(cat, s, a.s!) : null;
+        return h('p', {class: never ? 'note warn full' : 'note full', text: never ? never + '. Pick one of those as the step before.' : src.length ? `Found in: ${src.join(', ')}.` : 'No structure\'s containers hold that.'});
+    }
     /** A step in words, for its card's heading: "A village within 1,500 blocks of the start". */
     const article = (t: string) => (/^[aeiou]/i.test(t) ? 'An ' : 'A ') + t;
     function stepWords(s: Step, i: number) {
@@ -129,10 +193,11 @@ export function startMySeed() {
             : s.k === 'find' ? article((FINDS[s.s ?? 'dungeon']?.label ?? 'find').toLowerCase())
                 + (!s.v ? '' : (s.s ?? 'dungeon') === 'dungeon' ? ` with a ${SPAWNER_MOBS[s.v]?.label.toLowerCase()} spawner` : ` (${FINDS[s.s!]?.kinds?.[s.v]?.label.toLowerCase() ?? s.v})`)
             : s.k === 'ore' ? (ORES[s.s ?? 'diamond']?.label ?? 'Ore') + ((s.n ?? 1) > 1 ? ` (a vein of ${s.n} or more)` : '')
+            : s.k === 'loot' ? `A chest with ${lootWords(s)}`
             : (S ? article(S.label.toLowerCase()) : 'A structure') + (s.v ? ` (${VARIANTS[s.s!]?.find(v => v.key === s.v)?.label.toLowerCase() ?? s.v})` : '');
         const from = s.f === undefined ? (i ? `step ${i}` : 'the start') : s.f === 'start' ? 'the start' : typeof s.f === 'number' ? `step ${s.f + 1}`
             : s.f === 's' ? 'the world spawn' : s.f === 'o' ? '0, 0' : `${s.f[0]}, ${s.f[1]}`;
-        return `${what} within ${nf.format(s.r)} blocks${s.k === 'ore' && ORES[s.s ?? 'diamond']?.dim === 'nether' ? ' (in the Nether)' : ''} of ${from}`;
+        return `${what} within ${nf.format(s.r)} blocks${(s.k === 'ore' && ORES[s.s ?? 'diamond']?.dim === 'nether') || (s.k === 'loot' && lootDim(s, cat) === 'nether') ? ' (in the Nether)' : ''} of ${from}`;
     }
     // the chain's cards (src/components/Steps.astro, src/lib/steps.ts)
     function renderSteps() {
@@ -151,6 +216,7 @@ export function startMySeed() {
                             ? select(Object.entries(FINDS).map(([k, f]) => [k, f.label]), s.s ?? 'dungeon', v => set({s: v, v: undefined}), 'Find')
                         : s.k === 'ore'
                             ? select(Object.entries(ORES).map(([k, o]) => [k, o.label + (o.dim === 'nether' ? ' (Nether)' : '')]), s.s ?? 'diamond', v => set({s: v, n: (ORES[v]?.veins[(s.n ?? 1) - 1] ?? 0) > 0 ? s.n : 1}), 'Block')
+                        : s.k === 'loot' ? null
                         : s.k === 'height'
                             ? select([['above', 'At or above a height'], ['below', 'At or below a height'], ['island', 'An island']],
                                 s.m ?? 'above', v => set({m: v as Step['m'], y: v === 'island' ? undefined : s.y ?? (v === 'below' ? 40 : 150)}), 'Ground')
@@ -167,18 +233,22 @@ export function startMySeed() {
                 : s.k === 'find' && FINDS[s.s ?? 'dungeon']?.kinds
                     ? select([['', 'Any'], ...Object.entries(FINDS[s.s ?? 'dungeon'].kinds!).map(([k, m]) => [k, m.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), FINDS[s.s ?? 'dungeon'].kindLabel ?? 'Kind')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
+            // a chest step: where it looks (its item's dimension unless picked)
+            const where = s.k === 'loot' ? [...itemFields(s, set), ...enchFields(s, set),
+                select([['', `Usual (${lootDim({...s, w: undefined}, cat) === 'nether' ? 'Nether' : 'Overworld'})`], ['overworld', 'The Overworld'], ['nether', 'The Nether']], s.w ?? '', v => set({w: (v || undefined) as Step['w']}), 'In')] : null;
+            const lootInfo = s.k === 'loot' ? lootNote(s, i) : null;
             // the distance: typing changes the chain (and the estimate) without rebuilding the editor; leaving the box tidies it
             const r = h('label', {class: 'field', for: idOf('within')}, h('span', {class: 'label', text: 'Within (blocks)'}),
-                h('input', {id: idOf('within'), type: 'number', min: 0, max: s.k === 'find' || s.k === 'ore' ? FIND_MAX : 30000, step: s.k === 'find' || s.k === 'ore' ? 10 : 50, value: s.r,
+                h('input', {id: idOf('within'), type: 'number', min: 0, max: s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? FIND_MAX : 30000, step: s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? 10 : 50, value: s.r,
                     oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (+v >= 16) { s.r = clampR(v); say(); changed(); } },
                     onchange: (e: Event) => set({r: clampR((e.target as HTMLInputElement).value)})}));
             // what the distance is measured from: the step before (relative), an earlier step, the start, or a fixed place (absolute)
             const fromVal = s.f === undefined ? '' : typeof s.f === 'number' ? 'n' + s.f : Array.isArray(s.f) ? 'p' : s.f;
             // (a slower step only near an earlier step)
             const from = select([['', i ? `Step ${i} (the step before)` : 'The start'],
-                ...(i && s.k !== 'find' && s.k !== 'ore' ? [['start', 'The start'] as [string, string]] : []),
+                ...(i && s.k !== 'find' && s.k !== 'ore' && s.k !== 'loot' ? [['start', 'The start'] as [string, string]] : []),
                 ...Array.from({length: Math.max(0, i - 1)}, (_, k) => ['n' + k, `Step ${k + 1}`] as [string, string]),
-                ...(s.k === 'find' || s.k === 'ore' ? [] : [['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']] as [string, string][])], fromVal,
+                ...(s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? [] : [['s', 'The world spawn'], ['o', '0, 0'], ['p', 'A point…']] as [string, string][])], fromVal,
                 v => set({f: v === '' ? undefined : v[0] === 'n' ? +v.slice(1) : v === 'p' ? [0, 0] : v as 'start' | 's' | 'o'}), 'From');
             const pt = Array.isArray(s.f) ? h('label', {class: 'field', for: idOf('xz')}, h('span', {class: 'label', text: 'X, Z'}),
                 h('input', {id: idOf('xz'), type: 'text', value: s.f.join(', '), placeholder: 'e.g. 1200, -800',
@@ -189,13 +259,14 @@ export function startMySeed() {
             const card = stepCard({n: i + 1, words: stepWords(s, i), open: open[i] ?? true,
                 extra: [h('p', {class: 'est', 'data-est': i, 'aria-live': 'polite'})],
                 fields: [select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
-                    ...(i ? [['find', 'Dungeons, lakes… (slower)'], ['ore', 'Ores (slower)']] as [string, string][] : [])], s.k,
-                    v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined,
+                    ...(i ? [['find', 'Dungeons, lakes… (slower)'], ['ore', 'Ores (slower)'], ['loot', 'Chest loot (slower)']] as [string, string][] : [])], s.k,
+                    v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined, w: undefined,
                         ...(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields'} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4}
                             : v === 'slime' ? {k: 'slime', n: 1} : v === 'height' ? {k: 'height', m: 'above', y: 150}
                             : v === 'find' ? {k: 'find', s: 'dungeon', r: Math.min(s.r, 200), f: typeof s.f === 'number' ? s.f : undefined}
-                            : v === 'ore' ? {k: 'ore', s: 'diamond', n: 1, r: Math.min(s.r, 100), f: typeof s.f === 'number' ? s.f : undefined} : {k: 'structure', s: 'village'})}), 'Find'),
-                what, extra, r, from, pt],
+                            : v === 'ore' ? {k: 'ore', s: 'diamond', n: 1, r: Math.min(s.r, 100), f: typeof s.f === 'number' ? s.f : undefined}
+                            : v === 'loot' ? {k: 'loot', s: 'enchanted_golden_apple', w: undefined, r: Math.min(s.r, 150), f: typeof s.f === 'number' ? s.f : undefined} : {k: 'structure', s: 'village'})}), 'Find'),
+                what, extra, ...(where ?? []), r, from, pt, lootInfo],
                 remove: chain.steps.length > 1 ? {label: `Remove step ${i + 1}`, onClick: () => {
                     chain.steps.splice(i, 1); open.splice(i, 1);
                     for (const x of chain.steps) if (typeof x.f === 'number') x.f = x.f === i ? undefined : x.f > i ? x.f - 1 : x.f;
@@ -204,6 +275,7 @@ export function startMySeed() {
             return card.item;
         }), 'st-');
         $<HTMLButtonElement>('myAdd').disabled = chain.steps.length >= 8;
+        needCatalog();
         lastEstimate && stepNotes(lastEstimate);   // the notes the last estimate wrote, until the next one is in
     }
     $('myAdd').addEventListener('click', () => {
