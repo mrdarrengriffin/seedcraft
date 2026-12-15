@@ -5,7 +5,7 @@
 // /locate biome search and the patch flood fill); nothing here generates terrain.
 const load = (u: string) => import(/* @vite-ignore */ u);
 
-export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find' | 'ore';
+export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find' | 'ore' | 'loot';
 /** One step. structure: s (a src seed finder STRUCTURES key) and v (a variant: 'zombie', 'giant'); biome: b (a biome name);
  *  cluster: s and n (how many); slime: n slime chunks wholly within 128 blocks of one spot (1: a slime chunk); height: m, the
  *  terrain's top solid block at or above y ('above'), at or below y ('below'), or land with water all round ('island'); find
@@ -15,7 +15,7 @@ export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'fin
  *  earlier step's index (0 = step 1), or a fixed place: 's' the world spawn, 'o' 0, 0, [x, z] a point. So a chain can mix
  *  steps relative to each other with searches around fixed places. */
 export type From = 'start' | 's' | 'o' | number | [number, number];
-export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From; m?: 'above' | 'below' | 'island'; y?: number }
+export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From; m?: 'above' | 'below' | 'island'; y?: number; w?: 'overworld' | 'nether' }
 export type Start = 'o' | 's' | [number, number];
 export interface Chain { seed: string; start: Start; steps: Step[] }
 /** What a step found: the point the next step measures from, and what to show. block: a block's own place (Copy /tp goes to
@@ -68,6 +68,133 @@ export const ORES: Record<string, {label: string; dim: Dim; veins: number[]}> = 
     gold: {label: 'Gold ore', dim: 'overworld', veins: [4.006, 3.884, 3.753, 3.61, 3.115, 2.648, 1.73, 1.438]},
     lapis: {label: 'Lapis lazuli ore', dim: 'overworld', veins: [4.943, 4.786, 4.489, 4.047, 2.255, 1.392, 0.58, 0.469]},
 };
+/** Chest loot (a slower step: the loot tool's own engine, demo/loot-api.js, on every chest, barrel or chest minecart within
+ *  300 blocks of an earlier step, dungeons included): the items a step can ask for, and the dimension where they're found
+ *  (the step's `w` can say otherwise). perChunk: chests holding it a chunk, counted with the loot tool's scan around the
+ *  spawn of three seeds (26.3; filled in below from LOOT_RATES). */
+export const LOOT_ITEMS: Record<string, {label: string; dim?: Dim}> = {
+    enchanted_golden_apple: {label: 'Enchanted golden apple'},
+    golden_apple: {label: 'Golden apple'},
+    enchanted_book: {label: 'Enchanted book'},
+    diamond: {label: 'Diamond'},
+    emerald: {label: 'Emerald'},
+    name_tag: {label: 'Name tag'},
+    saddle: {label: 'Saddle'},
+    diamond_horse_armor: {label: 'Diamond horse armour'},
+    heart_of_the_sea: {label: 'Heart of the sea'},
+    echo_shard: {label: 'Echo shard'},
+    netherite_upgrade_smithing_template: {label: 'Netherite upgrade', dim: 'nether'},
+    netherite_ingot: {label: 'Netherite ingot', dim: 'nether'},
+    music_disc_pigstep: {label: 'Music disc (Pigstep)', dim: 'nether'},
+    snout_armor_trim_smithing_template: {label: 'Snout armour trim', dim: 'nether'},
+    rib_armor_trim_smithing_template: {label: 'Rib armour trim', dim: 'nether'},
+    coast_armor_trim_smithing_template: {label: 'Coast armour trim'},
+    dune_armor_trim_smithing_template: {label: 'Dune armour trim'},
+    eye_armor_trim_smithing_template: {label: 'Eye armour trim'},
+    sentry_armor_trim_smithing_template: {label: 'Sentry armour trim'},
+    silence_armor_trim_smithing_template: {label: 'Silence armour trim'},
+    vex_armor_trim_smithing_template: {label: 'Vex armour trim'},
+    ward_armor_trim_smithing_template: {label: 'Ward armour trim'},
+    wild_armor_trim_smithing_template: {label: 'Wild armour trim'},
+};
+/** Enchanted books a step can ask for: the enchantment (any level; the result says which). */
+export const BOOK_ENCHANTMENTS = ['mending', 'unbreaking', 'efficiency', 'fortune', 'silk_touch', 'looting', 'sharpness', 'protection', 'feather_falling',
+    'depth_strider', 'frost_walker', 'soul_speed', 'swift_sneak', 'respiration', 'aqua_affinity', 'thorns', 'power', 'infinity', 'riptide', 'channeling', 'density', 'breach', 'wind_burst'];
+/** A loot step's item as LOOT_RATES and LOOT_ODDS name it: 'diamond', 'enchanted_book', 'enchanted_book:mending'. */
+export const lootKey = (s: Step) => { const item = s.s ?? 'enchanted_golden_apple'; return item === 'enchanted_book' && s.v ? `${item}:${s.v}` : item; };
+/** Where a loot step searches: its `w`, else its item's dimension. */
+export const lootDim = (s: Step): Dim => s.w === 'nether' ? 'nether' : s.w === 'overworld' ? 'overworld' : LOOT_ITEMS[s.s ?? 'enchanted_golden_apple']?.dim ?? 'overworld';
+/** How many of an item a container's stacks hold (an enchanted book: with that enchantment, if asked), and the levels of
+ *  that enchantment among them. A stack: loot.js's {id, count, enchantments?: [[id, level]…]}. */
+export function lootCount(slots: any[] | undefined, item: string, ench?: string) {
+    let n = 0; const levels: number[] = [];
+    for (const s of slots ?? []) {
+        if (!s || s.id !== 'minecraft:' + item) continue;
+        if (ench) {
+            const e = (s.enchantments ?? []).find((x: any) => x[0] === 'minecraft:' + ench);
+            if (!e) continue;
+            levels.push(e[1]);
+        }
+        n += s.count ?? 1;
+    }
+    return {n, levels};
+}
+/** Chests holding an item, a chunk, by `dim:item` (an enchanted book with an enchantment: `dim:enchanted_book:ench`): measured
+ *  with the loot tool's scan of 512 × 512 blocks around 0, 0 of three seeds (3,267 chunks a dimension), dungeons included
+ *  (26.3): 356 containers in the Overworld, 20 in the Nether. Rough: chests come with structures, so a step near a structure
+ *  that has them does much better. Not seen there: LOOT_RARE. */
+export const LOOT_RATES: Record<string, number> = {
+    'overworld:diamond_horse_armor': 0.00367, 'overworld:enchanted_book': 0.00949, 'overworld:enchanted_golden_apple': 0.00184,
+    'overworld:echo_shard': 0.00153, 'overworld:name_tag': 0.01377, 'overworld:golden_apple': 0.00735, 'overworld:emerald': 0.01377,
+    'overworld:diamond': 0.00153, 'overworld:ward_armor_trim_smithing_template': 0.00061, 'overworld:saddle': 0.00031,
+    'overworld:enchanted_book:density': 0.00092, 'overworld:enchanted_book:swift_sneak': 0.00214, 'overworld:enchanted_book:feather_falling': 0.00031,
+    'overworld:enchanted_book:thorns': 0.00061, 'overworld:enchanted_book:silk_touch': 0.00061, 'overworld:enchanted_book:infinity': 0.00061,
+    'overworld:enchanted_book:respiration': 0.00031, 'overworld:enchanted_book:channeling': 0.00061, 'overworld:enchanted_book:unbreaking': 0.00031,
+    'overworld:enchanted_book:power': 0.00031, 'overworld:enchanted_book:looting': 0.00031,
+    'nether:snout_armor_trim_smithing_template': 0.00061, 'nether:netherite_upgrade_smithing_template': 0.00122, 'nether:diamond': 0.00061,
+    'nether:saddle': 0.00031, 'nether:netherite_ingot': 0.00031,
+};
+export const LOOT_RARE = 0.0002;
+/** The chance one container of a loot table holds each item (an enchanted book: `enchanted_book:<enchantment>`), from the loot
+ *  engine itself over 4,000 random loot seeds a table (tools/seedfinder/loot-odds.mjs, 26.3's tables; 0.0005 or more). */
+export const LOOT_ODDS: Record<string, Record<string, number>> = {
+    'abandoned_mineshaft': {'enchanted_book': 0.1457, 'enchanted_book:infinity': 0.0032, 'golden_apple': 0.2885, 'name_tag': 0.415, 'enchanted_book:unbreaking': 0.0045, 'enchanted_book:breach': 0.0032, 'diamond': 0.0887, 'enchanted_book:silk_touch': 0.0043, 'enchanted_golden_apple': 0.0168, 'enchanted_book:aqua_affinity': 0.004, 'enchanted_book:sharpness': 0.0047, 'enchanted_book:fortune': 0.0043, 'enchanted_book:mending': 0.0032, 'enchanted_book:respiration': 0.0035, 'enchanted_book:efficiency': 0.0032, 'enchanted_book:frost_walker': 0.0032, 'enchanted_book:riptide': 0.006, 'enchanted_book:protection': 0.0027, 'enchanted_book:feather_falling': 0.0022, 'enchanted_book:depth_strider': 0.001, 'enchanted_book:thorns': 0.0037, 'enchanted_book:density': 0.0053, 'enchanted_book:channeling': 0.004, 'enchanted_book:power': 0.003, 'enchanted_book:looting': 0.0018},
+    'ancient_city': {'diamond_horse_armor': 0.166, 'echo_shard': 0.2923, 'enchanted_book': 0.5112, 'ward_armor_trim_smithing_template': 0.0465, 'enchanted_book:swift_sneak': 0.2395, 'enchanted_book:looting': 0.0088, 'enchanted_book:efficiency': 0.0127, 'enchanted_book:thorns': 0.0088, 'enchanted_book:feather_falling': 0.0105, 'enchanted_book:riptide': 0.0097, 'enchanted_golden_apple': 0.0785, 'enchanted_book:protection': 0.0135, 'enchanted_book:aqua_affinity': 0.013, 'enchanted_book:sharpness': 0.0115, 'enchanted_book:unbreaking': 0.009, 'enchanted_book:silk_touch': 0.0088, 'enchanted_book:frost_walker': 0.011, 'enchanted_book:breach': 0.0105, 'enchanted_book:respiration': 0.011, 'enchanted_book:fortune': 0.0112, 'silence_armor_trim_smithing_template': 0.012, 'enchanted_book:power': 0.0135, 'enchanted_book:depth_strider': 0.0105, 'enchanted_book:channeling': 0.01, 'enchanted_book:mending': 0.0105, 'enchanted_book:density': 0.01, 'enchanted_book:infinity': 0.0118},
+    'bastion_bridge': {'snout_armor_trim_smithing_template': 0.079, 'netherite_upgrade_smithing_template': 0.0945},
+    'bastion_hoglin_stable': {'netherite_upgrade_smithing_template': 0.1098, 'snout_armor_trim_smithing_template': 0.0835, 'saddle': 0.1195, 'golden_apple': 0.106},
+    'bastion_other': {'netherite_upgrade_smithing_template': 0.107, 'snout_armor_trim_smithing_template': 0.0853, 'music_disc_pigstep': 0.0563, 'golden_apple': 0.1, 'enchanted_book': 0.1175, 'enchanted_book:soul_speed': 0.1175},
+    'bastion_treasure': {'netherite_upgrade_smithing_template': 1, 'diamond': 0.122, 'netherite_ingot': 0.359, 'snout_armor_trim_smithing_template': 0.0875, 'enchanted_golden_apple': 0.0495},
+    'buried_treasure': {'emerald': 0.5288, 'heart_of_the_sea': 1, 'diamond': 0.5165},
+    'desert_pyramid': {'enchanted_book': 0.217, 'dune_armor_trim_smithing_template': 0.1343, 'golden_apple': 0.215, 'diamond': 0.0542, 'emerald': 0.169, 'enchanted_book:depth_strider': 0.0057, 'diamond_horse_armor': 0.0628, 'enchanted_book:feather_falling': 0.0065, 'enchanted_book:channeling': 0.0057, 'enchanted_book:frost_walker': 0.004, 'enchanted_book:mending': 0.0067, 'enchanted_book:infinity': 0.0063, 'enchanted_book:density': 0.004, 'enchanted_book:riptide': 0.0043, 'enchanted_book:efficiency': 0.0065, 'enchanted_book:looting': 0.0088, 'enchanted_book:unbreaking': 0.0057, 'enchanted_golden_apple': 0.024, 'enchanted_book:power': 0.0045, 'enchanted_book:thorns': 0.0085, 'enchanted_book:breach': 0.0065, 'enchanted_book:fortune': 0.007, 'enchanted_book:aqua_affinity': 0.0045, 'enchanted_book:respiration': 0.0047, 'enchanted_book:protection': 0.006, 'enchanted_book:silk_touch': 0.0047, 'enchanted_book:sharpness': 0.0037},
+    'igloo_chest': {'golden_apple': 1, 'emerald': 0.077},
+    'jungle_temple': {'emerald': 0.081, 'wild_armor_trim_smithing_template': 0.342, 'enchanted_book': 0.0415, 'enchanted_book:feather_falling': 0.0005, 'diamond': 0.1212, 'enchanted_book:mending': 0.0005, 'enchanted_book:unbreaking': 0.002, 'diamond_horse_armor': 0.0462, 'enchanted_book:fortune': 0.0013, 'enchanted_book:efficiency': 0.005, 'enchanted_book:depth_strider': 0.0025, 'enchanted_book:power': 0.0057, 'enchanted_book:protection': 0.004, 'enchanted_book:density': 0.003, 'enchanted_book:looting': 0.002, 'enchanted_book:riptide': 0.0022, 'enchanted_book:sharpness': 0.0073, 'enchanted_book:silk_touch': 0.001, 'enchanted_book:breach': 0.0013, 'enchanted_book:aqua_affinity': 0.0005, 'enchanted_book:channeling': 0.0008, 'enchanted_book:thorns': 0.0008, 'enchanted_book:infinity': 0.001, 'enchanted_book:frost_walker': 0.0005, 'enchanted_book:respiration': 0.0008},
+    'nether_bridge': {'saddle': 0.3277, 'diamond_horse_armor': 0.1103, 'diamond': 0.1683, 'rib_armor_trim_smithing_template': 0.0638},
+    'pillager_outpost': {'enchanted_book': 0.115, 'sentry_armor_trim_smithing_template': 0.253, 'enchanted_book:fortune': 0.003, 'enchanted_book:power': 0.0035, 'enchanted_book:riptide': 0.003, 'enchanted_book:aqua_affinity': 0.0037, 'enchanted_book:frost_walker': 0.003, 'enchanted_book:protection': 0.0013, 'enchanted_book:sharpness': 0.004, 'enchanted_book:depth_strider': 0.0037, 'enchanted_book:unbreaking': 0.0025, 'enchanted_book:breach': 0.0025, 'enchanted_book:channeling': 0.0027, 'enchanted_book:infinity': 0.0025, 'enchanted_book:thorns': 0.0027, 'enchanted_book:mending': 0.0022, 'enchanted_book:density': 0.0022, 'enchanted_book:silk_touch': 0.0035, 'enchanted_book:respiration': 0.0025, 'enchanted_book:feather_falling': 0.003, 'enchanted_book:looting': 0.0027, 'enchanted_book:efficiency': 0.0032},
+    'ruined_portal': {'golden_apple': 0.207, 'enchanted_golden_apple': 0.0185},
+    'shipwreck_supply': {'coast_armor_trim_smithing_template': 0.177},
+    'shipwreck_treasure': {'emerald': 0.7488, 'diamond': 0.1375, 'coast_armor_trim_smithing_template': 0.177},
+    'simple_dungeon': {'name_tag': 0.2547, 'enchanted_book': 0.1355, 'golden_apple': 0.182, 'enchanted_book:looting': 0.0043, 'diamond_horse_armor': 0.068, 'enchanted_book:frost_walker': 0.0053, 'enchanted_golden_apple': 0.023, 'enchanted_book:aqua_affinity': 0.0032, 'enchanted_book:efficiency': 0.0043, 'enchanted_book:riptide': 0.003, 'enchanted_book:mending': 0.0037, 'enchanted_book:breach': 0.0027, 'enchanted_book:protection': 0.0027, 'enchanted_book:density': 0.003, 'enchanted_book:infinity': 0.004, 'enchanted_book:depth_strider': 0.0022, 'enchanted_book:unbreaking': 0.0037, 'enchanted_book:power': 0.0027, 'enchanted_book:thorns': 0.0032, 'enchanted_book:respiration': 0.0035, 'enchanted_book:channeling': 0.0025, 'enchanted_book:silk_touch': 0.0037, 'enchanted_book:fortune': 0.003, 'enchanted_book:sharpness': 0.0037, 'enchanted_book:feather_falling': 0.0027},
+    'stronghold_corridor': {'enchanted_book': 0.022, 'eye_armor_trim_smithing_template': 0.11, 'enchanted_book:mending': 0.0022, 'enchanted_book:density': 0.0018, 'diamond': 0.0732, 'diamond_horse_armor': 0.025, 'golden_apple': 0.025, 'enchanted_book:sharpness': 0.0027, 'enchanted_book:efficiency': 0.003, 'enchanted_book:riptide': 0.001, 'enchanted_book:protection': 0.003, 'enchanted_book:unbreaking': 0.0015, 'enchanted_book:respiration': 0.0005, 'enchanted_book:infinity': 0.001, 'enchanted_book:thorns': 0.0008, 'enchanted_book:power': 0.0025, 'enchanted_book:depth_strider': 0.001, 'enchanted_book:fortune': 0.001, 'enchanted_book:frost_walker': 0.001, 'enchanted_book:aqua_affinity': 0.001, 'enchanted_book:feather_falling': 0.0005},
+    'stronghold_crossing': {'enchanted_book': 0.0457, 'enchanted_book:looting': 0.0025, 'enchanted_book:sharpness': 0.0063, 'enchanted_book:efficiency': 0.0073, 'enchanted_book:breach': 0.0008, 'enchanted_book:mending': 0.001, 'enchanted_book:protection': 0.0085, 'enchanted_book:density': 0.0025, 'enchanted_book:riptide': 0.0013, 'enchanted_book:depth_strider': 0.0015, 'enchanted_book:power': 0.0053, 'enchanted_book:respiration': 0.0008, 'enchanted_book:thorns': 0.0008, 'enchanted_book:unbreaking': 0.0032, 'enchanted_book:feather_falling': 0.001, 'enchanted_book:fortune': 0.0005, 'enchanted_book:frost_walker': 0.0005, 'enchanted_book:aqua_affinity': 0.0005, 'enchanted_book:infinity': 0.0008, 'enchanted_book:silk_touch': 0.0005},
+    'stronghold_library': {'enchanted_book': 0.6823, 'eye_armor_trim_smithing_template': 1, 'enchanted_book:unbreaking': 0.0858, 'enchanted_book:sharpness': 0.1265, 'enchanted_book:efficiency': 0.1452, 'enchanted_book:respiration': 0.031, 'enchanted_book:density': 0.0762, 'enchanted_book:breach': 0.0267, 'enchanted_book:protection': 0.1427, 'enchanted_book:depth_strider': 0.0375, 'enchanted_book:power': 0.1435, 'enchanted_book:fortune': 0.0297, 'enchanted_book:frost_walker': 0.0338, 'enchanted_book:aqua_affinity': 0.0305, 'enchanted_book:looting': 0.0288, 'enchanted_book:channeling': 0.0177, 'enchanted_book:riptide': 0.0362, 'enchanted_book:feather_falling': 0.0177, 'enchanted_book:mending': 0.0323, 'enchanted_book:thorns': 0.0152, 'enchanted_book:infinity': 0.0135, 'enchanted_book:silk_touch': 0.0165},
+    'underwater_ruin_big': {'emerald': 0.1462, 'enchanted_book': 0.2245, 'enchanted_book:looting': 0.0057, 'golden_apple': 0.0375, 'enchanted_book:density': 0.0057, 'enchanted_book:fortune': 0.006, 'enchanted_book:power': 0.0043, 'enchanted_book:thorns': 0.0088, 'enchanted_book:depth_strider': 0.007, 'enchanted_book:silk_touch': 0.0057, 'enchanted_book:efficiency': 0.0043, 'enchanted_book:sharpness': 0.0063, 'enchanted_book:aqua_affinity': 0.0037, 'enchanted_book:breach': 0.0055, 'enchanted_book:frost_walker': 0.0045, 'enchanted_book:respiration': 0.0057, 'enchanted_book:mending': 0.0055, 'enchanted_book:riptide': 0.008, 'enchanted_book:channeling': 0.007, 'enchanted_book:unbreaking': 0.0053, 'enchanted_book:protection': 0.0047, 'enchanted_book:infinity': 0.006, 'enchanted_book:feather_falling': 0.0043},
+    'underwater_ruin_small': {'emerald': 0.1585},
+    'woodland_mansion': {'enchanted_book': 0.1658, 'golden_apple': 0.2525, 'vex_armor_trim_smithing_template': 0.5055, 'enchanted_book:thorns': 0.0057, 'enchanted_golden_apple': 0.0385, 'enchanted_book:looting': 0.0045, 'enchanted_book:sharpness': 0.0043, 'enchanted_book:mending': 0.0043, 'enchanted_book:depth_strider': 0.0063, 'enchanted_book:power': 0.0053, 'enchanted_book:efficiency': 0.0055, 'enchanted_book:feather_falling': 0.004, 'enchanted_book:respiration': 0.0043, 'enchanted_book:fortune': 0.006, 'enchanted_book:riptide': 0.0032, 'enchanted_book:protection': 0.0057, 'enchanted_book:density': 0.0043, 'enchanted_book:aqua_affinity': 0.0045, 'enchanted_book:silk_touch': 0.0045, 'enchanted_book:unbreaking': 0.0043, 'enchanted_book:frost_walker': 0.0047, 'enchanted_book:infinity': 0.0043, 'enchanted_book:breach': 0.0032, 'enchanted_book:channeling': 0.0032},
+    'end_city_treasure': {'saddle': 0.1275, 'diamond_horse_armor': 0.0428, 'emerald': 0.0848, 'diamond': 0.1988},
+    'trial_chambers/reward': {'emerald': 0.3743, 'diamond': 0.0872, 'enchanted_book': 0.14, 'enchanted_book:fortune': 0.0103, 'golden_apple': 0.0917, 'enchanted_book:riptide': 0.0143, 'enchanted_book:silk_touch': 0.0123, 'enchanted_book:mending': 0.0147, 'enchanted_book:channeling': 0.0127, 'enchanted_book:sharpness': 0.0107, 'enchanted_book:efficiency': 0.0138, 'enchanted_book:feather_falling': 0.0147},
+    'abandoned_camp_secret_chest': {'diamond': 0.3748},
+};
+/** The chests a structure has (rough counts a structure: some vary), by their loot tables: a chest step measured from a step that
+ *  found one of these expects its chests' odds (LOOT_ODDS) on top of the area's average. */
+export const STRUCTURE_CHESTS: Record<string, [string, number][]> = {
+    desert_pyramid: [['desert_pyramid', 4]], jungle_pyramid: [['jungle_temple', 2]], igloo: [['igloo_chest', 0.5]],
+    pillager_outpost: [['pillager_outpost', 1]], mansion: [['woodland_mansion', 6]], ancient_city: [['ancient_city', 12]],
+    ruined_portal: [['ruined_portal', 1]], shipwreck: [['shipwreck_supply', 1], ['shipwreck_treasure', 0.7]],
+    ocean_ruin: [['underwater_ruin_small', 0.5], ['underwater_ruin_big', 0.3]], buried_treasure: [['buried_treasure', 1]],
+    abandoned_camp: [['abandoned_camp_secret_chest', 1]], trial_chambers: [['trial_chambers/reward', 2]],
+    stronghold: [['stronghold_corridor', 3], ['stronghold_crossing', 1], ['stronghold_library', 1.5]],
+    fortress: [['nether_bridge', 3]], bastion: [['bastion_other', 4], ['bastion_bridge', 0.5], ['bastion_hoglin_stable', 0.5], ['bastion_treasure', 0.25]],
+    end_city: [['end_city_treasure', 3]],
+};
+const words = (id: string) => id.replace(/^minecraft:/, '').replace(/_/g, ' ').replace(/\barmor\b/g, 'armour');
+/** An enchantment's name: 'silk_touch' → 'silk touch'. */
+export const enchLabel = (e: string) => words(e);
+/** Structures as the loot scan names them, in the seed finder's words. */
+const LOOT_STRUCTURES: Record<string, string> = {desert_pyramid: 'desert temple', jungle_pyramid: 'jungle temple', mansion: 'woodland mansion', fortress: 'nether fortress', bastion_remnant: 'bastion', feature: ''};
+const pretty = (s: string) => { const w = LOOT_STRUCTURES[String(s).replace(/^minecraft:/, '')] ?? words(String(s ?? '')).replace(/^village (\w+)$/, '$1 village'); return w ? w[0].toUpperCase() + w.slice(1) : ''; };
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+/** A container's stacks in words: "3 bread, an enchanted book (mending), 2 iron ingots…" (each item once, counts added up). */
+function stacks(slots: any[]) {
+    const by = new Map<string, number>();
+    for (const s of slots ?? []) {
+        if (!s) continue;
+        const e = s.id === 'minecraft:enchanted_book' && s.enchantments?.length ? ` (${s.enchantments.map((x: any) => `${words(x[0])}${ROMAN[x[1]] ? ' ' + ROMAN[x[1]] : ' ' + x[1]}`).join(', ')})` : '';
+        const k = words(s.id) + e; by.set(k, (by.get(k) ?? 0) + (s.count ?? 1));
+    }
+    return [...by].map(([k, n]) => `${n} ${k}`).join(', ') || 'nothing';
+}
+/** Game versions the loot engine works for: 1.21 and later (before, enchantments were the game's code, not its data). */
+export const lootWorks = (version: string) => !/^1\.(20|1\d|[0-9])(\.|$)/.test(version);
 /** Blocks (each [x, y, z]) grouped into veins: blocks that touch, at a face, an edge or a corner. */
 export function veinsOf(blocks: [number, number, number][]): [number, number, number][][] {
     const at = new Map(blocks.map(b => [b.join(','), b])), out: [number, number, number][][] = [];
@@ -87,6 +214,8 @@ export function veinsOf(blocks: [number, number, number][]): [number, number, nu
 }
 /** ms to generate and decorate a chunk in full (measured in Node on a desktop). */
 const CHUNK_MS = 40;
+/** ms a chunk of a loot scan (decorated twice, in two orders; containers filled), measured in Node on a desktop. */
+const LOOT_CHUNK_MS = 45;
 /** A slime farm's reach: slimes spawn within 128 blocks of the player (flat distance here). */
 export const SLIME_RANGE = 128;
 /** The terrain's sample spacing for a height step searching out to r blocks (every column would be too slow). */
@@ -110,6 +239,8 @@ export const PRESETS: {key: string; label: string; chain: Omit<Chain, 'seed'>}[]
     {key: 'mountain-village', label: 'Village by a mountain', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 3000}, {k: 'height', m: 'above', y: 150, r: 300}]}},
     {key: 'village-dungeon', label: 'Village with a dungeon nearby', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1500}, {k: 'find', s: 'dungeon', r: 150}]}},
     {key: 'portal-lava', label: 'Ruined portal with a lava lake nearby', chain: {start: 's', steps: [{k: 'structure', s: 'ruined_portal', r: 1000}, {k: 'find', s: 'lava_lake', r: 150}]}},
+    {key: 'pyramid-gapple', label: 'Desert temple with an enchanted golden apple', chain: {start: 's', steps: [{k: 'structure', s: 'desert_pyramid', r: 5000}, {k: 'loot', s: 'enchanted_golden_apple', r: 30}]}},
+    {key: 'city-swift-sneak', label: 'Ancient city with a Swift Sneak book', chain: {start: 's', steps: [{k: 'structure', s: 'ancient_city', r: 3000}, {k: 'loot', s: 'enchanted_book', v: 'swift_sneak', r: 100}]}},
     {key: 'village-diamonds', label: 'Diamonds near a village', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'diamond', n: 4, r: 100}]}},
     {key: 'fortress-debris', label: 'Ancient debris near a fortress', chain: {start: 's', steps: [{k: 'structure', s: 'fortress', r: 300}, {k: 'ore', s: 'ancient_debris', n: 2, r: 100}]}},
     {key: 'chain', label: 'Village, then a mushroom island, then a stronghold', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 500}, {k: 'biome', b: 'mushroom_fields', r: 2500}, {k: 'structure', s: 'stronghold', r: 2500}]}},
@@ -151,6 +282,8 @@ export interface Engine {
     Q: any; VBIOMES: string[]; spiralLength: (r: number) => number; spawn: () => Promise<Pt>;
     /** The decoration-finds workers (finds-worker.js's messages); made when a chain first needs them. */
     findsPool?: () => Promise<{run(msg: any): Promise<any>; terminate(): void; workers?: unknown[]}>;
+    /** The loot tool's scan (loot-api.js LootPool's scan(q, progress)), made when a chain first needs it. */
+    lootPool?: () => Promise<{scan(q: any, progress?: (p: any) => void): Promise<any>; terminate(): void}>;
 }
 /** Biome search costs, measured in Node on a desktop (a phone's are a few times longer): ms per spiral position of
  *  /locate biome (7 heights each, and the check against patches already found), and per 32-block cell of a patch's fill. */
@@ -179,6 +312,7 @@ export class ChainSearch {
     private dens = new Map<string, Promise<Density>>();
     private readyP: Promise<unknown> | null = null;
     private findsPoolOf: (() => Promise<any>) | null = null; private findsP: Promise<any> | null = null; private fpool: any = null;
+    private lootPoolOf: (() => Promise<any>) | null = null; private lootP: Promise<any> | null = null; private lpool: any = null; private lootScans = new Map<string, Promise<any[]>>();
     private chunkFinds = new Map<string, any[]>(); private chunkBlocks = new Map<string, any[]>(); private decorated = new Set<string>();
     /** While a slow step searches: its share of the progress (0…1), set by run(). */
     private sub: (f: number) => void = () => {};
@@ -187,7 +321,7 @@ export class ChainSearch {
     /** Load the game data and start the workers (once). engine: a ready-made one instead (tests in Node). */
     ready(engine?: Engine) { return this.readyP ??= this.start(engine); }
     private async start(engine?: Engine) {
-        if (engine) { ({pool: this.pool, Q: this.Q, VBIOMES: this.VBIOMES, spiralLength: this.spiralLength, spawn: this.spawnOf} = engine as any); this.findsPoolOf = engine.findsPool ?? null; return null; }
+        if (engine) { ({pool: this.pool, Q: this.Q, VBIOMES: this.VBIOMES, spiralLength: this.spiralLength, spawn: this.spawnOf} = engine as any); this.findsPoolOf = engine.findsPool ?? null; this.lootPoolOf = engine.lootPool ?? null; return null; }
         const api: any = await load('/demo/finder-api.js');
         this.Q = await load('/demo/seedfinder/query.js');
         ({VBIOMES: this.VBIOMES} = await load('/demo/exact.js'));
@@ -197,7 +331,7 @@ export class ChainSearch {
         this.pool = new api.FinderPool(data.pack);
         return data;
     }
-    stop() { this.stopped = true; this.pool?.terminate(); this.fpool?.terminate(); }
+    stop() { this.stopped = true; this.pool?.terminate(); this.fpool?.terminate(); this.lpool?.terminate(); }
     /** The decoration-finds workers, started when first needed (they read every structure template, and each builds the
      *  Explorer's whole generator). */
     private findsPool(): Promise<any> {
@@ -234,13 +368,16 @@ export class ChainSearch {
     async estimate(chain: Omit<Chain, 'seed'>, {first = 40, each = 3, max = 20} = {}): Promise<Estimate> {
         const start: Pt = await this.fixed(chain.start);
         const steps: Estimate['steps'] = [];
-        let chains = 1, run = 1, chance = 1, paths = 1, firstMs = 0, laterMs = 0, setup = 0;
+        let chains = 1, run = 1, chance = 1, paths = 1, firstMs = 0, laterMs = 0, setup = 0, lootSetup = 0;
         for (let i = 0; i < chain.steps.length; i++) {
             const s = chain.steps[i], dim = this.dimOf(s), relative = i > 0 && (s.f === undefined || typeof s.f === 'number');
             const near = relative || s.f === undefined || s.f === 'start' || typeof s.f === 'number' ? start : await this.fixed(s.f);
             const d = await this.density(s, into(near, 'overworld', dim), dim, s.r);
-            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' || s.k === 'ore' ? FIND_MAX : Infinity);   // how far each search reaches
-            const expected = d.perArea * Math.PI * (r + d.spread) ** 2, cap = relative ? each : first, kept = cappedMean(expected, cap);
+            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? FIND_MAX : Infinity);   // how far each search reaches
+            // (a chest step next to a structure with chests: that structure's own chests' odds too)
+            const anchor = s.k === 'loot' ? chain.steps[typeof s.f === 'number' ? s.f : i - 1] : undefined;
+            const own = anchor?.k === 'structure' && lootWorks(this.version) ? (STRUCTURE_CHESTS[anchor.s!] ?? []).reduce((t, [table, n]) => t + n * (LOOT_ODDS[table]?.[lootKey(s)] ?? 0), 0) : 0;
+            const expected = d.perArea * Math.PI * (r + d.spread) ** 2 + own, cap = relative ? each : first, kept = cappedMean(expected, cap);
             if (i > 0 && !relative) { chance *= 1 - Math.exp(-run); run = 1; }
             // the searches this step makes: one per path reaching it (one in all for a fixed place), each costing…
             const searches = relative ? paths : i === 0 ? 1 : 1 - Math.exp(-paths);
@@ -257,6 +394,9 @@ export class ChainSearch {
             } else if (s.k === 'find' || s.k === 'ore') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
                 ms = Math.PI * (r + 16) ** 2 / 256 * CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
                 if (!this.findsP && !setup) firstMs += setup = 4000;   // once: the structure files and each worker's generator
+            } else if (s.k === 'loot') {   // …every chunk in range decorated twice (in two orders), and every container filled
+                ms = Math.PI * (r + 16) ** 2 / 256 * LOOT_CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
+                if (!this.lootP && !lootSetup) firstMs += lootSetup = 6000;   // once: the loot tables and each worker's generator
             } else if (s.k === 'slime') {   // …seed maths over every chunk in range (a few ms)
                 ms = 5 + Math.PI * r * r / 256 * 0.002 * ((s.n ?? 1) > 1 ? 10 : 1);
             } else {   // …the nearest search out to the distance (or as far as the matches it needs), at the sample's cost per block²
@@ -265,7 +405,7 @@ export class ChainSearch {
             }
             if (i === 0) firstMs += ms * searches; else laterMs += ms * searches;
             paths *= kept; run *= kept; chains *= kept;
-            steps.push({expected, note: (expected >= 10 ? `about ${Math.round(expected)} in range` : expected >= 1 ? `about ${expected.toFixed(1)} in range` :
+            steps.push({expected, note: s.k === 'loot' && !lootWorks(this.version) ? 'Chest loot works on 1.21 and later: pick a newer version' : (expected >= 10 ? `about ${Math.round(expected)} in range` : expected >= 1 ? `about ${expected.toFixed(1)} in range` :
                 expected >= 0.05 ? `about ${expected < 0.1 ? expected.toFixed(2) : expected.toFixed(1)} in range: a larger distance helps` : 'very rare at this distance')
                 + (r < s.r ? ` (this step looks ${r.toLocaleString('en-GB')} blocks at most)` : '')});
         }
@@ -286,7 +426,7 @@ export class ChainSearch {
         const key = [s.k, s.s, s.b, s.v, s.n, s.m, s.y, dim, Math.round(c.x / 1000), Math.round(c.z / 1000), size].join('|');
         if (!this.dens.has(key)) {
             const p = s.k === 'biome' ? this.biomeDensity(s, c, size) : s.k === 'slime' ? this.slimeDensity(s, c, size)
-                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : s.k === 'ore' ? this.oreDensity(s) : this.structureDensity(s, c, dim, size);
+                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : s.k === 'ore' ? this.oreDensity(s) : s.k === 'loot' ? this.lootDensity(s) : this.structureDensity(s, c, dim, size);
             p.catch(() => this.dens.delete(key));
             this.dens.set(key, p);
         }
@@ -296,6 +436,11 @@ export class ChainSearch {
     private async oreDensity(s: Step): Promise<Density> {
         const v = (ORES[s.s ?? 'diamond'] ?? ORES.diamond).veins, n = Math.max(1, s.n ?? 1);
         return {perArea: (n <= v.length ? v[n - 1] : v.at(-1)! / 2 ** (n - v.length)) / 256, spread: 0, msPerArea: 0, patchCells: 0};
+    }
+    /** Chests holding an item: LOOT_RATES' rate a chunk in the step's dimension (none for a version the loot engine can't do). */
+    private async lootDensity(s: Step): Promise<Density> {
+        const rate = !lootWorks(this.version) ? 0 : LOOT_RATES[`${lootDim(s)}:${lootKey(s)}`] ?? LOOT_RARE;
+        return {perArea: rate / 256, spread: 0, msPerArea: 0, patchCells: 0};
     }
     /** Decoration finds: FINDS' rough rate a chunk (a dungeon's mob: its share), times the share of the biomes they need in a
      *  coarse map of 8,192 blocks around c. */
@@ -379,7 +524,7 @@ export class ChainSearch {
             this.onStatus(`Step ${i + 1} of ${chain.steps.length}: looking near ${Math.round(a.x)}, ${Math.round(a.z)}…`);
             const key = i > 0 && !relative ? `${i}|${a.x}|${a.z}` : '';
             // a slow step (decoration finds) takes the first part of its share of the progress while it searches
-            const slow = step.k === 'find' || step.k === 'ore' ? 0.6 : 0;
+            const slow = step.k === 'find' || step.k === 'ore' || step.k === 'loot' ? 0.6 : 0;
             this.sub = f => report(lo + (hi - lo) * slow * f);
             const found = await (key ? (cache.get(key) ?? (cache.set(key, this.find(step, a, dim, k)), cache.get(key)!)) : this.find(step, a, dim, k));
             this.sub = () => {};
@@ -398,12 +543,12 @@ export class ChainSearch {
         return count;
     }
 
-    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : step.k === 'ore' ? (ORES[step.s ?? 'diamond']?.dim ?? 'overworld') : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
+    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : step.k === 'ore' ? (ORES[step.s ?? 'diamond']?.dim ?? 'overworld') : step.k === 'loot' ? lootDim(step) : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
 
     private find(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
         return step.k === 'biome' ? this.biomes(step, a, k) : step.k === 'cluster' ? this.clusters(step, a, dim, k)
             : step.k === 'slime' ? this.slimes(step, a, k) : step.k === 'height' ? this.heights(step, a, k)
-            : step.k === 'find' ? this.finds(step, a, k) : step.k === 'ore' ? this.ores(step, a, dim, k) : this.structures(step, a, dim, k);
+            : step.k === 'find' ? this.finds(step, a, k) : step.k === 'ore' ? this.ores(step, a, dim, k) : step.k === 'loot' ? this.chests(step, a, dim, k) : this.structures(step, a, dim, k);
     }
 
     private target(step: Step) {
@@ -500,6 +645,54 @@ export class ChainSearch {
                 detail: `${v.length === 1 ? 'the block' : `its ${v.length} blocks`} (x y z): ${v.map(b => b.join(' ')).join(' · ')}. In all, ${all.toLocaleString('en-GB')} ${O.label.toLowerCase()} blocks in ${veins.length.toLocaleString('en-GB')} vein${veins.length === 1 ? '' : 's'} within ${r} blocks (the chunks were generated in full)`});
         }
         return out.filter(f => f.d <= r).sort((p, q) => p.d - q.d).slice(0, k);
+    }
+
+    /** The loot tool's workers (loot-api.js: the structure templates and loot tables, ~1 MB more), started when first needed. */
+    private lootPool(): Promise<any> {
+        return this.lootP ??= (async () => {
+            if (this.lootPoolOf) return this.lpool = await this.lootPoolOf();
+            const api: any = await load('/demo/loot-api.js');
+            const pool = new api.LootPool(Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1)));
+            await api.loadLootData({version: this.version, onProgress: (t: string) => this.onStatus(t), onReady: (pack: any, loot: any) => pool.data(pack, loot)});
+            if (this.stopped) { pool.terminate(); throw new Error('stopped'); }
+            return this.lpool = pool;
+        })();
+    }
+    /** Chests (barrels, chest minecarts: every loot container but suspicious sand) within r (at most FIND_MAX) of a whose loot
+     *  holds the step's item: the loot tool's own scan of the area (structures' containers and every dungeon's, and what each
+     *  holds when first opened), nearest first. A container whose loot depends on the order the game generates the chunks
+     *  around it (the loot tool decorates each chunk both ways) counts if either way holds the item, and says so. */
+    private async chests(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
+        if (!lootWorks(this.version)) throw new Error(`Chest loot works on 1.21 and later (this is ${this.version}): pick a newer version, or take out the chest step.`);
+        const item = step.s ?? 'enchanted_golden_apple', ench = item === 'enchanted_book' ? step.v : undefined, r = Math.min(step.r, FIND_MAX);
+        const x = Math.round(a.x), z = Math.round(a.z), key = `${dim}|${x}|${z}|${r}`;
+        if (!this.lootScans.has(key)) {
+            const p = (async () => {
+                const pool = await this.lootPool();
+                this.onStatus(`Opening every chest within ${r} blocks of ${x}, ${z}${dim === 'nether' ? ' (Nether)' : ''} (slower)…`);
+                return (await pool.scan({seed: this.seed, dim, x, z, radius: r, dungeons: true}, (q: any) => this.sub(q.n ? (q.i + 1) / q.n : 0))).chests as any[];
+            })();
+            p.catch(() => this.lootScans.delete(key));
+            this.lootScans.set(key, p);
+        }
+        const out: Found[] = [];
+        for (const c of await this.lootScans.get(key)!) {
+            if (c.kind === 'brushable' || !c.slots) continue;
+            const p = {x: c.x, z: c.z}, d = dist(a, p);
+            if (d > r) continue;
+            const mine = lootCount(c.slots, item, ench), other = c.alt?.slots ? lootCount(c.alt.slots, item, ench) : null;
+            if (!mine.n && !other?.n) continue;
+            const got = mine.n ? mine : other!, what = pretty(`${pretty(c.structure)} ${c.kind === 'minecart' ? 'chest minecart' : /barrel/.test(c.block ?? '') ? 'barrel' : 'chest'}`.trim());
+            const name = item === 'enchanted_book' && ench ? `enchanted book (${enchLabel(ench)} ${[...new Set(got.levels)].sort().map(l => ROMAN[l] ?? l).join(', ')})` : (LOOT_ITEMS[item]?.label ?? item).toLowerCase();
+            const order = c.order === 'seed' ? (mine.n && other?.n ? '. If the game builds the chunks next to it first, it holds other loot, with the item too'
+                    : mine.n ? '. If the game builds the chunks next to it first, it holds other loot, without the item'
+                    : '. Only if the game builds the chunks next to it first: built the other way round, its loot is different')
+                : c.order === 'alone' ? '. It\'s only there if the game builds its chunk before the ones next to it'
+                : c.order === 'shared' ? '. It\'s only there if the game builds the chunks next to it first' : '';
+            out.push({...p, y: c.y, dim, d, block: true, label: `${what} with ${got.n === 1 ? (/^[aeiou]/.test(name) ? 'an ' : 'a ') + name : `${got.n} × ${name}`}`,
+                detail: `holds ${stacks((mine.n ? c : c.alt).slots)} when first opened (loot table: ${String(c.table).replace('minecraft:chests/', '').replace(/_/g, ' ')})${order}`});
+        }
+        return out.sort((p, q) => p.d - q.d).slice(0, k);
     }
 
     /** Decoration finds within r (at most FIND_MAX) of a: every chunk around generated in full on the finds workers (the
@@ -653,9 +846,9 @@ export function decodeChain(t: string): Omit<Chain, 'seed'> | null {
     try {
         const c = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/')));
         const start: Start = c.start === 's' || c.start === 'o' ? c.start : Array.isArray(c.start) ? [Math.round(+c.start[0] || 0), Math.round(+c.start[1] || 0)] : 'o';
-        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find', 'ore'].includes(s?.k) && (s.k !== 'find' && s.k !== 'ore' || i > 0))
+        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find', 'ore', 'loot'].includes(s?.k) && (s.k !== 'find' && s.k !== 'ore' && s.k !== 'loot' || i > 0))
             .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? (s.k === 'slime' ? Math.min(60, Math.max(1, Math.round(s.n))) : s.k === 'ore' ? Math.min(16, Math.max(1, Math.round(s.n))) : Math.min(4, Math.max(2, Math.round(s.n)))) : undefined,
-                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), f: s.k === 'find' || s.k === 'ore' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
+                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), w: s.w === 'nether' || s.w === 'overworld' ? s.w : undefined, f: s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
         return steps.length ? {start, steps} : null;
     } catch { return null; }
 }

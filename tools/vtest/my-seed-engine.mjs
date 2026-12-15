@@ -69,9 +69,33 @@ export async function nodeFindsPool() {
     let queue = Promise.resolve();
     return {workers: [1], run: msg => (queue = queue.then(() => job.findsJob(msg))), terminate() {}};
 }
-/** A ready ChainSearch for a seed (a number as text), on this process's worker. */
+/** The loot tool's scan (demo/loot-scan.js, as loot-worker.js runs it) in this process, on TOOLS_DIR/vanilla/data's world
+ *  data, templates and loot tables: loot-api.js LootPool's scan(q, progress). One scan engine per seed and dimension. */
+export async function nodeLootPool() {
+    const {createLootScan} = await import('../../demo/loot-scan.js');
+    const {legacyLoader} = await import('../../demo/vanilla/legacy/data.js');
+    const DATA = toolsPath('vanilla/data'), cache = new Map();
+    const raw = {
+        json(p) { let v = cache.get(p); if (v === undefined) { v = JSON.parse(fs.readFileSync(path.join(DATA, p), 'utf8')); cache.set(p, v); } return v; },
+        has: p => fs.existsSync(path.join(DATA, p)), bytes: p => new Uint8Array(fs.readFileSync(path.join(DATA, p))),
+    };
+    const loader = raw.json('minecraft/worldgen/noise_settings/overworld.json').surface_rule !== undefined ? Object.assign(legacyLoader(raw), {version: process.env.VERSION}) : raw;
+    const lootJson = p => { try { return raw.json(p); } catch { return null; } };
+    let key = '', scan = null;
+    return {
+        workers: [1],
+        async scan(q, progress = null) {
+            const k = q.seed + '|' + (q.dim ?? 'overworld');
+            if (k !== key) { key = k; scan = createLootScan({seed: String(q.seed), loader, lootJson, dim: q.dim ?? 'overworld'}); }
+            return scan.run({x: q.x, z: q.z, radius: q.radius, dungeons: !!q.dungeons, maxChunks: 6000}, p => progress?.(p));
+        },
+        terminate() {},
+    };
+}
+/** A ready ChainSearch for a seed (a number as text), on this process's worker. VERSION: the game version it says it is
+ *  (default 'node'; the loot step refuses 1.20). */
 export async function mySeedSearch(seed, onStatus = () => {}) {
-    const pool = await nodePool(), s = new ChainSearch(String(seed), 'node', onStatus);
-    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool});
+    const pool = await nodePool(), s = new ChainSearch(String(seed), process.env.VERSION ?? 'node', onStatus);
+    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool, lootPool: nodeLootPool});
     return s;
 }
