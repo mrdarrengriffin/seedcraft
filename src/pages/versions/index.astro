@@ -134,11 +134,11 @@ const slug = 'versions';
   import {frameImages} from '../../lib/shots';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track} from '../../lib/track';
+  import {EXACT_VERSIONS as EXACT} from '../../data/versions';   // the releases the Explorer generates exactly (1.20 to 26.4)
   import {progressBar} from '../../lib/progress';
 
   const MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
   const NOTES = 'https://launchercontent.mojang.com/v2/javaPatchNotes.json', CONTENT = 'https://launchercontent.mojang.com/v2/';
-  const EXACT = ['26.3', '26.4'];   // the versions the Explorer's exact generator ports (keep in step with demo/main.js)
   interface V { id: string; type: string; url: string; releaseTime: string; sha1: string }
   interface Note { title: string; version: string; type: string; image?: {title: string; url: string}; contentPath: string; id: string; date: string; shortText?: string }
 
@@ -213,7 +213,7 @@ const slug = 'versions';
     explore.href = `/explorer/#version=${encodeURIComponent(id)}`;
     $('exploreNote').textContent = EXACT.includes(id)
       ? `${id} is one the Explorer generates exactly, block for block.`
-      : `The Explorer generates ${EXACT.join(' and ')} exactly. It opens ${id} with its own blocks and textures, on a stand-in world that isn't the one the game makes for this seed.`;
+      : `The Explorer generates every release from 1.20 to 26.4 exactly. It opens ${id} with its own blocks and textures, on a stand-in world that isn't the one the game makes for this seed if it can't generate that version exactly.`;
     const notesEl = $('notes');
     try { await data; } catch (e) { $('vLede').textContent = `Couldn't reach Mojang: ${(e as Error).message}.`; notesEl.innerHTML = ''; return; }
     const v = versions.find(x => x.id === id);

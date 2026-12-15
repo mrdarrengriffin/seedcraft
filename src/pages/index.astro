@@ -8,7 +8,7 @@ import {SITE, REPO, TOOLS} from '../data/tools';
 const liveCount = TOOLS.filter(t => t.live).length;
 // the four things that make Seedcraft different, under the hero (icons: the project's own, swapped for the game's when it loads)
 const points = [
-  {icon: 'map', item: 'item/filled_map', title: 'Exact world generation', text: 'A line-by-line port of the 26.x generator: the same terrain, caves, trees and structures the game makes.'},
+  {icon: 'map', item: 'item/filled_map', title: 'Exact world generation', text: 'A line-by-line port of the game\'s generator, for every version from 1.20 to 26.4: the same terrain, caves, trees and structures the game makes.'},
   {icon: 'compass', item: 'item/compass_00', title: 'Runs in your browser', text: 'No downloads, no accounts, no game files stored. Worlds are generated on your own computer.'},
   {icon: 'name_tag', item: 'item/name_tag', title: 'Every result has a link', text: 'Share a seed, a structure, a player or a server with one link that opens exactly what you saw.'},
   {icon: 'book', item: 'item/emerald', title: 'Free and open source', text: 'MIT licensed, no ads and no cookies. Found a problem? Report it on GitHub.'},
@@ -36,7 +36,7 @@ const jsonLd = {
 ---
 <Site
   title="Seedcraft: free seed map and tools for Minecraft Java"
-  description="A free 3D seed map for Minecraft: Java Edition 26.x, plus a seed finder, slime chunks, strongholds, seed cracker, server status and skin viewer. No ads."
+  description="A free 3D seed map for Minecraft: Java Edition 1.20 to 26.4, plus a seed finder, slime chunks, strongholds, seed cracker, server status and skins. No ads."
   ogTitle="Seedcraft: free tools for Minecraft: Java Edition"
   jsonLd={jsonLd}
   fullWidth

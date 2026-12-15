@@ -119,6 +119,7 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
                 locArg ? pool!.locate({seed, dim: t.dim, set: t.set, ids: locArg.startsWith('#') ? t.ids : [locArg], x, y: 64, z}) : Promise.resolve(undefined),
             ]);
             if (my !== token) return;
+            if (!near.starts.length && !near.reach) throw new Error('unknown structure set ' + t.set);   // not in this version's data (searched nowhere)
             show(near.starts, t, {seed, x, z, dim: t.dim, version: data.id});
             track('Structure find', {structure: s.slug, result: near.starts.length ? 'found' : 'none', dim: t.dim});
             const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -132,7 +133,9 @@ export function startFinder(root: HTMLElement, s: Structure, fixed: Variant | nu
             if (my !== token) return;
             console.error(e);
             track('Structure find', {structure: s.slug, result: 'error'});
-            status.idle(`Couldn't search: ${(e as Error).message}. The game data comes from Mojang's servers; check your connection and try again.`, true);
+            // a structure that came after the version picked (trial chambers before 1.21, say): its set isn't in that version's data
+            if (/unknown structure set/.test((e as Error).message ?? '')) status.idle(`There are no ${s.plural} in Minecraft ${verIn.value}: they came in a later version. Pick a newer one from the Version list.`, true);
+            else status.idle(`Couldn't search: ${(e as Error).message}. The game data comes from Mojang's servers; check your connection and try again.`, true);
         } finally { if (my === token) btn.disabled = false; }
     }
 

@@ -165,7 +165,7 @@ const bar = document.querySelector('.site-bar');
 <dialog id="about" class="surface dialog" aria-labelledby="aboutH">
   <h2 id="aboutH">About ${esc(NAME)}</h2>
   <div class="prose">
-    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's 26.3 world generator, checked block by block against chunks from the official server.</p>
+    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks with ${XRAY_OK ? 'x-ray and ' : ''}chunk borders, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's world generator for every version from 1.20 to 26.4, checked block by block against chunks from each version's official server.</p>
     <h3>Credits</h3>
     <p>Built on the game's own data and the Minecraft community's shared research into how worlds are generated.</p>
     <h3>Unofficial</h3>

@@ -41,7 +41,7 @@ export interface Tool {
 }
 
 export const CATEGORIES: Category[] = [
-    {id: 'seeds', name: 'Seeds and worlds', icon: 'map', item: 'item/wheat_seeds', blurb: 'Exact 26.x world generation, running in your browser.'},
+    {id: 'seeds', name: 'Seeds and worlds', icon: 'map', item: 'item/wheat_seeds', blurb: 'Exact world generation from 1.20 to 26.4, running in your browser.'},
     {id: 'players', name: 'Players', icon: 'name_tag', item: 'item/name_tag', blurb: 'Look up a player, their skin and their cape.'},
     {id: 'servers', name: 'Servers', icon: 'comparator', item: 'item/comparator', blurb: 'Check a Java server: is it up, and is it blocked?'},
     {id: 'more', name: 'Calculators and more', icon: 'writable_book', item: 'block/crafting_table_front', blurb: 'Handy calculators and references.'},
@@ -70,7 +70,7 @@ export const TOOLS: Tool[] = [
         blurb: 'A seed\'s exact world spawn, all 128 strongholds, an eye of ender triangulator and the End gateways.',
         keywords: ['spawn', 'world spawn', 'spawn point', 'spawn chunks', 'stronghold', 'strongholds', 'stronghold rings', 'eye of ender', 'ender eye', 'triangulate', 'triangulation', 'end portal', 'end gateway', 'gateways', 'exit portal']},
     {slug: 'speedrun', name: 'Speedrun seeds', category: 'seeds', icon: 'elytra', item: 'item/clock_00', live: true,
-        blurb: 'Practice seeds for 26.x speedruns, filtered for a fast start, with the route to the stronghold.',
+        blurb: 'Practice seeds for speedruns, filtered for a fast start, with the route to the stronghold.',
         keywords: ['speedrun', 'speedrunning', 'practice', 'practice seed', 'fsg', 'filtered seed', 'filtered seed glitchless', 'mcsr', 'ranked', 'mcsr ranked', 'rsg', 'any%', 'bastion', 'fortress', 'blind travel']},
     {slug: 'seed-cracker', name: 'Seed cracker', category: 'seeds', icon: 'book', item: 'item/brush', live: true,
         blurb: 'Enter structures you have seen in game and get the world seed back.',

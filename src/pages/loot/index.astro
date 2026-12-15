@@ -1,6 +1,6 @@
 ---
 // /loot/ — the exact contents of the chests in a seed. The engine (demo/loot-api.js, demo/loot-worker.js, demo/loot-scan.js,
-// demo/loot.js) builds the area's structures on the exact 26.x generator, in a worker, records the loot-table seed the game gives
+// demo/loot.js) builds the area's structures on the exact generator (1.21 to 26.4), in workers, records the loot-table seed the game gives
 // each container (demo/vanilla/loot-hook.js) and fills it as the server does when it is first opened, from the game's own loot
 // tables read in the browser.
 import Site from '@/layouts/Site.astro';
@@ -28,8 +28,8 @@ const STEPS: Step[] = [
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Seed-aware loot</h1>
     <p class="lede">What's in the chests of a seed before you open them: temples, shipwrecks, buried treasure, villages, bastions, End
-      cities and more. Search for enchanted golden apples, Mending books or diamonds near you. Worked out with the game's own 26.x
-      world generation and loot tables, in your browser.</p>
+      cities and more. Search for enchanted golden apples, Mending books or diamonds near you. Worked out with the game's own world
+      generation and loot tables for every version from 1.21 to 26.4, in your browser.</p>
   </div>
 
   <section class="panel" aria-label="Seed and area">

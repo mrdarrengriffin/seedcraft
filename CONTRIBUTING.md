@@ -92,7 +92,7 @@ their generator id; the service worker (`public/sw.js`) switches file generation
 
 ## Change the Worker
 
-`worker/index.ts` answers `/api/player/…`, `/api/server/…`, `/api/blocked` and `/api/sound/note/…`; nothing else runs it
+`worker/index.ts` answers `/api/player/…`, `/api/names/…`, `/api/server/…`, `/api/blocked` and `/api/sound/note/…`; nothing else runs it
 (`run_worker_first: ["/api/*"]` in `wrangler.jsonc`).
 
 - Keep the helpers pure and unit-tested (`worker/net.ts` → `test/net.test.ts`, `worker/ping.ts` → `test/ping.test.ts`,
@@ -100,28 +100,38 @@ their generator id; the service worker (`public/sw.js`) switches file generation
 - Run it locally: `npm run build`, then `npm run dev:worker` (wrangler dev on port 8785: pages, rewrites and APIs together).
 - Every lookup that reaches Mojang or a server is rate-limited (`LIMIT_API`, `LIMIT_PING`) and edge-cached. Server lookups must
   keep refusing private, loopback and link-local targets.
-- Never fetch, proxy or cache Mojang's textures or files in the Worker; the browser loads them itself.
+- Never fetch, proxy or cache Mojang's textures or files in the Worker; the browser loads them itself. The one deliberate
+  exception is `/api/sound/note/…`, which passes the note block sounds through unchanged (Mojang's sound server sends no CORS
+  headers) and keeps nothing. Don't widen it.
 - New endpoints go under `/api/<tool>/…`; the service worker never caches `/api/`.
 
 ## Release checklist
 
-`main` deploys to seedcraft.app on every push (Cloudflare Workers Builds: `npm run build`, then `npx wrangler deploy`). A push
-to `main` is a release.
+`main` deploys to seedcraft.app on every push (Cloudflare Workers Builds: `npm run build`, then `npx wrangler deploy`), so
+work happens on a branch and reaches `main` through a pull request once it's checked. Every other pushed branch gets its own
+preview link. What's new for visitors is published separately, as a release (below).
 
 1. `npm run build` succeeds.
 2. `npm test` and `npm run check` pass; `npm run icons:check` if icons changed.
 3. Engine changes: the exactness suite and focused tests, no regressions; `GENERATOR_VERSION` bumped if output changed.
 4. Browser check on the production build (`python serve.py 8766 --prod` or `npm run dev:worker`): the pages you touched, the
    Explorer if `demo/` changed, desktop and 360 px, no console errors, `crossOriginIsolated` true.
-5. Commit in logical steps (`Area: what changed`, body says why), then push to `main`.
+5. Commit in logical steps (`Area: what changed`, body says why), push the branch and open a pull request.
+6. When a batch of changes is worth telling people about, add a release at the top of `src/data/releases.ts` (the What's new
+   page, footers, the Explorer's About and the GitHub release notes all come from it), merge it, then tag `main` and publish
+   the GitHub release (CLAUDE.md, "Releases").
 
 ## Conventions
 
 - **Layout:** `src/layouts/Site.astro` gives every page the head (title, description, canonical, Open Graph, JSON-LD), the top
-  bar (wordmark, tools menu, GitHub) and the footer with the disclaimer. Pass `tool="<slug>"`; on the tool's own page the
+  bar (`src/components/SiteBar.astro`: the brand and tools menu, the seed or tool search box, What's new, coffee and GitHub;
+  the Explorer shares it) and the footer with the site map and the disclaimer. Pass `tool="<slug>"`; on the tool's own page the
   title, description, JSON-LD and the help below the tool come from `src/data/help.ts`.
 - **Look:** `src/styles/site.css` holds the tokens and building blocks (`.page-head`, `.panel`, `.stack`, `.row`, `.btn`,
-  `.field`, `.grid`, `.card`, `.note`, `.tag`). Page-only CSS goes in the page's `<style>`.
+  `.field`, `.grid`, `.card`, `.note`, `.tag`). Build interfaces from the shared components too: mode tabs
+  (`ModeTabs.astro`), folded sections and presets (`Accordion.astro`), step chains (`Steps.astro`), game-style progress bars
+  (`Progress.astro`) and the searchable dropdown (`src/lib/combo.ts`); CLAUDE.md says when to use each. Page-only CSS goes
+  in the page's `<style>`.
 - **State in the URL:** everything a result depends on goes in the hash or query, read back on load
   (`src/lib/urlstate.ts`), written with `history.replaceState`.
 - **Paths:** absolute from the site root (`/explorer/`, `/demo/seed.js`). Static files go in `public/`.

@@ -83,7 +83,7 @@ flowchart LR
 | Game data | `jar.js`, `assets.js`, `entities.js`, `gui-assets.js`, `pixelfont.js`, `fallback.js` | `jar.js` range-reads only the entries it needs (worldgen data first, ~0.4 MB, so the map starts early). Cached in IndexedDB `voxel-demo-gamefiles` under keys ending `:v${CACHE_VERSION}`. Without data, `fallback.js` gives a procedural stand-in world. |
 | Worker pool | `main.js` (pool, scheduler), `worker.js`, `world.js` (`runJob`, mesher, approximate generator) | Jobs: gen, mesh, relight, map tiles, LOD. Cancellable via a shared `Int32Array` epoch when cross-origin isolated. |
 | Conductor | `conductor.js` | Main thread keeps proto-chunk records and lends the 3×3 around a decoration to an idle worker (buffers transferred). Each proto chunk and decoration runs once. |
-| Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data. Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
+| Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data, and an older release (1.20 to 26.2, `legacy/`) by its worldgen data's fingerprint (`EXACT_LEGACY_VERSIONS`). Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
 | Meshing and rendering | `world.js` `meshChunk`, `main.js` WebGL section | One quad = 12 bytes in an RGB32UI texture, expanded in the vertex shader. |
 | Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Coarse voxels of real block states (one state per voxel), from final density at noise-cell corners. |
 | Map and finder | `main.js`, `finder.js`, `finder-job.js`, `vanilla/structures/locate.js`, `vanilla/biome-locate.js` | Structure icons, `/locate`, biome finder. |
@@ -262,6 +262,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | Loot | Stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. An area is decorated in blocks of 8 × 8 chunks shared out between up to 6 workers (desktop: ~4–5 s for 512 × 512, ~10 s for 1,024 × 1,024); a block decorates on its own world, so chests at block borders are checked against their own block only. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
 | World types | Large Biomes, Amplified, Single Biome and Superflat (`#type=`, `&biome=`, `&preset=` or `&layers=`; exact.js `packLoader`, `vanilla/flat.js`; the game's Superflat strings both ways, `flat-string.js`): checked against server worlds of those types (NOTES.md "World types"). A superflat world's spawn isn't worked out; the Seed finder doesn't search Superflat. |
+| Older versions | Every release from 1.20 to 26.4 is exact (`src/data/versions.ts`); earlier ones get the stand-in world. The loot tool (and Search my seed's chest step) works from 1.21 only: before, enchantments were the game's code rather than its data. Structures that came later (trial chambers before 1.21, abandoned camps before 26.3) aren't in older versions' data; the structure finders say so. |
 | Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
 
 ## Where to find things
@@ -279,7 +280,7 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `demo/exact.js`, `demo/conductor.js`, `demo/worker.js`, `demo/world.js` | Exact world in workers, job store, worker entry, mesher |
 | `demo/chunk-cache.js`, `demo/code-fp.js` | IndexedDB cache, generator code fingerprint |
 | `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js` | Far view |
-| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`); `legacy/`: the generator before 26.3 (26.1.x and 26.2 so far, #77; `tools/version-facts.mjs` sets a version up) |
+| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`); `legacy/`: the generator before 26.3 (every release from 1.20 to 26.2, #77; the list of exact versions for the site's tools is `src/data/versions.ts`; `tools/version-facts.mjs` sets a version up) |
 | `demo/*-api.js`, `*-worker.js` | Engine entry points for other tools (finder, spawn, loot, schematic) |
 | `demo/seedfinder/` | Seed finder query, search, 48-bit RNG, spawn |
 | `demo/game-icons.js`, `demo/icon-index.js` | Game icons read from Mojang at run time; generated offsets |
