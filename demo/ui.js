@@ -479,7 +479,10 @@ function syncXray() {
 }
 const toggleXray = () => applyXray(app()?.xray ? '' : xrayLast);
 // the picker's options: every block the game data has, in groups, and a few patterns
-const XRAY_PATTERNS = [['*_ore', 'Every ore'], ['diamond*', 'Diamond ores'], ['*amethyst*', 'Amethyst (geodes)'], ['*spawner', 'Spawners'], ['*chest', 'Chests'], ['*copper*', 'Copper blocks'], ['*_bricks', 'Bricks of every kind']];
+// [pattern, label, the block its icon shows]
+const XRAY_PATTERNS = [['*_ore', 'Every ore', 'diamond_ore'], ['diamond*', 'Diamond ores', 'deepslate_diamond_ore'], ['*amethyst*', 'Amethyst (geodes)', 'amethyst_cluster'],
+    ['*spawner', 'Spawners', 'spawner'], ['*chest', 'Chests', 'chest'], ['*copper*', 'Copper blocks', 'copper_block'], ['*_bricks', 'Bricks of every kind', 'stone_bricks']];
+const PATTERN_ICON = new Map(XRAY_PATTERNS.map(([v, , b]) => [v, b]));
 const XRAY_GROUPS = [
     ['Ores and minerals', /_ore$|^ancient_debris$|^raw_\w+_block$|amethyst|^(diamond|gold|iron|emerald|lapis|redstone|coal|netherite|copper)_block$/],
     ['Containers and spawners', /chest$|barrel|shulker_box|spawner|^vault$|furnace|smoker|hopper|dispenser|dropper|brewing_stand|decorated_pot|^suspicious_|lectern|crafter/],
@@ -500,16 +503,48 @@ function xrayOptions() {
     xrayOpts = {n: names.length, list};
     return list;
 }
+// every option's icon drawn the same way, by main.js from the 3D view's textures (a block, an isometric cube; a plant or
+// a torch, its sprite); a pattern shows its first match's; the game's item icon only where the block has no texture of its
+// own here (block entities); a plain stand-in where there is nothing at all (air, light, barrier…)
+let standIn = null;
+function standInIcon() {
+    if (standIn) return standIn;
+    const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d');
+    x.strokeStyle = 'rgba(160, 170, 185, 0.8)'; x.lineWidth = 2; x.setLineDash([4, 3]); x.strokeRect(5, 5, 22, 22);
+    return standIn = c.toDataURL();
+}
+async function xrayIcons(values, some) {
+    const a = app(), names = (a?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, ''));
+    if (!names.length) return {};   // (asked again when the game data is in: refresh)
+    const rx = v => new RegExp('^' + v.split('*').map(s => s.replace(/[^a-z0-9_]/g, '')).join('.*') + '$');
+    const blockOf = new Map(values.map(v => [v, v.includes('*') ? (names.includes(PATTERN_ICON.get(v)) ? PATTERN_ICON.get(v) : names.find(n => rx(v).test(n)) ?? null) : v]));
+    // drawn a few dozen at a time, so a long list (all ~1,300 blocks) never holds the page up
+    const want = [...new Set([...blockOf.values()].filter(Boolean))], drawn = {};
+    // (the options asked for first, the ones in view, come first; each slice is shown as it's drawn)
+    const show = got => { if (!some) return; const o = {}; for (const [v, n] of blockOf) if (n && got[n]) o[v] = got[n]; some(o); };
+    for (let i = 0; i < want.length; i += 40) { const got = a.blockIcons(want.slice(i, i + 40)); Object.assign(drawn, got); show(got); if (i + 40 < want.length) await new Promise(r => setTimeout(r, 0)); }
+    const missing = [...new Set([...blockOf.values()].filter(n => n && !drawn[n]))];
+    const items = missing.length && globalThis.__siteUi?.itemIcons ? await globalThis.__siteUi.itemIcons(missing.map(n => 'minecraft:' + n)).catch(() => ({})) : {};
+    const out = {};
+    for (const [v, n] of blockOf) out[v] = (n && (drawn[n] ?? items['minecraft:' + n])) || standInIcon();
+    return out;
+}
+// the icons drawn ahead while the page is idle, once the game data is in (the list then opens with all of them)
+let warmed = false;
+function warmXrayIcons() {
+    if (warmed) return; warmed = true;
+    const names = (app()?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, '')), idle = globalThis.requestIdleCallback ?? (f => setTimeout(() => f({timeRemaining: () => 8}), 50));
+    let i = 0;
+    const step = d => { while (i < names.length && d.timeRemaining() > 2) app()?.blockIcons?.([names[i++]]); if (i < names.length) idle(step); };
+    idle(step);
+}
 function mountXrayPicker() {
     const ui = globalThis.__siteUi;
     if (xrayCombo || !ui?.combo) return;
     xrayCombo = ui.combo({id: 'xrayPickIn', label: 'Show', multi: true, values: [...xrayList], placeholder: 'Search blocks, or type a pattern with *',
         options: xrayOptions,
         pattern: q => { const v = q.toLowerCase().replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, ''); return v.includes('*') ? {value: v, label: `Blocks matching ${v}`, group: 'Your pattern'} : null; },
-        icons: async values => {
-            const ids = values.filter(v => !v.includes('*')), got = ids.length ? await ui.itemIcons(ids.map(v => 'minecraft:' + v)) : {};
-            return Object.fromEntries(Object.entries(got).map(([k, u]) => [k.replace(/^minecraft:/, ''), u]));
-        },
+        icons: xrayIcons,
         onChange: values => { xrayList = values; $('xrayBlocks').value = values.join(', '); if (values.length) applyXray('custom'); else if (app()?.xray?.mode === 'custom') { app().setXray(null); syncXray(); say('Filter empty: pick blocks to show'); } }});
     $('xrayPick').append(xrayCombo); $('xrayForm').hidden = true;
 }
@@ -676,6 +711,7 @@ function tick(now) {
         // x-ray: how many loaded chunks are still being remeshed for the mode just picked
         const xp = a.xrayProgress, xn = $('xrayNote');
         if (xrayCombo && (a.blockNames?.().length ?? 0) !== (xrayOpts?.n ?? 0)) xrayCombo.refresh();   // the game data arrived: the chips' names
+        if (xrayCombo && $('xray').value === 'custom' && a.blockNames?.().length) warmXrayIcons();   // (only once the Filter is chosen)
         if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
         if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
             if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }

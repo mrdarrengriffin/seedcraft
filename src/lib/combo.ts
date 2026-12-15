@@ -22,8 +22,9 @@
 export interface ComboOption { value: string; label: string; group?: string; detail?: string }
 export interface ComboSpec {
     id: string; label: string; value?: string; options: () => ComboOption[]; onPick?: (value: string) => void;
-    /** Icons for some options: their values → image URLs (drawn when they arrive; options without one get none). */
-    icons?: (values: string[]) => Promise<Record<string, string>>;
+    /** Icons for some options: their values → image URLs (drawn when they arrive; options without one get none). A long list
+     *  can hand over what it has so far with some(got), drawn at once. */
+    icons?: (values: string[], some?: (got: Record<string, string>) => void) => Promise<Record<string, string>>;
     placeholder?: string;
     /** Several choices: values, shown as removable chips; onChange after each change. */
     multi?: boolean; values?: string[]; onChange?: (values: string[]) => void;
@@ -78,12 +79,13 @@ export function combo(spec: ComboSpec): HTMLElement & {refresh: () => void} {
         const need = values.filter(v => !iconOf.has(v));
         if (!need.length || !spec.icons) return;
         for (const v of need) iconOf.set(v, '');   // asked once
-        spec.icons(need).then(got => {
-            for (const [v, u] of Object.entries(got)) if (u) iconOf.set(v, u);
+        const got = (g: Record<string, string>) => {
+            for (const [v, u] of Object.entries(g)) if (u) iconOf.set(v, u);
             for (const img of list.querySelectorAll<HTMLImageElement>('img[data-v]')) { const u = iconOf.get(img.dataset.v!); if (u && !img.src) { img.src = u; img.hidden = false; } }
-            if (multi) { if (spec.values!.some(v => iconOf.get(v))) drawChips(); }   // (never the box: the visitor may be typing)
-            else if (iconOf.get(spec.value!)) showChoice();
-        }).catch(() => {});
+            if (multi) { if (spec.values!.some(v => g[v])) drawChips(); }   // (never the box: the visitor may be typing)
+            else if (g[spec.value!]) showChoice();
+        };
+        spec.icons(need, got).then(got).catch(() => {});
     };
     function render() {
         const q = typed ? input.value.trim().toLowerCase() : '';
@@ -165,5 +167,10 @@ export function combo(spec: ComboSpec): HTMLElement & {refresh: () => void} {
     list.addEventListener('click', e => { const li = (e.target as Element).closest<HTMLElement>('[role="option"]'); if (li) pick(Number(li.dataset.i)); });
     chips.addEventListener('click', e => { const b = (e.target as Element).closest<HTMLElement>('button[data-v]'); if (b) { setValues(spec.values!.filter(v => v !== b.dataset.v)); input.focus(); } });
     chevron.addEventListener('pointerdown', e => { e.preventDefault(); if (list.hidden) { input.focus(); open(); } else close(); });
-    return Object.assign(wrap, {refresh: () => { all = spec.options(); if (multi) drawChips(); else if (list.hidden) showChoice(); if (!list.hidden) render(); }});
+    return Object.assign(wrap, {refresh: () => {
+        all = spec.options();
+        for (const [v, u] of iconOf) if (!u) iconOf.delete(v);   // icons that weren't there before may be now
+        if (multi) { wantIcons(spec.values!); drawChips(); } else if (list.hidden) showChoice();
+        if (!list.hidden) render();
+    }});
 }

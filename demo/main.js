@@ -3018,6 +3018,84 @@ function screenshot() {
         out.toBlob(res, 'image/png');
     }));
 }
+// ---- block icons (the x-ray filter's picker, ui.js): every block drawn the same way, from the 3D view's own model quads ------
+// The block's first state, its model's quads (every slot's first option, block-entity models included: chests, banners,
+// heads), drawn in an isometric view from above the south-east corner, far quads first, each quad's texture mapped onto it
+// (an affine map from three of its corners, clipped to the quad), with the quad's own directional shade (as the game's
+// inventory) and plains tints. A plant (crossed sheets) reads as its sprite; a slab as a half block; a chest as a chest.
+// Fluids (their quads are made in the shader): a cube of their still texture. Nothing is fetched: the visitor's own game data.
+const blockIconCache = new Map(), iconTiles = new Map();
+let blockIndex = null;
+function iconTile(tex, tint, hi, shade) {   // a texture (its first frame) as a canvas, tinted and shaded: 16x16, or 64x64 for block entities
+    const key = tex + ',' + tint + ',' + hi + ',' + shade;
+    if (iconTiles.has(key)) return iconTiles.get(key);
+    const G = assets.gpu, S = hi ? 64 : 16, data = hi ? G.hiData : G.texData, layer = tex * 4 < G.texInfo.length ? G.texInfo[tex * 4] : -1, o0 = layer * S * S * 4;
+    let c = null;
+    if (layer >= 0 && o0 + S * S * 4 <= data.length) {
+        c = document.createElement('canvas'); c.width = c.height = S;
+        const x = c.getContext('2d'), img = x.createImageData(S, S), tw = G.tintW;
+        const tc = tint ? [0, 1, 2].map(k => G.tintTable[(tint * tw + 3) * 4 + k] / 255) : [1, 1, 1];   // column 3: plains
+        for (let p = 0; p < S * S; p++) { for (let k = 0; k < 3; k++) img.data[p * 4 + k] = data[o0 + p * 4 + k] * tc[k] * shade; img.data[p * 4 + 3] = data[o0 + p * 4 + 3]; }
+        x.putImageData(img, 0, 0);
+    }
+    iconTiles.set(key, c);
+    return c;
+}
+function blockIcon(name) {
+    if (!assets?.gpu?.texData) return null;
+    if (blockIconCache.has(name)) return blockIconCache.get(name);
+    const P_ = assets.payload, G = assets.gpu;
+    if (!blockIndex || blockIndex.src !== P_) {   // block name → its first state
+        const first = new Map();
+        for (let s = 1; s < P_.N; s++) { const b = P_.stateBlock[s]; if (!first.has(b)) first.set(b, s); }
+        blockIndex = {src: P_, byName: new Map(P_.blockNames.map((n, b) => [n.replace(/^minecraft:/, ''), first.get(b)]))};
+    }
+    const s = blockIndex.byName.get(name);
+    const Z = 32, scr = (x, y, z) => [Z / 2 + (x - z) * Z / 2, Z / 2 - y * Z / 2 + (x + z) * Z / 4];   // a unit cube fills 32 x 32
+    const quads = [];
+    if (s) {
+        // the model's quads: every slot's first option
+        for (let sl = P_.stateSlot0[s], se = sl + P_.stateSlotN[s]; sl < se; sl++) {
+            const op = P_.slotOpt0[sl];
+            for (let q = P_.optQ0[op], qe = q + P_.optQN[op]; q < qe; q++) {
+                const o = q * 20, fl = G.quadTex[o + 19];
+                if (fl & 16) continue;   // (fluid quads: their shape is made in the shader)
+                const c = [0, 1, 2, 3].map(k => [G.quadTex[o + k * 4], G.quadTex[o + k * 4 + 1], G.quadTex[o + k * 4 + 2], G.quadTex[o + k * 4 + 3]]);
+                quads.push({c, tex: G.quadTex[o + 16], tint: G.quadTex[o + 17], shade: G.quadTex[o + 18], hi: (fl & 8) !== 0, depth: c.reduce((a, p) => a + p[0] + p[1] + p[2], 0) / 4});
+            }
+        }
+        // no model quads (water, lava): a cube of the faces assets.js noted for the state
+        if (!quads.length) for (const [d, sh, cs] of [[2, 1, [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]]], [4, 0.8, [[0, 1, 1], [1, 1, 1], [1, 0, 1], [0, 0, 1]]], [0, 0.6, [[1, 1, 1], [1, 1, 0], [1, 0, 0], [1, 0, 1]]]]) {
+            const o = (s * 6 + d) * 4, t = G.stateFace[o];
+            if (t) quads.push({c: cs.map((p, k) => [...p, [0, 512 * 1024, 512 * 1024 + 512, 512][k]]), tex: t - 1, tint: G.stateFace[o + 1], shade: sh, hi: false, depth: 0});
+        }
+    }
+    let url = null;
+    if (quads.length) {
+        const out = document.createElement('canvas'); out.width = out.height = Z;
+        const ctx = out.getContext('2d'); ctx.imageSmoothingEnabled = false;
+        quads.sort((a, b) => a.depth - b.depth);   // far (low x + y + z) first: the painter's order seen from +x +y +z
+        let drawn = 0;
+        for (const q of quads) {
+            const tile = iconTile(q.tex, q.tint, q.hi, Math.round(q.shade * 100) / 100); if (!tile) continue;
+            const S = tile.width, P = q.c.map(p => scr(p[0], p[1], p[2])), T = q.c.map(p => [Math.floor(p[3] / 1024) / 512 * S, (p[3] % 1024) / 512 * S]);
+            // the affine map texture → screen through corners 0, 1, 3
+            const [u0, v0] = T[0], du1 = T[1][0] - u0, dv1 = T[1][1] - v0, du3 = T[3][0] - u0, dv3 = T[3][1] - v0, det = du1 * dv3 - du3 * dv1;
+            const area = (P[1][0] - P[0][0]) * (P[3][1] - P[0][1]) - (P[3][0] - P[0][0]) * (P[1][1] - P[0][1]);
+            if (Math.abs(det) < 1e-9 || Math.abs(area) < 0.05) continue;   // edge-on to the view, or no texture area
+            const ax = P[1][0] - P[0][0], ay = P[1][1] - P[0][1], bx = P[3][0] - P[0][0], by = P[3][1] - P[0][1];
+            const a = (ax * dv3 - bx * dv1) / det, b = (ay * dv3 - by * dv1) / det, c = (bx * du1 - ax * du3) / det, d = (by * du1 - ay * du3) / det;
+            ctx.save();
+            ctx.beginPath(); P.forEach(([x, y], k) => k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.clip();
+            ctx.setTransform(a, b, c, d, P[0][0] - a * u0 - c * v0, P[0][1] - b * u0 - d * v0);
+            ctx.drawImage(tile, 0, 0);
+            ctx.restore(); drawn++;
+        }
+        if (drawn) url = out.toDataURL();
+    }
+    blockIconCache.set(name, url);
+    return url;
+}
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
     cam, opts, params,
@@ -3037,6 +3115,9 @@ globalThis.__app = {
     get xrayGhost() { return xrayGhost; },
     /** Every block name the game data has ('minecraft:stone'…), for the x-ray filter's picker; [] before the data is in. */
     blockNames: () => assets?.payload?.blockNames ?? [],
+    /** Icons for blocks (names without minecraft:), drawn here from the textures the 3D view already has: {name: data URL}.
+     *  Blocks with nothing to draw from (air, light, barrier, block entities drawn from their 64x64 textures) are left out. */
+    blockIcons: names => Object.fromEntries(names.map(n => [n, blockIcon(n)]).filter(([, u]) => u)),
     setXrayGhost(v, live = false) {
         xrayGhost = Math.max(0, Math.min(0.5, Number(v) || 0));
         if (live) return;
