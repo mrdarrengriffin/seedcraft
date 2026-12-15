@@ -9,7 +9,8 @@ export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'fin
 /** One step. structure: s (a src seed finder STRUCTURES key) and v (a variant: 'zombie', 'giant'); biome: b (a biome name);
  *  cluster: s and n (how many); slime: n slime chunks wholly within 128 blocks of one spot (1: a slime chunk); height: m, the
  *  terrain's top solid block at or above y ('above'), at or below y ('below'), or land with water all round ('island'); find
- *  (slower, near an earlier step only): s a FINDS key (a dungeon, a desert well…), v a dungeon spawner's mob. r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
+ *  (slower, near an earlier step only): s a FINDS key (a dungeon, a desert well, a lava lake…), v one of its kinds (a dungeon
+ *  spawner's mob, a lava lake at the surface or underground). r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
  *  earlier step's index (0 = step 1), or a fixed place: 's' the world spawn, 'o' 0, 0, [x, z] a point. So a chain can mix
  *  steps relative to each other with searches around fixed places. */
 export type From = 'start' | 's' | 'o' | number | [number, number];
@@ -30,15 +31,30 @@ export const SLIME_MAX = 8000, HEIGHT_MAX = 4000, FIND_MAX = 300;
 /** Decoration finds (a slower step: the chunks around are generated in full, as the Explorer does): the features each is,
  *  roughly how many a chunk has, and the biomes they need (none: any). Dungeons and geodes: counted on 3 × 1,024 chunks of
  *  three seeds (0.030 and 0.048 a chunk); wells: the game's 1 in 1,000 desert chunks; fossils: 2 chances in 64 a chunk of
- *  desert or swamp, of which some fail (too much air or water around), so a guess. */
-export const FINDS: Record<string, {label: string; ids: string[]; perChunk: number; biomes?: string[]}> = {
+ *  desert or swamp, of which some fail (too much air or water around), so a guess; lava lakes: LAVA_LAKE_RATE.
+ *  kinds: what a step's v can ask for, with the share of them each is (id: a feature of its own; else a dungeon's mob);
+ *  kindLabel: the field's name. */
+export interface FindKind { label: string; share: number; id?: string }
+export const FINDS: Record<string, {label: string; ids: string[]; perChunk: number; biomes?: string[]; kinds?: Record<string, FindKind>; kindLabel?: string}> = {
     dungeon: {label: 'Dungeon', ids: ['monster_room', 'monster_room_deep'], perChunk: 0.030},
     well: {label: 'Desert well', ids: ['desert_well'], perChunk: 0.001, biomes: ['desert']},
     fossil: {label: 'Fossil', ids: ['fossil_upper', 'fossil_lower'], perChunk: 0.02, biomes: ['desert', 'swamp', 'mangrove_swamp']},
     geode: {label: 'Amethyst geode', ids: ['amethyst_geode'], perChunk: 0.048},
+    lava_lake: {label: 'Lava lake', ids: ['lake_lava_underground', 'lake_lava_surface'], perChunk: 0},
 };
 /** A dungeon's spawner: its mob (the game picks skeleton, zombie, zombie, spider). */
-export const SPAWNER_MOBS: Record<string, {label: string; share: number}> = {skeleton: {label: 'Skeleton', share: 0.25}, zombie: {label: 'Zombie', share: 0.5}, spider: {label: 'Spider', share: 0.25}};
+export const SPAWNER_MOBS: Record<string, FindKind> = {skeleton: {label: 'Skeleton', share: 0.25}, zombie: {label: 'Zombie', share: 0.5}, spider: {label: 'Spider', share: 0.25}};
+FINDS.dungeon.kinds = SPAWNER_MOBS; FINDS.dungeon.kindLabel = 'Spawner';
+/** Lava lakes a chunk: underground (the game tries one chunk in 9, somewhere below the surface; most fail for air or water
+ *  around): 50 on 3 × 1,024 chunks of three seeds and 400 of a fourth, so about 0.015; at the surface (one chunk in 200, on
+ *  the ground; they fail on any slope or water): none in those, so a guess. */
+export const LAVA_LAKE_RATE = {underground: 0.015, surface: 0.0005};
+FINDS.lava_lake.perChunk = LAVA_LAKE_RATE.underground + LAVA_LAKE_RATE.surface;
+FINDS.lava_lake.kindLabel = 'Where';
+FINDS.lava_lake.kinds = {
+    surface: {label: 'At the surface', share: LAVA_LAKE_RATE.surface / FINDS.lava_lake.perChunk, id: 'lake_lava_surface'},
+    underground: {label: 'Underground', share: LAVA_LAKE_RATE.underground / FINDS.lava_lake.perChunk, id: 'lake_lava_underground'},
+};
 /** ms to generate and decorate a chunk in full (measured in Node on a desktop). */
 const CHUNK_MS = 40;
 /** A slime farm's reach: slimes spawn within 128 blocks of the player (flat distance here). */
@@ -63,6 +79,7 @@ export const PRESETS: {key: string; label: string; chain: Omit<Chain, 'seed'>}[]
     {key: 'island', label: 'An island near spawn', chain: {start: 's', steps: [{k: 'height', m: 'island', r: 3000}]}},
     {key: 'mountain-village', label: 'Village by a mountain', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 3000}, {k: 'height', m: 'above', y: 150, r: 300}]}},
     {key: 'village-dungeon', label: 'Village with a dungeon nearby', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1500}, {k: 'find', s: 'dungeon', r: 150}]}},
+    {key: 'portal-lava', label: 'Ruined portal with a lava lake nearby', chain: {start: 's', steps: [{k: 'structure', s: 'ruined_portal', r: 1000}, {k: 'find', s: 'lava_lake', r: 150}]}},
     {key: 'chain', label: 'Village, then a mushroom island, then a stronghold', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 500}, {k: 'biome', b: 'mushroom_fields', r: 2500}, {k: 'structure', s: 'stronghold', r: 2500}]}},
 ];
 
@@ -255,7 +272,7 @@ export class ChainSearch {
             for (const t of tiles as any[]) for (const id of t.ids) { all++; if (ids.has(id)) n++; }
             share = n / all;
         }
-        return {perArea: F.perChunk * share * (s.v ? SPAWNER_MOBS[s.v]?.share ?? 1 : 1) / 256, spread: 0, msPerArea: 0, patchCells: 0};
+        return {perArea: F.perChunk * share * (s.v ? F.kinds?.[s.v]?.share ?? 1 : 1) / 256, spread: 0, msPerArea: 0, patchCells: 0};
     }
     /** Slime chunks: one chunk in ten, exactly (the formula is uniform); farm spots counted within R of c. */
     private async slimeDensity(s: Step, c: Pt, R: number): Promise<Density> {
@@ -426,14 +443,16 @@ export class ChainSearch {
                 this.sub(done / todo.length);
             })));
         }
-        const out: Found[] = [];
+        const out: Found[] = [], kind = step.v ? F.kinds?.[step.v] : undefined;
         for (const [cx, cz] of want) for (const f of this.chunkFinds.get(cx + ',' + cz) ?? []) {
-            if (!ids.has(f[0]) || (step.v && String(f[4] ?? '').toLowerCase() !== step.v)) continue;
+            if (!ids.has(f[0]) || (kind && (kind.id ? f[0] !== 'minecraft:' + kind.id : String(f[4] ?? '').toLowerCase() !== step.v))) continue;
             const p = {x: f[1], z: f[3]}, d = dist(a, p);
             if (d > r) continue;
-            const deep = /_deep$|_lower$/.test(f[0]);
-            out.push({...p, y: f[2], dim: 'overworld', d, label: f[4] ? `Dungeon (${f[4].toLowerCase()} spawner)` : F.label,
-                detail: `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}: where the game's decoration places it (the chunks were generated in full)`
+            const deep = /_deep$|_lower$/.test(f[0]), lake = /lake_lava/.test(f[0]);
+            out.push({...p, y: f[2], dim: 'overworld', d,
+                label: f[4] ? `Dungeon (${f[4].toLowerCase()} spawner)` : lake ? `Lava lake (${/_surface$/.test(f[0]) ? 'at the surface' : 'underground'})` : F.label,
+                detail: (lake ? `the middle of a lake of ${f[6]} lava blocks, its top layer at Y ${f[2]}` : `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}`)
+                    + `: where the game's decoration places it (the chunks were generated in full)`
                     // f[5] (exact.js takeFinds): it depends on which chunks around it the game decorates first
                     + (f[5] === undefined ? '' : f[5] ? `; it may have a ${f[5].toLowerCase()} spawner instead, depending on the order the game generates the chunks around it` : '; it may not be there: it depends on the order the game generates the chunks around it')});
         }
