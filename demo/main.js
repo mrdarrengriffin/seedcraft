@@ -101,6 +101,9 @@ const xrayOf = (mode, blocks) => {
     return {mode, blocks: list, key: mode + (list.length ? ':' + list.join(',') : '')};
 };
 let xray = xrayOf(params.get('xray'), params.get('xrayblocks'));
+// what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js): 0..0.5, #xrayghost=<percent>; a uniform, no remesh
+const XRAY_GHOST = 0.03;
+let xrayGhost = params.has('xrayghost') ? Math.max(0, Math.min(50, Number(params.get('xrayghost')) || 0)) / 100 : XRAY_GHOST;
 const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
@@ -645,7 +648,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide, uGhost;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -661,7 +664,7 @@ void main() {
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
-  if (uBack == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;
+  if (uBack == 0 && (uPass == 0 || uPass >= 2 ? t.a < 0.5 : t.a < 0.02)) discard;
   if (uBack == 2) { o = vec4(1.0, 0.0, 1.0, 1.0); return; }   // (__demo.holes: a back face, cut-outs drawn whole)
   // a back face: seen through the Nether's cut, the solid's cap; seen from inside rock (the fly camera's caps, uSolidOnly), the rock
   // around the eye, as dark as the game draws the block a player is stuck in, and flat (no fog), so no cave shows its shape
@@ -674,7 +677,7 @@ void main() {
     light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
   }
   vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
-  o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
+  o = vec4(mix(c, uFogColor, vFog), uPass == 3 ? uGhost : uPass == 1 ? max(t.a, 0.6) : 1.0);   // 3: x-ray's ghost faces
 }`;
 const SURF_VS = `#version 300 es
 precision highp float; precision highp int;
@@ -1029,7 +1032,7 @@ function sortTranslucent(m, lx, ly, lz) {
     return n;
 }
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
-function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); freeFaces(c.ghost); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
@@ -1054,7 +1057,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), ghost: d.ghost ? faceBuffer(d.ghost) : null, solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -2363,6 +2366,19 @@ function draw3D(c) {
             calls++; tris += t.tris;
         }
     }
+    if (xray && xrayGhost > 0 && visible.length && !holeTest) {   // x-ray: what it leaves out, faint (blended, no depth written)
+        gpuEnd(); gpuBegin('ghost');
+        gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE);
+        gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, xrayGhost); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.ghost || !ch.vis) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.ghost.tex); gl.drawElements(gl.TRIANGLES, ch.ghost.count * 6, gl.UNSIGNED_INT, 0);
+            calls++; faces += ch.ghost.count;
+        }
+        gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.uniform1i(U.uPass, 0);
+    }
     gpuEnd(); gpuBegin('translucent');
     if (visible.length) {
         // translucent: water, stained glass, ice. As the game draws its translucent layer: chunks far to near, each chunk's faces
@@ -3017,6 +3033,13 @@ globalThis.__app = {
     /** X-ray (#134): {mode, blocks, key} or null. setXray(mode | null, blocks): the loaded chunks are meshed again (the
      *  scheduler), nearest first; the link keeps it (&xray=, &xrayblocks= for the custom list). */
     get xray() { return xray; },
+    /** The ghost opacity (0..0.5): what x-ray leaves out, drawn faintly. live: while a slider moves (the link when it's let go). */
+    get xrayGhost() { return xrayGhost; },
+    setXrayGhost(v, live = false) {
+        xrayGhost = Math.max(0, Math.min(0.5, Number(v) || 0));
+        if (live) return;
+        try { const p = new URLSearchParams(location.hash.slice(1)); if (Math.abs(xrayGhost - XRAY_GHOST) < 1e-6) p.delete('xrayghost'); else p.set('xrayghost', String(Math.round(xrayGhost * 100))); history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+    },
     get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
     setXray(mode, blocks = '') {
         const next = xrayOf(mode, blocks);
