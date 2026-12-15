@@ -1,20 +1,34 @@
 // src/lib/combo.ts — a searchable dropdown (a WAI-ARIA 1.2 combobox with a listbox popup), for picking one of many options
 // in a .field: the field shows the choice (and its icon); focusing or clicking it opens the list, typing narrows it, and the
 // list is grouped. The same pattern as the top bar's search (src/components/HeaderSearch.astro), made at run time for forms
-// a script builds (the Seed finder's chest step). CSS: .combo in src/styles/site.css.
+// a script builds (the Seed finder's chest step, the Explorer's x-ray filter). CSS: src/styles/combo.css (site.css imports
+// it; the Explorer's page imports it on its own).
 //
 //   const field = combo({id: 'st-1-item', label: 'Item', value: 'diamond_axe', options: () => [{value, label, group?, detail?}…],
 //       onPick: value => …, icons?: values => Promise<{[value]: url}>, placeholder: 'Type to narrow'});
 //   form.append(field);   // a div.combo: the .field and its list
 //
+// Several at once (multi: true): the choices are chips above the field, each with a remove button; picking an option adds it
+// (or takes it off again) and the list stays open; Backspace in the empty box removes the last chip; onChange(values) after
+// every change. pattern(typed) can offer what was typed as an option of its own, first in the list (a wildcard, say).
+//
+//   combo({id: 'xr', label: 'Show', multi: true, values: ['diamond_ore'], options, onChange: values => …,
+//       pattern: q => q.includes('*') ? {value: q, label: `Blocks matching ${q}`} : null});
+//
+// The element's refresh() reads the options again (they arrived later, say) and redraws the choice with their labels.
+//
 // Keys: ↓/↑ open the list and move through it, Home/End jump to its first/last option while it's open, Enter picks, Escape
 // closes it (and puts the choice back in the box). A click or tap opens it, as does typing; a tap on an option picks it.
 export interface ComboOption { value: string; label: string; group?: string; detail?: string }
 export interface ComboSpec {
-    id: string; label: string; value: string; options: () => ComboOption[]; onPick: (value: string) => void;
+    id: string; label: string; value?: string; options: () => ComboOption[]; onPick?: (value: string) => void;
     /** Icons for some options: their values → image URLs (drawn when they arrive; options without one get none). */
     icons?: (values: string[]) => Promise<Record<string, string>>;
     placeholder?: string;
+    /** Several choices: values, shown as removable chips; onChange after each change. */
+    multi?: boolean; values?: string[]; onChange?: (values: string[]) => void;
+    /** An option made from what was typed (first in the list), or null. */
+    pattern?: (typed: string) => ComboOption | null;
 }
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, text?: string) => {
     const e = document.createElement(tag);
@@ -23,27 +37,43 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
     return e;
 };
 
-export function combo(spec: ComboSpec): HTMLElement {
-    const {id} = spec, listId = id + '-list';
-    const wrap = el('div', {class: 'combo'}), field = el('label', {class: 'field', for: id});
+export function combo(spec: ComboSpec): HTMLElement & {refresh: () => void} {
+    const {id} = spec, listId = id + '-list', multi = !!spec.multi;
+    spec.value ??= ''; spec.values ??= [];
+    const wrap = el('div', {class: 'combo' + (multi ? ' multi' : '')}), field = el('label', {class: 'field', for: id});
     const icon = el('img', {class: 'combo-icon', width: '20', height: '20', alt: ''}) as HTMLImageElement;
     icon.hidden = true;
     const input = el('input', {id, type: 'text', role: 'combobox', autocomplete: 'off', spellcheck: 'false', 'aria-autocomplete': 'list',
         'aria-expanded': 'false', 'aria-controls': listId, placeholder: spec.placeholder ?? 'Type to narrow the list'}) as HTMLInputElement;
     const chevron = el('span', {class: 'combo-chevron', 'aria-hidden': 'true'});
-    const list = el('ul', {class: 'combo-list', id: listId, role: 'listbox', 'aria-label': spec.label});
+    const list = el('ul', {class: 'combo-list', id: listId, role: 'listbox', 'aria-label': spec.label, ...(multi ? {'aria-multiselectable': 'true'} : {})});
     list.hidden = true;
+    const chips = el('ul', {class: 'combo-chips', 'aria-label': spec.label + ': chosen'});
     field.append(icon, el('span', {class: 'label'}, spec.label), input, chevron);
+    if (multi) wrap.append(chips);
     wrap.append(field, list);
 
     let all: ComboOption[] = [], shown: ComboOption[] = [], active = -1, typed = false;
     const iconOf = new Map<string, string>();
-    const labelOf = (v: string) => all.find(o => o.value === v)?.label ?? v;
+    const labelOf = (v: string) => all.find(o => o.value === v)?.label ?? spec.pattern?.(v)?.label ?? v;
+    const chosen = (v: string) => multi ? spec.values!.includes(v) : v === spec.value;
     const showChoice = () => {
-        input.value = labelOf(spec.value);
-        const u = iconOf.get(spec.value);
+        if (multi) { input.value = ''; drawChips(); return; }
+        input.value = labelOf(spec.value!);
+        const u = iconOf.get(spec.value!);
         icon.hidden = !u; if (u) icon.src = u;
     };
+    function drawChips() {
+        chips.replaceChildren();
+        for (const v of spec.values!) {
+            const li = el('li', {class: 'combo-chip'}), u = iconOf.get(v);
+            if (u) li.append(el('img', {src: u, width: '16', height: '16', alt: ''}));
+            const name = labelOf(v), x = el('button', {type: 'button', 'aria-label': `Remove ${name}`, 'data-v': v}, '×');
+            li.append(el('span', {}, name), x);
+            chips.append(li);
+        }
+        chips.hidden = !spec.values!.length;
+    }
     const wantIcons = (values: string[]) => {
         const need = values.filter(v => !iconOf.has(v));
         if (!need.length || !spec.icons) return;
@@ -51,14 +81,17 @@ export function combo(spec: ComboSpec): HTMLElement {
         spec.icons(need).then(got => {
             for (const [v, u] of Object.entries(got)) if (u) iconOf.set(v, u);
             for (const img of list.querySelectorAll<HTMLImageElement>('img[data-v]')) { const u = iconOf.get(img.dataset.v!); if (u && !img.src) { img.src = u; img.hidden = false; } }
-            if (iconOf.get(spec.value)) showChoice();
+            if (multi) { if (spec.values!.some(v => iconOf.get(v))) drawChips(); }   // (never the box: the visitor may be typing)
+            else if (iconOf.get(spec.value!)) showChoice();
         }).catch(() => {});
     };
     function render() {
         const q = typed ? input.value.trim().toLowerCase() : '';
         shown = all.filter(o => !q || o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q.replace(/ /g, '_')));
-        active = Math.max(0, shown.findIndex(o => o.value === spec.value));
-        if (!shown.length) active = -1;
+        const extra = q && spec.pattern?.(q);
+        if (extra && !shown.some(o => o.value === extra.value)) shown.unshift(extra);
+        active = Math.max(0, multi ? (q ? 0 : active) : shown.findIndex(o => o.value === spec.value));
+        if (active >= shown.length) active = shown.length - 1;
         list.replaceChildren();
         let group: string | undefined;
         shown.forEach((o, i) => {
@@ -69,6 +102,7 @@ export function combo(spec: ComboSpec): HTMLElement {
             const text = el('span', {class: 'combo-text'});
             text.append(el('span', {class: 'combo-label'}, o.label), ...(o.detail ? [el('span', {class: 'combo-detail'}, o.detail)] : []));
             li.append(img, text);
+            if (multi) li.append(el('span', {class: 'combo-check', 'aria-hidden': 'true'}));
             list.append(li);
         });
         if (!shown.length) list.append(el('li', {class: 'combo-none', role: 'presentation'}, 'Nothing matches'));
@@ -76,7 +110,12 @@ export function combo(spec: ComboSpec): HTMLElement {
         mark();
     }
     function mark() {
-        for (const li of list.querySelectorAll<HTMLElement>('[role="option"]')) li.setAttribute('aria-selected', String(Number(li.dataset.i) === active));
+        // one choice: aria-selected is the option the keys are on; several: the chosen ones, the keys' one a class
+        for (const li of list.querySelectorAll<HTMLElement>('[role="option"]')) {
+            const i = Number(li.dataset.i), on = i === active;
+            if (multi) { li.setAttribute('aria-selected', String(chosen(shown[i].value))); li.classList.toggle('active', on); }
+            else li.setAttribute('aria-selected', String(on));
+        }
         if (!list.hidden && active >= 0) { input.setAttribute('aria-activedescendant', `${id}-o${active}`); list.querySelector(`#${CSS.escape(`${id}-o${active}`)}`)?.scrollIntoView({block: 'nearest'}); }
         else input.removeAttribute('aria-activedescendant');
     }
@@ -90,12 +129,18 @@ export function combo(spec: ComboSpec): HTMLElement {
         list.hidden = true; input.setAttribute('aria-expanded', 'false'); wrap.classList.remove('open'); input.removeAttribute('aria-activedescendant');
         if (restore) showChoice();
     }
+    const setValues = (values: string[]) => { spec.values = values; drawChips(); spec.onChange?.(values); };
     function pick(i: number) {
         const o = shown[i]; if (!o) return;
-        spec.value = o.value; close(); spec.onPick(o.value);
+        if (multi) {
+            setValues(chosen(o.value) ? spec.values!.filter(v => v !== o.value) : [...spec.values!, o.value]);
+            if (typed) { input.value = ''; typed = false; active = 0; }
+            render(); return;
+        }
+        spec.value = o.value; close(); spec.onPick?.(o.value);
     }
 
-    all = spec.options(); showChoice(); wantIcons([spec.value]);
+    all = spec.options(); showChoice(); wantIcons(multi ? spec.values : [spec.value]);
     // (not on focus: the step cards are drawn again after a pick and give the box its focus back)
     input.addEventListener('click', open);
     input.addEventListener('input', () => { if (list.hidden) open(); typed = true; render(); });
@@ -112,10 +157,13 @@ export function combo(spec: ComboSpec): HTMLElement {
             if (!list.hidden) { e.preventDefault(); if (active >= 0) pick(active); }
         } else if (e.key === 'Escape') {
             if (!list.hidden) { e.preventDefault(); close(); input.select(); }
+        } else if (e.key === 'Backspace' && multi && !input.value && spec.values!.length) {
+            setValues(spec.values!.slice(0, -1)); if (!list.hidden) render();
         } else if (e.key === 'Tab' && !list.hidden) close();
     });
     list.addEventListener('pointerdown', e => e.preventDefault());   // keep the focus in the box
     list.addEventListener('click', e => { const li = (e.target as Element).closest<HTMLElement>('[role="option"]'); if (li) pick(Number(li.dataset.i)); });
+    chips.addEventListener('click', e => { const b = (e.target as Element).closest<HTMLElement>('button[data-v]'); if (b) { setValues(spec.values!.filter(v => v !== b.dataset.v)); input.focus(); } });
     chevron.addEventListener('pointerdown', e => { e.preventDefault(); if (list.hidden) { input.focus(); open(); } else close(); });
-    return wrap;
+    return Object.assign(wrap, {refresh: () => { all = spec.options(); if (multi) drawChips(); else if (list.hidden) showChoice(); if (!list.hidden) render(); }});
 }

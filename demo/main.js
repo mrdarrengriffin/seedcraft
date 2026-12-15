@@ -3035,6 +3035,8 @@ globalThis.__app = {
     get xray() { return xray; },
     /** The ghost opacity (0..0.5): what x-ray leaves out, drawn faintly. live: while a slider moves (the link when it's let go). */
     get xrayGhost() { return xrayGhost; },
+    /** Every block name the game data has ('minecraft:stone'…), for the x-ray filter's picker; [] before the data is in. */
+    blockNames: () => assets?.payload?.blockNames ?? [],
     setXrayGhost(v, live = false) {
         xrayGhost = Math.max(0, Math.min(0.5, Number(v) || 0));
         if (live) return;
