@@ -1,5 +1,5 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, lockXray, xrayAllowedOn, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL, QUAD_LOW} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
@@ -100,9 +100,19 @@ const xrayOf = (mode, blocks) => {
     const list = mode === 'custom' ? [...new Set(String(blocks ?? '').toLowerCase().split(/[\s,]+/).map(b => b.replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, '')).filter(Boolean))] : [];
     return {mode, blocks: list, key: mode + (list.length ? ':' + list.join(',') : '')};
 };
-let xray = xrayOf(params.get('xray'), params.get('xrayblocks'));
+// never on a live server's world (world.js xrayAllowedOn: the Server map): locked here and in every worker (setup noXray), the
+// link's x-ray settings dropped, no controls (ui.js)
+const XRAY_ALLOWED = xrayAllowedOn(document);
+if (!XRAY_ALLOWED) {
+    lockXray();
+    if (['xray', 'xrayblocks', 'xrayghost'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks', 'xrayghost']) params.delete(k);
+        try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+    }
+}
+let xray = XRAY_ALLOWED ? xrayOf(params.get('xray'), params.get('xrayblocks')) : null;
 // what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js): 0..0.5, #xrayghost=<percent>; a uniform, no remesh
-const XRAY_GHOST = 0.03;
+const XRAY_GHOST = 0.01;
 let xrayGhost = params.has('xrayghost') ? Math.max(0, Math.min(50, Number(params.get('xrayghost')) || 0)) / 100 : XRAY_GHOST;
 const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
@@ -192,7 +202,7 @@ function exactUnavailable(reason, worker) {
     trackOnce('Explorer problem', {what: 'exact generator unavailable'});
     console.error(`exact generator unavailable in worker ${worker}:`, reason);
     genPack = null; exactSets = [];
-    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
+    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null, noXray: !XRAY_ALLOWED});
     updateExact(); clearAll();
     const el = $('dataStatus');
     if (el) el.textContent = `The exact Minecraft ${genVersion()} generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
@@ -226,7 +236,7 @@ class Pool {
             if (this.mapOnly) { this.close(); return; }
             this.goInline();
         }
-        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
         if (!this.mapOnly) askTree(genPack?.version ?? '26.3', this.workers[0]);   // the biome tree, built once (sharedTrees)
     }
@@ -257,7 +267,7 @@ class Pool {
             if (++this.respawns > 8) return;
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
-            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
             else if (genPack) nw.postMessage({type: 'worldgen', gen: genPack});
             for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); this.running.delete(id); cb?.({id, failed: true, worker: idx}); }
             pump();
@@ -914,7 +924,7 @@ async function install(src, label, {fresh = false} = {}) {
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
-    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack}); askTree(genPack?.version);
+    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack, noXray: !XRAY_ALLOWED}); askTree(genPack?.version);
     updateExact();
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
@@ -3119,12 +3129,15 @@ globalThis.__app = {
      *  Blocks with nothing to draw from (air, light, barrier, block entities drawn from their 64x64 textures) are left out. */
     blockIcons: names => Object.fromEntries(names.map(n => [n, blockIcon(n)]).filter(([, u]) => u)),
     setXrayGhost(v, live = false) {
+        if (!XRAY_ALLOWED) return;
         xrayGhost = Math.max(0, Math.min(0.5, Number(v) || 0));
         if (live) return;
         try { const p = new URLSearchParams(location.hash.slice(1)); if (Math.abs(xrayGhost - XRAY_GHOST) < 1e-6) p.delete('xrayghost'); else p.set('xrayghost', String(Math.round(xrayGhost * 100))); history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
     },
     get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
+    get xrayAllowed() { return XRAY_ALLOWED; },
     setXray(mode, blocks = '') {
+        if (!XRAY_ALLOWED) return null;   // (a live server's world)
         const next = xrayOf(mode, blocks);
         if ((next?.key ?? '') === (xray?.key ?? '')) return xray;
         xray = next;

@@ -53,6 +53,15 @@ const XRAY_PLANTS = /_leaves$|^(?!stripped_).*_(log|wood)$|_sapling$|_mushroom(_
 const XRAY_FILLER = /_terracotta$|^(stone|deepslate|tuff|granite|diorite|andesite|calcite|smooth_basalt|dripstone_block|pointed_dripstone|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|dirt_path|farmland|mud|clay|gravel|sand|red_sand|sandstone|red_sandstone|suspicious_sand|suspicious_gravel|moss_block|pale_moss_block|snow_block|powder_snow|ice|packed_ice|blue_ice|terracotta|sculk|sculk_vein|bedrock|water|bubble_column|netherrack|soul_sand|soul_soil|basalt|blackstone|magma_block|crimson_nylium|warped_nylium|end_stone)$/;
 const XRAY_ORES = /_ore$|^(raw_iron_block|raw_copper_block|amethyst_block|budding_amethyst|small_amethyst_bud|medium_amethyst_bud|large_amethyst_bud|amethyst_cluster|ancient_debris)$/;
 const xrayMasks = new Map();
+// Never on a live server's world (the Server map, issue #8): there x-ray would show other players' hidden ores and bases, which
+// is cheating. A page that shows one says so on its <body> (data-app="server-map", or data-xray="off" on any page that should
+// never offer it); main.js then calls lockXray() on the main thread and sends noXray with every worker's 'setup', and from
+// then on every mesh is made without x-ray, whatever a job, a link or the console asks. There is no unlock.
+let xrayLocked = false;
+export function lockXray() { xrayLocked = true; xrayMasks.clear(); }
+export const xrayIsLocked = () => xrayLocked;
+/** Whether a page may offer x-ray at all (main thread: its document). */
+export const xrayAllowedOn = doc => { const d = doc?.body?.dataset ?? {}; return d.app !== 'server-map' && d.xray !== 'off'; };
 function xrayMask(x) {
     let m = xrayMasks.get(x.key);
     if (m) return m;
@@ -658,7 +667,7 @@ function skyConnected(vol, sky, top, conn0 = null, connL = 0) {
     return conn;
 }
 export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0, caves = false, connSeeds = null, xray = null) {
-    if (!xray) return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, null);
+    if (!xray || xrayLocked) return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, null);   // (locked: a live server)
     // x-ray: light and sky connection from the real blocks, then (ores, custom) the mesh culled with the hidden states as air
     const xr = xrayMask(xray), real = SF;
     xr.real = real;
