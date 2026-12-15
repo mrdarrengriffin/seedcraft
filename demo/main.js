@@ -105,15 +105,18 @@ const xrayOf = (mode, blocks) => {
 const XRAY_ALLOWED = xrayAllowedOn(document);
 if (!XRAY_ALLOWED) {
     lockXray();
-    if (['xray', 'xrayblocks', 'xrayghost'].some(k => params.has(k))) {
-        for (const k of ['xray', 'xrayblocks', 'xrayghost']) params.delete(k);
+    if (['xray', 'xrayblocks'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks']) params.delete(k);
         try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
     }
 }
 let xray = XRAY_ALLOWED ? xrayOf(params.get('xray'), params.get('xrayblocks')) : null;
-// what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js): 0..0.5, #xrayghost=<percent>; a uniform, no remesh
-const XRAY_GHOST = 0.01;
-let xrayGhost = params.has('xrayghost') ? Math.max(0, Math.min(50, Number(params.get('xrayghost')) || 0)) / 100 : XRAY_GHOST;
+// what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js) at this opacity: enough to tell where you are
+const XRAY_GHOST = 0.05;   // (5 %: change here to make them fainter or stronger)
+if (params.has('xrayghost')) {   // (the opacity was a setting once: older links carry it; dropped)
+    params.delete('xrayghost');
+    try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+}
 const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
@@ -2376,11 +2379,11 @@ function draw3D(c) {
             calls++; tris += t.tris;
         }
     }
-    if (xray && xrayGhost > 0 && visible.length && !holeTest) {   // x-ray: what it leaves out, faint (blended, no depth written)
+    if (xray && visible.length && !holeTest) {   // x-ray: what it leaves out, faint (blended, no depth written)
         gpuEnd(); gpuBegin('ghost');
         gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
         gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE);
-        gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, xrayGhost); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
+        gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, XRAY_GHOST); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
             if (!ch.ghost || !ch.vis) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
@@ -3121,19 +3124,11 @@ globalThis.__app = {
     /** X-ray (#134): {mode, blocks, key} or null. setXray(mode | null, blocks): the loaded chunks are meshed again (the
      *  scheduler), nearest first; the link keeps it (&xray=, &xrayblocks= for the custom list). */
     get xray() { return xray; },
-    /** The ghost opacity (0..0.5): what x-ray leaves out, drawn faintly. live: while a slider moves (the link when it's let go). */
-    get xrayGhost() { return xrayGhost; },
     /** Every block name the game data has ('minecraft:stone'…), for the x-ray filter's picker; [] before the data is in. */
     blockNames: () => assets?.payload?.blockNames ?? [],
     /** Icons for blocks (names without minecraft:), drawn here from the textures the 3D view already has: {name: data URL}.
      *  Blocks with nothing to draw from (air, light, barrier, block entities drawn from their 64x64 textures) are left out. */
     blockIcons: names => Object.fromEntries(names.map(n => [n, blockIcon(n)]).filter(([, u]) => u)),
-    setXrayGhost(v, live = false) {
-        if (!XRAY_ALLOWED) return;
-        xrayGhost = Math.max(0, Math.min(0.5, Number(v) || 0));
-        if (live) return;
-        try { const p = new URLSearchParams(location.hash.slice(1)); if (Math.abs(xrayGhost - XRAY_GHOST) < 1e-6) p.delete('xrayghost'); else p.set('xrayghost', String(Math.round(xrayGhost * 100))); history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
-    },
     get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
     get xrayAllowed() { return XRAY_ALLOWED; },
     setXray(mode, blocks = '') {

@@ -76,7 +76,6 @@ const bar = document.querySelector('.site-bar');
     <div class="xray"${XRAY_OK ? '' : ' hidden'} data-tip="See underground in 3D: common filler left out so what's buried shows through, lit full bright. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Filter</option>')}</div>
     <div id="xrayRow" class="xray-pick" hidden><div id="xrayPick"></div><p class="note">Only these blocks are drawn. Pick them from the list, or type a pattern with * (any letters) and press Enter: diamond* is both diamond ores.</p>
       <form class="field" id="xrayForm" autocomplete="off" hidden><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
-    <div id="xrayGhostRow" hidden data-tip="What x-ray leaves out (rock, soil, plants, water…), drawn faintly so you can tell where you are. 0%: hidden">${slider('xrayGhost', 'Hidden blocks', 0, 50, 1, '<span id="xrayGhostOut">1%</span>', 1)}</div>
     <p class="note" id="xrayNote" aria-live="polite" hidden></p>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
@@ -473,12 +472,11 @@ function applyXray(mode) {
     else say(mode ? `X-ray on: ${XRAY_LABEL[mode]}` : 'X-ray off');
 }
 function syncXray() {
-    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayGhostRow', 'xrayNote']) $(id).hidden = true; return; }
+    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayNote']) $(id).hidden = true; return; }
     const x = app()?.xray;
     if (x || document.activeElement !== $('xray')) $('xray').value = x?.mode ?? ($('xray').value === 'custom' && !xrayList.length ? 'custom' : '');
     if (x) xrayLast = x.mode;
     $('xrayRow').hidden = $('xray').value !== 'custom';
-    $('xrayGhostRow').hidden = !x;
     if (x?.mode === 'custom' && document.activeElement !== $('xrayBlocks')) $('xrayBlocks').value = x.blocks.join(', ');
 }
 const toggleXray = () => applyXray(app()?.xray ? '' : xrayLast);
@@ -556,17 +554,12 @@ function mountXrayPicker() {
     const h = new URLSearchParams(location.hash.slice(1));
     $('xray').value = XRAY_OK && ['ores', 'caves', 'custom'].includes(h.get('xray')) ? h.get('xray') : '';
     xrayList = blocksOfLink(); $('xrayBlocks').value = xrayList.join(', ');
-    $('xrayRow').hidden = $('xray').value !== 'custom'; $('xrayGhostRow').hidden = !$('xray').value;
+    $('xrayRow').hidden = $('xray').value !== 'custom';
     if ($('xray').value) xrayLast = $('xray').value;
     $('xrayForm').hidden = false;
     mountXrayPicker(); addEventListener('site-ui', mountXrayPicker);
     $('xray').addEventListener('change', () => { $('xrayRow').hidden = $('xray').value !== 'custom'; applyXray($('xray').value); });
     $('xrayForm').addEventListener('submit', e => { e.preventDefault(); applyXray('custom'); $('xrayBlocks').blur(); });
-    // the ghost: live while dragging (a uniform), into the link when let go
-    const g = $('xrayGhost'), out = $('xrayGhostOut'), pct = Math.round((app()?.xrayGhost ?? (h.has('xrayghost') ? Number(h.get('xrayghost')) / 100 : 0.01)) * 100);
-    g.value = pct; out.textContent = pct + '%';
-    g.addEventListener('input', () => { out.textContent = g.value + '%'; app()?.setXrayGhost?.(Number(g.value) / 100, true); });
-    g.addEventListener('change', () => app()?.setXrayGhost?.(Number(g.value) / 100));
 }
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 {
