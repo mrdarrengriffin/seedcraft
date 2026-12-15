@@ -126,7 +126,8 @@ export function startMySeed() {
             : s.k === 'cluster' ? `${['', '', 'Two', 'Three', 'Four'][s.n ?? 2] ?? s.n} ${CLUSTERS[s.s!]?.label ?? 'structures'} close together`
             : s.k === 'slime' ? ((s.n ?? 1) === 1 ? 'A slime chunk' : `${s.n} slime chunks within ${SLIME_RANGE} blocks of one spot`)
             : s.k === 'height' ? (s.m === 'island' ? 'An island' : `Ground at or ${s.m === 'below' ? 'below' : 'above'} y ${s.y ?? (s.m === 'below' ? 40 : 150)}`)
-            : s.k === 'find' ? article((FINDS[s.s ?? 'dungeon']?.label ?? 'find').toLowerCase()) + (s.v ? ` with a ${SPAWNER_MOBS[s.v]?.label.toLowerCase()} spawner` : '')
+            : s.k === 'find' ? article((FINDS[s.s ?? 'dungeon']?.label ?? 'find').toLowerCase())
+                + (!s.v ? '' : (s.s ?? 'dungeon') === 'dungeon' ? ` with a ${SPAWNER_MOBS[s.v]?.label.toLowerCase()} spawner` : ` (${FINDS[s.s!]?.kinds?.[s.v]?.label.toLowerCase() ?? s.v})`)
             : (S ? article(S.label.toLowerCase()) : 'A structure') + (s.v ? ` (${VARIANTS[s.s!]?.find(v => v.key === s.v)?.label.toLowerCase() ?? s.v})` : '');
         const from = s.f === undefined ? (i ? `step ${i}` : 'the start') : s.f === 'start' ? 'the start' : typeof s.f === 'number' ? `step ${s.f + 1}`
             : s.f === 's' ? 'the world spawn' : s.f === 'o' ? '0, 0' : `${s.f[0]}, ${s.f[1]}`;
@@ -158,8 +159,8 @@ export function startMySeed() {
                         h('input', {id: idOf('y'), type: 'number', min: -64, max: 320, step: 1, value: s.y ?? (s.m === 'below' ? 40 : 150),
                             oninput: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v !== '' && Number.isFinite(+v)) { s.y = Math.min(320, Math.max(-64, Math.round(+v))); say(); changed(); } },
                             onchange: (e: Event) => set({y: Math.min(320, Math.max(-64, Math.round(+(e.target as HTMLInputElement).value || 0)))})}))
-                : s.k === 'find' && (s.s ?? 'dungeon') === 'dungeon'
-                    ? select([['', 'Any'], ...Object.entries(SPAWNER_MOBS).map(([k, m]) => [k, m.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Spawner')
+                : s.k === 'find' && FINDS[s.s ?? 'dungeon']?.kinds
+                    ? select([['', 'Any'], ...Object.entries(FINDS[s.s ?? 'dungeon'].kinds!).map(([k, m]) => [k, m.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), FINDS[s.s ?? 'dungeon'].kindLabel ?? 'Kind')
                 : s.k === 'structure' && VARIANTS[s.s!] ? select([['', 'Any'], ...VARIANTS[s.s!].map(v => [v.key, v.label] as [string, string])], s.v ?? '', v => set({v: v || undefined}), 'Type') : null;
             // the distance: typing changes the chain (and the estimate) without rebuilding the editor; leaving the box tidies it
             const r = h('label', {class: 'field', for: idOf('within')}, h('span', {class: 'label', text: 'Within (blocks)'}),
@@ -183,7 +184,7 @@ export function startMySeed() {
             const card = stepCard({n: i + 1, words: stepWords(s, i), open: open[i] ?? true,
                 extra: [h('p', {class: 'est', 'data-est': i, 'aria-live': 'polite'})],
                 fields: [select([['structure', 'A structure'], ['biome', 'A biome patch'], ['cluster', 'A cluster (for a farm)'], ['slime', 'Slime chunks'], ['height', 'Terrain height'],
-                    ...(i ? [['find', 'Dungeons and more (slower)'] as [string, string]] : [])], s.k,
+                    ...(i ? [['find', 'Dungeons, lakes… (slower)'] as [string, string]] : [])], s.k,
                     v => set({s: undefined, b: undefined, v: undefined, n: undefined, m: undefined, y: undefined,
                         ...(v === 'biome' ? {k: 'biome', b: s.b ?? 'mushroom_fields'} : v === 'cluster' ? {k: 'cluster', s: 'swamp_hut', n: 4}
                             : v === 'slime' ? {k: 'slime', n: 1} : v === 'height' ? {k: 'height', m: 'above', y: 150}
