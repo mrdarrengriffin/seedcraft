@@ -92,10 +92,22 @@ export async function nodeLootPool() {
         terminate() {},
     };
 }
+/** The container loot tables' catalog (demo/loot-catalog.js) on TOOLS_DIR/vanilla/data, as the page makes it from the jar. */
+let catalogP = null;
+export function nodeLootCatalog() {
+    return catalogP ??= (async () => {
+        const {createCatalog} = await import('../../demo/loot-catalog.js');
+        const DATA = toolsPath('vanilla/data'), names = [], cache = new Map();
+        const walk = d => { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else names.push('data/' + path.relative(DATA, p).split(path.sep).join('/')); } };
+        for (const d of ['loot_table', 'enchantment', 'tags/item', 'tags/enchantment']) if (fs.existsSync(path.join(DATA, 'minecraft', d))) walk(path.join(DATA, 'minecraft', d));
+        const json = p => { if (!cache.has(p)) { const f = path.join(DATA, p); cache.set(p, fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null); } return cache.get(p); };
+        return createCatalog(json, names);
+    })();
+}
 /** A ready ChainSearch for a seed (a number as text), on this process's worker. VERSION: the game version it says it is
  *  (default 'node'; the loot step refuses 1.20). */
 export async function mySeedSearch(seed, onStatus = () => {}) {
     const pool = await nodePool(), s = new ChainSearch(String(seed), process.env.VERSION ?? 'node', onStatus);
-    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool, lootPool: nodeLootPool});
+    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool, lootPool: nodeLootPool, lootCatalog: nodeLootCatalog});
     return s;
 }

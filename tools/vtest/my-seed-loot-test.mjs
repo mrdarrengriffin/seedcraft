@@ -2,13 +2,15 @@
 // "Search my seed"'s chest loot step (src/lib/my-seed.ts: lootCount on the loot tool's scan, demo/loot-scan.js) against the
 // official server: the loot reference world's containers (TOOLS_DIR/server-loot-<seed>/loot-ref.json, made by
 // tools/loot/ref.mjs: every container of its areas, opened by the server) next to the scan of the same areas. For every item
-// the step offers (and every enchantment of an enchanted book), each container either holds it or not: the step's answer must
+// any container table can give (demo/loot-catalog.js: the step's whole list), enchanted or not and with each enchantment it can
+// have, each container either holds it or not: the step's answer must
 // be the server's. A container whose loot depends on the game's chunk order (the scan's `order`) agrees if either of its two
-// outcomes does, as the step counts it.
+// outcomes does, as the step counts it. And the catalog must allow every item the server put in each container (its "never"
+// answers rest on that).
 import fs from 'node:fs'; import path from 'node:path';
 import { TOOLS } from './tools-dir.mjs';
-import { nodeLootPool } from './my-seed-engine.mjs';
-import { LOOT_ITEMS, BOOK_ENCHANTMENTS, lootCount } from '../../src/lib/my-seed.ts';
+import { nodeLootPool, nodeLootCatalog } from './my-seed-engine.mjs';
+import { lootCount, tableStructure } from '../../src/lib/my-seed.ts';
 
 const [seed = '20261130'] = process.argv.slice(2);
 const dir = path.join(TOOLS, `server-loot-${seed}`);
@@ -18,10 +20,14 @@ const DIMS = { overworld: 'overworld', the_nether: 'nether' };
 
 // a server item → [id, count, stored or own enchantments]
 const enchOf = it => { const c = it.components ?? {}; const e = c['minecraft:stored_enchantments'] ?? c['minecraft:enchantments']; return Object.keys(e?.levels ?? e ?? {}); };
-const serverCount = (items, item, ench) => (items ?? []).filter(it => it.id === 'minecraft:' + item && (!ench || enchOf(it).includes('minecraft:' + ench))).reduce((t, it) => t + (it.count ?? 1), 0);
+const serverCount = (items, item, ench) => (items ?? []).filter(it => it.id === 'minecraft:' + item && (!ench || (ench === '*' ? enchOf(it).length > 0 : enchOf(it).includes('minecraft:' + ench)))).reduce((t, it) => t + (it.count ?? 1), 0);
 
 const pool = await nodeLootPool();
-const keys = [...Object.keys(LOOT_ITEMS).map(k => [k]), ...BOOK_ENCHANTMENTS.map(e => ['enchanted_book', e])];
+// every item a container table can give (the step's whole list), and for one it can enchant: enchanted, and each enchantment
+const cat = await nodeLootCatalog();
+const keys = cat.items().filter(x => x.tables.some(tableStructure)).flatMap(x => { const id = x.id.replace('minecraft:', ''), e = [...x.ench].map(q => q.replace('minecraft:', '')); return [[id], ...(e.length && id !== 'enchanted_book' ? [[id, '*']] : []), ...e.map(q => [id, q])]; });
+console.log(`${keys.length} item questions (${cat.items().filter(x => x.tables.some(tableStructure)).length} items)`);
+let impossible = 0;   // server items the catalog says that container's table can never give (it must say every one can)
 const tally = new Map(keys.map(k => [k.join(':'), { both: 0, onlyMine: 0, onlyServer: 0 }]));
 let containers = 0, unmatched = 0, fails = 0, shifted = 0, ordered = 0;
 for (const [d, rects] of Object.entries(areas)) {
@@ -47,6 +53,9 @@ for (const [d, rects] of Object.entries(areas)) {
             const serverKey = r.items.map(it => it.id + ' ' + (it.count ?? 1)).sort().join(';');
             const took = c.order === 'seed' && c.alt?.slots && key(c.alt.slots) === serverKey ? c.alt : c;
             if (c.order) { ordered++; console.log(`chunk order (${c.order}) at ${rx}, ${ry}, ${rz}: the server took ${took === c ? 'the first' : 'the other'} outcome`); }
+            // the catalog must allow everything the server put there (its "never" answers rest on that)
+            const tbl = String(r.table).replace('minecraft:', '');
+            for (const it of r.items) { const id = it.id.replace('minecraft:', ''); for (const e of [undefined, ...enchOf(it)]) if (!cat.can(tbl, id, e?.replace('minecraft:', ''))) { impossible++; console.log(`catalog says ${tbl} can never give ${id}${e ? ' with ' + e : ''}, but the server's has it at ${rx}, ${ry}, ${rz}`); } }
             for (const k of keys) {
                 const mine = lootCount(took.slots, k[0], k[1]).n > 0;
                 const server = serverCount(r.items, k[0], k[1]) > 0, t = tally.get(k.join(':'));
@@ -63,5 +72,6 @@ for (const [k, t] of tally) {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${k}: ${t.both} containers hold it in both, ${t.onlyMine} only reported, ${t.onlyServer} only the server's`);
 }
 const items = [...tally.values()].reduce((a, t) => a + t.both, 0);
+console.log(`catalog: ${impossible} server items it says that table can never give`);
 console.log(`${containers} server containers: ${unmatched} not reported, ${shifted} a block up or down, ${ordered} depend on the chunk order; ${items} container-item pairs agree; ${fails} items differ`);
-process.exitCode = fails ? 1 : 0;   // (containers the loot tool misses are its own check's business: tools/loot/verify.mjs)
+process.exitCode = fails || impossible ? 1 : 0;   // (containers the loot tool misses are its own check's business: tools/loot/verify.mjs)

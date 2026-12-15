@@ -271,6 +271,8 @@ html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; fo
 .step-card[open] > summary .step-edit { visibility: hidden; }
 .step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
 @media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
+.step-card .note.warn { color: var(--warn); }   /* a chest step after a structure whose chests can never hold its item */
+.field .item-icon { flex: none; width: 20px; height: 20px; image-rendering: pixelated; }
 .step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
 
 /* progress: one boss bar for a whole job (Progress.astro, src/lib/progress.ts). The bar is 10 px tall in a 2 px black frame,
