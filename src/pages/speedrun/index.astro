@@ -1,5 +1,5 @@
 ---
-// /speedrun/ — practice seeds for 26.x speedruns: filtered-seed presets (MCSR Ranked's seed types, speedrun.com FSG's
+// /speedrun/ — practice seeds for speedruns (1.20 to 26.4): filtered-seed presets (MCSR Ranked's seed types, speedrun.com FSG's
 // filters) as seed finder queries (src/lib/speedrun.ts), one random match on demand (src/lib/speedrun-search.ts, on the seed
 // finder's own workers: demo/seedfinder/), a route through it (demo/spawn-api.js: strongholds and the exact spawn), an
 // Overworld/Nether converter (src/lib/portal.ts) and an MCSR Ranked player lookup (api.mcsrranked.com, CORS *).
@@ -25,7 +25,7 @@ const groups = [
   <div class="sr">
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Speedrun seeds</h1>
-    <p class="lede">Practice seeds for 26.x speedruns, filtered like the seeds of MCSR Ranked and Filtered Seed Glitchless: a good
+    <p class="lede">Practice seeds for speedruns on any version from 1.20 to 26.4, filtered like the seeds of MCSR Ranked and Filtered Seed Glitchless: a good
       start by spawn, a bastion and a fortress close together. Each one comes with its route, down to the stronghold. Every seed is
       checked with the game's own world generation, in your browser.</p>
   </div>
@@ -139,7 +139,7 @@ const groups = [
     </form>
     <div id="ranked" aria-live="polite"></div>
     <p class="note">From MCSR Ranked's public API (mcsrranked.com, a fan project for 1.16.1 matches; not part of Seedcraft). Its seeds
-      are 1.16.1 worlds, so they aren't the same worlds in 26.x.</p>
+      are 1.16.1 worlds, so they aren't the same worlds in the versions here (1.20 to 26.4).</p>
   </section>
   <!-- questions: below the page, from src/data/help.ts (Site.astro, ToolHelp.astro) -->
   </div>

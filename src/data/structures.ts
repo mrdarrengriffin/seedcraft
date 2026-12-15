@@ -6,7 +6,8 @@
 // same as demo/finder.js SETS); a variant is either a structure id or a detail only the start shows (finder-job.js filter).
 //
 // The words: what the game data says (structure sets, biome tags, loot tables of 26.3 / 26.4) and long-standing game
-// behaviour. Numbers only where the data has them (a placement's spacing and separation, in chunks). British English.
+// behaviour. The finders also take older versions (back to 1.20), where a structure that came later isn't in the data at all
+// (src/lib/finder-page.ts says so). Numbers only where the data has them (a placement's spacing and separation, in chunks). British English.
 import type {IconName} from './tools';
 
 export type Dim = 'overworld' | 'nether' | 'end';

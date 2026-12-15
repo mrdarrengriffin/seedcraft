@@ -34,28 +34,29 @@ const WEBGL = 'Any (a browser with WebGL 2)';
 export const HELP: Record<string, ToolHelp> = {
     explorer: {
         title: 'Seed map for Minecraft: Java Edition 26.4, in 3D · Seedcraft',
-        description: 'A seed map for Minecraft: Java Edition 26.3 and 26.4: biomes and structures on one map, then 3D down to single blocks, caves, the Nether and the End.',
+        description: 'A seed map for Minecraft: Java Edition 1.20 to 26.4: biomes and structures on one map, then 3D down to single blocks, caves, the Nether and the End.',
         appName: 'Seedcraft Explorer',
-        app: 'A seed map and 3D world viewer for Minecraft: Java Edition 26.3 and 26.4: the whole world on one map with every biome and structure, a 3D view down to single blocks, caves, the Nether and the End, from an exact port of the game\'s world generator.',
+        app: 'A seed map and 3D world viewer for Minecraft: Java Edition, every version from 1.20 to 26.4: the whole world on one map with every biome and structure, a 3D view down to single blocks, caves, the Nether and the End, from an exact port of the game\'s world generator.',
         os: WEBGL, browserRequirements: 'Requires JavaScript and WebGL 2',
-        featureList: ['2D biome and structure map', '3D view and fly camera', 'Overworld, Nether and End', 'Large Biomes, Amplified and Single Biome worlds', 'Structure and biome finder', 'Open your own world save'],
+        featureList: ['2D biome and structure map', '3D view and fly camera', 'X-ray', 'Chunk borders', 'Overworld, Nether and End', 'Every version from 1.20 to 26.4', 'Large Biomes, Amplified, Single Biome and Superflat worlds', 'Structure and biome finder', 'Open your own world save'],
         howTo: [],   // the Explorer's page is an app shell: no help section (see src/pages/explorer/index.astro)
         faq: [],
         related: ['seed-finder', 'finder', 'spawn', 'slime-chunks'],
     },
     'seed-finder': {
-        title: 'Seed finder for Minecraft: Java Edition 26.x · Seedcraft',
-        description: 'Find Minecraft: Java Edition seeds with the structures and biomes you want: a village at spawn, quad witch huts, a fortress near 0, 0. Exact 26.x worlds.',
-        app: 'Search Minecraft: Java Edition seeds for villages, witch huts, temples, biomes, fortresses, bastions, End cities and more, with exact 26.x world generation in the browser.',
+        title: 'Seed finder for Minecraft: Java Edition · Seedcraft',
+        description: 'Find Minecraft: Java Edition seeds with the structures and biomes you want: a village at spawn, quad witch huts, a fortress near 0, 0. Exact, 1.20 to 26.4.',
+        app: 'Search Minecraft: Java Edition seeds for villages, witch huts, temples, biomes, fortresses, bastions, End cities and more, or search your own seed for places, with exact world generation for every version from 1.20 to 26.4, in the browser.',
         howTo: [
             'Start from a preset, such as "Village at spawn" or "Quad witch huts", or add your own conditions: a structure, a biome or the world spawn, and how far from a point it may be.',
             'Pick the game version and world type, and how many threads your computer can spare.',
             'Press Search. Matches appear as they are found; each one opens in the Explorer at the right spot.',
             'Copy link saves the whole search, so you can share it or carry on later from "Resume from".',
+            'Already have a world? Press "Search my seed" and type its seed to find places in it instead: a structure, a biome, a lava lake, ores or a chest holding the item you want, step by step from spawn.',
         ],
         faq: [
             ['Are the seeds right for my version?',
-                'Yes, as long as you pick your version above. Every version from 1.21 to the latest release and snapshot is offered, and seeds are checked with that version\'s own world generation. Structure positions and biomes change between versions, so a seed found for one may not match in another, and versions before 1.21, such as 1.20, aren\'t covered.'],
+                'Yes, as long as you pick your version above. Every version from 1.20 to the latest release and snapshot is offered, and seeds are checked with that version\'s own world generation. Structure positions and biomes change between versions, so a seed found for one may not match in another, and versions before 1.20 aren\'t covered.'],
             ['How are distances measured?',
                 'Flat distance (x and z only) to the spot the game\'s /locate command reports for a structure. Nether distances are in Nether blocks. Spawn conditions measure from the exact world spawn block, worked out as the game does it in the version you pick: its spawn search, then the first dry block in the spawn chunk, with trees and buildings in place. That takes a second or two, so it is only done for seeds that already match everything else.'],
             ['Why is the search slower with biome conditions?',
@@ -67,7 +68,7 @@ export const HELP: Record<string, ToolHelp> = {
     },
     finder: {
         title: 'Structure finders for Minecraft: Java Edition · Seedcraft',
-        description: 'Find the nearest village, stronghold, monument, mansion, trial chamber, fortress or End city to any spot in a seed. Exact for 26.3 and 26.4.',
+        description: 'Find the nearest village, stronghold, monument, mansion, trial chamber, fortress or End city to any spot in a seed. Exact for 1.20 to 26.4.',
         appName: 'Structure finders',
         app: 'Find the nearest structures to any spot in a Minecraft: Java Edition seed: villages, strongholds, ocean monuments, woodland mansions, trial chambers, ancient cities, Nether fortresses, bastions, End cities and more.',
         howTo: [
@@ -79,7 +80,7 @@ export const HELP: Record<string, ToolHelp> = {
             ['How does it know where structures are?',
                 'It runs the game\'s own structure placement for your seed: the same regions, spacing and random numbers, and the same checks on biomes and terrain that decide whether a structure can generate there.'],
             ['Which versions does it cover?',
-                'Java Edition 26.3 and 26.4. Older versions such as 1.20 and 1.21 place some structures differently, so results may not match a world made in them.'],
+                'Every Java Edition version from 1.20 to 26.4: pick yours from the Version list. Structures move between versions, so pick the one your world was made in. A structure that came later, such as trial chambers before 1.21, isn\'t in older versions at all.'],
             ['Why is a structure in a different spot from /locate?',
                 'This finder lists the nearest ones by flat distance. The game\'s /locate answers with the first one its search reaches, going out region by region, and that isn\'t always the nearest.'],
             ['Can I find a stronghold from the seed?',
@@ -111,9 +112,9 @@ export const HELP: Record<string, ToolHelp> = {
     },
     spawn: {
         title: 'Stronghold finder and world spawn for Minecraft · Seedcraft',
-        description: 'Find strongholds from your seed: all 128, ring by ring, plus the exact world spawn of any 26.x seed, an eye of ender triangulator and the End gateways.',
+        description: 'Find strongholds from your seed: all 128, ring by ring, plus the exact world spawn of any seed, an eye of ender triangulator and the End gateways.',
         appName: 'Spawn and strongholds',
-        app: 'The exact world spawn of a Minecraft: Java Edition 26.x seed, all 128 strongholds, an eye of ender triangulator and the End gateways.',
+        app: 'The exact world spawn of a Minecraft: Java Edition seed, for every version from 1.20 to 26.4, all 128 strongholds, an eye of ender triangulator and the End gateways.',
         howTo: [
             'Type your seed and pick the game version: you get the exact world spawn and all 128 strongholds, ring by ring.',
             'No seed? Throw an eye of ender, press F3 + C, walk a few hundred blocks to the side and do it again, then paste both lines into the triangulator.',
@@ -122,8 +123,8 @@ export const HELP: Record<string, ToolHelp> = {
         faq: [
             ['How does Minecraft choose the world spawn?',
                 'It searches the climate noise around 0, 0 for land that is well inland and away from rivers and valleys, preferring spots near 0, 0. In the chunk it picks, it takes the first column a player can stand on that isn\'t under water. That block is the world spawn.'],
-            ['Are spawn chunks still loaded in 26.x?',
-                'No. Since Java Edition 1.21.9 the spawn chunks are gone, and so is the spawnChunkRadius game rule. Nothing stays loaded at spawn when no player is near. To keep chunks loaded, use /forceload or an ender pearl in flight.'],
+            ['Are spawn chunks still loaded?',
+                'Not since Java Edition 1.21.9: the spawn chunks are gone, and so is the spawnChunkRadius game rule. Nothing stays loaded at spawn when no player is near. In 1.21.8 and earlier, a small square of chunks around the spawn stays loaded. To keep chunks loaded now, use /forceload or an ender pearl in flight.'],
             ['Why don\'t I appear exactly on the world spawn?',
                 'Players appear at a random safe spot within the respawn_radius game rule (10 blocks by default) of the world spawn, so anywhere in a 21 by 21 block square around it.'],
             ['How many strongholds are there?',
@@ -134,10 +135,10 @@ export const HELP: Record<string, ToolHelp> = {
         related: ['finder', 'speedrun', 'nether-portal', 'explorer'],
     },
     speedrun: {
-        title: 'Speedrun practice seeds for Minecraft 26.x · Seedcraft',
-        description: 'Practice seeds for Minecraft: Java Edition 26.x speedruns, filtered for a fast start: a village or shipwreck at spawn, a bastion, a fortress and the route.',
+        title: 'Speedrun practice seeds for Minecraft Java · Seedcraft',
+        description: 'Practice seeds for Minecraft: Java Edition speedruns, filtered for a fast start: a village or shipwreck at spawn, a bastion, a fortress and the route.',
         appName: 'Speedrun seeds',
-        app: 'Practice seeds for Minecraft: Java Edition 26.x speedruns: filtered-seed presets in the style of MCSR Ranked and FSG, a route with bastion, fortress and stronghold coordinates, and a Nether coordinate converter.',
+        app: 'Practice seeds for Minecraft: Java Edition speedruns, on any version from 1.20 to 26.4: filtered-seed presets in the style of MCSR Ranked and FSG, a route with bastion, fortress and stronghold coordinates, and a Nether coordinate converter.',
         howTo: [
             'Pick a filter, such as a village or shipwreck start, and the game version.',
             'Press "New practice seed". Each seed comes with its route: what is by spawn, the bastion and fortress, and the stronghold.',
@@ -149,7 +150,7 @@ export const HELP: Record<string, ToolHelp> = {
             ['Can I submit a run on one of these seeds?',
                 'Not to speedrun.com\'s FSG board: it needs seeds from its own filter, on the game version its rules name. These seeds are for practice. A random seed (RSG) run is fine on any seed you didn\'t choose in advance.'],
             ['Which version are these seeds for?',
-                'The Java Edition version picked above: 26.3 by default, or any version from 1.21 to 26.4. Structures and spawn depend on the version, so a seed found for one may not suit another. MCSR Ranked and the FSG board play 1.16.1, where the same seed number is a different world.'],
+                'The Java Edition version picked above: 26.3 by default, or any version from 1.20 to 26.4. Structures and spawn depend on the version, so a seed found for one may not suit another. MCSR Ranked and the FSG board play 1.16.1, where the same seed number is a different world.'],
             ['How are the distances measured?',
                 'Flat distance (x and z) from the world spawn to the spot /locate reports. Nether distances are Nether blocks from the spawn\'s Nether side (spawn x and z divided by 8), where a portal lit at spawn takes you.'],
             ['How does an eye of ender pick a stronghold?',
@@ -183,9 +184,9 @@ export const HELP: Record<string, ToolHelp> = {
     },
     loot: {
         title: 'Chest loot finder for Minecraft: Java Edition · Seedcraft',
-        description: 'What\'s in every chest of a Minecraft 26.x seed before you open it: temples, shipwrecks, villages, bastions, End cities. Find enchanted golden apples.',
+        description: 'What\'s in every chest of a Minecraft seed before you open it: temples, shipwrecks, villages, bastions, End cities. Find enchanted golden apples.',
         appName: 'Seed-aware loot',
-        app: 'The exact contents of every chest in a Minecraft: Java Edition 26.x seed: desert pyramids, shipwrecks, buried treasure, villages, bastions, End cities and more, with a finder for enchanted golden apples, Mending books and other loot.',
+        app: 'The exact contents of every chest in a Minecraft: Java Edition seed, for every version from 1.21 to 26.4: desert pyramids, shipwrecks, buried treasure, villages, bastions, End cities and more, with a finder for enchanted golden apples, Mending books and other loot.',
         howTo: [
             'Type your seed, pick the version and dimension, and the X, Z and area to search around.',
             'Press "Find chests". The structures in the area are built with the game\'s own generator and every chest is filled as the game would fill it.',
@@ -195,7 +196,7 @@ export const HELP: Record<string, ToolHelp> = {
             ['Is chest loot decided by the seed?',
                 'Yes. When a structure is generated, the game gives each of its chests a loot table and a 64-bit loot seed taken from the world generation. The items are rolled from that seed the first time anyone opens the chest, so the contents are fixed by the world seed before you ever get there.'],
             ['Why does a chest I opened show something else?',
-                'Check the seed, version and dimension first. A chest that was broken, opened by a hopper, or placed by a mod or data pack can differ, and a data pack that changes loot tables changes everything. Chests in worlds made before 26.x used older loot tables.'],
+                'Check the seed, version and dimension first. A chest that was broken, opened by a hopper, or placed by a mod or data pack can differ, and a data pack that changes loot tables changes everything. Loot tables change between versions, so pick the one the world was made in; versions before 1.21 aren\'t covered.'],
             ['Why does a chest say it depends on chunk order?',
                 'The game builds a chunk\'s structures and features once the chunks around it have terrain, in whatever order its threads get there. Usually that changes nothing, but sometimes a tree, lake or cave from the chunk next door decides how high a temple sits or where a dungeon fits. This tool builds those chunks both ways, and when the answers differ it shows both.'],
             ['Does luck or Looting change chest loot?',
