@@ -92,6 +92,16 @@ let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
+// x-ray (#134, world.js xrayMask): #xray=ores | caves | custom (&xrayblocks=diamond_ore,spawner,…). Each mesh job carries it; the
+// chunks' own blocks, light and cache keys don't change. Switching it remeshes the loaded chunks (scheduler: xk, a chunk's mesh's mode)
+const XRAY_MODES = ['ores', 'caves', 'custom'];
+const xrayOf = (mode, blocks) => {
+    if (!XRAY_MODES.includes(mode)) return null;
+    const list = mode === 'custom' ? [...new Set(String(blocks ?? '').toLowerCase().split(/[\s,]+/).map(b => b.replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, '')).filter(Boolean))] : [];
+    return {mode, blocks: list, key: mode + (list.length ? ':' + list.join(',') : '')};
+};
+let xray = xrayOf(params.get('xray'), params.get('xrayblocks'));
+const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -1044,7 +1054,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -1336,6 +1346,22 @@ function schedule(c, W, H) {
                 return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
+        // x-ray switched: every final chunk meshed again in the new mode (its seeds as its last build, so the same light), kept
+        // on screen until its new mesh replaces it; nearest first, ahead of new chunks
+        const xk = xray?.key ?? '';
+        let xrayLeft = 0;
+        for (const [key, ch] of chunks) {
+            if (ch.terrain || ch.xk === xk) continue;
+            xrayLeft++;
+            if (pendingRelight.has(key) || pendingChunks.has(key)) continue;
+            const cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
+            jobs.push({pri: d - 7e5, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
+                const c2 = chunks.get(key); if (!c2 || c2.terrain || c2.xk === (xray?.key ?? '')) return null;
+                return {type: 'chunk', cx, cz, prefer: c2.worker ?? -1, ownEdges: useConductor(), ...relightSeeds(cx, cz, chunkAt, true), ...showcaseMsg()};
+            }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d - 7e5}); }});
+        }
+        stats.xrayLeft = xrayLeft;
+        if (xrayRun.t0 && !xrayLeft) { xrayRun.ms = performance.now() - xrayRun.t0; xrayRun.t0 = 0; console.info(`x-ray: ${xrayRun.total} chunks remeshed in ${Math.round(xrayRun.ms)} ms`); }
         if (conducting) {
             targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6);
             // the chunks within NEAR_BLOCKS (what the hand-off into 3D waits for) and the ring their meshes need go first
@@ -1583,6 +1609,7 @@ function pump() {
         // a first build takes the light its loaded neighbours already give its edges (world.js firstSeeds): no relight for them
         if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
+        if ((msg.type === 'chunk' || msg.type === 'terrain') && xray) msg = {...msg, xray};
         if (idle >= 0) msg = {...msg, prefer: idle};
         // (an answer forgets its own record only: after clearAll the same tile may have been sent again)
         let sent = null;
@@ -2227,17 +2254,19 @@ function draw3D(c) {
     programsReady();
     if (timerExt) gpuPoll();
     gpuBegin('clear');
-    const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    // x-ray: the sky and fog of the open air underground too (the dark cave fog hid what x-ray uncovers)
+    const ug = underground && !xray, day = opts.sun, skyCol = DIM.sky && exact && !ug ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : ug ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);   // stencil: drawChunkBorders3D
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    if (!holeTest && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
-    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    if (!holeTest && !DIM.sky && !ug && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    const fog = underwater ? [6, 64] : ug ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
-    const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    // x-ray: the far view hidden (its surface would cover the see-through chunks at their edges; #xraylod keeps it)
+    const lodDraw = lodOn() && !underground && (!xray || params.has('xraylod')), [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
     let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
     for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
@@ -2269,7 +2298,7 @@ function draw3D(c) {
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
-    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
+    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
@@ -2292,7 +2321,7 @@ function draw3D(c) {
         }
         gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
     }
-    if (c.fly && rockProbe.near && !sliced && !holeTest && visible.length && !params.has('nocaps')) {
+    if (c.fly && rockProbe.near && !sliced && !holeTest && !xray && visible.length && !params.has('nocaps')) {   // (x-ray: the rock is see-through)
         // the fly camera goes through rock: with its eye in it (or the near plane cutting into it, pressed against a hillside),
         // the first thing each view ray meets is the back of a face of the solid around it, and with only front faces drawn it
         // looked straight through to the caves inside (#80). The back sides of the full opaque cubes' faces, nearer than any
@@ -2320,7 +2349,7 @@ function draw3D(c) {
         for (const pass of [0, 1]) { const r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null, pass)); calls += r.calls; tris += r.tris; }
         stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
     }
-    else if (opts.surface && tiles.size && !underground) {
+    else if (opts.surface && tiles.size && !underground && !xray) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
         gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
@@ -2984,6 +3013,26 @@ globalThis.__app = {
         if (live) return;   // while the slider moves: the URL when it's let go
         if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
+    },
+    /** X-ray (#134): {mode, blocks, key} or null. setXray(mode | null, blocks): the loaded chunks are meshed again (the
+     *  scheduler), nearest first; the link keeps it (&xray=, &xrayblocks= for the custom list). */
+    get xray() { return xray; },
+    get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
+    setXray(mode, blocks = '') {
+        const next = xrayOf(mode, blocks);
+        if ((next?.key ?? '') === (xray?.key ?? '')) return xray;
+        xray = next;
+        let n = 0; for (const ch of chunks.values()) if (!ch.terrain) n++;
+        Object.assign(xrayRun, {t0: n ? performance.now() : 0, total: n, ms: 0});
+        trackOnce('Explorer x-ray', {mode: next?.mode ?? 'off'});
+        try {
+            const p = new URLSearchParams(location.hash.slice(1));
+            if (next) p.set('xray', next.mode); else p.delete('xray');
+            if (next?.mode === 'custom') p.set('xrayblocks', next.blocks.join(',')); else p.delete('xrayblocks');
+            history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+        } catch { /* sandbox */ }
+        lastSchedule = -1e9;   // schedule the remeshes now, not at the next tick
+        return xray;
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */

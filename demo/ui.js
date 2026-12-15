@@ -70,6 +70,9 @@ const bar = document.querySelector('.site-bar');
       <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
       <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
+    <div class="xray" data-tip="See underground in 3D: common filler left out so what's buried shows through, lit full bright. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Only my blocks</option>')}</div>
+    <div id="xrayRow" hidden><form class="field" id="xrayForm" autocomplete="off" data-tip="Block names, separated by commas: only these are drawn. A * matches any letters: diamond* is both diamond ores, *amethyst* every amethyst block"><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
+    <p class="note" id="xrayNote" aria-live="polite" hidden></p>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -168,7 +171,7 @@ const bar = document.querySelector('.site-bar');
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn · click or tap a structure icon for its details</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, then click with a structure icon in the middle for its details, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
-      <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
+      <li><kbd>X</kbd> x-ray (see underground in 3D) · <kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>
 </dialog>
@@ -445,6 +448,35 @@ function superflatString(FLAT_KEYS) {
     showCut(sel.value);
     addEventListener('app-dimension', e => { sel.value = e.detail.dimension; showCut(e.detail.dimension); });
 }
+// ---- x-ray (#134): main.js setXray remeshes the loaded chunks in the chosen mode; X switches between off and the last mode
+const XRAY_LABEL = {ores: 'ores and structures', caves: 'caves', custom: 'only your blocks'};
+let xrayLast = 'ores', xraySeen = null;
+function applyXray(mode) {
+    const a = app(); if (!a?.setXray) return;
+    const blocks = $('xrayBlocks').value;
+    if (mode === 'custom' && !blocks.trim()) { $('xrayRow').hidden = false; $('xrayBlocks').focus(); say('Type the blocks to show, then press Enter', 'warn'); return; }
+    a.setXray(mode || null, blocks);
+    if (mode) xrayLast = mode;
+    syncXray();
+    if (mode && a.mode === '2d') say(`X-ray on (${XRAY_LABEL[mode]}): it shows in the 3D view (2 or F)`);
+    else say(mode ? `X-ray on: ${XRAY_LABEL[mode]}` : 'X-ray off');
+}
+function syncXray() {
+    const x = app()?.xray;
+    $('xray').value = x?.mode ?? ''; if (x) xrayLast = x.mode;
+    $('xrayRow').hidden = (x?.mode ?? $('xray').value) !== 'custom';
+    if (x?.mode === 'custom' && document.activeElement !== $('xrayBlocks')) $('xrayBlocks').value = x.blocks.join(', ');
+}
+const toggleXray = () => applyXray(app()?.xray ? '' : xrayLast);
+{
+    const h = new URLSearchParams(location.hash.slice(1));
+    $('xray').value = ['ores', 'caves', 'custom'].includes(h.get('xray')) ? h.get('xray') : '';
+    $('xrayBlocks').value = (h.get('xrayblocks') ?? '').split(',').filter(Boolean).join(', ');
+    $('xrayRow').hidden = $('xray').value !== 'custom';
+    if ($('xray').value) xrayLast = $('xray').value;
+    $('xray').addEventListener('change', () => { $('xrayRow').hidden = $('xray').value !== 'custom'; applyXray($('xray').value); });
+    $('xrayForm').addEventListener('submit', e => { e.preventDefault(); applyXray('custom'); $('xrayBlocks').blur(); });
+}
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 {
     const form = $('gotoForm'), input = $('pos');
@@ -532,6 +564,7 @@ addEventListener('keydown', e => {
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === 'p' || k === 'P') { setPanel(!document.body.classList.contains('panel-open')); return; }
+    if (k === 'x' || k === 'X') { toggleXray(); return; }
     if (k === '1' || k === '2' || k === '3') { const id = VIEWS[Number(k) - 1][0]; if (!(k === '3' && app()?.fly)) $(id).click(); }
 }, true);
 
@@ -588,6 +621,11 @@ function tick(now) {
     const a = app();
     if (a && now - slow > 120) {
         slow = now;
+        // x-ray: how many loaded chunks are still being remeshed for the mode just picked
+        const xp = a.xrayProgress, xn = $('xrayNote');
+        if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
+        if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
+            if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
         if (mode !== lastMode) {
             lastMode = mode;

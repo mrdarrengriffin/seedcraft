@@ -33,9 +33,42 @@ export function setAssets(payload) {
     A = payload; S = A.terrain; SF = A.stateFlags; QC = A.quadCull; QI = A.quadInfo; QS = A.stateQuadStart; QN = A.stateQuadCount; EM = A.stateEmit; QA = A.quadAO;
     QD = A.quadDir; SFL = A.stateFluid; SAM = A.stateAmount; FQ0 = A.fluidQ0; QE = A.quadCodes;
     SS0 = A.stateSlot0; SSN = A.stateSlotN; SO0 = A.slotOpt0; SON = A.slotOptN; ST = A.slotTotal; OQ0 = A.optQ0; OQN = A.optQN; OW = A.optW; SOFF = A.stateOffset;
-    setStructureAssets(payload); volCache.clear();
+    setStructureAssets(payload); volCache.clear(); xrayMasks.clear();
 }
 export const assetsLoaded = () => !!A;
+
+// ---- x-ray (#134): the mesher leaves common filler out, so ores, caves and structures show through -----------------------
+// Only the mesh changes: the chunk's blocks, its light (computed on the real blocks, so the light across chunk edges settles
+// exactly as without x-ray) and every cache key stay as they are. A mesh job's xray = {mode, blocks, key}:
+//   'ores'   filler (rock, soil, sand, plants, trees, water…) meshed as if it were air: everything else shows, all its faces
+//   'caves'  natural blocks (the filler and the ores) drawn only on their faces to cave air (air or water the sky can't
+//            reach): the floors and walls of caves seen through the ground; structures drawn as usual; water left out
+//   'custom' only the blocks listed (names, minecraft: optional; * matches any letters: diamond*, *amethyst*), the rest air
+// Per-state masks (0 shown, 1 air, 2 natural), made once per mode in each worker.
+const XRAY_PLANTS = /_leaves$|^(?!stripped_).*_(log|wood)$|_sapling$|_mushroom(_block)?$|^mushroom_stem$|_tulip$|_petals$|^(short_grass|tall_grass|fern|large_fern|dead_bush|bush|firefly_bush|short_dry_grass|tall_dry_grass|leaf_litter|wildflowers|seagrass|tall_seagrass|kelp|kelp_plant|sea_pickle|vine|glow_lichen|moss_carpet|pale_moss_carpet|pale_hanging_moss|hanging_roots|cave_vines|cave_vines_plant|big_dripleaf|big_dripleaf_stem|small_dripleaf|azalea|flowering_azalea|spore_blossom|sweet_berry_bush|dandelion|poppy|blue_orchid|allium|azure_bluet|oxeye_daisy|cornflower|lily_of_the_valley|torchflower|sunflower|lilac|rose_bush|peony|pitcher_plant|open_eyeblossom|closed_eyeblossom|cactus|cactus_flower|sugar_cane|bamboo|lily_pad|pumpkin|melon|cocoa|mangrove_roots|muddy_mangrove_roots|mangrove_propagule|weeping_vines|weeping_vines_plant|twisting_vines|twisting_vines_plant|crimson_roots|warped_roots|nether_sprouts|crimson_fungus|warped_fungus|nether_wart_block|warped_wart_block|shroomlight|chorus_plant|chorus_flower|bee_nest|snow|creaking_heart|resin_clump)$/;
+const XRAY_FILLER = /_terracotta$|^(stone|deepslate|tuff|granite|diorite|andesite|calcite|smooth_basalt|dripstone_block|pointed_dripstone|dirt|coarse_dirt|rooted_dirt|grass_block|podzol|mycelium|dirt_path|farmland|mud|clay|gravel|sand|red_sand|sandstone|red_sandstone|suspicious_sand|suspicious_gravel|moss_block|pale_moss_block|snow_block|powder_snow|ice|packed_ice|blue_ice|terracotta|sculk|sculk_vein|bedrock|water|bubble_column|netherrack|soul_sand|soul_soil|basalt|blackstone|magma_block|crimson_nylium|warped_nylium|end_stone)$/;
+const XRAY_ORES = /_ore$|^(raw_iron_block|raw_copper_block|amethyst_block|budding_amethyst|small_amethyst_bud|medium_amethyst_bud|large_amethyst_bud|amethyst_cluster|ancient_debris)$/;
+const xrayMasks = new Map();
+function xrayMask(x) {
+    let m = xrayMasks.get(x.key);
+    if (m) return m;
+    const N = A.keys.length, names = A.blockNames, sb = A.stateBlock, per = new Uint8Array(names.length);
+    const want = x.mode === 'custom' ? (x.blocks ?? []).map(b => String(b).trim().toLowerCase().replace(/^minecraft:/, '')).filter(Boolean)
+        .map(w => new RegExp('^' + w.split('*').map(s => s.replace(/[^a-z0-9_]/g, '')).join('.*') + '$')) : null;
+    names.forEach((full, b) => {
+        const n = full.replace(/^minecraft:/, ''), fill = XRAY_FILLER.test(n) || XRAY_PLANTS.test(n);
+        if (n === 'air' || n === 'cave_air' || n === 'void_air') return;
+        if (want) per[b] = want.some(w => w.test(n)) ? 0 : 1;
+        else if (x.mode === 'caves') per[b] = n === 'water' || n === 'bubble_column' ? 1 : fill || XRAY_ORES.test(n) ? 2 : 0;
+        else per[b] = fill ? 1 : 0;
+    });
+    m = {mask: new Uint8Array(N), flags: null, noWater: x.mode !== 'custom' || !want.some(w => w.test('water'))};
+    for (let s = 1; s < N; s++) m.mask[s] = per[sb[s]];
+    // ores / custom: the flags the mesher culls by, the hidden states as air (computeLight and skyConnected keep the real ones)
+    if (x.mode !== 'caves') { m.flags = SF.slice(); for (let s = 1; s < N; s++) if (m.mask[s] === 1) m.flags[s] = 0; }
+    xrayMasks.set(x.key, m);
+    return m;
+}
 /** A worker's world: the exact 26.3 / 26.4 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
 /** Never a silent mix: when the exact generator was asked for and can't be built in this worker, the worker does NOT
  *  fall back to the approximate one (its chunks would be painted among exact ones). It answers every job with
@@ -392,8 +425,9 @@ export const PAD_SOURCE = Array.from(PAD_RING, c => {
     return [dx, dz, innerIndex.get((px - 16 * dx) + P * (pz - 16 * dz))];
 });
 /** Main thread: the seeds a chunk needs from its loaded neighbours, or null if its own solve already had them.
- *  get(cx, cz) -> {ring: {L, inner, pad}} | undefined */
-export function relightSeeds(cx, cz, get) {
+ *  get(cx, cz) -> {ring: {L, inner, pad}} | undefined. force: the seeds even when nothing is brighter (a mesh made again
+ *  as it is, for x-ray: the same light as its last build) */
+export function relightSeeds(cx, cz, get, force = false) {
     const me = get(cx, cz); if (!me?.ring) return null;
     const {L, pad, padConn} = me.ring, R = PAD_RING.length, IR = INNER_RING.length, seeds = new Uint8Array(R * L), conn = padConn ? new Uint8Array(R * L) : null;
     let brighter = false;
@@ -412,7 +446,7 @@ export function relightSeeds(cx, cz, get) {
             }
         }
     }
-    return brighter ? {seeds, seedL: L, connSeeds: conn} : null;
+    return brighter || force ? {seeds, seedL: L, connSeeds: conn} : null;
 }
 /** Main thread: for a chunk's first build, the light its loaded neighbours already give its padding (as relightSeeds would
  *  give a relight right after it: every padding cell its owner's light, open sky above the owner's top), or null with no
@@ -619,10 +653,19 @@ function skyConnected(vol, sky, top, conn0 = null, connL = 0) {
     }
     return conn;
 }
-export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0, caves = false, connSeeds = null) {
+export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL = 0, caves = false, connSeeds = null, xray = null) {
+    if (!xray) return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, null);
+    // x-ray: light and sky connection from the real blocks, then (ores, custom) the mesh culled with the hidden states as air
+    const xr = xrayMask(xray), real = SF;
+    try { return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr); }
+    finally { SF = real; }
+}
+function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr) {
     const bx = cx * 16, bz = cz * 16;
     const {sky, blk, top} = computeLight(vol, maxY, seeds, seedL);
-    const skyC = caves ? skyConnected(vol, sky, top, connSeeds, seedL) : null;
+    const skyC = caves || xr?.flags === null ? skyConnected(vol, sky, top, connSeeds, seedL) : null;
+    const XM = xr?.mask, keyCaves = caves && !xr;   // x-ray: every face in the plain groups (no cave keys)
+    if (xr?.flags) SF = xr.flags;
     // whether a face whose open side is cell o (else its own cell i) shows cave air only
     const caveFace = (o, i) => {
         if (!(SF[vol[o]] & 1)) return !skyC[o];
@@ -655,14 +698,16 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     for (let y = MINY; y <= yMax; y++) for (let pz = 1; pz <= 16; pz++) for (let px = 1; px <= 16; px++) {
         const i = px + P * (pz + P * (y - MINY + 1)), s = vol[i];
         if (!s) continue;
+        const xm = XM ? XM[s] : 0;
+        if (xm === 1) continue;   // x-ray: meshed as air
         const f = SF[s], biome = biomes[(pz + 1) * 20 + px + 1];
         const yi = y - MINY, pos = (px - 1) | (pz - 1) << 4 | (yi & 255) << 8, wx = bx + px - 1, wz = bz + pz - 1, sec = yi >> 4;
         let w1 = biome << 16 | (yi >> 8) << 15;
         const ft = SFL[s];
-        if (ft) {   // the fluid in this cell (water, lava, or a waterlogged block's water)
+        if (ft && !(ft === 1 && xr?.noWater)) {   // the fluid in this cell (water, lava, or a waterlogged block's water)
             let faces = 0;
             for (let d = 0; d < 6; d++) { const nv = vol[i + DIR_OFF[d]]; if (SFL[nv] !== ft && (d === 2 || !(SF[nv] & 1)) && !(d === 3 && y === MINY)) faces |= 1 << d; }
-            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque, sec, skyC && !skyC[i] ? CAVE_KEY : 0);
+            if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ft === 1 ? trans : opaque, sec, keyCaves && !skyC[i] ? CAVE_KEY : 0);
             for (let f2 = faces; f2; f2 &= f2 - 1) quads++;
         }
         const ns = SSN[s]; if (!ns) continue;
@@ -684,9 +729,12 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
           }
           for (let q = OQ0[o], qe = q + OQN[o]; q < qe; q++) {
             const cull = QC[q], info = QI[q], dir = QD[q];
+            if (xm === 2 && cull < 0) continue;
             if (cull >= 0) {
                 const ns = vol[i + DIR_OFF[cull]], nf = SF[ns];
                 if (cull === 3 && y === MINY) continue;
+                // x-ray caves: a natural block only on its faces to cave air (none to the open air, none at the chunk's edge)
+                if (xm === 2 && (nf & 1 || skyC[i + DIR_OFF[cull]])) continue;
                 if (nf & 1) {                                            // neighbour is a full opaque cube: hidden
                     // ...unless it is the padding (a neighbour chunk) and that chunk isn't drawn yet: an edge face
                     const side = EDGE_SIDE[cull];
@@ -717,7 +765,7 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
                 }
             } else { const li = cull >= 0 ? i + DIR_OFF[cull] : i; flat(sky[li], blk[li]); }
             opaque.key = (dir >= 0 ? dir : 6) * SECTIONS + sec;
-            if (skyC && !(info & 2) && caveFace(cull >= 0 ? i + DIR_OFF[cull] : dir >= 0 && info & 16 ? i + DIR_OFF[dir] : i, i)) opaque.key += CAVE_KEY;
+            if (keyCaves && !(info & 2) && caveFace(cull >= 0 ? i + DIR_OFF[cull] : dir >= 0 && info & 16 ? i + DIR_OFF[dir] : i, i)) opaque.key += CAVE_KEY;
             (info & 2 ? trans : opaque).push3((pos | ao << 16 | lw0) >>> 0, (QE[q] | w1) >>> 0, lw2 >>> 0);
             quads++;
           }
@@ -729,12 +777,13 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
         ring.pad[k] = Math.max(a & 15, b & 15) | Math.max(a >> 4, b >> 4) << 4; }
     // with caves apart: which ring cells the sky reaches through this chunk (a neighbour's cave can be open to the sky only
     // here: it is meshed again, those cells seeded, as for light)
-    if (skyC) {
+    if (skyC && caves) {
         ring.innerConn = ringBits(skyC, INNER_RING, top); ring.padConn = ringBits(skyC, PAD_RING, top);
         if (connSeeds) for (let k = 0, n = Math.min(connSeeds.length, ring.padConn.length); k < n; k++) ring.padConn[k] |= connSeeds[k];   // (settles, as the light)
     }
-    const {faces, off} = opaque.sorted(caves ? ALL_KEYS : GROUPS * SECTIONS);
-    return {opaque: faces, groups: off, conn: sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
+    const {faces, off} = opaque.sorted(keyCaves ? ALL_KEYS : GROUPS * SECTIONS);
+    // x-ray: every section open in every direction (the camera sees through the ground; nothing is hidden behind it)
+    return {opaque: faces, groups: off, conn: xr ? new Uint16Array(SECTIONS).fill(ALL_PAIRS) : sectionConnectivity(vol), water: trans.done(), solids, quads, ring};
 }
 
 // ---- the visitor's own save (save-blocks.js, "Show my world's blocks") -----------------------------------------------------
@@ -981,18 +1030,18 @@ async function runJob0(world, m) {
             if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
         }
         checkStale(world);
-        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL, !!m.caves, m.connSeeds ?? null), t2 = performance.now();
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL, !!m.caves, m.connSeeds ?? null, m.xray ?? null), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
         const transfer = [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, r.ring.inner.buffer, r.ring.pad.buffer, ...(r.ring.innerConn ? [r.ring.innerConn.buffer, r.ring.padConn.buffer] : [])];
         if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
-        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges,
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: r.ring, maxY: g.maxY, structures: g.structures, pal: g.pal ?? null, edges, xk: m.xray?.key ?? '',
             counters: world.exact ? {...world.counters} : null, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
     }
     if (m.type === 'terrain') {   // exact, progressive 3D: the terrain stage of a chunk, meshed (shown until its final chunk arrives)
         const g = world.terrainPadded(m.cx, m.cz); checkStale(world);
-        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, !!m.caves), t2 = performance.now();
-        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, genMs: t1 - t0, meshMs: t2 - t1},
+        const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, !!m.caves, null, m.xray ?? null), t2 = performance.now();
+        return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, xk: m.xray?.key ?? '', genMs: t1 - t0, meshMs: t2 - t1},
             transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer]};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
