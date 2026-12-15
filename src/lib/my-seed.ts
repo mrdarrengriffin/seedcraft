@@ -5,20 +5,22 @@
 // /locate biome search and the patch flood fill); nothing here generates terrain.
 const load = (u: string) => import(/* @vite-ignore */ u);
 
-export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find';
+export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find' | 'ore';
 /** One step. structure: s (a src seed finder STRUCTURES key) and v (a variant: 'zombie', 'giant'); biome: b (a biome name);
  *  cluster: s and n (how many); slime: n slime chunks wholly within 128 blocks of one spot (1: a slime chunk); height: m, the
  *  terrain's top solid block at or above y ('above'), at or below y ('below'), or land with water all round ('island'); find
  *  (slower, near an earlier step only): s a FINDS key (a dungeon, a desert well, a lava lake…), v one of its kinds (a dungeon
- *  spawner's mob, a lava lake at the surface or underground). r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
+ *  spawner's mob, a lava lake at the surface or underground); ore (slower, near an earlier step only): s an ORES key, n the
+ *  fewest blocks a vein has (1: any). r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
  *  earlier step's index (0 = step 1), or a fixed place: 's' the world spawn, 'o' 0, 0, [x, z] a point. So a chain can mix
  *  steps relative to each other with searches around fixed places. */
 export type From = 'start' | 's' | 'o' | number | [number, number];
 export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From; m?: 'above' | 'below' | 'island'; y?: number }
 export type Start = 'o' | 's' | [number, number];
 export interface Chain { seed: string; start: Start; steps: Step[] }
-/** What a step found: the point the next step measures from, and what to show. */
-export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; of?: string; detail?: string; members?: {x: number; z: number; label: string}[] }
+/** What a step found: the point the next step measures from, and what to show. block: a block's own place (Copy /tp goes to
+ *  its y, not the ground's). */
+export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; of?: string; detail?: string; members?: {x: number; z: number; label: string}[]; block?: boolean }
 type Dim = 'overworld' | 'nether' | 'end';
 type Pt = {x: number; z: number};
 
@@ -55,6 +57,34 @@ FINDS.lava_lake.kinds = {
     surface: {label: 'At the surface', share: LAVA_LAKE_RATE.surface / FINDS.lava_lake.perChunk, id: 'lake_lava_surface'},
     underground: {label: 'Underground', share: LAVA_LAKE_RATE.underground / FINDS.lava_lake.perChunk, id: 'lake_lava_underground'},
 };
+/** Ores (a slower step, as the finds: the chunks around generated in full, then their blocks read; demo/finds-job.js BLOCKS
+ *  has their block names): the dimension each is in, and veins a chunk with at least 1, 2, … 8 blocks (`veins[n - 1]`),
+ *  counted on 3 × 1,024 chunks of three seeds (ancient debris: 3 × 1,024 Nether chunks; emeralds only form in mountains, so
+ *  their rate is the seeds' average and a mountain has many more). */
+export const ORES: Record<string, {label: string; dim: Dim; veins: number[]}> = {
+    diamond: {label: 'Diamond ore', dim: 'overworld', veins: [5.644, 5.17, 4.127, 3.342, 2.204, 1.571, 0.817, 0.741]},
+    ancient_debris: {label: 'Ancient debris', dim: 'nether', veins: [1.063, 0.41, 0.082, 0, 0, 0, 0, 0]},
+    emerald: {label: 'Emerald ore', dim: 'overworld', veins: [0.147, 0.046, 0.003, 0.001, 0, 0, 0, 0]},
+    gold: {label: 'Gold ore', dim: 'overworld', veins: [4.006, 3.884, 3.753, 3.61, 3.115, 2.648, 1.73, 1.438]},
+    lapis: {label: 'Lapis lazuli ore', dim: 'overworld', veins: [4.943, 4.786, 4.489, 4.047, 2.255, 1.392, 0.58, 0.469]},
+};
+/** Blocks (each [x, y, z]) grouped into veins: blocks that touch, at a face, an edge or a corner. */
+export function veinsOf(blocks: [number, number, number][]): [number, number, number][][] {
+    const at = new Map(blocks.map(b => [b.join(','), b])), out: [number, number, number][][] = [];
+    for (const b of blocks) {
+        if (!at.has(b.join(','))) continue;
+        const v = [b], st = [b]; at.delete(b.join(','));
+        while (st.length) {
+            const [x, y, z] = st.pop()!;
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+                const k = `${x + dx},${y + dy},${z + dz}`, q = at.get(k);
+                if (q) { at.delete(k); v.push(q); st.push(q); }
+            }
+        }
+        out.push(v.sort((p, q) => q[1] - p[1] || p[0] - q[0] || p[2] - q[2]));
+    }
+    return out;
+}
 /** ms to generate and decorate a chunk in full (measured in Node on a desktop). */
 const CHUNK_MS = 40;
 /** A slime farm's reach: slimes spawn within 128 blocks of the player (flat distance here). */
@@ -80,6 +110,8 @@ export const PRESETS: {key: string; label: string; chain: Omit<Chain, 'seed'>}[]
     {key: 'mountain-village', label: 'Village by a mountain', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 3000}, {k: 'height', m: 'above', y: 150, r: 300}]}},
     {key: 'village-dungeon', label: 'Village with a dungeon nearby', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1500}, {k: 'find', s: 'dungeon', r: 150}]}},
     {key: 'portal-lava', label: 'Ruined portal with a lava lake nearby', chain: {start: 's', steps: [{k: 'structure', s: 'ruined_portal', r: 1000}, {k: 'find', s: 'lava_lake', r: 150}]}},
+    {key: 'village-diamonds', label: 'Diamonds near a village', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'diamond', n: 4, r: 100}]}},
+    {key: 'fortress-debris', label: 'Ancient debris near a fortress', chain: {start: 's', steps: [{k: 'structure', s: 'fortress', r: 300}, {k: 'ore', s: 'ancient_debris', n: 2, r: 100}]}},
     {key: 'chain', label: 'Village, then a mushroom island, then a stronghold', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 500}, {k: 'biome', b: 'mushroom_fields', r: 2500}, {k: 'structure', s: 'stronghold', r: 2500}]}},
 ];
 
@@ -147,7 +179,7 @@ export class ChainSearch {
     private dens = new Map<string, Promise<Density>>();
     private readyP: Promise<unknown> | null = null;
     private findsPoolOf: (() => Promise<any>) | null = null; private findsP: Promise<any> | null = null; private fpool: any = null;
-    private chunkFinds = new Map<string, any[]>(); private decorated = new Set<string>();
+    private chunkFinds = new Map<string, any[]>(); private chunkBlocks = new Map<string, any[]>(); private decorated = new Set<string>();
     /** While a slow step searches: its share of the progress (0…1), set by run(). */
     private sub: (f: number) => void = () => {};
     constructor(seed: string, version: string, onStatus: (t: string) => void) { this.seed = seed; this.version = version; this.onStatus = onStatus; }
@@ -207,7 +239,7 @@ export class ChainSearch {
             const s = chain.steps[i], dim = this.dimOf(s), relative = i > 0 && (s.f === undefined || typeof s.f === 'number');
             const near = relative || s.f === undefined || s.f === 'start' || typeof s.f === 'number' ? start : await this.fixed(s.f);
             const d = await this.density(s, into(near, 'overworld', dim), dim, s.r);
-            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' ? FIND_MAX : Infinity);   // how far each search reaches
+            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' || s.k === 'ore' ? FIND_MAX : Infinity);   // how far each search reaches
             const expected = d.perArea * Math.PI * (r + d.spread) ** 2, cap = relative ? each : first, kept = cappedMean(expected, cap);
             if (i > 0 && !relative) { chance *= 1 - Math.exp(-run); run = 1; }
             // the searches this step makes: one per path reaching it (one in all for a fixed place), each costing…
@@ -222,7 +254,7 @@ export class ChainSearch {
                 ms = pos * BIOME_MS / this.workers + kept * d.patchCells * PATCH_MS;
             } else if (s.k === 'height') {   // …every column of the area, on a grid
                 ms = (2 * (r + 2 * heightStep(r)) / heightStep(r) + 1) ** 2 * COLUMN_MS / this.workers;
-            } else if (s.k === 'find') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
+            } else if (s.k === 'find' || s.k === 'ore') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
                 ms = Math.PI * (r + 16) ** 2 / 256 * CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
                 if (!this.findsP && !setup) firstMs += setup = 4000;   // once: the structure files and each worker's generator
             } else if (s.k === 'slime') {   // …seed maths over every chunk in range (a few ms)
@@ -254,11 +286,16 @@ export class ChainSearch {
         const key = [s.k, s.s, s.b, s.v, s.n, s.m, s.y, dim, Math.round(c.x / 1000), Math.round(c.z / 1000), size].join('|');
         if (!this.dens.has(key)) {
             const p = s.k === 'biome' ? this.biomeDensity(s, c, size) : s.k === 'slime' ? this.slimeDensity(s, c, size)
-                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : this.structureDensity(s, c, dim, size);
+                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : s.k === 'ore' ? this.oreDensity(s) : this.structureDensity(s, c, dim, size);
             p.catch(() => this.dens.delete(key));
             this.dens.set(key, p);
         }
         return this.dens.get(key)!;
+    }
+    /** Ore veins of at least n blocks: ORES' counted rate a chunk (beyond 8 blocks, halved for each block more). */
+    private async oreDensity(s: Step): Promise<Density> {
+        const v = (ORES[s.s ?? 'diamond'] ?? ORES.diamond).veins, n = Math.max(1, s.n ?? 1);
+        return {perArea: (n <= v.length ? v[n - 1] : v.at(-1)! / 2 ** (n - v.length)) / 256, spread: 0, msPerArea: 0, patchCells: 0};
     }
     /** Decoration finds: FINDS' rough rate a chunk (a dungeon's mob: its share), times the share of the biomes they need in a
      *  coarse map of 8,192 blocks around c. */
@@ -342,7 +379,7 @@ export class ChainSearch {
             this.onStatus(`Step ${i + 1} of ${chain.steps.length}: looking near ${Math.round(a.x)}, ${Math.round(a.z)}…`);
             const key = i > 0 && !relative ? `${i}|${a.x}|${a.z}` : '';
             // a slow step (decoration finds) takes the first part of its share of the progress while it searches
-            const slow = step.k === 'find' ? 0.6 : 0;
+            const slow = step.k === 'find' || step.k === 'ore' ? 0.6 : 0;
             this.sub = f => report(lo + (hi - lo) * slow * f);
             const found = await (key ? (cache.get(key) ?? (cache.set(key, this.find(step, a, dim, k)), cache.get(key)!)) : this.find(step, a, dim, k));
             this.sub = () => {};
@@ -361,12 +398,12 @@ export class ChainSearch {
         return count;
     }
 
-    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
+    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : step.k === 'ore' ? (ORES[step.s ?? 'diamond']?.dim ?? 'overworld') : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
 
     private find(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
         return step.k === 'biome' ? this.biomes(step, a, k) : step.k === 'cluster' ? this.clusters(step, a, dim, k)
             : step.k === 'slime' ? this.slimes(step, a, k) : step.k === 'height' ? this.heights(step, a, k)
-            : step.k === 'find' ? this.finds(step, a, k) : this.structures(step, a, dim, k);
+            : step.k === 'find' ? this.finds(step, a, k) : step.k === 'ore' ? this.ores(step, a, dim, k) : this.structures(step, a, dim, k);
     }
 
     private target(step: Step) {
@@ -414,37 +451,65 @@ export class ChainSearch {
         }).filter(f => f.d <= r).sort((p, q) => p.d - q.d).slice(0, k);
     }
 
+    /** Every chunk within r of a (in `dim`), generated in full on the finds workers, once per search engine whichever step or
+     *  path asked: their finds and blocks kept per chunk (keys `dim|cx,cz`). → the chunks within r. */
+    private async generate(a: Pt, r: number, dim: Dim): Promise<string[]> {
+        const want: string[] = [], todo: [number, number][] = [];
+        for (let cz = Math.floor((a.z - r) / 16); cz <= Math.floor((a.z + r) / 16); cz++) for (let cx = Math.floor((a.x - r) / 16); cx <= Math.floor((a.x + r) / 16); cx++) {
+            const nx = Math.max(cx * 16, Math.min(a.x, cx * 16 + 15)), nz = Math.max(cz * 16, Math.min(a.z, cz * 16 + 15));
+            if (Math.hypot(nx - a.x, nz - a.z) > r) continue;
+            want.push(`${dim}|${cx},${cz}`);
+            if (!this.decorated.has(want.at(-1)!)) todo.push([cx, cz]);
+        }
+        if (!todo.length) return want;
+        const pool = await this.findsPool();
+        // 4 × 4 chunk groups: a worker decorates a group's chunks on one shared neighbourhood
+        const groups = new Map<string, [number, number][]>();
+        for (const c of todo) { const g = (c[0] >> 2) + ',' + (c[1] >> 2); if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(c); }
+        let done = 0;
+        this.onStatus(`Generating ${todo.length.toLocaleString('en-GB')} chunks in full near ${Math.round(a.x)}, ${Math.round(a.z)}${dim === 'nether' ? ' (Nether)' : ''} (slower)…`);
+        const add = (map: Map<string, any[]>, key: string, f: any[]) => {
+            let l = map.get(key); if (!l) map.set(key, l = []);
+            if (!l.some(g => g[0] === f[0] && g[1] === f[1] && g[2] === f[2] && g[3] === f[3])) l.push(f);
+        };
+        await Promise.all([...groups.values()].map(chunks => pool.run({op: 'finds', seed: this.seed, chunks, dim}).then((res: any) => {
+            for (const f of res.finds as any[]) add(this.chunkFinds, `${dim}|${f[1] >> 4},${f[3] >> 4}`, f);
+            for (const b of res.blocks ?? []) add(this.chunkBlocks, `${dim}|${b[1] >> 4},${b[3] >> 4}`, b);
+            for (const [cx, cz] of chunks) this.decorated.add(`${dim}|${cx},${cz}`);
+            done += chunks.length;
+            this.sub(done / todo.length);
+        })));
+        return want;
+    }
+
+    /** Ore veins within r (at most FIND_MAX) of a: the chunks around generated in full (generate()), the step's ore blocks
+     *  grouped into veins (blocks touching, edges and corners too), the veins of at least n blocks, nearest first. Each at its
+     *  highest block (Copy /tp goes there), with every block listed. */
+    private async ores(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
+        const O = ORES[step.s ?? 'diamond'] ?? ORES.diamond, r = Math.min(step.r, FIND_MAX), n = Math.max(1, step.n ?? 1);
+        const want = await this.generate(a, r, dim), blocks: [number, number, number][] = [];
+        for (const key of want) for (const b of this.chunkBlocks.get(key) ?? []) if (b[0] === (step.s ?? 'diamond')) blocks.push([b[1], b[2], b[3]]);
+        const veins = veinsOf(blocks).filter(v => v.some(([x, , z]) => dist(a, {x, z}) <= r));
+        const all = veins.reduce((t, v) => t + v.length, 0);
+        const out: Found[] = [];
+        for (const v of veins) {
+            if (v.length < n) continue;
+            const top = v.reduce((p, q) => q[1] > p[1] ? q : p), p = {x: top[0], z: top[2]};
+            out.push({...p, y: top[1], dim, d: dist(a, p), block: true,
+                label: `${O.label} (${v.length === 1 ? 'one block' : `a vein of ${v.length}`})`,
+                detail: `${v.length === 1 ? 'the block' : `its ${v.length} blocks`} (x y z): ${v.map(b => b.join(' ')).join(' · ')}. In all, ${all.toLocaleString('en-GB')} ${O.label.toLowerCase()} blocks in ${veins.length.toLocaleString('en-GB')} vein${veins.length === 1 ? '' : 's'} within ${r} blocks (the chunks were generated in full)`});
+        }
+        return out.filter(f => f.d <= r).sort((p, q) => p.d - q.d).slice(0, k);
+    }
+
     /** Decoration finds within r (at most FIND_MAX) of a: every chunk around generated in full on the finds workers (the
      *  Explorer's own pipeline: noise, surface, caves, structures, then decoration, which reports where it places a dungeon,
      *  a well, a fossil or a geode). Chunks are generated once per search engine, whichever step or path asked. */
     private async finds(step: Step, a: Pt, k: number): Promise<Found[]> {
         const F = FINDS[step.s ?? 'dungeon'] ?? FINDS.dungeon, r = Math.min(step.r, FIND_MAX), ids = new Set(F.ids.map(x => 'minecraft:' + x));
-        const want: [number, number][] = [];
-        for (let cz = Math.floor((a.z - r) / 16); cz <= Math.floor((a.z + r) / 16); cz++) for (let cx = Math.floor((a.x - r) / 16); cx <= Math.floor((a.x + r) / 16); cx++) {
-            const nx = Math.max(cx * 16, Math.min(a.x, cx * 16 + 15)), nz = Math.max(cz * 16, Math.min(a.z, cz * 16 + 15));
-            if (Math.hypot(nx - a.x, nz - a.z) <= r) want.push([cx, cz]);
-        }
-        const todo = want.filter(([cx, cz]) => !this.decorated.has(cx + ',' + cz));
-        if (todo.length) {
-            const pool = await this.findsPool();
-            // 4 × 4 chunk groups: a worker decorates a group's chunks on one shared neighbourhood
-            const groups = new Map<string, [number, number][]>();
-            for (const c of todo) { const g = (c[0] >> 2) + ',' + (c[1] >> 2); if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(c); }
-            let done = 0;
-            this.onStatus(`Generating ${todo.length.toLocaleString('en-GB')} chunks in full near ${Math.round(a.x)}, ${Math.round(a.z)} (slower)…`);
-            await Promise.all([...groups.values()].map(chunks => pool.run({op: 'finds', seed: this.seed, chunks}).then((res: any) => {
-                for (const f of res.finds as any[]) {
-                    const key = (f[1] >> 4) + ',' + (f[3] >> 4);
-                    let l = this.chunkFinds.get(key); if (!l) this.chunkFinds.set(key, l = []);
-                    if (!l.some(g => g[1] === f[1] && g[2] === f[2] && g[3] === f[3])) l.push(f);
-                }
-                for (const [cx, cz] of chunks) this.decorated.add(cx + ',' + cz);
-                done += chunks.length;
-                this.sub(done / todo.length);
-            })));
-        }
+        const want = await this.generate(a, r, 'overworld');
         const out: Found[] = [], kind = step.v ? F.kinds?.[step.v] : undefined;
-        for (const [cx, cz] of want) for (const f of this.chunkFinds.get(cx + ',' + cz) ?? []) {
+        for (const key of want) for (const f of this.chunkFinds.get(key) ?? []) {
             if (!ids.has(f[0]) || (kind && (kind.id ? f[0] !== 'minecraft:' + kind.id : String(f[4] ?? '').toLowerCase() !== step.v))) continue;
             const p = {x: f[1], z: f[3]}, d = dist(a, p);
             if (d > r) continue;
@@ -588,9 +653,9 @@ export function decodeChain(t: string): Omit<Chain, 'seed'> | null {
     try {
         const c = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/')));
         const start: Start = c.start === 's' || c.start === 'o' ? c.start : Array.isArray(c.start) ? [Math.round(+c.start[0] || 0), Math.round(+c.start[1] || 0)] : 'o';
-        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find'].includes(s?.k) && (s.k !== 'find' || i > 0))
-            .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? (s.k === 'slime' ? Math.min(60, Math.max(1, Math.round(s.n))) : Math.min(4, Math.max(2, Math.round(s.n)))) : undefined,
-                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), f: s.k === 'find' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
+        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find', 'ore'].includes(s?.k) && (s.k !== 'find' && s.k !== 'ore' || i > 0))
+            .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? (s.k === 'slime' ? Math.min(60, Math.max(1, Math.round(s.n))) : s.k === 'ore' ? Math.min(16, Math.max(1, Math.round(s.n))) : Math.min(4, Math.max(2, Math.round(s.n)))) : undefined,
+                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), f: s.k === 'find' || s.k === 'ore' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
         return steps.length ? {start, steps} : null;
     } catch { return null; }
 }
