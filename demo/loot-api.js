@@ -17,13 +17,23 @@ export const LOOT_VERSIONS = ['26.3', '26.4'];
 /** The loot tables, the enchantments and the tags they name. */
 export const LOOT_FILES = /^data\/minecraft\/(loot_table\/(chests|archaeology|pots|barrels|dispensers)\/.+|enchantment\/[^/]+|tags\/(item|enchantment|instrument)\/.+)\.json$/;
 
-const pending = new Map();
+const pending = new Map(), tablesPending = new Map();
+/** The loot tables, enchantments and tags alone (~1 MB; the Seed finder's chest step reads them to list items and odds before
+ *  it needs a world): their pack (exact.js packWorldgen), read once per version. */
+export function loadLootTables({version = '26.3', onProgress = () => {}} = {}) {
+    let p = tablesPending.get(version);
+    if (!p) {
+        p = resolveVersion(version).then(id => { onProgress('Reading the loot tables…'); return readJarFiles({version: id, match: LOOT_FILES, tag: 'loot', onProgress: () => {}}); }).then(r => packWorldgen(r.files));
+        tablesPending.set(version, p);
+        p.catch(() => tablesPending.delete(version));
+    }
+    return p;
+}
 export function loadLootData({version = '26.3', onProgress = () => {}, onReady = () => {}} = {}) {
     let p = pending.get(version);
     if (!p) {
         p = (async () => {
-            const id = await resolveVersion(version);
-            const lootP = readJarFiles({version: id, match: LOOT_FILES, tag: 'loot', onProgress: () => {}}).then(r => packWorldgen(r.files));
+            const id = await resolveVersion(version), lootP = loadLootTables({version});
             let world = null;
             await loadSpawnData({version, onProgress, onPack: (pack, {templates}) => { if (templates) world = pack; }});
             if (!world) throw new Error('the structure templates did not load');
