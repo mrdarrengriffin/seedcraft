@@ -1,5 +1,5 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, lockXray, xrayAllowedOn, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL, QUAD_LOW} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
@@ -92,6 +92,32 @@ let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
+// x-ray (#134, world.js xrayMask): #xray=ores | caves | custom (&xrayblocks=diamond_ore,spawner,…). Each mesh job carries it; the
+// chunks' own blocks, light and cache keys don't change. Switching it remeshes the loaded chunks (scheduler: xk, a chunk's mesh's mode)
+const XRAY_MODES = ['ores', 'caves', 'custom'];
+const xrayOf = (mode, blocks) => {
+    if (!XRAY_MODES.includes(mode)) return null;
+    const list = mode === 'custom' ? [...new Set(String(blocks ?? '').toLowerCase().split(/[\s,]+/).map(b => b.replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, '')).filter(Boolean))] : [];
+    return {mode, blocks: list, key: mode + (list.length ? ':' + list.join(',') : '')};
+};
+// never on a live server's world (world.js xrayAllowedOn: the Server map): locked here and in every worker (setup noXray), the
+// link's x-ray settings dropped, no controls (ui.js)
+const XRAY_ALLOWED = xrayAllowedOn(document);
+if (!XRAY_ALLOWED) {
+    lockXray();
+    if (['xray', 'xrayblocks'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks']) params.delete(k);
+        try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+    }
+}
+let xray = XRAY_ALLOWED ? xrayOf(params.get('xray'), params.get('xrayblocks')) : null;
+// what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js) at this opacity: enough to tell where you are
+const XRAY_GHOST = 0.05;   // (5 %: change here to make them fainter or stronger)
+if (params.has('xrayghost')) {   // (the opacity was a setting once: older links carry it; dropped)
+    params.delete('xrayghost');
+    try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+}
+const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -179,7 +205,7 @@ function exactUnavailable(reason, worker) {
     trackOnce('Explorer problem', {what: 'exact generator unavailable'});
     console.error(`exact generator unavailable in worker ${worker}:`, reason);
     genPack = null; exactSets = [];
-    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
+    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null, noXray: !XRAY_ALLOWED});
     updateExact(); clearAll();
     const el = $('dataStatus');
     if (el) el.textContent = `The exact Minecraft ${genVersion()} generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
@@ -213,7 +239,7 @@ class Pool {
             if (this.mapOnly) { this.close(); return; }
             this.goInline();
         }
-        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
         if (!this.mapOnly) askTree(genPack?.version ?? '26.3', this.workers[0]);   // the biome tree, built once (sharedTrees)
     }
@@ -244,7 +270,7 @@ class Pool {
             if (++this.respawns > 8) return;
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
-            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
             else if (genPack) nw.postMessage({type: 'worldgen', gen: genPack});
             for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); this.running.delete(id); cb?.({id, failed: true, worker: idx}); }
             pump();
@@ -635,7 +661,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide, uGhost;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -651,7 +677,7 @@ void main() {
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
-  if (uBack == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;
+  if (uBack == 0 && (uPass == 0 || uPass >= 2 ? t.a < 0.5 : t.a < 0.02)) discard;
   if (uBack == 2) { o = vec4(1.0, 0.0, 1.0, 1.0); return; }   // (__demo.holes: a back face, cut-outs drawn whole)
   // a back face: seen through the Nether's cut, the solid's cap; seen from inside rock (the fly camera's caps, uSolidOnly), the rock
   // around the eye, as dark as the game draws the block a player is stuck in, and flat (no fog), so no cave shows its shape
@@ -664,7 +690,7 @@ void main() {
     light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
   }
   vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
-  o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
+  o = vec4(mix(c, uFogColor, vFog), uPass == 3 ? uGhost : uPass == 1 ? max(t.a, 0.6) : 1.0);   // 3: x-ray's ghost faces
 }`;
 const SURF_VS = `#version 300 es
 precision highp float; precision highp int;
@@ -901,7 +927,7 @@ async function install(src, label, {fresh = false} = {}) {
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
-    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack}); askTree(genPack?.version);
+    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack, noXray: !XRAY_ALLOWED}); askTree(genPack?.version);
     updateExact();
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
@@ -1019,7 +1045,7 @@ function sortTranslucent(m, lx, ly, lz) {
     return n;
 }
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
-function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); freeFaces(c.ghost); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
@@ -1044,7 +1070,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), ghost: d.ghost ? faceBuffer(d.ghost) : null, solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -1336,6 +1362,22 @@ function schedule(c, W, H) {
                 return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
+        // x-ray switched: every final chunk meshed again in the new mode (its seeds as its last build, so the same light), kept
+        // on screen until its new mesh replaces it; nearest first, ahead of new chunks
+        const xk = xray?.key ?? '';
+        let xrayLeft = 0;
+        for (const [key, ch] of chunks) {
+            if (ch.terrain || ch.xk === xk) continue;
+            xrayLeft++;
+            if (pendingRelight.has(key) || pendingChunks.has(key)) continue;
+            const cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
+            jobs.push({pri: d - 7e5, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
+                const c2 = chunks.get(key); if (!c2 || c2.terrain || c2.xk === (xray?.key ?? '')) return null;
+                return {type: 'chunk', cx, cz, prefer: c2.worker ?? -1, ownEdges: useConductor(), ...relightSeeds(cx, cz, chunkAt, true), ...showcaseMsg()};
+            }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d - 7e5}); }});
+        }
+        stats.xrayLeft = xrayLeft;
+        if (xrayRun.t0 && !xrayLeft) { xrayRun.ms = performance.now() - xrayRun.t0; xrayRun.t0 = 0; console.info(`x-ray: ${xrayRun.total} chunks remeshed in ${Math.round(xrayRun.ms)} ms`); }
         if (conducting) {
             targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6);
             // the chunks within NEAR_BLOCKS (what the hand-off into 3D waits for) and the ring their meshes need go first
@@ -1583,6 +1625,7 @@ function pump() {
         // a first build takes the light its loaded neighbours already give its edges (world.js firstSeeds): no relight for them
         if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
+        if ((msg.type === 'chunk' || msg.type === 'terrain') && xray) msg = {...msg, xray};
         if (idle >= 0) msg = {...msg, prefer: idle};
         // (an answer forgets its own record only: after clearAll the same tile may have been sent again)
         let sent = null;
@@ -2227,17 +2270,19 @@ function draw3D(c) {
     programsReady();
     if (timerExt) gpuPoll();
     gpuBegin('clear');
-    const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    // x-ray: the sky and fog of the open air underground too (the dark cave fog hid what x-ray uncovers)
+    const ug = underground && !xray, day = opts.sun, skyCol = DIM.sky && exact && !ug ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : ug ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);   // stencil: drawChunkBorders3D
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    if (!holeTest && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
-    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    if (!holeTest && !DIM.sky && !ug && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    const fog = underwater ? [6, 64] : ug ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
-    const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    // x-ray: the far view hidden (its surface would cover the see-through chunks at their edges; #xraylod keeps it)
+    const lodDraw = lodOn() && !underground && (!xray || params.has('xraylod')), [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
     let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
     for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
@@ -2269,7 +2314,7 @@ function draw3D(c) {
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
-    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
+    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
@@ -2292,7 +2337,7 @@ function draw3D(c) {
         }
         gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
     }
-    if (c.fly && rockProbe.near && !sliced && !holeTest && visible.length && !params.has('nocaps')) {
+    if (c.fly && rockProbe.near && !sliced && !holeTest && !xray && visible.length && !params.has('nocaps')) {   // (x-ray: the rock is see-through)
         // the fly camera goes through rock: with its eye in it (or the near plane cutting into it, pressed against a hillside),
         // the first thing each view ray meets is the back of a face of the solid around it, and with only front faces drawn it
         // looked straight through to the caves inside (#80). The back sides of the full opaque cubes' faces, nearer than any
@@ -2320,7 +2365,7 @@ function draw3D(c) {
         for (const pass of [0, 1]) { const r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null, pass)); calls += r.calls; tris += r.tris; }
         stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
     }
-    else if (opts.surface && tiles.size && !underground) {
+    else if (opts.surface && tiles.size && !underground && !xray) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
         gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
@@ -2333,6 +2378,19 @@ function draw3D(c) {
             gl.bindVertexArray(t.vao); gl.drawElements(gl.TRIANGLES, t.count, gl.UNSIGNED_SHORT, 0);
             calls++; tris += t.tris;
         }
+    }
+    if (xray && visible.length && !holeTest) {   // x-ray: what it leaves out, faint (blended, no depth written)
+        gpuEnd(); gpuBegin('ghost');
+        gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE);
+        gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, XRAY_GHOST); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.ghost || !ch.vis) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.ghost.tex); gl.drawElements(gl.TRIANGLES, ch.ghost.count * 6, gl.UNSIGNED_INT, 0);
+            calls++; faces += ch.ghost.count;
+        }
+        gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.uniform1i(U.uPass, 0);
     }
     gpuEnd(); gpuBegin('translucent');
     if (visible.length) {
@@ -2973,6 +3031,84 @@ function screenshot() {
         out.toBlob(res, 'image/png');
     }));
 }
+// ---- block icons (the x-ray filter's picker, ui.js): every block drawn the same way, from the 3D view's own model quads ------
+// The block's first state, its model's quads (every slot's first option, block-entity models included: chests, banners,
+// heads), drawn in an isometric view from above the south-east corner, far quads first, each quad's texture mapped onto it
+// (an affine map from three of its corners, clipped to the quad), with the quad's own directional shade (as the game's
+// inventory) and plains tints. A plant (crossed sheets) reads as its sprite; a slab as a half block; a chest as a chest.
+// Fluids (their quads are made in the shader): a cube of their still texture. Nothing is fetched: the visitor's own game data.
+const blockIconCache = new Map(), iconTiles = new Map();
+let blockIndex = null;
+function iconTile(tex, tint, hi, shade) {   // a texture (its first frame) as a canvas, tinted and shaded: 16x16, or 64x64 for block entities
+    const key = tex + ',' + tint + ',' + hi + ',' + shade;
+    if (iconTiles.has(key)) return iconTiles.get(key);
+    const G = assets.gpu, S = hi ? 64 : 16, data = hi ? G.hiData : G.texData, layer = tex * 4 < G.texInfo.length ? G.texInfo[tex * 4] : -1, o0 = layer * S * S * 4;
+    let c = null;
+    if (layer >= 0 && o0 + S * S * 4 <= data.length) {
+        c = document.createElement('canvas'); c.width = c.height = S;
+        const x = c.getContext('2d'), img = x.createImageData(S, S), tw = G.tintW;
+        const tc = tint ? [0, 1, 2].map(k => G.tintTable[(tint * tw + 3) * 4 + k] / 255) : [1, 1, 1];   // column 3: plains
+        for (let p = 0; p < S * S; p++) { for (let k = 0; k < 3; k++) img.data[p * 4 + k] = data[o0 + p * 4 + k] * tc[k] * shade; img.data[p * 4 + 3] = data[o0 + p * 4 + 3]; }
+        x.putImageData(img, 0, 0);
+    }
+    iconTiles.set(key, c);
+    return c;
+}
+function blockIcon(name) {
+    if (!assets?.gpu?.texData) return null;
+    if (blockIconCache.has(name)) return blockIconCache.get(name);
+    const P_ = assets.payload, G = assets.gpu;
+    if (!blockIndex || blockIndex.src !== P_) {   // block name → its first state
+        const first = new Map();
+        for (let s = 1; s < P_.N; s++) { const b = P_.stateBlock[s]; if (!first.has(b)) first.set(b, s); }
+        blockIndex = {src: P_, byName: new Map(P_.blockNames.map((n, b) => [n.replace(/^minecraft:/, ''), first.get(b)]))};
+    }
+    const s = blockIndex.byName.get(name);
+    const Z = 32, scr = (x, y, z) => [Z / 2 + (x - z) * Z / 2, Z / 2 - y * Z / 2 + (x + z) * Z / 4];   // a unit cube fills 32 x 32
+    const quads = [];
+    if (s) {
+        // the model's quads: every slot's first option
+        for (let sl = P_.stateSlot0[s], se = sl + P_.stateSlotN[s]; sl < se; sl++) {
+            const op = P_.slotOpt0[sl];
+            for (let q = P_.optQ0[op], qe = q + P_.optQN[op]; q < qe; q++) {
+                const o = q * 20, fl = G.quadTex[o + 19];
+                if (fl & 16) continue;   // (fluid quads: their shape is made in the shader)
+                const c = [0, 1, 2, 3].map(k => [G.quadTex[o + k * 4], G.quadTex[o + k * 4 + 1], G.quadTex[o + k * 4 + 2], G.quadTex[o + k * 4 + 3]]);
+                quads.push({c, tex: G.quadTex[o + 16], tint: G.quadTex[o + 17], shade: G.quadTex[o + 18], hi: (fl & 8) !== 0, depth: c.reduce((a, p) => a + p[0] + p[1] + p[2], 0) / 4});
+            }
+        }
+        // no model quads (water, lava): a cube of the faces assets.js noted for the state
+        if (!quads.length) for (const [d, sh, cs] of [[2, 1, [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]]], [4, 0.8, [[0, 1, 1], [1, 1, 1], [1, 0, 1], [0, 0, 1]]], [0, 0.6, [[1, 1, 1], [1, 1, 0], [1, 0, 0], [1, 0, 1]]]]) {
+            const o = (s * 6 + d) * 4, t = G.stateFace[o];
+            if (t) quads.push({c: cs.map((p, k) => [...p, [0, 512 * 1024, 512 * 1024 + 512, 512][k]]), tex: t - 1, tint: G.stateFace[o + 1], shade: sh, hi: false, depth: 0});
+        }
+    }
+    let url = null;
+    if (quads.length) {
+        const out = document.createElement('canvas'); out.width = out.height = Z;
+        const ctx = out.getContext('2d'); ctx.imageSmoothingEnabled = false;
+        quads.sort((a, b) => a.depth - b.depth);   // far (low x + y + z) first: the painter's order seen from +x +y +z
+        let drawn = 0;
+        for (const q of quads) {
+            const tile = iconTile(q.tex, q.tint, q.hi, Math.round(q.shade * 100) / 100); if (!tile) continue;
+            const S = tile.width, P = q.c.map(p => scr(p[0], p[1], p[2])), T = q.c.map(p => [Math.floor(p[3] / 1024) / 512 * S, (p[3] % 1024) / 512 * S]);
+            // the affine map texture → screen through corners 0, 1, 3
+            const [u0, v0] = T[0], du1 = T[1][0] - u0, dv1 = T[1][1] - v0, du3 = T[3][0] - u0, dv3 = T[3][1] - v0, det = du1 * dv3 - du3 * dv1;
+            const area = (P[1][0] - P[0][0]) * (P[3][1] - P[0][1]) - (P[3][0] - P[0][0]) * (P[1][1] - P[0][1]);
+            if (Math.abs(det) < 1e-9 || Math.abs(area) < 0.05) continue;   // edge-on to the view, or no texture area
+            const ax = P[1][0] - P[0][0], ay = P[1][1] - P[0][1], bx = P[3][0] - P[0][0], by = P[3][1] - P[0][1];
+            const a = (ax * dv3 - bx * dv1) / det, b = (ay * dv3 - by * dv1) / det, c = (bx * du1 - ax * du3) / det, d = (by * du1 - ay * du3) / det;
+            ctx.save();
+            ctx.beginPath(); P.forEach(([x, y], k) => k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.clip();
+            ctx.setTransform(a, b, c, d, P[0][0] - a * u0 - c * v0, P[0][1] - b * u0 - d * v0);
+            ctx.drawImage(tile, 0, 0);
+            ctx.restore(); drawn++;
+        }
+        if (drawn) url = out.toDataURL();
+    }
+    blockIconCache.set(name, url);
+    return url;
+}
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
     cam, opts, params,
@@ -2984,6 +3120,33 @@ globalThis.__app = {
         if (live) return;   // while the slider moves: the URL when it's let go
         if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
+    },
+    /** X-ray (#134): {mode, blocks, key} or null. setXray(mode | null, blocks): the loaded chunks are meshed again (the
+     *  scheduler), nearest first; the link keeps it (&xray=, &xrayblocks= for the custom list). */
+    get xray() { return xray; },
+    /** Every block name the game data has ('minecraft:stone'…), for the x-ray filter's picker; [] before the data is in. */
+    blockNames: () => assets?.payload?.blockNames ?? [],
+    /** Icons for blocks (names without minecraft:), drawn here from the textures the 3D view already has: {name: data URL}.
+     *  Blocks with nothing to draw from (air, light, barrier, block entities drawn from their 64x64 textures) are left out. */
+    blockIcons: names => Object.fromEntries(names.map(n => [n, blockIcon(n)]).filter(([, u]) => u)),
+    get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
+    get xrayAllowed() { return XRAY_ALLOWED; },
+    setXray(mode, blocks = '') {
+        if (!XRAY_ALLOWED) return null;   // (a live server's world)
+        const next = xrayOf(mode, blocks);
+        if ((next?.key ?? '') === (xray?.key ?? '')) return xray;
+        xray = next;
+        let n = 0; for (const ch of chunks.values()) if (!ch.terrain) n++;
+        Object.assign(xrayRun, {t0: n ? performance.now() : 0, total: n, ms: 0});
+        trackOnce('Explorer x-ray', {mode: next?.mode ?? 'off'});
+        try {
+            const p = new URLSearchParams(location.hash.slice(1));
+            if (next) p.set('xray', next.mode); else p.delete('xray');
+            if (next?.mode === 'custom') p.set('xrayblocks', next.blocks.join(',')); else p.delete('xrayblocks');
+            history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+        } catch { /* sandbox */ }
+        lastSchedule = -1e9;   // schedule the remeshes now, not at the next tick
+        return xray;
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */

@@ -10,8 +10,11 @@ import {houseLoader, setHouseFiles} from './house-loader.js';
 import {track} from './track.js';
 import {parseFlatString, flatString, flatLinkSettings, OTHER_BIOMES} from './flat-string.js';
 import {flatParams, flatSpecOf} from './exact.js';
+import {xrayAllowedOn} from './world.js';
 
 const app = () => globalThis.__app;
+// x-ray is never offered on a live server's world (world.js xrayAllowedOn: the Server map): no controls, no shortcut
+const XRAY_OK = xrayAllowedOn(document);
 // Superflat's layer choices (#preset): the world type's own (''), then the game's flat_level_generator_presets the Explorer can
 // make (not The Void: its biome isn't one of the overworld's)
 const FLAT_PRESETS = [['', 'Default'], ['classic_flat', 'Classic Flat'], ['tunnelers_dream', 'Tunnelers’ Dream'], ['water_world', 'Water World'],
@@ -70,6 +73,10 @@ const bar = document.querySelector('.site-bar');
       <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
       <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
+    <div class="xray"${XRAY_OK ? '' : ' hidden'} data-tip="See underground in 3D: common filler left out so what's buried shows through, lit full bright. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Filter</option>')}</div>
+    <div id="xrayRow" class="xray-pick" hidden><div id="xrayPick"></div><p class="note">Only these blocks are drawn. Pick them from the list, or type a pattern with * (any letters) and press Enter: diamond* is both diamond ores.</p>
+      <form class="field" id="xrayForm" autocomplete="off" hidden><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
+    <p class="note" id="xrayNote" aria-live="polite" hidden></p>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -168,7 +175,7 @@ const bar = document.querySelector('.site-bar');
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn · click or tap a structure icon for its details</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, then click with a structure icon in the middle for its details, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
-      <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
+      <li>${XRAY_OK ? '<kbd>X</kbd> x-ray (see underground in 3D) · ' : ''}<kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>
 </dialog>
@@ -445,6 +452,115 @@ function superflatString(FLAT_KEYS) {
     showCut(sel.value);
     addEventListener('app-dimension', e => { sel.value = e.detail.dimension; showCut(e.detail.dimension); });
 }
+// ---- x-ray (#134): main.js setXray remeshes the loaded chunks in the chosen mode; X switches between off and the last mode.
+// Filter: the blocks to show, picked in the site's searchable dropdown (src/lib/combo.ts, several at once, handed over by the
+// Explorer's page as globalThis.__siteUi); on the engine's own page (/demo/, no site scripts) a plain comma-separated field.
+const XRAY_LABEL = {ores: 'ores and structures', caves: 'caves', custom: 'your filter'};
+let xrayLast = 'ores', xraySeen = null, xrayList = [], xrayCombo = null;
+const blocksOfLink = () => (new URLSearchParams(location.hash.slice(1)).get('xrayblocks') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+function applyXray(mode) {
+    const a = app(); if (!a?.setXray) return;
+    if (!xrayCombo) xrayList = $('xrayBlocks').value.split(/[\s,]+/).filter(Boolean);
+    if (mode === 'custom' && !xrayList.length) {
+        $('xrayRow').hidden = false; (xrayCombo?.querySelector('input') ?? $('xrayBlocks')).focus();
+        say(xrayCombo ? 'Pick the blocks to show' : 'Type the blocks to show, then press Enter', 'warn'); return;
+    }
+    a.setXray(mode || null, xrayList.join(','));
+    if (mode) xrayLast = mode;
+    syncXray();
+    if (mode && a.mode === '2d') say(`X-ray on (${XRAY_LABEL[mode]}): it shows in the 3D view (2 or F)`);
+    else say(mode ? `X-ray on: ${XRAY_LABEL[mode]}` : 'X-ray off');
+}
+function syncXray() {
+    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayNote']) $(id).hidden = true; return; }
+    const x = app()?.xray;
+    if (x || document.activeElement !== $('xray')) $('xray').value = x?.mode ?? ($('xray').value === 'custom' && !xrayList.length ? 'custom' : '');
+    if (x) xrayLast = x.mode;
+    $('xrayRow').hidden = $('xray').value !== 'custom';
+    if (x?.mode === 'custom' && document.activeElement !== $('xrayBlocks')) $('xrayBlocks').value = x.blocks.join(', ');
+}
+const toggleXray = () => applyXray(app()?.xray ? '' : xrayLast);
+// the picker's options: every block the game data has, in groups, and a few patterns
+// [pattern, label, the block its icon shows]
+const XRAY_PATTERNS = [['*_ore', 'Every ore', 'diamond_ore'], ['diamond*', 'Diamond ores', 'deepslate_diamond_ore'], ['*amethyst*', 'Amethyst (geodes)', 'amethyst_cluster'],
+    ['*spawner', 'Spawners', 'spawner'], ['*chest', 'Chests', 'chest'], ['*copper*', 'Copper blocks', 'copper_block'], ['*_bricks', 'Bricks of every kind', 'stone_bricks']];
+const PATTERN_ICON = new Map(XRAY_PATTERNS.map(([v, , b]) => [v, b]));
+const XRAY_GROUPS = [
+    ['Ores and minerals', /_ore$|^ancient_debris$|^raw_\w+_block$|amethyst|^(diamond|gold|iron|emerald|lapis|redstone|coal|netherite|copper)_block$/],
+    ['Containers and spawners', /chest$|barrel|shulker_box|spawner|^vault$|furnace|smoker|hopper|dispenser|dropper|brewing_stand|decorated_pot|^suspicious_|lectern|crafter/],
+    ['Utility and redstone', /crafting_table|anvil|_bed$|^bell$|enchanting|cartography|fletching|smithing|stonecutter|grindstone|loom|composter|cauldron|beacon|lodestone|respawn|portal|bookshelf|jukebox|note_block|target|lantern|torch|campfire|candle|rail$|lever|button|pressure_plate|redstone|^tnt$|piston|observer|sculk_(sensor|shrieker|catalyst)|reinforced_deepslate|cobweb|^infested_/],
+    ['Plants and trees', /leaves|sapling|flower|tulip|grass(?!_block)|fern|bush|vine|kelp|seagrass|mushroom|fungus|roots|moss|dripleaf|azalea|lichen|cactus|cane|bamboo|lily|petal|berry|blossom|wart|chorus|pumpkin|melon|cocoa|_log$|_wood$|_stem$|hyphae|propagule|pickle|coral|eyeblossom|leaf_litter|resin|creaking/],
+    ['Building blocks', /planks|brick|polished|^cut_|chiseled|^smooth_(?!basalt)|tiles|cobble|stairs|slab|_wall$|fence|door|glass|wool|carpet|concrete|stripped|quartz|prismarine|purpur|copper|iron_bars|chain$|ladder|scaffolding|glazed|hay_block|bone_block|^gilded/],
+    ['Rock, soil and fluids', /./],
+];
+const prettyBlock = n => n.charAt(0).toUpperCase() + n.slice(1).replace(/_/g, ' ');
+let xrayOpts = null;
+function xrayOptions() {
+    const names = app()?.blockNames?.() ?? [];
+    if (xrayOpts && xrayOpts.n === names.length) return xrayOpts.list;
+    const byGroup = XRAY_GROUPS.map(() => []);
+    for (const full of names) { const n = full.replace(/^minecraft:/, ''); if (/^(air|cave_air|void_air)$/.test(n)) continue; byGroup[XRAY_GROUPS.findIndex(([, re]) => re.test(n))].push(n); }
+    const list = XRAY_PATTERNS.map(([v, d]) => ({value: v, label: d, group: 'Patterns', detail: v}));
+    byGroup.forEach((ns, g) => ns.sort().forEach(n => list.push({value: n, label: prettyBlock(n), group: XRAY_GROUPS[g][0]})));
+    xrayOpts = {n: names.length, list};
+    return list;
+}
+// every option's icon drawn the same way, by main.js from the 3D view's textures (a block, an isometric cube; a plant or
+// a torch, its sprite); a pattern shows its first match's; the game's item icon only where the block has no texture of its
+// own here (block entities); a plain stand-in where there is nothing at all (air, light, barrier…)
+let standIn = null;
+function standInIcon() {
+    if (standIn) return standIn;
+    const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d');
+    x.strokeStyle = 'rgba(160, 170, 185, 0.8)'; x.lineWidth = 2; x.setLineDash([4, 3]); x.strokeRect(5, 5, 22, 22);
+    return standIn = c.toDataURL();
+}
+async function xrayIcons(values, some) {
+    const a = app(), names = (a?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, ''));
+    if (!names.length) return {};   // (asked again when the game data is in: refresh)
+    const rx = v => new RegExp('^' + v.split('*').map(s => s.replace(/[^a-z0-9_]/g, '')).join('.*') + '$');
+    const blockOf = new Map(values.map(v => [v, v.includes('*') ? (names.includes(PATTERN_ICON.get(v)) ? PATTERN_ICON.get(v) : names.find(n => rx(v).test(n)) ?? null) : v]));
+    // drawn a few dozen at a time, so a long list (all ~1,300 blocks) never holds the page up
+    const want = [...new Set([...blockOf.values()].filter(Boolean))], drawn = {};
+    // (the options asked for first, the ones in view, come first; each slice is shown as it's drawn)
+    const show = got => { if (!some) return; const o = {}; for (const [v, n] of blockOf) if (n && got[n]) o[v] = got[n]; some(o); };
+    for (let i = 0; i < want.length; i += 40) { const got = a.blockIcons(want.slice(i, i + 40)); Object.assign(drawn, got); show(got); if (i + 40 < want.length) await new Promise(r => setTimeout(r, 0)); }
+    const missing = [...new Set([...blockOf.values()].filter(n => n && !drawn[n]))];
+    const items = missing.length && globalThis.__siteUi?.itemIcons ? await globalThis.__siteUi.itemIcons(missing.map(n => 'minecraft:' + n)).catch(() => ({})) : {};
+    const out = {};
+    for (const [v, n] of blockOf) out[v] = (n && (drawn[n] ?? items['minecraft:' + n])) || standInIcon();
+    return out;
+}
+// the icons drawn ahead while the page is idle, once the game data is in (the list then opens with all of them)
+let warmed = false;
+function warmXrayIcons() {
+    if (warmed) return; warmed = true;
+    const names = (app()?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, '')), idle = globalThis.requestIdleCallback ?? (f => setTimeout(() => f({timeRemaining: () => 8}), 50));
+    let i = 0;
+    const step = d => { while (i < names.length && d.timeRemaining() > 2) app()?.blockIcons?.([names[i++]]); if (i < names.length) idle(step); };
+    idle(step);
+}
+function mountXrayPicker() {
+    const ui = globalThis.__siteUi;
+    if (xrayCombo || !ui?.combo) return;
+    xrayCombo = ui.combo({id: 'xrayPickIn', label: 'Show', multi: true, values: [...xrayList], placeholder: 'Search blocks, or type a pattern with *',
+        options: xrayOptions,
+        pattern: q => { const v = q.toLowerCase().replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, ''); return v.includes('*') ? {value: v, label: `Blocks matching ${v}`, group: 'Your pattern'} : null; },
+        icons: xrayIcons,
+        onChange: values => { xrayList = values; $('xrayBlocks').value = values.join(', '); if (values.length) applyXray('custom'); else if (app()?.xray?.mode === 'custom') { app().setXray(null); syncXray(); say('Filter empty: pick blocks to show'); } }});
+    $('xrayPick').append(xrayCombo); $('xrayForm').hidden = true;
+}
+{
+    const h = new URLSearchParams(location.hash.slice(1));
+    $('xray').value = XRAY_OK && ['ores', 'caves', 'custom'].includes(h.get('xray')) ? h.get('xray') : '';
+    xrayList = blocksOfLink(); $('xrayBlocks').value = xrayList.join(', ');
+    $('xrayRow').hidden = $('xray').value !== 'custom';
+    if ($('xray').value) xrayLast = $('xray').value;
+    $('xrayForm').hidden = false;
+    mountXrayPicker(); addEventListener('site-ui', mountXrayPicker);
+    $('xray').addEventListener('change', () => { $('xrayRow').hidden = $('xray').value !== 'custom'; applyXray($('xray').value); });
+    $('xrayForm').addEventListener('submit', e => { e.preventDefault(); applyXray('custom'); $('xrayBlocks').blur(); });
+}
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 {
     const form = $('gotoForm'), input = $('pos');
@@ -532,6 +648,7 @@ addEventListener('keydown', e => {
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === 'p' || k === 'P') { setPanel(!document.body.classList.contains('panel-open')); return; }
+    if ((k === 'x' || k === 'X') && XRAY_OK) { toggleXray(); return; }
     if (k === '1' || k === '2' || k === '3') { const id = VIEWS[Number(k) - 1][0]; if (!(k === '3' && app()?.fly)) $(id).click(); }
 }, true);
 
@@ -588,6 +705,13 @@ function tick(now) {
     const a = app();
     if (a && now - slow > 120) {
         slow = now;
+        // x-ray: how many loaded chunks are still being remeshed for the mode just picked
+        const xp = a.xrayProgress, xn = $('xrayNote');
+        if (xrayCombo && (a.blockNames?.().length ?? 0) !== (xrayOpts?.n ?? 0)) xrayCombo.refresh();   // the game data arrived: the chips' names
+        if (xrayCombo && $('xray').value === 'custom' && a.blockNames?.().length) warmXrayIcons();   // (only once the Filter is chosen)
+        if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
+        if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
+            if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
         if (mode !== lastMode) {
             lastMode = mode;

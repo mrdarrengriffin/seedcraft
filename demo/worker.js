@@ -3,7 +3,7 @@
 // With the game's worldgen data ('setup' brings it packed), jobs flagged `exact` run the real 26.3 / 26.4 generator (exact.js).
 // A job flagged `exact` is never answered by the approximate generator: if the exact one can't be built here, every job
 // fails with `exactUnavailable` (world.js makeWorld) and the page decides (it switches the whole world, never mixes).
-import {makeWorld, runJob, setAssets, flushCaches} from './world.js';
+import {makeWorld, runJob, setAssets, flushCaches, lockXray} from './world.js';
 import {packLoader, generatorId, mapKeyOf, dimKey, addSharedStarts} from './exact.js';
 import {STATES} from './vanilla/surface.js';
 import {sharedFlatTree, adoptFlatTree} from './vanilla/biomes.js';
@@ -48,6 +48,7 @@ function warmUp() {
 const handle = async ({data: m}) => {
     if (cancelled.delete(m.id)) { self.postMessage({id: m.id, failed: true, cancelled: true}); return; }
     if (m.type === 'setup') {
+        if (m.noXray) lockXray();   // a live server's world (world.js): no x-ray in this worker, for good
         setAssets(m.payload);
         // the block assets for the world generator this worker already runs (same game data and code): the world stays, with
         // the renderer's ids (its generator, feature stage, structure starts and warmed-up code would otherwise be made again,

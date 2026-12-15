@@ -180,6 +180,15 @@ generatorFingerprint(); prefetchFirstVisit();
   import {drawWordmarks} from '../../lib/engine';
   drawWordmarks();
 </script>
+<script>
+  // the site's shared searchable dropdown and item icons for the Explorer's own interface (demo/ui.js, not bundled: the x-ray
+  // Filter's block picker), handed over on globalThis; ui.js waits for 'site-ui' if it starts first
+  import '../../styles/combo.css';
+  import {combo} from '../../lib/combo';
+  import {itemIcons} from '../../lib/item-icons';
+  (globalThis as any).__siteUi = {combo, itemIcons};
+  dispatchEvent(new Event('site-ui'));
+</script>
 <style is:global>
   /* the site's top bar (SiteBar.astro) on the Explorer: over the map, as wide as the window, its edge in line with the panel's
      content; the type of the site's pages from 720 px (demo/ui.css keeps 13 px for the Explorer's own controls); F1 hides it

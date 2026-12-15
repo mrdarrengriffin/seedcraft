@@ -126,7 +126,9 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
   - `src/lib/combo.ts` `combo()`: a searchable dropdown for one of many options (more than a dozen) in a form a script builds:
     a `.field` showing the choice and its icon; a click, tap, ↓ or typing opens its list (grouped, icons, narrowed as you
     type), ↑/↓/Home/End move, Enter picks, Escape closes; a WAI-ARIA 1.2 combobox with a listbox, as the top bar's search
-    (`HeaderSearch.astro`). Short lists stay a plain `<select>`.
+    (`HeaderSearch.astro`). Short lists stay a plain `<select>`. `multi: true` picks several (removable chips over the field,
+    the list stays open, `pattern()` can offer what was typed, e.g. a wildcard). Its CSS is `src/styles/combo.css` (imported
+    by `Site.astro`, and by the Explorer's page, which hands `combo` to `demo/ui.js` as `globalThis.__siteUi`).
 
 ### Cloudflare Worker (`worker/`)
 
