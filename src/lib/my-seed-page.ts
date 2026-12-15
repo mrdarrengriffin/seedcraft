@@ -8,7 +8,8 @@ import {miniMap, type MapPoint} from './seed-finder-map';
 import {selectTab} from './mode-tabs';
 import {choiceAccordion} from './accordion';
 import {stepCard, drawSteps} from './steps';
-import {itemIcon} from './item-icons';
+import {itemIcons} from './item-icons';
+import {combo, type ComboOption} from './combo';
 
 const load = (u: string) => import(/* @vite-ignore */ u);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -142,27 +143,21 @@ export function startMySeed() {
         ['Food', /apple$|bread|carrot$|potato$|beetroot|melon|pumpkin_pie|cookie|stew$|cod$|salmon$|beef$|porkchop$|chicken$|mutton$|rabbit$|berries$|cake$|honey|wheat$|^kelp|dried_kelp|^sugar$|egg$/],
     ];
     const groupOf = (id: string) => GROUPS.find(([, re]) => re.test(id))?.[0] ?? 'Blocks and everything else';
-    /** The item picker: a box to narrow the list, and the list in groups (the quick picks first). */
+    /** The item picker: one searchable dropdown (src/lib/combo.ts), its list in groups with the quick picks first, each item
+     *  with its icon; typing narrows it. */
     function itemFields(s: Step, set: (p: Partial<Step>) => void) {
         const item = s.s ?? 'enchanted_golden_apple';
-        const all = cat ? cat.items().filter(x => x.tables.some(t => tableStructure(t))).map(x => x.id.replace('minecraft:', '')) : [...new Set([...POPULAR_ITEMS, item])];
-        const sel = h('select', {id: idOf('item'), onchange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; set({s: v, v: undefined, n: undefined, w: undefined}); }}) as HTMLSelectElement;
-        const fill = (q: string) => {
-            q = q.trim().toLowerCase();
-            const shown = all.filter(id => !q || itemName(id).includes(q) || id === item), by = new Map<string, string[]>();
-            for (const id of POPULAR_ITEMS) if (shown.includes(id) && !q) by.set('Popular', [...(by.get('Popular') ?? []), id]);
-            for (const id of shown.sort((a, b) => itemName(a).localeCompare(itemName(b)))) { if (!q && POPULAR_ITEMS.includes(id)) continue; const g = groupOf(id); by.set(g, [...(by.get(g) ?? []), id]); }
-            const order = ['Popular', ...GROUPS.map(g => g[0]), 'Blocks and everything else'];
-            sel.replaceChildren(...order.filter(g => by.has(g)).map(g => h('optgroup', {label: g}, ...by.get(g)!.map(id => h('option', {value: id, selected: id === item, text: itemName(id)[0].toUpperCase() + itemName(id).slice(1)})))));
+        const ids = () => cat ? cat.items().filter(x => x.tables.some(t => tableStructure(t))).map(x => x.id.replace('minecraft:', '')) : [...new Set([...POPULAR_ITEMS, item])];
+        const cap = (id: string) => itemName(id)[0].toUpperCase() + itemName(id).slice(1);
+        const options = (): ComboOption[] => {
+            const all = ids(), popular = POPULAR_ITEMS.filter(id => all.includes(id)), rest = all.filter(id => !popular.includes(id)).sort((a, b) => itemName(a).localeCompare(itemName(b)));
+            const order = [...GROUPS.map(g => g[0]), 'Blocks and everything else'];
+            return [...popular.map(id => ({value: id, label: cap(id), group: 'Popular'})),
+                ...rest.map(id => ({value: id, label: cap(id), group: groupOf(id)})).sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group))];
         };
-        fill('');
-        const icon = h('img', {class: 'item-icon', width: 20, height: 20, alt: '', hidden: true}) as HTMLImageElement;
-        itemIcon('minecraft:' + item).then(u => { if (u) { icon.src = u; icon.hidden = false; } });
-        return [
-            cat ? h('label', {class: 'field', for: idOf('filter')}, h('span', {class: 'label', text: 'Look for'}),
-                h('input', {id: idOf('filter'), type: 'search', placeholder: `${all.length} items: type to narrow`, oninput: (e: Event) => fill((e.target as HTMLInputElement).value)})) : null,
-            h('label', {class: 'field', for: idOf('item')}, icon, h('span', {class: 'label', text: 'Item'}), sel),
-        ];
+        return [combo({id: idOf('item'), label: 'Item', value: item, options, placeholder: cat ? `${ids().length} items: type to narrow` : 'Loading the items…',
+            onPick: v => set({s: v, v: undefined, n: undefined, w: undefined}),
+            icons: values => itemIcons(values.map(v => 'minecraft:' + v)).then(got => Object.fromEntries(Object.entries(got).map(([k, u]) => [k.replace('minecraft:', ''), u])))})];
     }
     /** Enchanted or not (and which enchantment, and how high) for an item a table can enchant. */
     function enchFields(s: Step, set: (p: Partial<Step>) => void) {
@@ -170,9 +165,12 @@ export function startMySeed() {
         if (!info?.ench.size) return [];
         const book = item === 'enchanted_book', ench = [...info.ench].map(e => e.replace('minecraft:', '')).sort((a, b) => enchName(a).localeCompare(enchName(b)));
         const max = s.v && s.v !== '*' ? cat!.maxLevel(s.v) : 1;
+        const opts: [string, string][] = [['', book ? 'Any enchantment' : 'Enchanted or not'], ...(book ? [] : [['*', 'Enchanted (any)'] as [string, string]]), ...ench.map(e => [e, enchName(e)] as [string, string])];
+        const pickE = (v: string) => set({v: v || undefined, n: undefined});
         return [
-            select([['', book ? 'Any enchantment' : 'Enchanted or not'], ...(book ? [] : [['*', 'Enchanted (any)'] as [string, string]]), ...ench.map(e => [e, enchName(e)] as [string, string])],
-                s.v ?? '', v => set({v: v || undefined, n: undefined}), 'Enchantment'),
+            // a long list (an enchanted book's) is a searchable dropdown too; a short one stays a plain select
+            opts.length > 12 ? combo({id: idOf('enchantment'), label: 'Enchantment', value: s.v ?? '', onPick: pickE,
+                options: () => opts.map(([value, label], k) => ({value, label, group: k < (book ? 1 : 2) ? 'Any' : 'Enchantments'}))}) : select(opts, s.v ?? '', pickE, 'Enchantment'),
             max > 1 ? select([['1', 'Any level'], ...Array.from({length: max - 1}, (_, k) => [String(k + 2), `${['', 'I', 'II', 'III', 'IV', 'V'][k + 2] ?? k + 2} or better`] as [string, string])],
                 String(s.n ?? 1), v => set({n: +v > 1 ? +v : undefined}), 'Level') : null,
         ];

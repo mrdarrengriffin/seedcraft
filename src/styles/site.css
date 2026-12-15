@@ -214,7 +214,25 @@ html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font
      .acc         Accordion.astro: a panel folded to one line (naming the current choice) that opens into cards or a body;
                   .acc-quiet, the small muted "more" line for long notes
      .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start
-     .progress    Progress.astro: one boss bar for a whole job, a chunk per step, the step named above and the steps under it */
+     .progress    Progress.astro: one boss bar for a whole job, a chunk per step, the step named above and the steps under it
+     .combo       src/lib/combo.ts: a searchable dropdown (combobox and listbox) in a .field, for one of many options, grouped */
+
+/* searchable dropdown: the field shows the choice; its list opens under it, narrowed as you type (the top bar's search look) */
+.combo { position: relative; min-width: 0; }
+.combo .field { cursor: pointer; }
+.combo .field input { text-overflow: ellipsis; }
+.combo-icon, .combo-list img { flex: none; width: 20px; height: 20px; image-rendering: pixelated; }
+.combo-chevron { flex: none; width: 0; height: 0; margin-right: 2px; border: 5px solid transparent; border-top-color: var(--text-muted); border-bottom: 0; cursor: pointer; }
+.combo.open .combo-chevron { transform: rotate(180deg); }
+.combo-list { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; right: 0; max-height: min(60vh, 340px); overflow-y: auto; margin: 0; padding: var(--s1);
+  list-style: none; background: var(--surface-solid); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+.combo-list .combo-group { padding: var(--s2) var(--s2) 2px; font-size: 11px; line-height: 14px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.combo-list .combo-none { padding: var(--s2); color: var(--text-muted); }
+.combo-list [role="option"] { display: flex; align-items: center; gap: var(--s2); min-height: 36px; padding: var(--s1) var(--s2); border-radius: var(--radius); cursor: pointer; }
+.combo-list [role="option"][aria-selected="true"] { background: var(--surface-hover); box-shadow: inset 3px 0 0 var(--accent); }
+.combo-text { display: flex; flex-direction: column; min-width: 0; }
+.combo-label { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo-detail { font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* mode tabs: two (or more) big tabs, the open one in the accent colour, joined to what's below */
 .mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
@@ -272,7 +290,6 @@ html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; fo
 .step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
 @media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
 .step-card .note.warn { color: var(--warn); }   /* a chest step after a structure whose chests can never hold its item */
-.field .item-icon { flex: none; width: 20px; height: 20px; image-rendering: pixelated; }
 .step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
 
 /* progress: one boss bar for a whole job (Progress.astro, src/lib/progress.ts). The bar is 10 px tall in a 2 px black frame,

@@ -12,6 +12,12 @@ export function iconPaths(id: string) {
     const n = ALIAS[bare(id)] ?? bare(id);
     return [`item/${n}`, `block/${n}`, `block/${n}_front`, `block/${n}_side`, `block/${n}_top`, `item/${n}_00`, `item/${n}_16`, `item/${n}_standby`];
 }
+/** Many items' icons in one read: {id: url} for those found. */
+export async function itemIcons(ids: string[]): Promise<Record<string, string>> {
+    const G: any = await load('/demo/game-icons.js'), got = await G.loadGameIcons(ids.flatMap(iconPaths)), out: Record<string, string> = {};
+    for (const id of ids) { const u = iconPaths(id).map(q => got[q]).find(Boolean); if (u) out[id] = u; }
+    return out;
+}
 const known = new Map<string, Promise<string | null>>();
 /** The item's icon (an object URL), or null. */
 export function itemIcon(id: string): Promise<string | null> {
