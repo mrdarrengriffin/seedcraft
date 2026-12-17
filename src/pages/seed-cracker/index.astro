@@ -209,7 +209,8 @@ const tool = toolBySlug(slug);
   .clue-chain { margin-bottom: var(--s3); }
   .clue-chain:empty { display: none; }
   :global(.clue-bits) { flex-basis: 100%; }
-  :global(.clue-dims) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  :global(.clue-dims) { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+  @media (min-width: 400px) { :global(.clue-dims) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   :global(.clue-grid-box) { display: flex; flex-direction: column; gap: var(--s2); }
   :global(.clue-grid-box .note) { margin: 0; }
   :global(.clue-grid) { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 2px; max-width: calc(var(--cols) * 34px); }
@@ -421,7 +422,7 @@ const tool = toolBySlug(slug);
 
   // ---------------------------------------------------------------- the information meter and the time it will take
   let problem: Problem | null = null, estimate: {plan: Plan; sieve: ReturnType<typeof lowSieve>; tops: number} | null = null;
-  const fmtTime = (s: number) => s < 1 ? 'under a second' : s < 90 ? `about ${Math.round(s)} seconds` : s < 5400 ? `about ${Math.round(s / 60)} minutes`
+  const fmtTime = (s: number) => s < 1 ? 'under a second' : s < 1.5 ? 'about a second' : s < 90 ? `about ${Math.round(s)} seconds` : s < 5400 ? `about ${Math.round(s / 60)} minutes`
     : s < 86400 * 2 ? `about ${Math.round(s / 3600)} hours` : `about ${Math.round(s / 86400)} days`;
   let meterTimer = 0;
   function update() {
@@ -671,7 +672,7 @@ const tool = toolBySlug(slug);
       status.at(2, `Checking full seeds ${i + 1} of ${tryC.length}`, i, tryC.length);
       status.note(`${cands.length.toLocaleString('en-GB')} seed${cands.length === 1 ? '' : 's'} fit your clues well enough.`);
       const seed = withUpper(BigInt(c.s48), c.up);
-      found.push(verdict(P, seed, 'its clues for the last 16 bits match', await ask(ws[0], verifyMsg(P, c.s48, seed, biomes, under))));
+      found.push(verdict(P, seed, 'a seed whose last 16 bits fit your clues', await ask(ws[0], verifyMsg(P, c.s48, seed, biomes, under))));
     }
     stopAll();
     const secs = (performance.now() - t0) / 1000, nFull = found.filter(f => f.score >= FULL).length;
