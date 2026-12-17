@@ -1,11 +1,11 @@
 // node tools/vtest/browser/slice-timing.mjs <label> — the x-ray map (#134) in headless Chrome (GPU) on a served build
 // (python serve.py <port> --prod): a cold first cut (no chunks cached: a fresh profile, primed with the game data on another
-// seed), a pan out of the cut circle and back, then the same view again with its chunks cached (a reload).
+// seed), a pan and back, then the same view again with its chunks cached (a reload).
 // For each: ms from the moment the cut starts (the block assets are in and the slice wants chunks) to the first chunk on screen,
 // half the chunks, and all of them; plus the chunks wanted and the workers that cut them.
 // env: BASE (default http://127.0.0.1:8861/explorer/), PORT (devtools, default 9461), W / H / DSF / MOBILE=1, PROFILE,
 //      HASH (the view, default seed 20261130 at 0, 0, dist 650, ores at Y −63 to −56), EXTRA (more link parameters, e.g.
-//      &slicer=640 for the whole view, as before), PAN (blocks, default 400), SHOTS (a folder for screenshots),
+//      &slicer=256 to cut only round the middle), PAN (blocks, default 400), SHOTS (a folder for screenshots),
 //      CHECK (the JSON from tools/vtest/slice-diamonds.mjs: after the cold cut, the browser's diamond columns are compared with
 //      the 26.4 server's, over the server's chunks the browser cut; the view must be ores mode at the same heights).
 // Heavy: take the shared lock first, one run at a time.
@@ -20,7 +20,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let chrome, ws, id = 0; const pending = new Map(), errors = [];
 const send = (method, params = {}, sessionId) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({id: i, method, params, sessionId})); });
 const ev = async expr => { const r = await send('Runtime.evaluate', {expression: expr, awaitPromise: true, returnByValue: true}); if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 300)); return r.result?.result?.value; };
-// page probe, every frame: when the game data is in, when the cut starts, its first chunk, half and all of it (the circle's
+// page probe, every frame: when the game data is in, when the cut starts, its first chunk, half and all of it (the view's
 // chunks cut and drawn); T.reset() starts a new measurement (a pan)
 const PROBE = `(() => {
   const T = globalThis.__st = {marks: {}};
@@ -35,7 +35,7 @@ const PROBE = `(() => {
       mark('start', T.t0);
       if (p.chunks > 0) mark('first');
       if (p.want - p.left >= p.want / 2) mark('half');
-      if (p.left === 0 && !p.recut) { mark('all'); T.want = p.want; T.r = p.r; T.cut = p.cut; T.workers = d?.pool?.workers.length; T.jobs = p.jobs; }
+      if (p.left === 0 && !p.recut) { mark('all'); T.want = p.want; T.cut = p.cut; T.workers = d?.pool?.workers.length; T.jobs = p.jobs; }
       T.maxWorkers = Math.max(T.maxWorkers ?? 0, d?.pool?.workers.length ?? 0);
     }
     raf(probe); };
@@ -74,9 +74,9 @@ async function shot(name) {
     const f = `${SHOTS}/${label}-${name}.png`; fs.writeFileSync(f, Buffer.from(r.result.data, 'base64')); console.log(`  screenshot ${f}`);
 }
 const line = async (name, m) => {
-    const info = await ev('({want: __st.want, r: __st.r, cut: __st.cut, workers: __st.workers, most: __st.maxWorkers, jobs: __st.jobs, made: __demo.conductor.stats.final})');
+    const info = await ev('({want: __st.want, cut: __st.cut, workers: __st.workers, most: __st.maxWorkers, jobs: __st.jobs, made: __demo.conductor.stats.final})');
     const rel = k => m?.[k] !== undefined && m.start !== undefined ? ((m[k] - m.start) / 1000).toFixed(1) + ' s' : '–';
-    console.log(`${label} ${name}: first ${rel('first')} · half ${rel('half')} · all ${rel('all')} · ${info.want} chunks (r ${info.r}, ${info.cut ? 'part of the view' : 'whole view'}) · workers ${info.most} · finals made here ${info.made}`
+    console.log(`${label} ${name}: first ${rel('first')} · half ${rel('half')} · all ${rel('all')} · ${info.want} chunks (${info.cut ? 'the middle of the view' : 'the whole view'}) · workers ${info.most} · finals made here ${info.made}`
         + (m?.worldgen !== undefined && m.start !== undefined ? ` · cut began ${((m.start - m.worldgen) / 1000).toFixed(1)} s after the world data` : ''));
 };
 // the columns the browser cut (xray-map.js columns), each one's first block the mode shows from y1 down to y0: a diamond ore
