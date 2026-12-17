@@ -12,7 +12,7 @@ const app = () => globalThis.__app;
 const ids = () => packIdsOf(new URLSearchParams(location.hash.slice(1)));
 
 function status(text) { const el = $('packStatus'); if (!el) return; el.hidden = !text; el.textContent = text; }
-function busy(on) { for (const id of ['packAdd', 'packAddDir']) if ($(id)) $(id).disabled = on; }
+function busy(on) { for (const id of ['packAdd', 'packAddDir', 'packSample']) if ($(id)) $(id).disabled = on; }
 
 /** Use these packs (ids in load order): a new link, and main.js starts the new world. */
 function use(list) {
@@ -24,17 +24,23 @@ function use(list) {
 
 /** What a pack changes, in a few words: its biomes and structures, else the files it has. */
 function summary(pack) {
-    let biomes = 0, structures = 0, terrain = false;
+    // (a file may be in an overlay's folder: <overlay>/data/…; tags are left out: a biome tag isn't a biome)
+    const biomes = new Set(), structures = new Set(); let terrain = false, layout = false;
     for (const n of pack.files.keys()) {
-        if (!/^(?:[^/]+\/)?data\//.test(n)) continue;
-        if (/\/worldgen\/biome\/.+\.json$/.test(n) && !/^data\/minecraft\//.test(n)) biomes++;
-        else if (/\/worldgen\/structure\/.+\.json$/.test(n) && !/^data\/minecraft\//.test(n)) structures++;
-        else if (/\/(worldgen\/(noise_settings|density_function|noise)|dimension)\//.test(n)) terrain = true;
+        const m = /^(?:[^/]+\/)?data\/([^/]+)\/(.+)\.json$/.exec(n); if (!m) continue;
+        const [, ns, p] = m;
+        if (ns !== 'minecraft' && p.startsWith('worldgen/biome/')) biomes.add(ns + ':' + p);
+        else if (ns !== 'minecraft' && p.startsWith('worldgen/structure/')) structures.add(ns + ':' + p);
+        else if (/^worldgen\/(noise_settings|density_function|noise)\//.test(p)) terrain = true;
+        else if (/^(dimension|worldgen\/multi_noise_biome_source_parameter_list)\//.test(p)) layout = true;
     }
-    const parts = [];
-    if (biomes) parts.push(`${biomes} biome${biomes === 1 ? '' : 's'}`);
-    if (structures) parts.push(`${structures} structure${structures === 1 ? '' : 's'}`);
-    return (parts.length ? 'Adds ' + parts.join(' and ') : '') + (terrain ? (parts.length ? '; changes the terrain' : 'Changes the terrain') : '') || 'Changes world generation';
+    const parts = [], changes = [];
+    if (biomes.size) parts.push(`${biomes.size} biome${biomes.size === 1 ? '' : 's'}`);
+    if (structures.size) parts.push(`${structures.size} structure${structures.size === 1 ? '' : 's'}`);
+    if (terrain) changes.push('the terrain');
+    if (layout) changes.push('where biomes go');
+    const add = parts.length ? 'Adds ' + parts.join(' and ') : '', ch = changes.length ? 'changes ' + changes.join(' and ') : '';
+    return add && ch ? `${add}; ${ch}` : add || (ch && ch[0].toUpperCase() + ch.slice(1)) || 'Changes world generation';
 }
 
 /** Read packs, check them against the game version in use, keep the good ones and put them on top of the list. */
@@ -87,6 +93,7 @@ async function render() {
     const now = ids();
     list.replaceChildren();
     $('packUsing').hidden = !now.length;
+    $('packUsing').textContent = now.length > 1 ? 'In use, the top one first (it wins where packs change the same thing):' : 'In use:';
     if (!now.length) return;
     const S = await import('./pack-store.js'), packs = await S.getPacks(now);
     // shown top first, as the game's pack screen does: the top one wins
@@ -100,16 +107,30 @@ async function render() {
         const btn = (text, label, fn, disabled = false) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.textContent = text; b.setAttribute('aria-label', label); b.disabled = disabled; b.addEventListener('click', fn); return b; };
         const name = p?.name ?? 'the missing pack';
         const move = dir => { const l = [...now], j = i + dir; [l[i], l[j]] = [l[j], l[i]]; use(l); };
-        li.append(w, d,
+        li.className = 'pack-card';
+        const text = document.createElement('div'); text.className = 'pc-text'; text.append(w, d);
+        const row = document.createElement('div'); row.className = 'pc-btns';
+        if (now.length > 1) row.append(   // one pack: nothing to reorder
             btn('↑', `Move ${name} up`, () => move(1), i === now.length - 1),
-            btn('↓', `Move ${name} down`, () => move(-1), i === 0),
-            btn('Remove', `Stop using ${name}`, () => use(now.filter(x => x !== id))));
+            btn('↓', `Move ${name} down`, () => move(-1), i === 0));
+        row.append(btn('Remove', `Stop using ${name}`, () => use(now.filter(x => x !== id))));
+        li.append(text, row);
         list.append(li);
     });
     if (packs.some(p => !p)) status('This link uses a data pack this browser hasn\'t got, so the world is generated without it. Add the pack again (the same file gives the same link), or remove it.');
 }
 
 $('packAdd')?.addEventListener('click', () => $('packFile').click());
+// Seedcraft's own sample pack (sample-pack.js), for trying packs without finding one first
+$('packSample')?.addEventListener('click', async () => {
+    const {samplePackFiles, SAMPLE_PACK_NAME} = await import('./sample-pack.js');
+    add([{name: SAMPLE_PACK_NAME, data: samplePackFiles()}], 'sample');
+});
+// an older release's world: the link's packs aren't used (main.js withPacks), and the box says so
+addEventListener('app-packs', () => {
+    const v = app()?.packs?.skipped;
+    if (v && ids().length) status(`Data packs are generated for 26.3 and 26.4 only, so this ${v} world is the game's own. Pick 26.3 or 26.4 under Version to use them.`);
+});
 $('packAddDir')?.addEventListener('click', () => $('packDir').click());
 $('packFile')?.addEventListener('change', () => {
     const fs = [...($('packFile').files ?? [])]; $('packFile').value = '';
