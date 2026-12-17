@@ -960,6 +960,35 @@ Checked with fresh worlds of nine seeds per version (`refgen-features.mjs <seed>
   it runs the folder's own server jar): `finder-api-test.mjs` (VERSION=) 1.21.9 seed 20261130: 66 / 66;
   1.21.10 seeds 1 and −4172144997902289642: 66 / 66 each (all in the nearest-5 list too).
 
+### Data packs (#29) — `demo/datapack.js`, `demo/sample-pack.js`
+
+The port reads a pack's own namespaces, biome list, dimension files, structure sets (in registry order) and tags; the page
+merges packs over the jar's files the way the game loads them (`datapack.js mergePacks`; `datapack-test.mjs` checks it
+against `loader.mjs DATA_OVERLAY`, which the numbers below use). Reference worlds: `EXTRA_PACK=<dir>[;<dir>…]
+refgen-features.mjs <seed> <name> none <rects>`; then, with the same packs in `DATA_OVERLAY`, `pack-biome-test.mjs`
+(stored biomes through the pack's own dimension), `region-starts-test.mjs` (saved structure starts and pieces) and
+`feature-diff.mjs … --structures`. Packs are used for 26.3 and 26.4 only; an older version's world ignores them.
+
+Third-party packs (2026-12-09, 26.3, seed 20261130; the packs themselves are never committed): Terralith 99.869% of
+blocks (256 chunks), Continents 99.85%, Terralith + Continents 99.838%, against 99.774% for vanilla in the same area;
+biomes 100%; Terralith's 68-piece fortified village matches the server's saved start piece for piece.
+
+The sample pack (2026-12-17; `node sample-pack.mjs <dir>` writes it as a folder): its own biome, its own overworld biome
+list, a jigsaw structure in its own set and tag, the villages set replaced and the village tag added to. Areas −4,−4..5,6
+(a village) and 13,−12..19,−6 (two of its outposts):
+
+| | Stored biomes | Starts / pieces | Blocks, village area | Blocks, outpost area |
+|---|---|---|---|---|
+| 26.3 | 244,224 / 244,224 | 3/3, 255/255 | 99.97526% | 99.87744% |
+| 26.4 | 244,224 / 244,224 | 3/3, 255/255 | 99.97403% | 99.80896% |
+| 26.3, the port without the pack (control) | | | 98.78% (both areas) | |
+
+The outpost area's mismatches are cherry canopies: two server runs of it (`sample29-full`, `-full2`) disagree on 0.245%
+of its blocks (decoration order); on the blocks both agree on, the port matches 99.93%.
+
+26.4 refuses a dimension whose biome list has two biomes over the same climate (every parameter's range shared beyond an
+edge, the same offset: `Climate.ParameterList` validate); 26.3 takes it. `checkPack` reports it for 26.4.
+
 ### Browser integration (demo/exact.js)
 First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where
 they differ: features and structures are now on by default (`#nofeatures`, `#nostructures` turn them off), the exact pipeline's
