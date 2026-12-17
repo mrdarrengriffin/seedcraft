@@ -58,7 +58,7 @@ const SHOTS = {
     speedrun: {url: '/speedrun/', act: click('#find'), ready: shown('#result'), settle: 4000, focus: 'main', from: '[aria-labelledby=practice-h]',
         alt: 'a practice seed with its route to the stronghold'},
     'seed-cracker': {url: '/seed-cracker/', act: click('#example') + click('#run'), ready: shown('#resultsPanel') + ` && !${shown('#cancel')}`, settle: 2000,
-        focus: 'main', from: '[aria-labelledby=runTitle]', alt: 'the seed cracker with the world seed it found from structures seen in game'},
+        focus: 'main', from: '[aria-labelledby=runTitle]', alt: 'the seed cracker with the world seed it found from structures, a dungeon and a bedrock patch seen in game'},
     loot: {url: '/loot/#seed=20261130&x=150&z=30', ready: shown('#results'), settle: 4000, focus: 'main', from: '[aria-label="Seed and area"]',
         alt: 'the chests near a spot in a seed and what is in them'},
     player: {url: '/player/MrDarrenGriffin', ready: shown('#result'), settle: 4000, focus: 'main', from: '#form', alt: "a player's UUID, skin and cape"},
