@@ -132,6 +132,11 @@ const SLICE_ZOOM = 0.25;   // (CSS px a block)
 // cut before stay (xray-map.js) and are drawn wherever they are. #slicer=N: another radius (tests).
 const sliceR = () => (Number(params.get('slicer')) || (phoneLike ? 160 : 256)) * (sliceWide ? 2 : 1);
 let sliceWide = false;
+// Automatic 3D stays off while x-ray is on in 2D (#134): zooming in on the slice keeps the slice, never the 3D view. The 3D
+// button still opens 3D (ask3d), with the 3D x-ray (#135); x-ray off, zooming in opens 3D again. A link shared from the 3D x-ray
+// view (a distance inside the hand-off) still opens in 3D: xrayLink3d, until the view first goes 3D or zooms out past it.
+let xrayLink3d = !!xray && !params.has('fly') && params.has('dist') && Number(params.get('dist')) < 500;
+const auto3dOn = () => opts.auto3d && (!xray || xrayLink3d);
 const sliceKey = () => xray ? `${xray.key}|${mapEpoch}|${netherCut}` : '';   // (not the heights: the columns serve any slice)
 /** Whether the map shows the x-ray slice: x-ray on (never on a live server's world), the exact world with its block assets. */
 const sliceOn = () => !!xray && XRAY_ALLOWED && exact && !!assets;   // the last switch: when, how many chunks, how long until every one was remeshed
@@ -1296,7 +1301,7 @@ function schedule(c, W, H) {
     const conducting = useConductor(), targets = [], targetSeen = new Set();
     // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
     // (not while the map shows the x-ray slice: its chunks go through the store instead, and the 3D view's would trim them away)
-    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (opts.auto3d || ask3d) && !(sliceOn() && zoomOf(H) >= SLICE_ZOOM);
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (auto3dOn() || ask3d) && !(sliceOn() && zoomOf(H) >= SLICE_ZOOM);
     // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
     // chunks (the renderer's block ids) wait for the block assets
     const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
@@ -3513,7 +3518,8 @@ function frame(now) {
         else camLift = 0;
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
-        if (mode === '2d' && cam.dist < enterDist() && (opts.auto3d || ask3d) && (assets || genPack)) {
+        if (xrayLink3d && (mode === '3d' || cam.dist >= 500)) xrayLink3d = false;
+        if (mode === '2d' && cam.dist < enterDist() && (auto3dOn() || ask3d) && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
             if (!assets) enterAskedAt = now;   // (the safety timeout below counts from when the block assets are in)
             // exact: every chunk near the target in, so the 3D view never opens on coarse voxels near the camera; the far view's
