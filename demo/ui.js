@@ -52,13 +52,14 @@ const bar = document.querySelector('.site-bar');
 <button class="btn chrome" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
 <aside id="panel" class="surface chrome" aria-label="Controls">
   <div class="peek">
-    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Seed and controls</button>
+    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Seed and controls<span id="sheetPacks" hidden></span></button>
   </div>
   <div class="panel-tools" role="group" aria-label="Game data, report and about">
     <button class="btn ghost" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label"><span class="muted">Game data:</span> <span id="dataChipTxt">Loading…</span></span></button>
     <button class="btn ghost square" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
     <button class="btn ghost square" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
   </div>
+  <button class="btn ghost" id="packStrip" type="button" hidden><span class="pack-dot" aria-hidden="true"></span><span class="label"><span class="muted">Data pack:</span> <span id="packStripTxt"></span></span></button>
   <div class="seedbox" role="group" aria-label="Seed and position">
     <div class="row"><form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
       <button class="btn square" id="random" type="button" aria-label="Random seed" data-tip="Random seed\nA random seed, as the game picks one"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="5.5" r="1.2"/><circle cx="10.5" cy="5.5" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="5.5" cy="10.5" r="1.2"/><circle cx="10.5" cy="10.5" r="1.2"/></svg></button></div>
@@ -103,6 +104,17 @@ const bar = document.querySelector('.site-bar');
       <div id="saveBlocksBox" hidden><div class="checks">${check('saveBlocks', 'Show my world\'s blocks', 'Your save\'s own chunks, as you left them, in place of the generated ones: read from its region files here, as the map and 3D view reach them')}</div>
         <p class="note" id="saveBlocksNote" aria-live="polite"></p></div>
       <ul class="save-list" id="saveList" aria-label="Your world's spawn and players"></ul>
+    </div>
+    <div class="save" id="packBox">
+      <p class="note strong">Data packs</p>
+      <div class="row"><button class="btn" id="packAdd" type="button" data-tip="One or more data packs as .zip files">Add a data pack…</button>
+        <button class="btn" id="packAddDir" type="button" data-tip="A data pack's folder, or a world's datapacks folder (every pack in it)">A folder…</button></div>
+      <button class="btn ghost wide" id="packSample" type="button" data-tip="Seedcraft's own small pack: a new biome (Blossom Meadow), a new structure and closer villages">No pack to hand? Try the sample pack</button>
+      <input type="file" id="packFile" accept=".zip,application/zip" multiple hidden><input type="file" id="packDir" webkitdirectory multiple hidden>
+      <p class="note">World-generation data packs (new biomes, terrain and structures) change the world as they do in the game, for 26.3 and 26.4. They're read here and kept in this browser: nothing is uploaded. Mods, and packs that need a mod, can't be generated.</p>
+      <p class="note strong" id="packStatus" aria-live="polite" hidden></p>
+      <p class="note" id="packUsing" hidden>In use, the top one first (it wins where packs change the same thing):</p>
+      <ol class="save-list" id="packList" aria-label="Data packs in use, the top one first"></ol>
     </div>
     <div id="attachBox" class="attach" hidden>
       <p class="note strong">Attach to this page</p>
@@ -672,7 +684,23 @@ addEventListener('app-gamedata', async e => {
     const stand = /procedural/i.test(label);
     $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || (app()?.exact && app()?.genVersion) || 'loaded'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
+    packChip();
 });
+// the data packs in use (#29), on a line of their own under the Game data chip, at the panel's top: a packed world never
+// passes for the game's own. A tap opens Game data, where they're listed.
+function packChip() {
+    const names = app()?.packs?.names ?? [], s = $('packStrip');
+    s.hidden = !names.length; $('sheetPacks').hidden = !names.length;
+    document.body.classList.toggle('with-packs', names.length > 0);
+    if (!names.length) return;
+    const top = [...names].reverse();
+    $('packStripTxt').textContent = names.length === 1 ? names[0] : `${names.length}: ${top.join(', ')}`;
+    $('sheetPacks').textContent = names.length === 1 ? ` · ${names[0]}` : ` · ${names.length} data packs`;
+    s.querySelector('.muted').textContent = names.length === 1 ? 'Data pack:' : 'Data packs';
+    s.dataset.tip = `This world is generated with ${names.length === 1 ? 'a data pack' : 'data packs'} (top one first): ${top.join(', ')}. Game data → Data packs to change them`;
+}
+addEventListener('app-packs', packChip);
+$('packStrip').addEventListener('click', () => { showSection('data'); setTimeout(() => $('packBox')?.scrollIntoView({block: 'start', behavior: 'smooth'}), 250); });
 let needsJarSaid = false;
 new MutationObserver(() => {
     if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'not loaded'; $('dataChip').classList.add('warn'); }

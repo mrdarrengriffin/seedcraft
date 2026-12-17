@@ -6,6 +6,7 @@ import { HM } from './world.js';
 import { SimplexNoise } from '../surface.js';
 import { Legacy } from '../random.js';
 import { dirByName, DIRS } from './blocks.js';
+import { resPath } from '../ids.js';
 
 const fr = Math.fround;
 const T = j => j.type.replace('minecraft:', '');
@@ -123,7 +124,7 @@ export function compilePlaced(K, j) {
   if (typeof j === 'string') {
     const id = j.includes(':') ? j : 'minecraft:' + j;
     return K.memo('pf:' + id, () => {
-      const p = compilePlacedJson(K, K.loader.json(`minecraft/worldgen/placed_feature/${id.slice(10)}.json`), id);
+      const p = compilePlacedJson(K, K.loader.json(resPath(id, 'worldgen/placed_feature')), id);
       return p;
     });
   }

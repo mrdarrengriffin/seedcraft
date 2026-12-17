@@ -4,7 +4,7 @@
 //   import {readSave, filesFromList, filesFromZip} from '/demo/save.js';
 //   const save = await readSave(filesFromList(input.files));   // <input webkitdirectory>; or await filesFromZip(file)
 //   save → {name, seed, version, dataVersion, worldType, biome, typeFrom, spawn: {x, y, z, dim}, players: [{uuid, name, x, y, z,
-//           dim, host}], dataPacks, modded, warnings}
+//           dim, host}], dataPacks, packs: [{name, zip: file} | {name, files: [file]}] (its own, load order), modded, warnings}
 //
 // Where a save keeps them (26.1 moved most of level.dat out into data/minecraft/*.dat; behaviour read from the game, written
 // here from scratch):
@@ -72,7 +72,7 @@ export function filesFromList(list) {
     for (const f of list) {
         const name = (f.webkitRelativePath || f.name).replace(/\\/g, '/'), r = regionFileOf(name);
         if (r) { out.regions.push({...r, name, size: f.size, slice: async (a, b) => new Uint8Array(await f.slice(a, b).arrayBuffer())}); continue; }
-        if (name.split('/').slice(1, -1).some(d => SKIP_DIRS.has(d)) || !wanted(name)) continue;   // (not the picked folder's own name)
+        if ((!PACK_FILE.test(name) && name.split('/').slice(1, -1).some(d => SKIP_DIRS.has(d))) || !wanted(name)) continue;   // (not the picked folder's own name; a pack's own folders may be named anything)
         out.push({name, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer())});
     }
     return out;
@@ -99,11 +99,13 @@ export async function filesFromZip(blob) {
     for (const e of zip.entries) { const r = regionFileOf(e.name); if (r) out.regions.push({...r, name: e.name, size: e.size, whole: () => zip.read(e)}); }
     return out;
 }
+// a world's data packs (datapacks/<pack>/… or datapacks/<pack>.zip): the files world generation reads, and each pack.mcmeta
+const PACK_FILE = /(^|\/)datapacks\/([^/]+\.zip|[^/]+\/(pack\.mcmeta|([^/]+\/)?data\/[^/]+\/(worldgen|tags|dimension|dimension_type|structure)\/.+))$/i;
 /** Whether a path is one of the files a save's facts are in. */
 function wanted(path) {
     const p = path.replace(/\\/g, '/');
     return /(^|\/)level\.dat$/.test(p) || /(^|\/)usercache\.json$/.test(p) || /(^|\/)data\/minecraft\/world_gen_settings\.dat$/.test(p)
-        || /(^|\/)(players\/data|playerdata)\/[0-9a-f-]{36}\.dat$/i.test(p) || /(^|\/)datapacks\/[^/]+\/data\/minecraft\/dimension\/overworld\.json$/.test(p);
+        || /(^|\/)(players\/data|playerdata)\/[0-9a-f-]{36}\.dat$/i.test(p) || PACK_FILE.test(p);
 }
 
 // ---- reading ------------------------------------------------------------------------------------------------------------------
@@ -133,7 +135,18 @@ export async function readSave(files) {
         try { const t = worldTypeOf(JSON.parse(new TextDecoder().decode(await f.bytes())).generator); if (t) { type = t; typeFrom = 'data pack'; } } catch { /* not JSON: ignored */ }
     }
     const dataPacks = [...(D.DataPacks?.Enabled ?? [])].map(String).filter(p => p !== 'vanilla' && !p.startsWith('minecraft:') && !/^(fabric|bundle|trade_rebalance|minecart_improvements|redstone_experiments)$/.test(p));
-    if (dataPacks.length) warnings.push('This world uses data packs. The map shows the game\'s own world generation, which they may change.');
+    // its own packs (datapacks/<name> or <name>.zip), in the game's load order: those level.dat enables, then any it lists
+    // nowhere (the game enables a new one on top when it next loads the world); a pack it disables stays off
+    const packDir = root + 'datapacks/', inDir = new Set(files.filter(f => f.name.startsWith(packDir)).map(f => f.name.slice(packDir.length).split('/')[0]));
+    const listed = new Set([...(D.DataPacks?.Enabled ?? []), ...(D.DataPacks?.Disabled ?? [])].map(String));
+    const packNames = [...[...(D.DataPacks?.Enabled ?? [])].map(String).filter(p => p.startsWith('file/')).map(p => p.slice(5)),
+        ...[...inDir].sort().filter(n => !listed.has('file/' + n))];
+    const packs = packNames.filter(n => inDir.has(n)).map(n => /\.zip$/i.test(n)
+        ? {name: n.replace(/\.zip$/i, ''), zip: files.find(f => f.name === packDir + n)}
+        : {name: n, files: files.filter(f => f.name.startsWith(packDir + n + '/'))});
+    const missing = packNames.filter(n => !inDir.has(n));
+    if (missing.length) warnings.push(`This world enables data pack${missing.length === 1 ? '' : 's'} that ${missing.length === 1 ? 'isn\'t' : 'aren\'t'} in its datapacks folder (${missing.join(', ')}), so the map can't use ${missing.length === 1 ? 'it' : 'them'}.`);
+    else if (dataPacks.length && !packs.length) warnings.push('This world uses data packs. The map shows the game\'s own world generation, which they may change.');
     if (type.worldType === 'other') warnings.push(`This world's generator (${type.detail}) isn't one the Explorer makes, so the map shows a default world for its seed.`);
 
     const sp = D.spawn?.pos, spawnPos = sp?.length === 3 ? [num(sp[0]), num(sp[1]), num(sp[2])] : D.SpawnX !== undefined ? [num(D.SpawnX), num(D.SpawnY), num(D.SpawnZ)] : null;
@@ -167,6 +180,6 @@ export async function readSave(files) {
     return {
         name: typeof D.LevelName === 'string' ? D.LevelName : null, root,
         seed, version: D.Version?.Name ? String(D.Version.Name) : null, snapshot: num(D.Version?.Snapshot) === 1, dataVersion: num(D.DataVersion ?? D.Version?.Id) || null,
-        worldType: type.worldType, biome: type.biome ?? null, flat: type.flat ?? null, typeFrom, spawn, players: list, dataPacks: dataPacks.length > 0, modded: num(D.WasModded) === 1, warnings,
+        worldType: type.worldType, biome: type.biome ?? null, flat: type.flat ?? null, typeFrom, spawn, players: list, dataPacks: dataPacks.length > 0, packs, modded: num(D.WasModded) === 1, warnings,
     };
 }

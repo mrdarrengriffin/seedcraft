@@ -62,7 +62,7 @@ export class DecoRandom {
 }
 
 // Marsaglia polar gaussian with a cached spare (MarsagliaPolarGaussian); r needs nextDouble + haveG/nextG fields.
-function gaussian(r) {
+export function gaussian(r) {
   if (r.haveG) { r.haveG = false; return r.nextG; }
   let x, y, s;
   do { x = 2.0 * r.nextDouble() - 1.0; y = 2.0 * r.nextDouble() - 1.0; s = x * x + y * y; } while (s >= 1.0 || s === 0.0);

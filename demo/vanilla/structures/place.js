@@ -20,6 +20,7 @@ import { JigsawPiece } from './jigsaw.js';
 import { Legacy, getSeed } from '../random.js';
 import { STATES, getBlock, setBlock } from '../surface.js';
 import { LOOT } from '../loot-hook.js';
+import { resPath, registryIds } from '../ids.js';
 
 const f32 = Math.fround;
 export const STEPS = ['raw_generation', 'lakes', 'local_modifications', 'underground_structures', 'surface_structures', 'strongholds',
@@ -537,8 +538,12 @@ export function createPlacer(sg, B) {
   const byStep = new Map();
   function structuresInStep(step) {
     // (a structure an older version doesn't have isn't in its registry: it takes no index)
-    const def = id => { try { return sg.loader.json(`minecraft/worldgen/structure/${id.slice(10)}.json`); } catch (e) { if (sg.loader.legacyData) return null; throw e; } };
-    if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => { const d = def(id); return d && (d.step ?? 'surface_structures') === step; }));
+    if (sg.loader.legacyData) {
+      const def = id => { try { return sg.loader.json(`minecraft/worldgen/structure/${id.slice(10)}.json`); } catch { return null; } };
+      if (!byStep.has(step)) byStep.set(step, ALL_STRUCTURES.filter(id => { const d = def(id); return d && (d.step ?? 'surface_structures') === step; }));
+    }
+    // a data pack's own structures too, all in registry (identifier) order
+    if (!byStep.has(step)) byStep.set(step, (registryIds(sg.loader, 'worldgen/structure') ?? ALL_STRUCTURES).filter(id => (sg.loader.json(resPath(id, 'worldgen/structure')).step ?? 'surface_structures') === step));
     return byStep.get(step);
   }
   // world.decoration: { random: DecorationRandom, seed } shared by the chunk's steps (create with decorationFor(cx, cz))
