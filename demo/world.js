@@ -1100,7 +1100,7 @@ async function runJob0(world, m) {
     if (world.prefetch && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column' || m.type === 'slice')) {
         const keys = [[m.cx, m.cz]];
         if (m.type === 'chunk') NB_OFFSETS_W.forEach(([dx, dz], k) => { if (!m.nb?.[k]) keys.push([m.cx + dx, m.cz + dz]); });
-        if (!ownSaved) await world.prefetch(keys.slice(0, 1), m.type === 'chunk');   // a mesh / relight job's own chunk exists (its edges reached the main thread)
+        if (!ownSaved) await world.prefetch(keys.slice(0, 1), m.type === 'chunk' || !!m.fin);   // a mesh / relight job's own chunk exists (its edges reached the main thread); a slice's too once the conductor finished it
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(ownSaved ? keys.slice(1) : keys);
     }
