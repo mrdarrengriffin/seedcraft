@@ -346,8 +346,9 @@ that places it (a piece fitted to the ground, a jungle temple or desert pyramid:
 a dungeon's room, and every dungeon try a neighbour could complete (walls with no opening: a wall block opened at both heights;
 more than five openings: one closed; up to 24 open floor or ceiling blocks: all of them written). Where a neighbour's writes
 meet a chunk's reach, the pair is decorated again, the neighbour alone and then the chunk (on the alone world itself when it's
-the first chunk that neighbour meets). A neighbour in another block is decorated alone only where one of its code-built pieces
-(mineshaft, stronghold, fortress…) meets a reach, and then its writes decide. Template, data-marker and suspicious-block
+the first chunk that neighbour meets). A neighbour not decorated in the block (in another block, or a chunk without loot when
+dungeons aren't asked for) is decorated alone only where one of its code-built pieces (mineshaft, stronghold, fortress…) meets a
+reach, or next to a piece fitted to the ground, and then its writes decide. Template, data-marker and suspicious-block
 containers take their place and seed from the piece alone, so they have no reach. What the third order changes is marked as
 before: `shared` (only there after that neighbour), `alone` (gone after it), `seed` (another seed: `alt`). `verify.mjs
 --two-orders` leaves it out, to compare.
@@ -363,12 +364,13 @@ before: `shared` (only there after that neighbour), `alone` (gone after it), `se
 
 The two known cases: the dungeon at 473,41,−386 (chunk 29,−25; its corridor neighbour 29,−24 is in the next block) is now
 reported, marked `shared`, with the server's seeds; the 26.4 server didn't make it, and the 26.3 one did. The jungle temple at
-−1328,48 is reported at both heights in both areas tried (the reference rectangle, and the one 16 blocks wider that missed it before): 104/105 marked `alone`, 105/106 (the server's) `shared`.
+−1328,48 is reported at both heights in every area tried (the reference rectangle, the one 16 blocks wider that missed it
+before, and the page's 256 × 256 and 512 × 512 around it, dungeons off): 104/105 marked `alone`, 105/106 (the server's) `shared`.
 
-Cost, as work (`work()` on the scan: no-features chunks built and decorations, priced at 37.8 ms and 23.8 ms each, measured in
-the same process; wall and CPU time on this PC varied by up to 40% between identical runs while other work ran): 2000,−1500
-±256 (223 chunks) +4.4% (16 pairs, 14 neighbours in other blocks decorated for nothing), −3000,2500 ±256 +1.5%, 0,0 ±512 (796
-chunks) +3.4% (65 pairs), 4000,4000 ±512 (1,034 chunks) +2.9% (65 pairs, 30), 0,0 ±256 with dungeons (1,225 chunks) +0.7%. The
+Cost, as work (`work()` on the scan: no-features chunks built and decorations, priced at their unit times measured in the same
+process, about 17 and 10.5 ms; wall and CPU time on this PC varied by up to 40% between identical runs while other work ran): 2000,−1500
+±256 (223 chunks) +4.4% (16 pairs, 14 neighbours in other blocks decorated for nothing), −3000,2500 ±256 +1.5%, −1322,55 ±256 (121 chunks, the jungle temple) +7.0%, 0,0 ±512 (796
+chunks) +3.4% (65 pairs), 4000,4000 ±512 (1,034 chunks) +2.9% (65 pairs, 30), 0,0 ±256 with dungeons (1,225 chunks) +0.6%. The
 bookkeeping (recording writes, testing reaches) is under 1% of a profile. In the browser (`tools/loot/timing.mjs`, production
 build, desktop, three alternating rounds each, medians of the page's own times): 512 × 512 at 2000,−1500 4.5 → 4.6 s, at
 −3000,2500 3.5 → 3.4 s; 1,024 × 1,024 at 0,0 10.4 → 10.8 s, at 4000,4000 10.3 → 12.2 s (+18%: one block with many pairs

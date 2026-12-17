@@ -176,10 +176,11 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
     // was changed by chunks decorated before it. So where a neighbour's decoration (alone) writes into a container's reach (its
     // structure piece within the chunk; a dungeon's room; a dungeon try whose walls or open floor a neighbour's blocks could
     // change), the pair is decorated again, the neighbour first and alone, then the chunk (on the alone order's own world where
-    // it can). A neighbour in another block is decorated alone only where one of its code-built structure pieces meets a
-    // reach (a tree across a block border isn't looked for). What that order changes is marked as the other two orders'
-    // differences are: a container only there after it 'shared', one gone after it 'alone', another seed 'seed' (alt). Measured
-    // on the standard areas (tools/vtest/NOTES.md "Loot scan: three decoration orders", #78): 1 to 4% more work, a pair per 10 to 50 chunks.
+    // it can). A neighbour not decorated here (in another block, or without loot) is decorated alone only where one of its
+    // code-built structure pieces meets a reach, or next to a piece fitted to the ground (other trees there aren't looked for).
+    // What that order changes is marked as the other two orders' differences are: a container only there after it 'shared',
+    // one gone after it 'alone', another seed 'seed' (alt). Measured on the standard areas (tools/vtest/NOTES.md "Loot scan:
+    // three decoration orders", #78): 1 to 4% more work, a pair per 10 to 50 chunks.
     const pair = createDecorator(cg, loader, {cacheChunks: 16, hot: 16, finalsCache: 1});
     pair.setStructures({sg, placer: createPlacer(sg, pair.B)});
     let pairUses = 0, attempts = null;
@@ -345,11 +346,14 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
                     first.push({from: C, by: N, events: mine});
                 });
             });
-            // a neighbour in another block isn't decorated here: where one of its structure pieces meets a reach, it's decorated
-            // alone, and its writes decide
+            // a neighbour not decorated here (in another block, or a chunk without loot when dungeons aren't asked for): where one
+            // of its code-built pieces meets a reach, or next to a piece fitted to the ground (a tree there can lift it), it's
+            // decorated alone, and its writes decide
             if (neighbourFirst) for (const [cx, cz] of b.list) {
                 const C = cx + ',' + cz, boxes = reach.get(C);
-                if (boxes?.length) around(cx, cz, (nx, nz) => { if (!inBlock.has(nx + ',' + nz) && piecesMeet(nx, nz, boxes)) pairWorld(nx + ',' + nz, C, [nx, nz], [cx, cz], boxes); });
+                if (!boxes?.length) continue;
+                const fit = boxes.some(r => r.fit);
+                around(cx, cz, (nx, nz) => { if (!inBlock.has(nx + ',' + nz) && (fit || piecesMeet(nx, nz, boxes))) pairWorld(nx + ',' + nz, C, [nx, nz], [cx, cz], boxes); });
             }
         } finally { LOOT.on = null; LOOT.start = null; attempts = null; mine = null; }
         const r = {sig, shared, alone, first};
