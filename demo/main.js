@@ -1300,8 +1300,9 @@ function schedule(c, W, H) {
     desiredChunkKeys = []; nearExact = {have: 0, want: 0};
     const conducting = useConductor(), targets = [], targetSeen = new Set();
     // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
-    // (not while the map shows the x-ray slice: its chunks go through the store instead, and the 3D view's would trim them away)
-    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (auto3dOn() || ask3d) && !(sliceOn() && zoomOf(H) >= SLICE_ZOOM);
+    // (not while the map shows the x-ray slice: its chunks go through the store instead, and the 3D view's would trim them away;
+    // unless the 3D button was pressed, or the view is waiting to go into 3D: then the slice waits, and 3D opens on its chunks)
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (auto3dOn() || ask3d) && !(sliceOn() && zoomOf(H) >= SLICE_ZOOM && !holding && !ask3d);
     // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
     // chunks (the renderer's block ids) wait for the block assets
     const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
