@@ -637,8 +637,14 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
     let r = lcg(zoomSeed, X); r = lcg(r, Y); r = lcg(r, Z); r = lcg(r, X); r = lcg(r, Y); r = lcg(r, Z);
     out[o] = fiddle(r); r = lcg(r, zoomSeed); out[o + 1] = fiddle(r); r = lcg(r, zoomSeed); out[o + 2] = fiddle(r);
   }
-  // BiomeManager.getBiome(x, y, z) over a quart-biome getter (stored chunk biomes by default)
+  // BiomeManager.getBiome(x, y, z) over a quart-biome getter (stored chunk biomes by default).
+  // 26.4 keeps a zoomed biome for every block of the chunk, and a chunk asked about a block above or below the world first
+  // moves the block to the top or bottom layer, then reads that block's biome. Up to 26.3 the zoom ran at the block as
+  // asked and only the quart it landed on was moved into range, which can pick a different column. It matters to placements
+  // that test the biome high up (emerald ore tries up to y 480): one attempt read wrongly shifts every later draw.
+  const yTop = minY + height - 1;
   function zoomed(x, y, z, getter = storedBiomeId) {
+    if (xyzSum && getter === storedBiomeId) y = y < minY ? minY : y > yTop ? yTop : y;
     const ax = x - 2, ay = y - 2, az = z - 2, px = ax >> 2, py = ay >> 2, pz = az >> 2;
     const fx = (ax & 3) / 4.0, fy = (ay & 3) / 4.0, fz = (az & 3) / 4.0;
     let minI = 0, minD = Infinity;
@@ -683,6 +689,7 @@ export function createBiomeSource(gen, { cacheChunks = 4096, source = 'multi_noi
       return arr[(q - qMinY) * 16 + boffs[c]];
     }
     function idAt(x, y, z) {
+      if (xyzSum) y = y < minY ? minY : y > yTop ? yTop : y;   // 26.4: into the world first, as zoomed()
       const ax = x - 2, ay = y - 2, az = z - 2, px = ax >> 2, py = ay >> 2, pz = az >> 2;
       const ix = px - qx0, iz = pz - qz0;
       if (py < yLo || py > yHi || ix < 0 || ix > 4 || iz < 0 || iz > 4) return zoomed(x, y, z);
