@@ -14,6 +14,7 @@ import {chunkNBT, chunkSections, chunkStatus} from './schematic.js';
 import {STATES} from './vanilla/surface.js';
 import {seed32} from './seed.js';
 import {lodJob, lodPrefetch} from './lod-voxel.js';
+import {renderSlice} from './xray-map.js';
 
 export const CHUNK = 16, MINY = -64, HEIGHT = 384, SEA = 63;   // Minecraft 1.18+: Y -64 .. 319
 export const DEEP_OCEAN = 0, OCEAN = 1, BEACH = 2, PLAINS = 3, FOREST = 4, DESERT = 5, SNOWY_PLAINS = 6,
@@ -82,18 +83,15 @@ function xrayMask(x) {
     xrayMasks.set(x.key, m);
     return m;
 }
-// ---- x-ray on the 2D map (#134): a height slice of a final chunk, seen from above -------------------------------------------
-// Each column looked at from above through y0..y1 (world Y, both included), with what the x-ray mode leaves out taken away:
-//   ores / custom  the first block the mode shows, bright (a little darker the deeper it is); else the first block it leaves
-//                  out, dim (rock grey, water blue), or near black where the slice meets cave air first
-//   caves          cave air (air or water under the top full block of its column, as in 3D) as the floor under it, bright:
-//                  the shape of the caves; structures and the other blocks the mode shows as usual; rock dim
-// Open air over the ground (above the column's top full block) is left empty (alpha 0): the map shows through there.
+// ---- x-ray on the 2D map (#134): a final chunk's columns for the height slice (xray-map.js renders them) ---------------------
+// Each column as runs of cells, top down, each run one palette entry: open (air; caves mode: water too, kind 3), a block the
+// x-ray mode shows (kind 1) or one it leaves out (kind 2), with its colour; and the column's top full block (air under it is
+// cave air, over it the open sky). None of it depends on the slice's heights: the page cuts any slice from it at once, so
+// dragging the height slider needs no new jobs (xray-map.js renderSlice).
 // Ores get colours of their own: their textures' average is mostly the rock round the specks.
 const SLICE_ORES = [[/diamond/, [92, 232, 240]], [/emerald/, [40, 220, 100]], [/gold/, [250, 214, 60]], [/iron/, [226, 172, 140]],
     [/copper/, [232, 124, 76]], [/lapis/, [64, 104, 232]], [/redstone/, [240, 44, 44]], [/coal/, [112, 112, 120]], [/quartz/, [240, 236, 226]],
     [/ancient_debris/, [176, 116, 96]], [/amethyst/, [180, 124, 240]]];
-const SLICE_DIM = 0.42, SLICE_CAVE = [10, 11, 15];
 let sliceOre = null;
 function sliceColour(s, biome) {
     if (!sliceOre) {
@@ -102,38 +100,48 @@ function sliceColour(s, biome) {
     }
     return sliceOre[s] ?? colorOf(s, biome);
 }
-/** The slice's colours for one final chunk (ids: renderer states, L layers from MINY; colBiome: page biome ids), as 16 x 16
- *  RGBA (row z, column x). x: the x-ray mode ({mode, blocks, key}). null without x-ray, or once it's locked (a live server). */
-export function sliceChunk(ids, L, colBiome, y0, y1, x) {
+/** A chunk's slice columns (ids: renderer states, L layers from MINY; colBiome: page biome ids) for x-ray mode x
+ *  ({mode, blocks, key}): {pal: Uint8Array (r, g, b, kind) per entry (0: air), top: Int16Array(256), off: each column's first
+ *  run (257), runs: per run, top down, (top y − base) << pb | palette entry, pb, base}. null without x-ray, or once it's locked
+ *  (a live server). */
+export function sliceColumns(ids, L, colBiome, x) {
     if (xrayLocked || !x || !A?.stateTopColor) return null;
-    const M = xrayMask(x).mask, caves = x.mode === 'caves', out = new Uint8ClampedArray(1024), span = Math.max(1, y1 - y0);
-    const at = (y, i) => { const l = y - MINY; return l >= 0 && l < L ? ids[l * 256 + i] : 0; };
-    const shade = y => Math.max(0.55, 1 - 0.4 * (y1 - y) / span);
-    for (let i = 0; i < 256; i++) {
-        let top = MINY - 1;   // the column's top full block: air under it is cave air, over it the open sky
-        for (let l = L - 1; l >= 0; l--) if (SF[ids[l * 256 + i]] & 1) { top = l + MINY; break; }
-        const b = colBiome[i];
-        let c = null, k = 1, back = -1;   // back: what shows where nothing in the slice is shown (-1 nothing yet, 0 cave air, else a state)
-        for (let y = y1; y >= y0; y--) {
-            const s = at(y, i), open = !s || (caves && M[s] === 1);   // air (caves: water too)
-            if (open) {
-                if (y >= top) continue;   // the open sky (or the sea) over the ground
-                if (!caves) { if (back < 0) back = 0; continue; }
-                // caves: the cave's floor under this air (below the slice too, down to the bottom of the chunk); water as itself
-                if (s) { c = sliceColour(s, b); k = shade(y); break; }
-                let f = 0, fy = y;
-                while (fy > MINY && (!(f = at(--fy, i)) || M[f] === 1)) { /* down to the floor */ }
-                c = f ? sliceColour(f, b) : SLICE_CAVE; k = shade(Math.max(fy, y0 - 6)); break;
-            }
-            if (M[s] === 0) { c = sliceColour(s, b); k = shade(y); break; }   // a block the mode shows
-            if (back < 0) back = s;
+    const M = xrayMask(x).mask, caves = x.mode === 'caves', T = A.stateTopTint;
+    const palIx = new Map(), pal = [0, 0, 0, 0], top = new Int16Array(256), off = new Uint32Array(257);
+    let runs = new Int16Array(4096), n = 0;
+    const entry = (s, b) => {
+        const key = T[s] ? s * 256 + b : s;
+        let p = palIx.get(key);
+        if (p === undefined) {
+            const kind = caves && M[s] === 1 ? 3 : M[s] === 0 ? 1 : 2, c = sliceColour(s, b);
+            palIx.set(key, p = pal.length >> 2); pal.push(c[0], c[1], c[2], kind);
         }
-        const o = i * 4;
-        if (!c && back < 0) continue;   // nothing but open air: left empty
-        if (!c) { c = back ? sliceColour(back, b) : SLICE_CAVE; k = back ? SLICE_DIM : 1; }
-        out[o] = c[0] * k; out[o + 1] = c[1] * k; out[o + 2] = c[2] * k; out[o + 3] = 255;
+        return p;
+    };
+    for (let i = 0; i < 256; i++) {
+        let t = MINY - 1;
+        for (let l = L - 1; l >= 0; l--) if (SF[ids[l * 256 + i]] & 1) { t = l + MINY; break; }
+        top[i] = t; off[i] = n >> 1;
+        const b = colBiome[i];
+        let last = -1;
+        for (let l = L - 1; l >= 0; l--) {
+            const s = ids[l * 256 + i], p = s ? entry(s, b) : 0;
+            if (p === last) continue;
+            if (n + 2 > runs.length) { const r = new Int16Array(runs.length * 2); r.set(runs); runs = r; }
+            runs[n++] = l + MINY; runs[n++] = p; last = p;
+        }
+        if (last < 0) { if (n + 2 > runs.length) { const r = new Int16Array(runs.length * 2); r.set(runs); runs = r; } runs[n++] = MINY; runs[n++] = 0; }   // (an empty column: air)
     }
-    return out;
+    off[256] = n >> 1;
+    // packed, one number a run: (y − MINY) << pb | palette entry (16 bits when the palette has at most 128 entries: most chunks)
+    const nr = n >> 1, pb = pal.length >> 2 <= 128 ? 7 : 16, packed = pb === 7 ? new Uint16Array(nr) : new Uint32Array(nr);
+    for (let j = 0; j < nr; j++) packed[j] = (runs[2 * j] - MINY) * (1 << pb) + runs[2 * j + 1];
+    return {pal: Uint8Array.from(pal), top, off: nr <= 65535 ? Uint16Array.from(off) : off, runs: packed, pb, base: MINY};
+}
+/** The slice's colours for one final chunk as 16 x 16 RGBA (tests; the page renders the columns itself). */
+export function sliceChunk(ids, L, colBiome, y0, y1, x) {
+    const d = sliceColumns(ids, L, colBiome, x);
+    return d && renderSlice(d, y0, y1, x.mode === 'caves');
 }
 /** A worker's world: the exact 26.3 / 26.4 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
 /** Never a silent mix: when the exact generator was asked for and can't be built in this worker, the worker does NOT
@@ -1139,9 +1147,9 @@ async function runJob0(world, m) {
     }
     if (m.type === 'slice') {   // x-ray on the 2D map (#134): a final chunk (made here, or read back from IndexedDB) cut at y0..y1
         const f = world.chunk(m.cx, m.cz); world.takeEdges();   // (its edges aren't wanted: the map keeps no chunks)
-        const rgba = sliceChunk(f.ids, f.L, f.colBiome, m.y0, m.y1, m.xray);
-        if (!rgba) return {msg: {id: m.id, failed: true, error: 'x-ray is off on this page'}, transfer: []};
-        return {msg: {id: m.id, rgba, made: true, genMs: performance.now() - t0}, transfer: [rgba.buffer]};
+        const cols = sliceColumns(f.ids, f.L, f.colBiome, m.xray);
+        if (!cols) return {msg: {id: m.id, failed: true, error: 'x-ray is off on this page'}, transfer: []};
+        return {msg: {id: m.id, cols, made: true, genMs: performance.now() - t0}, transfer: [cols.pal.buffer, cols.top.buffer, cols.off.buffer, cols.runs.buffer]};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
         const f = world.chunk(m.cx, m.cz), edges = world.takeEdges();

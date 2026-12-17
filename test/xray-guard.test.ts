@@ -4,9 +4,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 // @ts-ignore (plain ES module)
-import {setAssets, meshChunk, sliceChunk, lockXray, xrayIsLocked, xrayAllowedOn, P, PH, LAYER, MINY} from '../demo/world.js';
+import {setAssets, meshChunk, sliceChunk, sliceColumns, lockXray, xrayIsLocked, xrayAllowedOn, P, PH, LAYER, MINY} from '../demo/world.js';
 // @ts-ignore (plain ES module)
-import {parseSlice, sliceLink} from '../demo/xray-map.js';
+import {parseSlice, sliceLink, renderSlice, SLICE_SKY, SLICE_CAVE, SLICE_DIM} from '../demo/xray-map.js';
 
 function payload() {
     const cube = 6;   // one quad per face, culled by the neighbour on that side
@@ -59,6 +59,49 @@ test('2D slice: the heights in the link, kept inside the dimension and at most 6
     assert.equal(sliceLink([12, 12]), '12');
 });
 
+// The page cuts every slice from a chunk's columns (runs of cells, xray-map.js renderSlice). Checked against cutting the
+// blocks cell by cell (as the first version did) for every height range, in a made-up chunk with caves, ores and sky.
+test('2D slice: cutting from the columns matches cutting the blocks cell by cell, at every height', () => {
+    setAssets(payload());
+    const L = 40, ids = new Uint16Array(L * 256);
+    let r = 12345; const rnd = () => (r = (Math.imul(r, 1103515245) + 12345) >>> 0) / 2 ** 32;
+    for (let i = 0; i < 256; i++) {
+        const h = 20 + Math.floor(rnd() * 18);   // the ground's top layer
+        for (let l = 0; l <= h; l++) ids[l * 256 + i] = rnd() < 0.08 ? 2 : rnd() < 0.15 ? 0 : 1;   // ore, cave air, stone
+    }
+    const colour = (s: number) => s === 2 ? [92, 232, 240] : [125, 125, 125];   // (the payload's stone; diamond's own colour)
+    function cellByCell(y0: number, y1: number, caves: boolean) {
+        const out = new Uint8ClampedArray(1024), span = Math.max(1, y1 - y0), shade = (y: number) => Math.max(0.55, 1 - 0.4 * (y1 - y) / span);
+        const at = (y: number, i: number) => { const l = y - MINY; return l >= 0 && l < L ? ids[l * 256 + i] : 0; };
+        const shown = (s: number) => caves ? false : s === 2, open = (s: number) => s === 0;
+        for (let i = 0; i < 256; i++) {
+            let top = MINY - 1; for (let l = L - 1; l >= 0; l--) if (ids[l * 256 + i]) { top = l + MINY; break; }
+            let c: number[] | null = null, k = 1, back = -1;
+            for (let y = y1; y >= y0; y--) {
+                const s = at(y, i);
+                if (open(s)) {
+                    if (y >= top) continue;
+                    if (!caves) { if (back < 0) back = 0; continue; }
+                    let f = 0, fy = y; while (fy > MINY && !(f = at(--fy, i))) { /* the floor */ }
+                    c = f ? colour(f) : SLICE_CAVE; k = f ? shade(Math.max(fy, y0 - 6)) : 1; break;
+                }
+                if (shown(s)) { c = colour(s); k = shade(y); break; }
+                if (back < 0) back = s;
+            }
+            if (!c) { if (back > 0) { c = colour(back); k = SLICE_DIM; } else if (back === 0) c = SLICE_CAVE; else c = SLICE_SKY; }
+            out.set([c[0] * k, c[1] * k, c[2] * k, 255], i * 4);
+        }
+        return out;
+    }
+    for (const mode of ['ores', 'caves']) {
+        const cols = sliceColumns(ids, L, new Uint8Array(256), {mode, blocks: [], key: mode});
+        for (let y1 = MINY; y1 < MINY + L + 3; y1++) for (const depth of [1, 4, 8, 16]) {
+            const y0 = Math.max(MINY, y1 - depth + 1);
+            assert.deepEqual([...renderSlice(cols, y0, y1, mode === 'caves')], [...cellByCell(y0, y1, mode === 'caves')], `${mode} ${y0}..${y1}`);
+        }
+    }
+});
+
 test('mesher: x-ray uncovers the buried ore, until it is locked; then no job can turn it on', () => {
     setAssets(payload());
     const off = mesh(null), ores = mesh({mode: 'ores', blocks: [], key: 'ores'});
@@ -71,7 +114,7 @@ test('mesher: x-ray uncovers the buried ore, until it is locked; then no job can
     assert.ok(cut, 'a slice before the lock');
     assert.ok(cut[ore + 1] > 150 && cut[ore + 2] > 150 && cut[ore + 3] === 255, 'the ore, bright (diamond blue)');
     assert.ok(cut[rock] < 60 && cut[rock + 3] === 255, 'the stone, dim');
-    assert.equal(slice(MINY + 30, MINY + 40, ORES)[3], 0, 'over the ground: empty');
+    assert.deepEqual([...slice(MINY + 30, MINY + 40, ORES).subarray(0, 4)], [...SLICE_SKY, 255], 'over the ground: the open sky');
     lockXray();
     assert.equal(xrayIsLocked(), true);
     for (const x of [ORES, {mode: 'caves', blocks: [], key: 'caves'}]) assert.equal(slice(MINY + 8, MINY + 12, x), null, `${x.mode}: no slice once locked`);

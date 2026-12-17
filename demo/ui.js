@@ -592,7 +592,13 @@ function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.set
 {
     const y = $('sliceY'), d = $('sliceDepth');
     const wanted = () => { const top = Number(y.value), depth = Number(d.value) || 1; return [top - depth + 1, top]; };
-    y.addEventListener('input', () => { $('sliceOut').textContent = sliceLabel(wanted()); });
+    // live while dragging: the label at once, the map at most once a frame (main.js re-cuts it from the columns it has, nearest
+    // the middle first; nothing queues up behind an older height); the link on release
+    let frame = 0;
+    y.addEventListener('input', () => {
+        $('sliceOut').textContent = sliceLabel(wanted());
+        frame ||= requestAnimationFrame(() => { frame = 0; app()?.setXraySlice?.(...wanted(), true); });
+    });
     y.addEventListener('change', () => setSlice(...wanted()));
     d.addEventListener('change', () => setSlice(...wanted()));
     $('sliceLevels').addEventListener('click', e => { const b = e.target.closest('button[data-y0]'); if (b) setSlice(Number(b.dataset.y0), Number(b.dataset.y1)); });
