@@ -232,7 +232,9 @@ const flatKey = spec => spec?.preset ? 'p=' + spec.preset : spec?.settings ? fla
 export function mapKeyOf(pack, seed, dim = 'overworld') {
     if (pack.mapFp === undefined) {
         const enc = new TextEncoder(); let h = 0x811c9dc5;
-        pack.names.forEach((n, i) => { if (/^data\/minecraft\/(worldgen|tags)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
+        // any namespace, and dimension files: a data pack's own biomes and dimensions change the map (the game's jar gives only
+        // minecraft's worldgen and tags here, so a vanilla world hashes the same files as before)
+        pack.names.forEach((n, i) => { if (/^data\/[^/]+\/(worldgen|tags|dimension|dimension_type)\//.test(n)) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(pack.bytes.subarray(pack.offs[i], pack.offs[i + 1]), 1, h); } });
         pack.mapFp = h;
     }
     return mapKeyFrom(pack.code, pack.mapFp, seed, dim) + typeKey(pack);

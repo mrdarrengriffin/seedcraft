@@ -67,10 +67,18 @@ const packsP = PACK_IDS.length ? import('./pack-store.js').then(m => m.getPacks(
 async function withPacks(files) {
     const packs = (await packsP).filter(Boolean);
     if (!packs.length || !files) return files;
-    const {mergePacks} = await import('./datapack.js'), dec = new TextDecoder();
-    const version = worldgenVersionOf(n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } });
+    const {mergePacks, PACK_FORMATS} = await import('./datapack.js'), dec = new TextDecoder();
+    const version = worldgenVersionOf(n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } }, files);
+    // packs are generated for the versions they're checked against (26.3, 26.4); an older release's world stays the game's own
+    if (!(version in PACK_FORMATS)) { packsInUse = {names: [], skipped: version}; dispatchEvent(new Event('app-packs')); return files; }
+    packsInUse = {names: packs.map(p => p.name), skipped: null};
+    dispatchEvent(new Event('app-packs'));
     return mergePacks(files, packs, version);
 }
+/** The data packs this world is generated with: {names (load order), skipped: the version they weren't used for, or null}. */
+let packsInUse = {names: [], skipped: null};
+/** " with the data pack X" / " with 3 data packs" for the generator's description, or ''. */
+const packsLine = () => { const n = packsInUse.names; return !n.length ? '' : n.length === 1 ? ` with the data pack ${n[0]}` : ` with ${n.length} data packs (${[...n].reverse().join(', ')})`; };
 /** The world generator's data with this page's world type (normal when the data has no noise settings for it). */
 const TYPE_NAME = {large_biomes: 'Large Biomes', amplified: 'Amplified', single_biome: 'Single Biome', flat: 'Superflat'};
 const typeName = p => !p?.worldType ? '' : ' ' + TYPE_NAME[p.worldType] + (p.worldType === 'single_biome' ? ` (${biomeLabel(p.biome)})` : p.worldType === 'flat' && p.flat ? ` (${p.flat.preset ? biomeLabel(p.flat.preset) : 'custom'})` : '');
@@ -155,6 +163,9 @@ const IDENT_PAL = Int32Array.from({length: 16}, (_, i) => i);
 const EXACT_SETS = {villages: '#f5c542', pillager_outposts: '#e74c3c', ruined_portals: '#9b59b6', igloos: '#d6eaf8', shipwrecks: '#a0522d', ocean_ruins: '#48c9b0',
     desert_pyramids: '#e6c07b', jungle_temples: '#3fbf5f', swamp_huts: '#7d8a4a', woodland_mansions: '#8e5b3a', ocean_monuments: '#1abc9c', trail_ruins: '#c0874f'};
 let exactSets = [], worldJson = null;   // worldJson: the game data's JSON reader (the structure sets of another dimension)
+// every structure set in the game data (a data pack's own too) and a count of changes to it, for finder.js (app.structureSets)
+let setIds = [], setsGen = 0, setsMemo = null;
+const setIdsOf = files => [...(files?.keys?.() ?? [])].map(n => /^data\/([^/]+)\/worldgen\/structure_set\/(.+)\.json$/.exec(n)).filter(Boolean).map(m => `${m[1]}:${m[2]}`);
 const exactStarts = new Map(), pendingStarts = new Set(), STARTS_BLOCK = 8;   // one job = 8x8 grid cells of one set
 /** The game version the exact world is generated for ('26.3' | '26.4'). */
 const genVersion = () => genPack?.version ?? '26.3';
@@ -162,7 +173,7 @@ function updateExact() {
     exact = !!genPack && !!pool && !pool.inline;
     document.body.classList.toggle('exact', exact);
     const el = $('genStatus');
-    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${typeName(genPack)} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
+    if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${typeName(genPack)}${packsLine()} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)'
         : standInFor ? `Stand-in world: exact generation covers every release from 1.20 to 26.4, not ${standInFor}`
         : 'Approximate generator (load the game data for the real world)';
@@ -863,7 +874,7 @@ async function installWorldgen(files, version, stage) {
     if (unsupportedWorldgen(files, json, {legacy: true})) return;
     const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json, files)}, files);
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
-    genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
+    genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json; setIds = setIdsOf(files); setsGen++;
     mark('worldgen');
     pool.broadcast({type: 'worldgen', gen: genPack}); askTree(genPack.version);
     updateExact(); checkSavedMap();
@@ -931,7 +942,7 @@ async function install(src, label, {fresh = false} = {}) {
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     if (pack && genPack) mark(generatorId(pack, seed, true, true) === generatorId(genPack, seed, true, true) ? 'sameGen' : 'newGen');   // (the workers keep their worlds when the same)
     genPack = pack; mapOnly = false;
-    exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
+    exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null; setIds = wg ? setIdsOf(src.files) : []; setsGen++;
     checkSavedMap(); bootMap = null;
     mark('compiled');
     await uploadAssets(compiled.gpu, compiled.payload);
@@ -3128,6 +3139,21 @@ function blockIcon(name) {
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
     cam, opts, params,
+    /** The data packs this world is generated with (main.js withPacks): {names, skipped}. */
+    get packs() { return packsInUse; },
+    /** The game data's structure sets (with data packs': their own, and their changes to the game's): a changing count, and
+     *  Map id → {placement, structures: [ids]} (finder.js reads a set's spacing and structures from it). */
+    get setsGen() { return setsGen; },
+    structureSets() {
+        if (setsMemo?.gen === setsGen) return setsMemo.map;
+        const map = new Map();
+        if (worldJson) for (const id of setIds) {
+            const i = id.indexOf(':'), j = worldJson(`data/${id.slice(0, i)}/worldgen/structure_set/${id.slice(i + 1)}.json`);
+            if (j?.placement) map.set(id, {placement: j.placement, structures: (j.structures ?? []).map(s => String(s.structure))});
+        }
+        setsMemo = {gen: setsGen, map};
+        return map;
+    },
     get netherCut() { return netherCut; },
     /** The nether's cut height: regenerates the 3D chunks (the 2D biome map stays). */
     setNetherCut(y, live = false) {   // the renderer clips at the cut (draw3D): instant, nothing regenerated
@@ -3469,7 +3495,7 @@ function renderStats() {
     const fps = 1000 / (fpsAcc.reduce((a, b) => a + b, 0) / fpsAcc.length), ready = desiredChunkKeys.filter(hasFinal).length, naive = stats.solids * 12;
     const rows = [
         ['Mode', fly ? `Fly · Y ${fly.y.toFixed(0)}${underground ? ' · underground' : underwater ? ' · underwater' : ''} · speed ${fly.speed.toFixed(0)}` : mode === '3d' ? `3D (distance ${cam.dist.toFixed(0)})` : `2D map (${stats.bpp ?? '–'} blocks/px)`],
-        ['Generator', exact ? `Minecraft ${genVersion()}${typeName(genPack)} (exact)` + exactSummary() : 'approximate'],
+        ['Generator', exact ? `Minecraft ${genVersion()}${typeName(genPack)}${packsLine()} (exact)` + exactSummary() : 'approximate'],
         ['Workers', pool.inline ? 'main thread (workers unavailable here)' : `${pool.size} · ${pool.inflight} in flight · ${stats.queued ?? 0} wanted · ${pool.cancelled} cancelled`],
         ...(useConductor() ? [['Exact pipeline', `${conductor.stats.proto} proto chunks · ${conductor.stats.deco} decorations · ${conductor.stats.final} finished · ${conductor.live} records kept · ${conductor.lost.size} lost · ${conductor.stats.failed} failed`]] : []),
         ['Exact chunks', desiredChunkKeys.length ? `${ready}/${desiredChunkKeys.length} · ${(stats.done.length / 2).toFixed(0)}/s` + (stats.terrainBuilt ? ` · ${stats.terrainBuilt} terrain previews` : '') : `${chunks.size} cached`],
