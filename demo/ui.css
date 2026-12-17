@@ -330,3 +330,5 @@ html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge
 .slice-levels { display: flex; flex-wrap: wrap; gap: var(--s1, 4px); }
 .slice-levels .btn { flex: 0 0 auto; height: 28px; padding: 0 var(--s2); font-size: 12px; }
 .slice-levels .btn[aria-pressed="true"] { border-color: var(--accent, #6fcf5a); color: var(--text); }
+#sliceWide { align-self: flex-start; height: 28px; padding: 0 var(--s2); font-size: 12px; }
+#sliceWide[hidden] { display: none; }

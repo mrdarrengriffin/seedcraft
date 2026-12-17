@@ -122,10 +122,16 @@ if (params.has('xrayghost')) {   // (the opacity was a setting once: older links
 }
 const xrayRun = {t0: 0, total: 0, ms: 0};
 // x-ray on the 2D map (xray-map.js): with x-ray on, the map zoomed in shows the chunks cut at these heights (&xrayy=y0..y1),
-// seen from above. Made by the workers from the final chunks ('slice' jobs), nearest the middle first, within SLICE_R blocks.
+// seen from above. Made by the workers from the final chunks ('slice' jobs), nearest the middle first, within sliceR() blocks.
 let xraySlice = parseSlice(params.get('xrayy'), DIMENSION);
 const xrayMap = new XrayMap(), pendingSlice = new Set();
-const SLICE_ZOOM = 0.25, SLICE_R = Number(params.get('slicer')) || 640;   // (CSS px a block; blocks from the middle; #slicer=N: tests)
+const SLICE_ZOOM = 0.25;   // (CSS px a block)
+// Only a circle round the view's centre is cut (#134): every chunk is a full final chunk, so a whole zoomed-out view
+// (~3,300 chunks) took 23-27 s the first time on a quiet 16-thread desktop and about 3 minutes on a busy one. 256 blocks (~870
+// chunks: 8-9 s quiet, 22-31 s busy) on a desktop, 160 (~360) on phones and small devices; "Cut a wider area" (sliceWide) doubles it until x-ray goes off. Panning moves the circle; chunks
+// cut before stay (xray-map.js) and are drawn wherever they are. #slicer=N: another radius (tests).
+const sliceR = () => (Number(params.get('slicer')) || (phoneLike ? 160 : 256)) * (sliceWide ? 2 : 1);
+let sliceWide = false;
 const sliceKey = () => xray ? `${xray.key}|${mapEpoch}|${netherCut}` : '';   // (not the heights: the columns serve any slice)
 /** Whether the map shows the x-ray slice: x-ray on (never on a live server's world), the exact world with its block assets. */
 const sliceOn = () => !!xray && XRAY_ALLOWED && exact && !!assets;   // the last switch: when, how many chunks, how long until every one was remeshed
@@ -1426,7 +1432,7 @@ function schedule(c, W, H) {
     stats.slice = null;
     if (sliceOn() && mapOn && !holding && mode === '2d') {
         xrayMap.setKey(sliceKey(), xray.mode === 'caves');
-        const zc = zoomOf(H), R = Math.min(SLICE_R, Math.hypot(W, H) / 2 / zc);
+        const zc = zoomOf(H), R = Math.min(sliceR(), Math.hypot(W, H) / 2 / zc);
         if (zc >= SLICE_ZOOM) {
             const list = xrayMap.wants(cam.x, cam.z, R, 2500, pendingSlice);
             // the final chunks: through the page's proto-chunk store (conductor.js), as the 3D view makes them: every proto chunk
@@ -1452,7 +1458,7 @@ function schedule(c, W, H) {
                 conductor.trim(Math.floor(cam.x / 16), Math.floor(cam.z / 16), Math.ceil(R / 16) + 6);
                 if (conductor.recs.size > conductor.maxRecs / 2) conductor.trimUnneeded();   // (the circle's outside edge)
             } else if (cond && conductor.recs.size) { conductor.want([], () => false); conductor.trimUnneeded(); }   // all cut: the records go
-            stats.slice = {want: list.total, left: list.missing, cut: R < Math.hypot(W, H) / 2 / zc};
+            stats.slice = {want: list.total, left: list.missing, cut: R < Math.hypot(W, H) / 2 / zc, R};
         } else stats.slice = {want: 0, left: 0, zoomIn: true};
         xrayMap.trim(cam.x, cam.z); xrayMap.trimCols(cam.x, cam.z, R);
     }
@@ -1785,6 +1791,18 @@ const niceStep = v => { const p = 10 ** Math.floor(Math.log10(v)), m = v / p; re
 const fmtCoord = v => Math.abs(v) >= 1e6 ? `${v / 1e6}M`.replace('-', '−') : (v < 0 ? '−' : '') + String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 const tileKeyParts = new Map();   // map tile key 'bpp,tx,tz' → [bpp, tx, tz]
 const partsOf = k => { let p = tileKeyParts.get(k); if (!p) { p = k.split(',').map(Number); if (tileKeyParts.size > 20000) tileKeyParts.clear(); tileKeyParts.set(k, p); } return p; };
+/** The x-ray map's placeholder outside the circle it cuts: dark diagonal hatching, in screen pixels. */
+let slicePat = null;
+function slicePattern(dpr) {
+    const n = Math.max(8, Math.round(10 * dpr));
+    if (slicePat?.n === n) return slicePat.p;
+    const c = new OffscreenCanvas(n, n), g = c.getContext('2d');
+    g.fillStyle = '#121418'; g.fillRect(0, 0, n, n);
+    g.strokeStyle = `rgb(${SLICE_WAIT})`; g.lineWidth = Math.max(1, dpr);
+    g.beginPath(); for (const o of [-n, 0, n]) { g.moveTo(o, n); g.lineTo(o + n, 0); } g.stroke();
+    slicePat = {n, p: ctx.createPattern(c, 'repeat')};
+    return slicePat.p;
+}
 function drawMap(W, H, dpr) {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
     const zc = zoomOf(H), z = zc * dpr, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), cxp = mapCanvas.width / 2, cyp = mapCanvas.height / 2;
@@ -1844,8 +1862,20 @@ function drawMap(W, H, dpr) {
         const R = Math.hypot(W, H) / 2 / zc + span, a = ctx.globalAlpha;
         xrayMap.setSlice(xraySlice[0], xraySlice[1]);
         stats.sliceQueue = xrayMap.render(cam.x, cam.z, 6);   // (re-cut for new heights: a few ms a frame, nearest first)
-        ctx.globalAlpha = 1; ctx.fillStyle = `rgb(${SLICE_WAIT})`; ctx.fillRect(-R, -R, 2 * R, 2 * R);
+        // only a circle round the centre is cut (schedule, sliceR): outside it, a darker hatched placeholder ("not cut here",
+        // never mistaken for cave air or a chunk still to come), inside, the plain one; chunks cut earlier show wherever they are
+        const out = stats.slice?.cut ? stats.slice.R : 0;
+        ctx.globalAlpha = 1;
+        if (out) {
+            ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = slicePattern(dpr); ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height); ctx.restore();
+            ctx.fillStyle = `rgb(${SLICE_WAIT})`; ctx.beginPath(); ctx.arc(0, 0, out + 8, 0, 2 * Math.PI); ctx.fill();
+        } else { ctx.fillStyle = `rgb(${SLICE_WAIT})`; ctx.fillRect(-R, -R, 2 * R, 2 * R); }
         xrayMap.draw(ctx, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R, !!stats.slice && !stats.slice.left && !stats.sliceQueue);
+        if (out) {   // the circle's edge: a dashed light line, the same width at any zoom
+            ctx.beginPath(); ctx.arc(0, 0, out + 8, 0, 2 * Math.PI);
+            ctx.lineWidth = 3 * dpr / z; ctx.strokeStyle = 'rgba(13,17,23,0.6)'; ctx.stroke();
+            ctx.setLineDash([8 * dpr / z, 6 * dpr / z]); ctx.lineWidth = 1.5 * dpr / z; ctx.strokeStyle = 'rgba(230,237,243,0.8)'; ctx.stroke(); ctx.setLineDash([]);
+        }
         ctx.globalAlpha = a;
     }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
@@ -3261,7 +3291,7 @@ globalThis.__app = {
             if (next) p.set('xrayy', sliceLink(xraySlice)); else p.delete('xrayy');
             history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
         } catch { /* sandbox */ }
-        if (!next) { xrayMap.clear(); pendingSlice.clear(); }
+        if (!next) { xrayMap.clear(); pendingSlice.clear(); sliceWide = false; }
         lastSchedule = -1e9;   // schedule the remeshes now, not at the next tick
         return xray;
     },
@@ -3280,12 +3310,16 @@ globalThis.__app = {
         } catch { /* sandbox */ }
         return [...xraySlice];
     },
-    /** The x-ray map's progress: {on, want, left, zoomIn, cut, needData} (want/left: chunks in reach of the middle). */
+    /** The x-ray map's progress: {on, want, left, zoomIn, cut, r, wide, needData} (want/left: chunks in the circle round the
+     *  middle; cut: the view reaches beyond it; r: its radius in blocks; wide: "Cut a wider area" is on). */
     get sliceProgress() {
         const s = stats.slice;
         return {on: !!xray && XRAY_ALLOWED && mode === '2d' && !fly, needData: !!xray && !sliceOn(), want: s?.want ?? 0, left: s?.left ?? 0, zoomIn: !!s?.zoomIn, cut: !!s?.cut,
+            r: Math.round(s?.R ?? sliceR()), wide: sliceWide,
             recut: stats.sliceQueue ?? 0, kb: Math.round(xrayMap.bytes / 1024), chunks: xrayMap.chunks, jobs: stats.slices ?? 0, jobMs: Math.round(stats.sliceMs ?? 0)};
     },
+    /** "Cut a wider area": the x-ray map's circle twice as wide (four times the chunks), until x-ray goes off. */
+    setSliceWide(on = true) { if (!XRAY_ALLOWED || !xray) return false; sliceWide = !!on; lastSchedule = -1e9; return sliceWide; },
     /** The 2D map's height layer (#139): '' (off), 'shade', 'contours' or 'elevation'; kept in the link (&height=). */
     get heightMode() { return heightMode; },
     setHeightMode(m) {

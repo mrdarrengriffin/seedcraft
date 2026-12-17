@@ -82,7 +82,8 @@ const bar = document.querySelector('.site-bar');
       ${slider('sliceY', 'Map slice at', -64, 319, 1, '<span id="sliceOut">Y −56</span>', -56)}
       <div data-tip="How far below that height the map looks: the first block x-ray shows, from the top down">${select('sliceDepth', 'Looking down', [1, 4, 8, 16, 32, 64].map(n => `<option value="${n}">${n === 1 ? '1 block' : n + ' blocks'}</option>`).join(''))}</div>
       <div class="slice-levels" id="sliceLevels" role="group" aria-label="Levels"></div>
-      <p class="note" id="sliceNote" aria-live="polite"></p></div>
+      <p class="note" id="sliceNote" aria-live="polite"></p>
+      <button class="btn" id="sliceWide" type="button" hidden data-tip="Cut twice as far from the centre: four times the chunks, so it takes about four times as long">Cut a wider area</button></div>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -603,6 +604,7 @@ function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.set
     });
     y.addEventListener('change', () => setSlice(...wanted()));
     d.addEventListener('change', () => setSlice(...wanted()));
+    $('sliceWide').addEventListener('click', () => { if (app()?.setSliceWide?.(true)) { $('sliceWide').hidden = true; say('Cutting a wider area: twice as far from the centre'); } });
     $('sliceLevels').addEventListener('click', e => { const b = e.target.closest('button[data-y0]'); if (b) setSlice(Number(b.dataset.y0), Number(b.dataset.y1)); });
     addEventListener('app-dimension', () => syncSlice());
     // (before main.js starts: the link's slice, so the controls don't jump)
@@ -615,9 +617,11 @@ function sliceText(a) {
     if (p.needData) return 'The map slice needs the game data (Game data, below).';
     if (!p.on) return 'Open the 2D map (1) to see this slice from above.';
     if (p.zoomIn) return 'Zoom in to see the slice.';
-    if (p.left > 0) return `Cutting ${(p.want - p.left).toLocaleString('en-GB')} of ${p.want.toLocaleString('en-GB')} chunks…`;
+    // only a circle round the centre is cut (main.js sliceR): the line says how much, and how to see more
+    const area = p.cut ? ` Showing the ${(2 * p.r).toLocaleString('en-GB')} blocks around the centre. Move the map to cut elsewhere.` : '';
+    if (p.left > 0) return `Cutting ${(p.want - p.left).toLocaleString('en-GB')} of ${p.want.toLocaleString('en-GB')} chunks…${area}`;
     const what = a.xray?.mode === 'caves' ? 'Caves bright (their floors), rock dim.' : 'Ores and other blocks bright, rock dim, caves black.';
-    return `${what}${p.cut ? ' Only the middle of the view: zoom in for all of it.' : ''}`;
+    return `${what}${area}`;
 }
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 {
@@ -785,7 +789,10 @@ function tick(now) {
         syncHeight(a);
         if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
             if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
-        if (a.xray && !$('sliceRow').hidden) { const t = sliceText(a), sn = $('sliceNote'); if (sn.textContent !== t) sn.textContent = t; }
+        if (a.xray && !$('sliceRow').hidden) {
+            const t = sliceText(a), sn = $('sliceNote'); if (sn.textContent !== t) sn.textContent = t;
+            const p = a.sliceProgress, wide = $('sliceWide'), hide = !(p?.on && p.cut && !p.wide && !p.zoomIn && !p.needData); if (wide.hidden !== hide) wide.hidden = hide;
+        }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
         if (mode !== lastMode) {
             lastMode = mode;
