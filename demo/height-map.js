@@ -62,7 +62,13 @@ export function heightPixels(mode, base, H, HG, S, bpp, dim, sea, nb, endVoid) {
         const fx = Math.min(HG - 1.001, i / cell), fz = Math.min(HG - 1.001, j / cell), a = Math.floor(fx), b = Math.floor(fz), u = fx - a, w = fz - b;
         const lit = (L[b * HG + a] * (1 - u) + L[b * HG + a + 1] * u) * (1 - w) + (L[(b + 1) * HG + a] * (1 - u) + L[(b + 1) * HG + a + 1] * u) * w;
         const under = h < sea - 1;
-        if (isVoid(h)) { px[o] = endVoid[0]; px[o + 1] = endVoid[1]; px[o + 2] = endVoid[2]; px[o + 3] = 255; continue; }
+        // the End's void: the map's own pixel (shade, contours); in elevation colours anything under y 8, which is only ever the
+        // grid's reading between an island and the void (islands stand at 50 and up): sharp edges, and no void lines along the
+        // grid between two void points
+        if (isVoid(h) || end && mode === 'elevation' && h < 8) {
+            const c = mode === 'elevation' ? endVoid : base.subarray(o, o + 3);
+            px[o] = c[0]; px[o + 1] = c[1]; px[o + 2] = c[2]; px[o + 3] = 255; continue;
+        }
         let r = base[o], gg = base[o + 1], bb = base[o + 2], f = 1;
         if (mode === 'shade') f = 1 + (Math.max(0.3, Math.min(1.5, lit)) - 1) * (under ? 0.5 : 1);
         else if (mode === 'elevation') {

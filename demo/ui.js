@@ -606,14 +606,14 @@ applyLayers();
 const HEIGHT_NOTES = {
     shade: () => 'Hills lit from the north-west: slopes facing it are lighter, those facing away darker.',
     contours: s => `A line every ${s} blocks of height, a stronger one every ${s * 4}.`,
-    elevation: s => `Colours by height alone, in steps of ${s / 2} blocks: blue under the sea, then green, tan, brown and white up the hills.`,
+    elevation: (s, dim) => `Colours by height alone, in steps of ${s / 2} blocks: ` + (dim === 'nether' ? 'the floor under the cut, lava orange at the lava sea, then dark red to pale tan higher up.'
+        : dim === 'end' ? 'the islands’ low edges purple, their tops pale yellow.' : 'blue under the sea, then green, tan, brown and white up the hills.'),
 };
-const NETHER_NOTE = ' In the Nether: the floor under the cut, lava orange.';
 $('heightMap').addEventListener('change', () => app()?.setHeightMode($('heightMap').value));
 function syncHeight(a) {
     const m = a.heightMode ?? '';
     if (document.activeElement !== $('heightMap') && $('heightMap').value !== m) $('heightMap').value = m;
-    const txt = m ? HEIGHT_NOTES[m](a.contourStep) + (a.dimension === 'nether' && m === 'elevation' ? NETHER_NOTE : '') : '';
+    const txt = m ? HEIGHT_NOTES[m](a.contourStep, a.dimension) : '';
     if ($('heightNote').textContent !== txt) { $('heightNote').textContent = txt; $('heightNote').hidden = !txt; }
 }
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
