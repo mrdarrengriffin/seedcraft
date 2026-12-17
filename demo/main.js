@@ -17,6 +17,8 @@ import {track, trackOnce, secondsBucket} from './track.js';
 import {overworldTable} from './vanilla/biomes.js';
 import {slimeChecker} from './slime.js';
 import {XrayMap, parseSlice, sliceLink, SLICE_DEFAULT, SLICE_WAIT} from './xray-map.js';
+import {mapPixelsWith, MAP_SEA} from './map-pixels.js';
+import {heightPixels, HEIGHT_MODES, contourStep} from './height-map.js';
 
 // stage marks for the load timings (tools/vtest/browser/load-timing.mjs prints every sc:* mark)
 const mark = n => { try { performance.mark('sc:' + n); } catch { /* no User Timing */ } };
@@ -1734,6 +1736,33 @@ function visibleMapTiles(W, H, bpp, grow = 1, cx = cam.x, cz = cam.z) {   // cx,
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
 const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, chunks: false, hidden: new Set()};
+// the height layer (#139, ui.js 'Height map'; &height= in the link): each map tile drawn again from its own biome ids and
+// height grid (height-map.js), on this thread, a few dozen tiles a frame; nothing generated. Tiles without a height grid
+// (the approximate generator's) stay as they are.
+let heightMode = HEIGHT_MODES.includes(params.get('height')) ? params.get('height') : '';
+const heightTiles = new Map();   // tile key → {info, mode, img, nb}: least recently drawn first
+let heightBudget = 0;
+const HEIGHT_CAP = 1200;
+/** What the map draws for a tile: its height-layer picture when the layer is on (made now, within this frame's budget), else
+ *  the tile's own bitmap. */
+function shownTile(key, bmp) {
+    if (!heightMode) return bmp;
+    const info = mapInfo.get(key); if (!info?.heights) return bmp;
+    const [bpp, tx, tz] = partsOf(key), keys = [[-1, 0], [1, 0], [0, -1], [0, 1]].map(([dx, dz]) => bpp + ',' + (tx + dx) + ',' + (tz + dz));
+    let nb = 0; keys.forEach((k, i) => { if (mapInfo.get(k)?.heights) nb |= 1 << i; });
+    const e = heightTiles.get(key), ok = e && e.info === info && e.mode === heightMode;
+    if (ok && (e.nb | nb) === e.nb) { heightTiles.delete(key); heightTiles.set(key, e); return e.img; }   // (else a neighbour since made: the light at that edge again)
+    if (heightBudget <= 0) return ok ? e.img : bmp;
+    heightBudget--;
+    const dim = mapDim(), sea = dim === 'overworld' ? MAP_SEA : -1000, water = genPack?.worldType === 'single_biome' && DIMENSION === 'overworld';
+    const base = mapPixelsWith(MAP_PALETTE, info.ids, info.heights, info.hg, MAP_TILE, dim, sea, water);
+    const px = heightPixels(heightMode, base, info.heights, info.hg, MAP_TILE, bpp, dim, sea, keys.map(k => mapInfo.get(k)?.heights ?? null), MAP_PALETTE.endVoid);
+    const img = ok ? e.img : new OffscreenCanvas(MAP_TILE, MAP_TILE);
+    img.getContext('2d').putImageData(new ImageData(px, MAP_TILE, MAP_TILE), 0, 0);
+    heightTiles.delete(key); heightTiles.set(key, {info, mode: heightMode, img, nb});
+    if (heightTiles.size > HEIGHT_CAP) for (const k of heightTiles.keys()) { heightTiles.delete(k); if (heightTiles.size <= HEIGHT_CAP * 0.9) break; }
+    return img;
+}
 // the interface's boxes over the map (top bar, panel, readout, minimap, buttons) in map canvas pixels, so the chunk border
 // labels stay clear of them; measured at most twice a second (a layout read every frame would cost more than the labels)
 let chromeRects = [], chromeAt = -1e9;
@@ -1761,6 +1790,7 @@ function drawMap(W, H, dpr) {
     const zc = zoomOf(H), z = zc * dpr, c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), cxp = mapCanvas.width / 2, cyp = mapCanvas.height / 2;
     ctx.setTransform(c * z, -s * z, s * z, c * z, cxp, cyp); ctx.imageSmoothingEnabled = false;
     const bpp = mapBpp(W, H), span = MAP_TILE * bpp, pad = 0.6 / z;
+    heightBudget = 48;   // height-layer tiles made a frame (shownTile)
     let fallback = 0, mapHave = 0, mapWant = 0;
     const missing = new Map();   // tiles of the view's level not made yet: 'tx,tz' → {x, y, covered}
     // zoomed far out a pixel stands for kilometres and the biomes turn to speckle: the map steps back a little so the grid,
@@ -1771,7 +1801,7 @@ function drawMap(W, H, dpr) {
         const key = bpp + ',' + tx + ',' + tz;
         let bmp = mapTiles.get(key);
         mapWant++;
-        if (bmp) { mapHave++; mapTiles.delete(key); mapTiles.set(key, bmp); ctx.drawImage(bmp, x, y, span + pad, span + pad); continue; }   // most recently drawn last (trimMapTiles)
+        if (bmp) { mapHave++; mapTiles.delete(key); mapTiles.set(key, bmp); ctx.drawImage(shownTile(key, bmp), x, y, span + pad, span + pad); continue; }   // most recently drawn last (trimMapTiles)
         const old = staleMap.get(bpp + ',' + tx + ',' + tz);
         if (old) { ctx.drawImage(old, x, y, span + pad, span + pad); continue; }
         const m = {covered: false, n: new Map()};
@@ -1781,7 +1811,7 @@ function drawMap(W, H, dpr) {
             const pk = pb + ',' + ptx + ',' + ptz;
             bmp = mapTiles.get(pk); if (!bmp) continue;
             mapTiles.delete(pk); mapTiles.set(pk, bmp);
-            ctx.drawImage(bmp, (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
+            ctx.drawImage(shownTile(pk, bmp), (tx * span - ptx * pspan) / pb, (tz * span - ptz * pspan) / pb, span / pb, span / pb, x, y, span + pad, span + pad);
             if (opts.tint) { ctx.strokeStyle = 'rgba(255,80,80,.8)'; ctx.lineWidth = 2 / z; ctx.strokeRect(x, y, span, span); }
             m.covered = true; break;
         }
@@ -1799,7 +1829,7 @@ function drawMap(W, H, dpr) {
             if (m.n.get(tb) === r * r) m.covered = true;
         }
         finer.sort((a, b) => b[0] - a[0]);
-        for (const [tb, tx, tz, b] of finer) { const ts = MAP_TILE * tb; ctx.drawImage(b, tx * ts - cam.x, tz * ts - cam.z, ts + pad, ts + pad); }
+        for (const [tb, tx, tz, b] of finer) { const ts = MAP_TILE * tb; ctx.drawImage(shownTile(tb + ',' + tx + ',' + tz, b),tx * ts - cam.x, tz * ts - cam.z, ts + pad, ts + pad); }
         for (const m of missing.values()) if (m.covered) fallback++;
     }
     // the visitor's save: its decoded chunks' top blocks over the generated map (save-blocks.js)
@@ -3256,6 +3286,21 @@ globalThis.__app = {
         return {on: !!xray && XRAY_ALLOWED && mode === '2d' && !fly, needData: !!xray && !sliceOn(), want: s?.want ?? 0, left: s?.left ?? 0, zoomIn: !!s?.zoomIn, cut: !!s?.cut,
             recut: stats.sliceQueue ?? 0, kb: Math.round(xrayMap.bytes / 1024), chunks: xrayMap.chunks, jobs: stats.slices ?? 0, jobMs: Math.round(stats.sliceMs ?? 0)};
     },
+    /** The 2D map's height layer (#139): '' (off), 'shade', 'contours' or 'elevation'; kept in the link (&height=). */
+    get heightMode() { return heightMode; },
+    setHeightMode(m) {
+        m = HEIGHT_MODES.includes(m) ? m : '';
+        if (m === heightMode) return;
+        heightMode = m;
+        if (m) trackOnce('Explorer height map', {mode: m});
+        try {
+            const p = new URLSearchParams(location.hash.slice(1));
+            if (m) p.set('height', m); else p.delete('height');
+            history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+        } catch { /* sandbox */ }
+    },
+    /** The contour lines' step at the map's zoom now, in blocks (the height layer's note). */
+    get contourStep() { const [W, H] = sizeOf(); return contourStep(mapBpp(W, H)); },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
     setSaveBlocks, get saveBlocks() { return saveBlocks; },
