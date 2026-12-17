@@ -93,7 +93,7 @@ function xrayMask(x) {
 const SLICE_ORES = [[/diamond/, [92, 232, 240]], [/emerald/, [40, 220, 100]], [/gold/, [250, 214, 60]], [/iron/, [226, 172, 140]],
     [/copper/, [232, 124, 76]], [/lapis/, [64, 104, 232]], [/redstone/, [240, 44, 44]], [/coal/, [112, 112, 120]], [/quartz/, [240, 236, 226]],
     [/ancient_debris/, [176, 116, 96]], [/amethyst/, [180, 124, 240]]];
-const SLICE_DIM = 0.3, SLICE_CAVE = [12, 14, 19];
+const SLICE_DIM = 0.42, SLICE_CAVE = [10, 11, 15];
 let sliceOre = null;
 function sliceColour(s, biome) {
     if (!sliceOre) {
