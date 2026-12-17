@@ -1,7 +1,8 @@
-// node tools/loot/verify.mjs <seed> [--dims=overworld,the_nether,the_end] [--limit=N] — the /loot/ tool against the official
+// node tools/loot/verify.mjs <seed> [--dims=overworld,the_nether,the_end] [--limit=N] [--two-orders] — the /loot/ tool against the official
 // server: the reference world's loot containers (tools/loot/ref.mjs: their saved loot table and seed, then their contents once
 // opened) next to what demo/loot-scan.js finds in the same chunks. Prints the match rate per table: seed (generation) and
 // contents (loot.js), item for item and slot for slot.
+// --two-orders: leaves out the scan's third decoration order (a neighbour decorated first, alone; #78), to compare.
 import fs from 'node:fs'; import path from 'node:path';
 import { createLootScan } from '../../demo/loot-scan.js';
 import { TOOLS } from '../vtest/tools-dir.mjs';
@@ -53,7 +54,7 @@ const stats = new Map(), bad = [], done = new Set();
 const stat = t => { let s = stats.get(t); if (!s) stats.set(t, s = { n: 0, found: 0, ok: 0, any: 0, sure: 0, sureOk: 0 }); return s; };
 for (const [dimKey, rects] of Object.entries(areas)) {
   if (opts.dims && !opts.dims.split(',').includes(dimKey)) continue;
-  const scan = createLootScan({ seed, loader, lootJson, dim: DIMS[dimKey] });
+  const scan = createLootScan({ seed, loader, lootJson, dim: DIMS[dimKey], neighbourFirst: !opts['two-orders'] });
   for (const [x0, z0, x1, z1] of rects) {
     // the reference containers in this rect (generation of chunks at the rect's edge may still have put chests in it)
     const refs = ref.filter(r => r.dim === dimKey && (Math.floor(r.x) >> 4) >= x0 && (Math.floor(r.x) >> 4) <= x1 && (Math.floor(r.z) >> 4) >= z0 && (Math.floor(r.z) >> 4) <= z1);

@@ -250,7 +250,8 @@ export function veinsOf(blocks: [number, number, number][]): [number, number, nu
 }
 /** ms to generate and decorate a chunk in full (measured in Node on a desktop). */
 const CHUNK_MS = 40;
-/** ms a chunk of a loot scan (decorated twice, in two orders; containers filled), measured in Node on a desktop. */
+/** ms a chunk of a loot scan (decorated twice, in two orders, and again with a neighbour first where one can change a
+ *  container: about 1 chunk in 10 to 50; containers filled), measured in Node on a desktop. */
 const LOOT_CHUNK_MS = 45;
 /** A slime farm's reach: slimes spawn within 128 blocks of the player (flat distance here). */
 export const SLIME_RANGE = 128;
@@ -436,7 +437,7 @@ export class ChainSearch {
             } else if (s.k === 'find' || s.k === 'ore') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
                 ms = Math.PI * (r + 16) ** 2 / 256 * CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
                 if (!this.findsP && !setup) firstMs += setup = 4000;   // once: the structure files and each worker's generator
-            } else if (s.k === 'loot') {   // …every chunk in range decorated twice (in two orders), and every container filled
+            } else if (s.k === 'loot') {   // …every chunk in range decorated twice (in two orders, a few a third time), and every container filled
                 ms = Math.PI * (r + 16) ** 2 / 256 * LOOT_CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
                 if (!this.lootP && !lootSetup) firstMs += lootSetup = 6000;   // once: the loot tables and each worker's generator
             } else if (s.k === 'slime') {   // …seed maths over every chunk in range (a few ms)
