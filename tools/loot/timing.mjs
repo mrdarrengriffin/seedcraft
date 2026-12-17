@@ -21,11 +21,18 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id
     else if (m.method === 'Runtime.exceptionThrown') errors.push('EXCEPTION ' + JSON.stringify(m.params.exceptionDetails).slice(0, 300)); };
 await send('Runtime.enable'); await send('Page.enable');
 const status = () => ev(`document.getElementById('status').textContent`);
-async function scan(x, z, r, max = 600000) {
+// (the status line is a progress bar now: its text isn't cleared, a scan is done when its "… in N chunks (t s)" line changes;
+// the time is the page's own and the click-to-result time)
+async function scan(x, z, r, max = 300000) {
+    const before = await status();
     await ev(`(() => { const set = (id, v) => { const e = document.getElementById(id); e.value = String(v); e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); };
-        set('x', ${x}); set('z', ${z}); set('radius', ${r}); document.getElementById('status').textContent = ''; document.getElementById('go').click(); })()`);
+        set('x', ${x}); set('z', ${z}); set('radius', ${r}); document.getElementById('go').click(); })()`);
     const t0 = Date.now();
-    for (;;) { await sleep(200); const s = await status(); if (/loot containers in|went wrong/.test(s)) return {s, ms: Date.now() - t0}; if (Date.now() - t0 > max) return {s: 'timed out: ' + s, ms: Date.now() - t0}; }
+    for (;;) {
+        await sleep(200); const s = await status();
+        if (s !== before && /loot containers in .*\(|went wrong/.test(s)) return {s: s.replace(/^.*?(Seed |Something)/, '$1'), ms: Date.now() - t0};
+        if (Date.now() - t0 > max) return {s: 'timed out: ' + s, ms: Date.now() - t0};
+    }
 }
 try {
     await send('Page.navigate', {url: BASE + '#seed=' + SEED});
