@@ -48,6 +48,37 @@ export interface Release {
 export const NEW_DAYS = 30;
 
 export const RELEASES: Release[] = [
+    {version: 'v2026.12.17', date: '2026-12-17', title: 'X-ray on the map, a seed cracker that reads dungeons, and a height map',
+        summary: 'Cut the Explorer\'s map at any height to see ores, caves and buildings from above, crack a seed from a dungeon or the bedrock floor, and see how high the ground is on the 2D map.',
+        highlights: [
+            {title: 'X-ray on the 2D map', tool: 'explorer', section: 'view', refs: [134, 146, 148, 150],
+                tryUrl: '/explorer/#seed=20261130&x=0&z=0&dist=650&xray=ores&xrayy=-63..-56',
+                image: {src: '/whats-new/v2026.12.17/xray-map.webp', alt: 'The Explorer\'s 2D map of seed 20261130 with x-ray on, cut at Y −63 to −56 and seen from above: diamond ore as small cyan dots and redstone as red ones in dim rock, lava in orange, with the View panel\'s Map slice at slider, Looking down and the Diamonds level picked'},
+                text: 'With x-ray on, the map now shows the world cut at a height you pick, seen from above: ores at diamond level, the shape of caves, lava lakes, aquifers, mineshafts and ancient cities. Drag the slider and the map follows as you move it. Shortcuts jump to diamonds, ancient cities, lapis or iron and copper (ancient debris in the Nether). Ores and structures, Caves and Filter all work here, and the map stays 2D however close you zoom.',
+                steps: ['Open the Explorer and press X on the map, or pick a mode under View → X-ray.', 'Drag Map slice at, or press a level such as Diamonds.', 'Set Looking down to see further below that height.']},
+            {title: 'The seed cracker reads dungeons and bedrock', tool: 'seed-cracker', refs: [16, 147],
+                tryUrl: '/seed-cracker/',
+                image: {src: '/whats-new/v2026.12.17/seed-cracker.webp', alt: 'The seed cracker with a dungeon clue, its spawner at 27, -20, 4 in a 5 × 7 room and each floor block marked mossy or cobblestone, beside the result: seed 20261130 at a 100% match, with all 7 structures, the bedrock patch and 35 of 35 floor blocks agreeing, and Open in the Explorer'},
+                text: 'Structures only give part of a seed. Now a dungeon or a patch of the bedrock floor gives the rest: note the spawner, the room\'s size and which floor blocks are mossy, and the cracker tries all 65,536 seeds that share those structures by itself, in about half a minute. Every seed it finds gets a match score, so a mistyped block lowers the true seed\'s score instead of losing it, and each has its own Open in Explorer.',
+                steps: ['Open the Seed cracker and add six to eight structures you\'ve seen.', 'Under Dungeons and bedrock, add a dungeon and click through its floor: mossy, cobblestone or a hole.', 'Press Crack the seed, then Open in Explorer beside the best match.']},
+            {title: 'A height map on the 2D map', tool: 'explorer', section: 'view', refs: [139, 144],
+                tryUrl: '/explorer/#seed=20261130&x=150&z=30&dist=5000&height=elevation',
+                image: {src: '/whats-new/v2026.12.17/height-map.webp', alt: 'The Explorer\'s 2D map of seed 20261130 zoomed out with View → Height map set to Elevation colours: the sea in shades of blue, the land hill-shaded from green up to tan and brown hills, and the panel\'s note on what the colours mean'},
+                text: 'See the shape of the land when you\'re zoomed out. Shaded relief adds hill shading to the biome colours, Contour lines draws a line every 8 to 64 blocks, and Elevation colours paints the ground by height alone, from blue under the sea to white peaks. It works in the Nether and the End too, and stays crisp at every zoom. Suggested by a player.',
+                steps: ['Open the Explorer\'s panel and find View → Height map.', 'Pick Shaded relief, Contour lines or Elevation colours.']},
+        ],
+        fixes: [
+            {text: 'In 26.4 worlds, emerald ore is where the game puts it: before, a whole chunk\'s emeralds could sit in the wrong places.', tool: 'explorer'},
+        ],
+        technical: [
+            {text: 'Explorer: x-ray on the 2D map, a height slice seen from above (&xrayy=y0..y1): workers send each final chunk\'s columns once per x-ray mode (about 12 KB a chunk), the page cuts any height from them within 6 ms a frame, so the slider is live (a whole view in about 0.2 s); never the biome map under it; locked off on the Server map (test/xray-guard.test.ts); 1,014 of the 26.4 server\'s 1,016 diamond columns at Y −63 to −56', refs: [134, 146]},
+            {text: 'Explorer: the x-ray map\'s chunks made through the shared proto-chunk store, centre first, with nothing else competing (a third of the CPU per chunk); a 3,300-chunk view in about 23 s on a quiet desktop, 2 s from the cache', refs: [148]},
+            {text: 'Explorer: the map stays 2D while x-ray is on; the 3D button over the x-ray map opens 3D without waiting; tools/vtest/browser/slice-timing.mjs and tools/vtest/slice-diamonds.mjs', refs: [150]},
+            {text: 'Explorer: a height map layer (shaded relief, contour lines, elevation colours; &height=), drawn from the heights the map tiles already carry, at most 48 tiles a frame; demo/height-map.js with unit tests', refs: [139, 144]},
+            {text: 'Seed cracker: dungeon and bedrock clues replayed for all 65,536 upper halves (src/lib/cracker/upper.ts), a second meter and "How much each clue tells", match scores weighted by each clue\'s bits, an automatic sweep for up to 4 structure seeds, Open in Explorer on every result; checked against five server worlds (26.3 and 26.4) with tools/cracker-test.mjs --upper', refs: [16, 147]},
+            {text: 'Exact 3D: 26.4 moves a block above or below the world into range before reading its biome (demo/vanilla/biomes.js); 26.4 emeralds 94.42% → 99.83% at the server\'s block; GENERATOR_VERSION bumped', refs: [78, 145]},
+            {text: 'Site: seed cracker, Explorer and README text brought up to date; the seed cracker\'s social card and the README tool grid retaken'},
+        ]},
     {version: 'v2026.12.15', date: '2026-12-15', title: 'X-ray, older versions and a search on every page',
         summary: 'See underground with x-ray in the Explorer, explore every version from 1.20 to 26.4 exactly, search your seed for lava lakes, diamonds and chests holding a chosen item, and look up a seed or a tool from the top of any page.',
         highlights: [
