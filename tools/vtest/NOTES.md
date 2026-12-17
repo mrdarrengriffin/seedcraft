@@ -315,6 +315,11 @@ machine](#a-fresh-machine)); `suite.mjs` quick and full, every line `ok`:
 | blocks areas carvers (full suite) | 99.99962% (120 differ) | lower: see below |
 | blocks stripped surface (full suite) | 25,165,811/25,165,824 (99.99995%) | same |
 
+2026-12-17 (#78, the 26.4 biome fix above the world): `suite.mjs quick` gives every number in this table again (features
+99.81256% / 98.252%, features + structures 99.64989%), and `my-seed vs server` 276 of 312 agree, 36 /locate search order, 0
+differ. Its `biome point path` line failed inside the suite once (the probe didn't start), and run on its own gave 16,336/16,336.
+26.4's numbers for the same change are under "Game versions: 26.4".
+
 The areas world (`refgen-areas.mjs`) isn't tick-frozen, so how much water and lava flows before the save varies run to run:
 all 120 blocks are flowing water/lava (level ≠ 0) and one random-tick grass → dirt, the categories listed under "Biomes, material
 rules, carvers". A second run of the same command (`server-20261130-areas-nfs-rerun`, kept beside it) gives 99.99984% (50
