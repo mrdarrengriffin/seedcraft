@@ -19,7 +19,7 @@ const run = rect => new Promise(res => {
 const t0 = Date.now(), results = [], queue = [...rects];
 await Promise.all(Array.from({length: Math.min(jobs, queue.length)}, async () => { while (queue.length) results.push(await run(queue.shift())); }));
 
-const sum = {tot: 0, ok: 0, varies: 0, fixed: 0, fixedOk: 0, featTot: 0, featOk: 0}, bad = new Map(), byRect = [];
+const sum = {tot: 0, ok: 0, varies: 0, fixed: 0, fixedOk: 0, stable: 0, stableOk: 0, featTot: 0, featOk: 0}, bad = new Map(), byRect = [];
 const num = (re, s) => { const m = re.exec(s); return m ? m.slice(1).map(Number) : null; };
 for (const r of results) {
     if (r.code) { console.log(`${r.rect}: FAILED\n${r.out.slice(-600)}`); continue; }
@@ -28,6 +28,8 @@ for (const r of results) {
     if (b) { sum.ok += b[0]; sum.tot += b[1]; }
     if (f) { sum.fixedOk += f[0]; sum.fixed += f[1]; }
     if (v) sum.varies += v[0];
+    const st = num(/stable blocks \(every run and both our orders agree\): (\d+)\/(\d+)/, r.out);
+    if (st) { sum.stableOk += st[0]; sum.stable += st[1]; }
     if (ft) { sum.featTot += ft[0]; sum.featOk += ft[1]; }
     byRect.push([r.rect, f ? f[1] - f[0] : b ? b[1] - b[0] : -1]);
     for (const m of r.out.matchAll(/^\s+(\d+)\s+(.+?)\s{3}e\.g\. (.+)$/gm)) { const e = bad.get(m[2]) ?? [0, m[3]]; e[0] += +m[1]; bad.set(m[2], e); }
@@ -38,6 +40,7 @@ console.log(`all blocks: ${sum.ok}/${sum.tot} = ${pct(sum.ok, sum.tot)}`);
 if (sum.fixed) {
     console.log(`varies between server runs (set aside): ${sum.varies} blocks = ${pct(sum.varies, sum.tot)}`);
     console.log(`fixed blocks: ${sum.fixedOk}/${sum.fixed} = ${pct(sum.fixedOk, sum.fixed)}  (${sum.fixed - sum.fixedOk} differ: the port's)`);
+    if (sum.stable) console.log(`stable blocks (every run and both our decoration orders agree): ${sum.stableOk}/${sum.stable} = ${pct(sum.stableOk, sum.stable)}  (${sum.stable - sum.stableOk} differ)`);
 }
 console.log(`feature blocks reproduced: ${sum.featOk}/${sum.featTot} = ${pct(sum.featOk, sum.featTot)}`);
 console.log('differences per rectangle:', byRect.filter(([, n]) => n).sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r}:${n}`).join('  ') || 'none');

@@ -3,8 +3,9 @@
 // (demo/seedfinder/query.js). The search is the seed finder's own (demo/seedfinder/search.js, in its workers); this file only
 // says what to ask. No DOM, so it can be tested on its own.
 //
-// Everything is measured the way the seed finder measures: flat (x, z) distance to the spot /locate reports, from the spawn
-// chunk's north-west corner (the game's spawn search; the spawn block is usually right there, sometimes a few blocks along).
+// Everything is measured the way the seed finder measures: flat (x, z) distance to the spot /locate reports, from the exact
+// world spawn block (the game's spawn search, then the first dry block in the spawn chunk, with trees and buildings in place:
+// demo/seedfinder/exact-spawn.js).
 // Nether distances are Nether blocks from the spawn's Nether point (spawn x and z ÷ 8): where a portal lit at spawn leads.
 
 export type StartKey = 'village' | 'shipwreck' | 'village_or_shipwreck' | 'desert_pyramid' | 'jungle_pyramid' | 'buried_treasure' | 'ruined_portal' | 'none';

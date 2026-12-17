@@ -6,6 +6,7 @@ import { PosSet } from './javaset.js';
 import { DIRS, DOWN, UP, NORTH, SOUTH, WEST, EAST, HORIZONTAL, CLOCKWISE, OPPOSITE, dirByName } from './blocks.js';
 import { HM } from './world.js';
 import { mcos, msin } from './basic.js';
+import { atLeast } from '../version.js';
 
 const fr = Math.fround;
 const T = j => j.type.replace('minecraft:', '');
@@ -881,6 +882,8 @@ export function treeDecorator(T_, j) {
     }
     case 'place_on_ground': {
       const tries = j.tries ?? 128, radius = j.radius ?? 2, height = j.height ?? 1, prov = stateProvider(K, j.block_state_provider);
+      // 1.21.5 (the decorator's first version) doesn't check the heightmap: the block may go under an overhang
+      const underSky = !K.legacy || atLeast(K.version, '1.21.6');
       return c => {
         const ps = lowestTrunkOrRoot(c);
         if (!ps.length) return;
@@ -892,7 +895,7 @@ export function treeDecorator(T_, j) {
         for (let i = 0; i < tries; i++) {
           const x = c.r.nextIntBound(x1 - x0 + 1) + x0, y = c.r.nextIntBound(y1 - y0 + 1) + y0, z = c.r.nextIntBound(z1 - z0 + 1) + z0;
           const above = c.L.getBlock(x, y + 1, z);
-          if ((B.isAir(above) || B.is(above, 'vine')) && B.solidRender(c.L.getBlock(x, y, z)) && c.L.getHeight(HM.MOTION_BLOCKING_NO_LEAVES, x, z) <= y + 1) {
+          if ((B.isAir(above) || B.is(above, 'vine')) && B.solidRender(c.L.getBlock(x, y, z)) && (!underSky || c.L.getHeight(HM.MOTION_BLOCKING_NO_LEAVES, x, z) <= y + 1)) {
             c.set(x, y + 1, z, prov.get(c.r, c.L, x, y + 1, z));
           }
         }

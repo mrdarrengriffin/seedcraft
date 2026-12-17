@@ -1,0 +1,34 @@
+---
+// Steps: a chain of editable steps on a numbered line running down from a start. Each step is a card headed by a plain
+// sentence ("A village within 1,500 blocks of the start") that opens to edit it. Styles: .chain in src/styles/site.css;
+// the cards are drawn by the page with stepCard() and drawSteps() (src/lib/steps.ts).
+//
+// Usage:
+//   <Steps id="mySteps" startId="myChain" addId="myAdd">
+//     <div slot="start" class="fields">…where the chain starts…</div>
+//   </Steps>
+//   // the page's script, after every change:
+//   drawSteps($('mySteps'), steps.map((s, i) => stepCard({n: i + 1, words: sentence(s), open: open[i], fields: […],
+//     remove: steps.length > 1 ? {label: `Remove step ${i + 1}`, onClick: () => …} : undefined,
+//     onToggle: o => { open[i] = o; }}).item), 'st-');
+//   $('myAdd').addEventListener('click', () => { …add one, open…; redraw; focus its first field });
+// - Give each control an id made from the step's index and the field (st-<i>-<field>): drawSteps() puts the focus back on it.
+// - Keep which cards are open by index (open them all while there are only a couple of steps), and open a new step.
+// - No reordering yet: add it here (and in stepCard) when a page needs it.
+interface Props {
+  id: string;
+  startId?: string;
+  label?: string;
+  addId: string;
+  addLabel?: string;
+}
+const {id, startId, label = 'Steps', addId, addLabel = 'Add a step'} = Astro.props;
+---
+<ol class="chain" id={startId}>
+  <li class="chain-start">
+    <span class="chain-node" aria-hidden="true"></span>
+    <slot name="start" />
+  </li>
+</ol>
+<ol id={id} class="chain chain-steps" aria-label={label}></ol>
+<div class="row"><button class="btn" type="button" id={addId}>{addLabel}</button></div>

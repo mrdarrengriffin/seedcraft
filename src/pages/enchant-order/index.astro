@@ -3,15 +3,21 @@
 // their levels, costs and clashes) are read in the browser from Mojang's jar (demo/jar.js), never stored here.
 // The model and the exact search: src/lib/enchant.ts (checked by tools/calc-test.mjs).
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
+import ReserveSpace from '@/components/ReserveSpace.astro';
 
 const slug = 'enchant-order';
+// empty rows while the enchantments load, as many as the default item (a netherite sword) has, so the list doesn't push the
+// page down when it fills in; a returning visitor's own height for the link replaces them (ReserveSpace, src/lib/reserve.ts)
+const SKELETON = 10;
 ---
-<Site
+<Site about="How anvil costs work"
   ogTitle="Enchant order calculator · Seedcraft"
   tool={slug}
 >
   <link slot="head" rel="preconnect" href="https://piston-meta.mojang.com" crossorigin>
   <link slot="head" rel="preconnect" href="https://piston-data.mojang.com" crossorigin>
+  <ReserveSpace slot="head" ids={['enchants', 'summary', 'steps']} skeleton=".skel" />
   <div class="page-head">
     <h1>Enchant order</h1>
     <p class="lede">Pick an item and the enchantments you want. You get the cheapest order to combine the books on an anvil, with
@@ -34,6 +40,7 @@ const slug = 'enchant-order';
       <div class="table">
         <fieldset class="enchants" id="enchants" aria-describedby="status">
           <legend class="sr-only">Enchantments</legend>
+          {Array.from({length: SKELETON}, () => <div class="ench skel" aria-hidden="true"><label><span class="glint-box"></span></label></div>)}
         </fieldset>
       </div>
       <div class="row">
@@ -43,36 +50,33 @@ const slug = 'enchant-order';
         <label class="field" for="ver"><span class="label">Game data</span>
           <select id="ver"><option value="release">Latest release</option><option value="snapshot">Latest snapshot</option></select></label>
       </div>
-      <p class="note" id="status" aria-live="polite">Reading the enchantments from Mojang…</p>
+      <Progress id="status" label="Game data progress" steps={[{name: 'Reading the enchantments from Mojang', colour: 'blue'}]} text="Reading the enchantments from Mojang" busy />
     </section>
 
     <section class="mc-panel anvil" aria-labelledby="planTitle">
       <h2 id="planTitle" class="mc-title">The cheapest order</h2>
-      <div id="summary" class="summary" aria-live="polite"></div>
+      <div id="summary" class="summary" aria-live="polite"><p class="muted">Tick the enchantments you want.</p></div>
       <p class="note">Each step is one go on the anvil: the left slot, the right slot, and what you take out. Point at or tab to a slot to see what's in it.</p>
       <ol id="steps" class="steps"></ol>
     </section>
   </div>
 
-  <section class="panel about">
-    <h2>How it works</h2>
+  <div class="about" slot="about">
     <p>Every anvil step costs the levels of the enchantments on the right-hand book (each level times the enchantment's cost:
       1 for Sharpness, 2 for Mending, 4 for Silk Touch…), plus a <b>prior work penalty</b> for each input: 0, 1, 3, 7, 15, 31
       levels after 0, 1, 2, 3, 4, 5 anvil uses. A step of 40 levels or more is <b>Too Expensive!</b> outside Creative.</p>
-    <p>The penalty doubles with each use, so the order matters. This tool tries every order (an exact search, like iamcal's
-      enchant-order), and shows the one with the fewest levels in total, or the least experience if you choose that. Experience
+    <p>The penalty doubles with each use, so the order matters. This tool tries every possible order (an exact
+      search, not a rule of thumb), and shows the one with the fewest levels in total, or the least experience if you choose that. Experience
       assumes each step starts from an empty bar.</p>
     <p>Which item takes which enchantment, the maximum levels, the costs and the clashes (Sharpness or Smite, Fortune or Silk
       Touch, Mending or Infinity…) come from the game's own data files, read from Mojang's servers in your browser, so they're
       right for the version you pick.</p>
-  </section>
+  </div>
 </Site>
 
 <style>
   .layout { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); align-items: start; }
   @media (min-width: 880px) { .layout { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); } }
-  .about { margin-top: var(--s4); }
-  .about p { max-width: 75ch; }
   select { font-size: 16px; }
   @media (min-width: 720px) { select { font-size: inherit; } }
   .field select { cursor: pointer; }
@@ -88,6 +92,8 @@ const slug = 'enchant-order';
   .enchants :global(.ench.on) { --row: #b688ae; --hi: #fab9ef; --lo: #654c61; --ink: #1e0f1c; }
   .enchants :global(.ench.off) { --row: #514939; --hi: #332e24; --lo: #211d17; --ink: #d2c6ac; }
   .enchants :global(.ench:hover:not(.off)) { filter: brightness(1.08); }
+  .enchants .skel { filter: brightness(0.85); }
+  .enchants .skel label { cursor: default; }
   :global(html.mc-gui) .enchants :global(.ench) { border: 0; padding-left: calc(3 * var(--px)); background: none; image-rendering: pixelated;
     border-image: var(--spr-ench-slot) 1 fill / var(--px) stretch; }
   :global(html.mc-gui) .enchants :global(.ench.on) { border-image-source: var(--spr-ench-slot-hi); }
@@ -149,10 +155,12 @@ const slug = 'enchant-order';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {settled, bucket} from '../../lib/track';
   import {paintIcons, paintGameIcons, itemIconPaths} from '../../lib/engine';
+  import {settleHeight} from '../../lib/reserve';
+  import {progressBar} from '../../lib/progress';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const itemSel = $<HTMLSelectElement>('item'), usesSel = $<HTMLSelectElement>('uses'), bySel = $<HTMLSelectElement>('by'), verSel = $<HTMLSelectElement>('ver');
-  const list = $<HTMLFieldSetElement>('enchants'), status = $('status'), summary = $('summary'), stepsEl = $<HTMLOListElement>('steps');
+  const list = $<HTMLFieldSetElement>('enchants'), status = progressBar($('status')), summary = $('summary'), stepsEl = $<HTMLOListElement>('steps');
   const MATCH = /^(data\/minecraft\/(enchantment\/[^/]+|tags\/enchantment\/.+|tags\/item\/.+)\.json|assets\/minecraft\/lang\/en_us\.json)$/;
   const short = (id: string) => id.replace(/^minecraft:/, ''), long = (id: string) => id.includes(':') ? id : 'minecraft:' + id;
 
@@ -168,14 +176,14 @@ const slug = 'enchant-order';
   let itemId = long(h0.get('item') || 'netherite_sword');
 
   async function load() {
-    status.textContent = 'Reading the enchantments from Mojang…';
+    status.start();
     itemSel.disabled = true;
     try {
       const jar = await import(/* @vite-ignore */ '/demo/jar.js');
-      const r = await jar.readJarFiles({version, tag: 'enchant', match: MATCH, onProgress: (m: string) => { status.textContent = m; }});
+      const r = await jar.readJarFiles({version, tag: 'enchant', match: MATCH, onProgress: (m: string) => { status.loading(0, m); }});
       data = readGameData(r.files);
       if (!data.items.length) throw new Error(`${r.version} has no data-driven enchantments (they arrived in 1.21)`);
-      status.textContent = `Game data: ${r.version}, ${data.enchantments.size} enchantments, ${r.source === 'cache' ? 'from this browser\'s cache' : 'read from Mojang'}.`;
+      status.idle(`Game data: ${r.version}, ${data.enchantments.size} enchantments, ${r.source === 'cache' ? 'from this browser\'s cache' : 'read from Mojang'}.`);
       const opt = [...verSel.options].find(o => o.value === version);
       if (opt && (version === 'release' || version === 'snapshot')) opt.text = `${version === 'release' ? 'Latest release' : 'Latest snapshot'} (${r.version})`;
       itemSel.innerHTML = data.items.map(i => `<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('');
@@ -186,7 +194,8 @@ const slug = 'enchant-order';
       await iconsReady;
       renderList(); solve();
     } catch (e) {
-      status.textContent = `Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`;
+      status.idle(`Couldn't read the game data: ${(e as Error).message}. Check your connection and reload.`, true);
+      list.querySelectorAll('.skel').forEach(s => s.remove()); list.dataset.settled = '';
     }
   }
 
@@ -199,10 +208,14 @@ const slug = 'enchant-order';
   let iconPaths: Record<string, string | null> = {};
   const iconsReady = itemIconPaths().then(m => { iconPaths = m; });
   const BOOK = 'item/enchanted_book';
-  /** An <img> for an item id ('minecraft:netherite_sword'); data-item only when the game has a flat icon for it. */
+  /** An <img> for an item id ('minecraft:netherite_sword'); data-item only when the game has a flat icon for it. It starts
+   *  with last time's copy of the game icon when there is one (src/lib/paint-cache.ts): an empty <img> showed a blank slot
+   *  for a frame or two until this page's own copy had loaded. */
+  const cachedIcons: Record<string, string> = (window as {scPaint?: {icons?: Record<string, string>}}).scPaint?.icons ?? {};
   const iconImg = (id: string) => {
     const p = id === 'book' ? BOOK : iconPaths[short(id)] ?? (short(id) in iconPaths ? null : `item/${short(id)}`);
-    return `<img class="mc-icon" alt="" width="32" height="32" data-icon="${id === 'book' ? 'book' : 'item'}"${p ? ` data-item="${esc(p)}"` : ''}>`;
+    const early = p && cachedIcons['g:' + p];
+    return `<img class="mc-icon" alt="" width="32" height="32" data-icon="${id === 'book' ? 'book' : 'item'}"${p ? ` data-item="${esc(p)}"` : ''}${early ? ` src="${esc(early)}"` : ''}>`;
   };
   /** Paint icons under root (drawn first, then the game's), and give each glinting slot its icon as the glint's mask. */
   function paint(root: ParentNode) {
@@ -240,6 +253,7 @@ const slug = 'enchant-order';
         + `<span class="txt"><span class="name${e.curse ? ' curse' : ''}">${esc(e.name)}</span>${clash.length ? `<span class="why">not with ${esc(clash.map(c => ench(c).name).join(', '))}</span>` : ''}</span></label>${levels}</div>`;
     }).join('');
     paint(list);
+    settleHeight(list);
   }
 
   function save() {
@@ -264,13 +278,14 @@ const slug = 'enchant-order';
     const books: Book[] = [...chosen].map(([id, level]) => ({id, name: ench(id).name, level, anvilCost: ench(id).anvilCost}))
       .sort((a, b) => ench(a.id).order - ench(b.id).order);
     stepsEl.innerHTML = '';
-    if (!books.length) { summary.innerHTML = '<p class="muted">Tick the enchantments you want.</p>'; planEvent.cancel(); return; }
+    if (!books.length) { summary.innerHTML = '<p class="muted">Tick the enchantments you want.</p>'; settle(); planEvent.cancel(); return; }
     const uses = Number(usesSel.value), plan = cheapestOrder(books, {itemUses: uses, objective: bySel.value === 'xp' ? 'xp' : 'levels'});
     if (!plan) {
       const any = cheapestOrder(books, {itemUses: uses, ignoreTooExpensive: true});
       summary.innerHTML = `<p class="warn"><span class="err" aria-hidden="true"></span><span class="mc-cost too">Too Expensive!</span></p>`
         + `<p>Every order has a step of 40 levels or more, which Survival won't allow.${uses ? ' The item\'s earlier anvil uses add a big penalty: try a fresh one.' : ' Try fewer enchantments.'}</p>`
         + (any ? `<p class="muted">In Creative it would take ${any.levels} levels, the dearest step ${any.maxStep}.</p>` : '');
+      settle();
       trackPlan(books.length, 'too expensive');
       return;
     }
@@ -281,8 +296,11 @@ const slug = 'enchant-order';
       + `<div class="cost"><span class="mc-cost${s.cost >= TOO_EXPENSIVE ? ' too' : ''}">${s.cost >= TOO_EXPENSIVE ? 'Too Expensive!' : `Enchantment Cost: ${s.cost}`}</span>`
       + `<span class="detail">${s.enchantCost} for the enchantments${s.penaltyCost ? ` + ${s.penaltyCost} prior work penalty` : ''}.</span></div></li>`).join('');
     paint(stepsEl);
+    settle();
     trackPlan(books.length, 'plan');
   }
+  /** The plan is in: the space held for it goes, and its height is kept for the next load of this link. */
+  function settle() { settleHeight(summary); settleHeight(stepsEl); }
 
   itemSel.addEventListener('change', () => { itemId = itemSel.value; renderList(); solve(); });
   usesSel.addEventListener('change', solve);

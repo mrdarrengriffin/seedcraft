@@ -6,6 +6,7 @@
 // src/lib/noteblock-demos.ts. Block textures are read at run time in the visitor's browser (demo/game-icons.js), never
 // shipped; the game's sounds come through /api/sound (worker/index.ts), from Mojang, or from the visitor's own game folder.
 import Site from '@/layouts/Site.astro';
+import Progress from '@/components/Progress.astro';
 import {toolBySlug} from '@/data/tools';
 import {INSTRUMENTS} from '@/lib/noteblock';
 import {DEMOS} from '@/lib/noteblock-demos';
@@ -14,7 +15,7 @@ const slug = 'noteblock';
 const tool = toolBySlug(slug);
 const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitches' : `F♯${3 + i.octave} to F♯${5 + i.octave}`;
 ---
-<Site
+<Site about="How note blocks work"
   ogTitle="Note block music maker · Seedcraft"
   tool={slug}
 >
@@ -46,7 +47,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <input type="file" id="importFile" accept=".nbs,.mid,.midi,.kar,.rmi,audio/midi,audio/x-midi" hidden>
       <button class="btn" type="button" id="exportBtn">Save .nbs</button>
     </div>
-    <p class="note msg" id="msg" role="status" aria-live="polite"></p>
+    <Progress id="msg" class="msg" label="Song loading progress" />
   </section>
 
   <section class="panel community" id="community" aria-labelledby="communityTitle">
@@ -62,7 +63,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       <label class="field" for="communitySort"><span class="label">Sort</span><select id="communitySort"><option value="title">Title</option><option value="artist">Artist</option><option value="instruments">Most instruments</option></select></label>
       <button class="btn" type="button" id="communityRandom">Surprise me</button>
     </div>
-    <p class="note c-state" id="communityState" role="status" aria-live="polite"></p>
+    <Progress id="communityState" class="c-state" label="Song list progress" />
     <div class="c-scroll"><ol class="c-list" id="communityList"></ol></div>
   </section>
 
@@ -135,8 +136,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     </div>
   </section>
 
-  <section class="panel about">
-    <h2>How note blocks work</h2>
+  <div class="about" slot="about">
     <p>A note block plays when it's powered or hit, and only if the block above it is air. Right-clicking it raises it a semitone, from
       0 clicks (F♯) up to 24 (F♯ two octaves higher); one more click goes back to 0. The note plays at 2<sup>(clicks − 12) / 12</sup>
       times the sound's own pitch, so 12 clicks is the sound as recorded.</p>
@@ -150,7 +150,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
       blocks: each part gets the instrument nearest its sound and range, whole parts move by octaves to fit the note blocks' two
       octaves (and the odd stray note too), drums go to the bass drum, snare and clicks, and the notes are lined up on even steps.
       <b>Keys:</b> Space plays or stops, Shift and Space plays from the grid's cursor, Ctrl+Z undoes.</p>
-  </section>
+  </div>
   <div class="drop-hint" id="dropHint" hidden aria-hidden="true"><span>Drop a .nbs or MIDI file to open it</span></div>
   <dialog class="panel unsaved" id="unsaved" aria-labelledby="unsavedTitle">
     <h2 id="unsavedTitle">Save your song first?</h2>
@@ -179,7 +179,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .play { min-width: 96px; }
   .tri { width: 0; height: 0; border-style: solid; border-width: 5px 0 5px 9px; border-color: transparent transparent transparent currentColor; }
   .play.on .tri { width: 9px; height: 10px; border: 0; background: currentColor; }
-  .msg:empty { display: none; }
+  .msg:not(.working):has(> .progress-text:empty) { display: none; }
   .drop-hint { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--s4);
     background: rgba(0, 0, 0, 0.55); pointer-events: none; }
   .drop-hint[hidden] { display: none; }
@@ -241,7 +241,6 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   .guide :global(.when) { color: var(--text-muted); font-size: var(--fs-meta); min-width: 15ch; }
   .guide :global(.n) { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   .guide :global(.n b) { color: var(--text-strong); }
-  .about p { max-width: 75ch; }
   .about sup { line-height: 0; }
   code { font-family: var(--mono); font-size: 0.95em; }
 </style>
@@ -299,6 +298,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   import {midiToSong, isMidi} from '../../lib/midi';
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {paintGameIcons, loadGameIcons} from '../../lib/engine';
+  import {progressBar} from '../../lib/progress';
   import {track as trackEvent} from '../../lib/track';   // (this page has its own `track`: the song's scrolling strip)
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -318,7 +318,9 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     if (!engine) { engine = createEngine(); engine.onlineReady.then(showSounds); if (gameSounds) engine.useGameSounds(gameSounds).then(showSounds); }
     return engine;
   };
-  const say = (t: string) => { $('msg').textContent = t; };
+  // the message line; sayBusy while a song comes from GitHub (one request: an "in progress" bar)
+  const msgBar = progressBar($('msg'));
+  const say = (t: string) => msgBar.idle(t), sayBusy = (t: string) => msgBar.busy(t);
 
   // ---- the URL ----
   let hashTimer = 0;
@@ -435,7 +437,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   }
 
   // ---- community songs (flytegg/nbs-songs, through jsDelivr; nothing of theirs is in this repository) ----
-  const cList = $('communityList'), cState = $('communityState'), cQ = $<HTMLInputElement>('communityQ'), cSort = $<HTMLSelectElement>('communitySort');
+  const cList = $('communityList'), cState = progressBar($('communityState')), cQ = $<HTMLInputElement>('communityQ'), cSort = $<HTMLSelectElement>('communitySort');
   let names: string[] | null = null, busy: string | null = null;
   const fold = (t: string) => t.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const letterOf = (t: string) => { const c = fold(t).charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
@@ -467,8 +469,8 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     }
     cList.replaceChildren(...out);
     $('communityCount').textContent = String(names.length);
-    cState.textContent = q ? (rows.length ? `${rows.length} of ${names.length} songs match.` : 'No songs match. Try an artist or part of a title.')
-      : `All ${names.length} songs. Pick one to play it.`;
+    cState.idle(q ? (rows.length ? `${rows.length} of ${names.length} songs match.` : 'No songs match. Try an artist or part of a title.')
+      : `All ${names.length} songs. Pick one to play it.`);
   }
   const instText = (n: number) => `${n} instrument${n === 1 ? '' : 's'}`;
   function fillCount(el: HTMLElement, n: number) {
@@ -489,7 +491,7 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
     const title = communityTitle(file);
     if (autoplay) eng();   // the audio starts inside the click (browsers allow sound only after one), the song plays when it arrives
     busy = file; renderCommunity();
-    say(`Loading “${title}” from GitHub…`);
+    sayBusy(`Loading “${title}” from GitHub…`);
     try { openNbs(await communityFile(file), title, file, fromLink); trackEvent('Song open', {source: fromLink ? 'community link' : 'community'}); if (autoplay && busy === file) play(0); return true; }
     catch (err) { say(`“${title}” couldn't be opened: ${(err as Error).message}`); return false; }
     finally { busy = null; renderCommunity(); }
@@ -497,9 +499,9 @@ const range = (i: typeof INSTRUMENTS[number]) => i.percussion ? 'Drum: 25 pitche
   async function loadCommunity() {
     if (names) return;
     cList.replaceChildren(...Array.from({length: 12}, () => { const li = document.createElement('li'); li.className = 'c-skel'; return li; }));
-    cState.textContent = 'Loading the song list from GitHub…';
+    cState.busy('Loading the song list from GitHub…');
     try { names = await communityList(); renderCommunity(); scanCommunity(names, countArrived).then(() => { if (cSort.value === 'instruments') renderCommunity(); }); }
-    catch (err) { cList.replaceChildren(); cState.textContent = `The song list couldn't be loaded (${(err as Error).message}). Reload the page to try again.`; }
+    catch (err) { cList.replaceChildren(); cState.idle(`The song list couldn't be loaded (${(err as Error).message}). Reload the page to try again.`, true); }
   }
   // the list (a small JSON file) loads when the section comes near the screen
   new IntersectionObserver((es, ob) => { if (es.some(e => e.isIntersecting)) { ob.disconnect(); loadCommunity(); } }, {rootMargin: '400px'}).observe($('community'));

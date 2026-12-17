@@ -12,7 +12,7 @@
      .btn (.primary .ghost .square)   buttons;  .field + input   a text box with an inline label
      .note .muted .tag                small print, quieter text, a small label ("Coming soon")
      .grid            responsive grid of cards; .card a linked (or .soon, not linked) tile
-     .tool-help       how to use it, questions and related tools, below each tool (ToolHelp.astro, src/data/help.ts)
+     .tool-help       the "How it works" fold below each tool: notes, steps, questions, related tools (ToolHelp.astro, src/data/help.ts)
    Game-style pieces (.mc-panel, .mc-slot, .mc-tip, ...): see the native layer below. */
 :root {
   /* colour (= demo/ui.css) */
@@ -92,6 +92,8 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .panel { background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--s4);
   display: flex; flex-direction: column; gap: var(--s3); min-width: 0; }
 .panel + .panel { margin-top: var(--s4); }
+/* A closed <dialog class="panel"> must stay hidden: .panel's display would otherwise override the browser's own hiding. */
+dialog.panel:not([open]) { display: none; }
 
 /* ---- buttons and fields (= demo/ui.css) ---- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); flex: none;
@@ -116,36 +118,50 @@ kbd, .tag { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var
 .field input, .field select { flex: 1; min-width: 0; height: 100%; padding: 0; background: none; border: 0; outline: none; }
 .burger { width: 14px; height: 10px; flex: none; background: linear-gradient(currentColor 0 2px, transparent 2px 4px, currentColor 4px 6px, transparent 6px 8px, currentColor 8px 10px); }
 
-/* ---- top bar (src/layouts/Site.astro) ---- */
-.site-bar { position: sticky; top: 0; z-index: 20; height: var(--bar-h); flex: none; border-width: 0 0 1px; border-radius: 0; }
-.site-bar .wrap { height: 100%; display: flex; align-items: center; gap: var(--s2); }
-.site-brand { display: flex; align-items: center; gap: var(--s2); height: var(--h); padding: 0 var(--s2) 0 var(--s1); margin-left: calc(-1 * var(--s1));
-  color: var(--text-strong); text-decoration: none; border-radius: var(--radius); white-space: nowrap; }
-.site-brand:hover, .site-brand[aria-expanded="true"] { background: var(--surface-hover); }
-/* the brand is the tools menu's button (src/components/ToolsMenu.astro), as in the Explorer: a caret says it opens */
-button.site-brand { border: 0; background: none; font: inherit; cursor: pointer; }
-.site-brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
-.site-brand:hover .caret, .site-brand[aria-expanded="true"] .caret { border-color: var(--text); }
-.wordmark { display: inline-flex; align-items: center; }
-.wordmark canvas { display: block; flex: none; }
-.wordmark .txt { font-weight: 700; }   /* until the pixel font is drawn, and without JavaScript */
-.wordmark.drawn .txt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.site-bar .here { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .page-head h1 > .icon { display: inline-block; width: 32px; height: 32px; vertical-align: -5px; margin-right: var(--s3); }
-.site-bar .here .icon { display: inline-block; vertical-align: -3px; margin-right: var(--s2); }
-.site-bar .here::before { content: "/"; margin-right: var(--s2); color: var(--border-strong); }
-@media (max-width: 479px) { .site-bar .here { display: none; } }
 
-/* the tools menu's styles are in src/components/ToolsMenu.astro (the Explorer uses it too) */
+/* the top bar's styles are in src/components/SiteBar.astro, the wordmark's in Wordmark.astro and the tools menu's in
+   ToolsMenu.astro: the Explorer, which has demo/ui.css rather than this file, uses all three */
 
-/* ---- footer (src/layouts/Site.astro) ---- */
-.site-foot { flex: none; margin-top: var(--s12); padding: var(--s6) 0 calc(var(--s6) + env(safe-area-inset-bottom)); border-top: 1px solid var(--border);
+/* ---- footer (src/components/SiteFooter.astro): a site map; on a phone each column is an Accordion folded to one line ---- */
+.site-foot { flex: none; margin-top: var(--s12); border-top: 1px solid var(--border);
   background: var(--sunken); color: var(--text-muted); font-size: var(--fs-meta); line-height: var(--lh-meta); }
-.site-foot .wrap { display: flex; flex-direction: column; gap: var(--s3); }
-.site-foot .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
-.site-foot nav { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); }
-.site-foot a { color: var(--text-muted); }
-.site-foot a:hover { color: var(--text-strong); }
+.nf-top { display: grid; gap: var(--s6); grid-template-columns: minmax(0, 1fr); padding: var(--s8) 0 var(--s6); }
+@media (min-width: 900px) { .nf-top { grid-template-columns: 260px minmax(0, 1fr); } }
+.nf-brand { display: flex; flex-direction: column; gap: var(--s3); align-items: flex-start; }
+.nf-logo { display: flex; align-items: center; gap: var(--s2); }
+/* the latest release: plain text like the lines around it (no box), its first line with the green dot, the title under it */
+.nf-ver { display: flex; flex-direction: column; }
+.nf-ver-top { display: flex; align-items: center; gap: var(--s2); color: var(--text-strong); font-weight: 600; }
+.nf-ver-title { color: var(--text-muted); }
+.nf-ver:hover .nf-ver-top, .nf-ver:hover .nf-ver-title { color: var(--text-strong); text-decoration: underline; }
+.nf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-hover); flex: none; }
+.nf-cols { display: grid; gap: var(--s4); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 600px) { .nf-cols { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .nf-cols { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+/* a column: the Accordion without its panel; wider than a phone, its title is a plain heading (no caret, always open) */
+.acc.nf-col { padding: 0; gap: 0; background: none; border: 0; border-radius: 0; }
+.panel.nf-col + .panel.nf-col { margin-top: 0; }
+.acc.nf-col > summary { cursor: default; margin-bottom: var(--s2); }
+.acc.nf-col > summary::before { display: none; }
+.acc.nf-col .acc-title { color: var(--text-strong); font-size: var(--fs-meta); line-height: var(--lh-meta); font-weight: 600; }
+html.mc-font .acc.nf-col .acc-title { font-family: inherit; font-size: var(--fs-meta); font-weight: 600; text-shadow: none; }
+.nf-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.site-foot a { color: var(--text-muted); text-decoration: none; }
+.site-foot a:hover { color: var(--text-strong); text-decoration: underline; }
+.site-foot .nf-logo, .site-foot .nf-logo:hover { color: var(--text-strong); text-decoration: none; }
+@media (max-width: 599px) {
+  .nf-cols { gap: 0; }
+  .acc.nf-col { border-top: 1px solid var(--border); }
+  .acc.nf-col > summary { cursor: pointer; flex-wrap: nowrap; justify-content: space-between; align-items: center; min-height: 44px; margin: 0; }
+  .acc.nf-col > summary::after { content: ""; width: 6px; height: 6px; flex: none; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .acc.nf-col[open] > summary::after { transform: rotate(-135deg); }
+  .nf-col ul { padding-bottom: var(--s3); }
+  .nf-col a { display: block; padding: 6px 0; }
+}
+.nf-legal { border-top: 1px solid var(--border); padding: var(--s4) 0 calc(var(--s4) + env(safe-area-inset-bottom)); }
+.nf-legal .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s2); }
+.nf-legal .disclaimer { color: var(--text); font-weight: 600; letter-spacing: 0.02em; }
 
 /* ---- cards (the landing page's tool grid; tool pages may reuse them) ---- */
 .grid { display: grid; grid-template-columns: 1fr; gap: var(--s2); }
@@ -168,19 +184,132 @@ a.card:hover .name { color: var(--focus); }
 .card .icon { box-sizing: content-box; padding: 2px; margin-top: 0; background: #1a1d22; border: 2px solid; border-color: #07080a #4a515c #4a515c #07080a; }
 .card.soon .icon { border-style: solid; }
 
-/* ---- help below a tool (src/components/ToolHelp.astro): how to use it, questions, related tools ---- */
-.tool-help { margin-top: var(--s8); display: flex; flex-direction: column; gap: var(--s4); }
-.tool-help .panel + .panel { margin-top: 0; }
+/* ---- help below a tool (src/components/ToolHelp.astro): one "How it works" fold (Accordion.astro) holding the page's own
+   notes, how to use it, the questions (each its own fold) and related tools ---- */
+.tool-help { margin-top: var(--s8); }
+/* a <details> lays its body out in one box of its own, so the body's parts are spaced by .th-body, not the panel's gap */
+.th-body { display: flex; flex-direction: column; gap: var(--s6); }
+.th-about { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about > div { display: flex; flex-direction: column; gap: var(--s3); }
+.th-about h4 { margin: var(--s2) 0 0; color: var(--text-strong); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
 .th-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-items: start; }
 @media (min-width: 900px) { .th-cols { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); } }
 .th-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--s2); color: var(--text-muted); }
 .th-steps li::marker { color: var(--text-strong); font-weight: 600; }
-.th-faq { margin: 0; max-width: 75ch; }
-.th-faq dt { color: var(--text-strong); font-weight: 600; }
-.th-faq dt + dd { margin: var(--s1) 0 0; color: var(--text-muted); }
-.th-faq dd + dt { margin-top: var(--s3); }
+/* a question: a small sunken fold, "+" closed and "−" open, its answer under it */
+.th-faq { display: flex; flex-direction: column; gap: var(--s1); }
+.th-faq .panel + .panel { margin-top: 0; }
+.acc.th-q { padding: 0; gap: 0; background: var(--sunken); }
+.acc.th-q > summary { flex-wrap: nowrap; padding: var(--s2) var(--s3); }
+.acc.th-q > summary::before { content: "+"; width: auto; height: auto; border: 0; transform: none; margin: 0; align-self: baseline; color: var(--text-muted); font-family: var(--mono); }
+.acc.th-q[open] > summary::before { content: "−"; transform: none; }
+.acc.th-q .acc-title { font-size: var(--fs-body); line-height: var(--lh-body); }
+html.mc-font .acc.th-q .acc-title { font-family: inherit; font-weight: 600; font-size: var(--fs-body); text-shadow: none; }
+.acc.th-q > p { padding: 0 var(--s3) var(--s3) calc(var(--s3) + 1.2em); color: var(--text-muted); }
 .th-related { display: flex; flex-direction: column; gap: var(--s2); }
 @media (min-width: 900px) { .th-related .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+
+/* ---- shared interface pieces (the seed finder's look, #103/#104); each component file says how to use it ----
+     .mode-tabs   ModeTabs.astro: big tabs for a page's modes, each with a line on what it's for
+     .acc         Accordion.astro: a panel folded to one line (naming the current choice) that opens into cards or a body;
+                  .acc-quiet, the small muted "more" line for long notes
+     .chain       Steps.astro: a chain of step cards (.step-card, headed by a sentence) on a numbered line from a start
+     .progress    Progress.astro: one boss bar for a whole job, a chunk per step, the step named above and the steps under it
+     .combo       src/lib/combo.ts: a searchable dropdown (combobox and listbox) in a .field, for one of many options, grouped */
+
+/* searchable dropdown (.combo, src/lib/combo.ts): in src/styles/combo.css, shared with the Explorer's page */
+
+/* mode tabs: two (or more) big tabs, the open one in the accent colour, joined to what's below */
+.mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-bottom: var(--s2); }
+.mode-tab { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--s3) var(--s4); text-align: left; cursor: pointer;
+  color: var(--text-muted); background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 -3px 0 transparent; }
+.mode-tab:hover { color: var(--text); background: var(--surface-raised); border-color: var(--border-strong); }
+.mode-tab[aria-selected="true"] { color: var(--text); background: var(--surface-raised); border-color: var(--accent); box-shadow: inset 0 -3px 0 var(--accent); }
+.mt-name { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
+.mode-tab[aria-selected="false"] .mt-name { color: var(--text); }
+.mt-what { font-size: var(--fs-meta); line-height: var(--lh-meta); }
+html.mc-font .mt-name { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+
+/* accordion: one line (a caret, the title and the current choice) until opened; a choice's cards as on the landing page,
+   each with what it does */
+.acc > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s2); cursor: pointer; list-style: none; }
+.acc > summary::-webkit-details-marker { display: none; }
+.acc > summary::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); margin-right: var(--s1); }
+.acc[open] > summary::before { transform: rotate(45deg) translate(-2px, -1px); }
+.acc .acc-title { color: var(--text-strong); font-weight: 600; font-size: var(--fs-title); line-height: var(--lh-title); }
+html.mc-font .acc .acc-title { font-family: var(--mc-font); font-weight: 400; font-synthesis: none; font-size: 16px; text-shadow: 2px 2px 0 #3f3f3f; }
+.acc:not([open]) { gap: 0; }
+.acc-list { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 560px) { .acc-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.acc-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--h); min-width: 0; padding: var(--s2) var(--s3);
+  font: inherit; text-align: left; color: var(--text-strong); font-weight: 600; cursor: pointer;
+  background: var(--surface-solid); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: inset 0 1px 0 var(--highlight); }
+.acc-card:hover { background: var(--surface-raised); border-color: var(--border-strong); color: var(--focus); }
+.acc-card .acc-blurb { color: var(--text-muted); font-weight: 400; font-size: var(--fs-meta); line-height: var(--lh-meta);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.acc-card[aria-current="true"] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.acc-quiet > summary { cursor: pointer; color: var(--text-muted); font-size: var(--fs-meta); width: fit-content; }
+.acc-quiet > summary:hover { color: var(--text); }
+.acc-quiet[open] > summary { margin-bottom: var(--s2); }
+/* on paper, every accordion's body shows, open or not (browsers without ::details-content print the line only) */
+@media print { details.acc::details-content, details.acc-quiet::details-content { content-visibility: visible; } }
+
+/* steps: a line down the left from the start through every step, a numbered node on it; each step a card headed by a
+   sentence, opened to edit it */
+.chain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.chain > li { position: relative; padding-left: 34px; }
+.chain > li::before { content: ""; position: absolute; left: 11px; top: 0; bottom: calc(-1 * var(--s2)); width: 2px; background: var(--border-strong); }
+.chain-steps > li:last-child::before { bottom: auto; height: 22px; }
+.chain .chain-node { position: absolute; left: 0; top: 6px; width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center;
+  font-size: var(--fs-meta); font-weight: 600; color: var(--text-strong); background: var(--accent); border: 2px solid var(--bg); z-index: 1; }
+.chain-start .chain-node { background: var(--surface-raised); border-color: var(--border-strong); }
+.chain-start .chain-node::after { content: ""; width: 8px; height: 8px; border-radius: 4px; background: var(--focus); }
+.chain-start { padding-top: 2px; }
+.step-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-solid); }
+.step-card > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--s2); padding: var(--s2) var(--s3); cursor: pointer; list-style: none; }
+.step-card > summary::-webkit-details-marker { display: none; }
+.step-card > summary:hover { background: var(--surface-raised); }
+.step-card > summary .step-what { flex: 1 1 200px; min-width: 0; color: var(--text); }
+.step-card > summary .step-edit { color: var(--text-muted); font-size: var(--fs-meta); }
+.step-card[open] > summary .step-edit { visibility: hidden; }
+.step-card .step-body { display: grid; gap: var(--s2); grid-template-columns: minmax(0, 1fr); padding: 0 var(--s3) var(--s3); }
+@media (min-width: 560px) { .step-card .step-body { grid-template-columns: repeat(2, minmax(0, 1fr)); } .step-card .full { grid-column: 1 / -1; } }
+.step-card .note.warn { color: var(--warn); }   /* a chest step after a structure whose chests can never hold its item */
+.step-card .step-tools { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+
+/* progress: one boss bar for a whole job (Progress.astro, src/lib/progress.ts). The bar is 10 px tall in a 2 px black frame,
+   one chunk per step with 2 px of black between them; a chunk is its colour's dim tone until filled (a 2 px highlight over the
+   colour). The current step's name is centred above in the pixel font; the names row sits 4 px under the bar, each name at
+   its chunk's left edge (the same flex shares and 2 px gaps, padded by the frame's 2 px). Text colours keep 4.5:1 on the
+   panels. The status text shows under it (a note while working, the message when idle) */
+.progress { display: flex; flex-direction: column; gap: var(--s1); min-width: 0; }
+.pg-job { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pg-job[hidden], .pg-steps[hidden] { display: none; }
+.pg-title { margin: 0; text-align: center; color: #fff; text-shadow: 2px 2px 0 #3f3f3f; font: 600 var(--fs-body) / 20px var(--mc-font);
+  overflow-wrap: anywhere; }
+html.mc-font .pg-title { font-size: 16px; font-weight: 400; font-synthesis: none; }
+.pg-bar { display: flex; gap: 2px; height: 10px; border: 2px solid #000; background: #000; min-width: 0; }
+.pg-seg { display: block; flex-basis: 0; min-width: 0; background: var(--dim); position: relative; overflow: hidden; }
+.pg-seg > i { display: block; height: 100%; width: 0; background: linear-gradient(var(--hi) 0 2px, var(--c) 2px); }
+.pg-seg.slide > i { position: absolute; top: 0; bottom: 0; left: -30%; width: 30%; animation: pg-slide 1.4s steps(40) infinite; }
+@keyframes pg-slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .pg-seg.slide > i { animation: none; left: 0; width: 50%; } }
+.pg-steps { list-style: none; margin: -2px 0 0; padding: 0 2px; display: flex; gap: 2px; font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.pg-steps li { flex-basis: 0; min-width: 0; overflow: hidden; color: #80868f; overflow-wrap: normal; }
+.pg-steps li.done { color: #c8ccd2; }
+.pg-steps li.now { color: var(--hi); }
+/* the boss bar's colours: --hi (highlight, and the current step's name), --c (the fill), --dim (still to come) */
+.pg-pink { --hi: #ff9ce0; --c: #ec00b8; --dim: #4a1636; }
+.pg-blue { --hi: #9ce6ff; --c: #00b7ec; --dim: #0b3442; }
+.pg-red { --hi: #ffa89c; --c: #ec3a1a; --dim: #4a1810; }
+.pg-green { --hi: #8aff8a; --c: #1fc41f; --dim: #103a10; }
+.pg-yellow { --hi: #fffa8a; --c: #e2e600; --dim: #3c3d08; }
+.pg-purple { --hi: #d6a8ff; --c: #8a2cec; --dim: #2e1650; }
+.pg-white { --hi: #ffffff; --c: #d8dbe0; --dim: #3a3e45; }
+.progress-text { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.progress-text:empty { display: none; }
+.progress-text.warn { color: var(--warn); }
+.progress.working .progress-text { text-align: center; }
 
 /* ---- the native layer (src/lib/native.ts) ----
    Sizes are whole game pixels: --px CSS px per game pixel (2, as GUI scale 2), so sprites and the 8 px font stay crisp.
@@ -280,14 +409,6 @@ html.mc-font .mc-cost.too { text-shadow: 2px 2px 0 var(--mc-too-shadow); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 .brand-mark { image-rendering: pixelated; flex: none; }
 
-/* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
-.tipjar svg { width: 16px; height: 16px; display: block; }
 /* a recent release's tag on a tool card (src/data/releases.ts) */
 .tag.new { color: var(--text-strong); background: #388539; border-color: #388539; }   /* the darker green: white text on it passes contrast */
 
-/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
-.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
-.wn-btn .wn-star { color: #ffd84a; }
-.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
-html.wn-unseen .wn-badge { display: inline-block; }
-@media (max-width: 640px) { .wn-btn .wn-txt { display: none; } }

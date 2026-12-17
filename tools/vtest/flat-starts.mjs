@@ -1,4 +1,4 @@
-// FLAT=1 node flat-starts.mjs [seed] [r] — a Superflat world's structure starts within r chunks of the origin (port), and
+// FLAT=1 (or FLAT_STRING=…, loader.mjs) node flat-starts.mjs [seed] [r] — a Superflat world's structure starts within r chunks of the origin (port), and
 // its stronghold rings: where to point a reference world (refgen-features.mjs with LEVEL_TYPE=flat) and locate-ref.mjs.
 import { createChunkGenerator } from '../../demo/vanilla/chunkgen.js';
 import { createStructureGenerator } from '../../demo/vanilla/structures/index.js';

@@ -6,7 +6,7 @@
 // biomes, and the blocks the trees write go into a sparse map (so trees still see each other, as in the game). The trees come
 // out where the exact chunks will have them, in their real shapes (oaks, fancy oaks, birches, spruces and pines, dark oaks,
 // jungle giants, acacias, cherries, mangroves, pale oaks…), give or take a block or two of ground height. Then every LOD voxel
-// a tree reaches takes its most common wood or leaves (Voxy's mipper keeps the most opaque child: any leaf fills a voxel).
+// a tree reaches takes its most common wood or leaves (a coarser voxel keeps its most opaque child: any leaf fills a voxel).
 //
 // Per chunk this costs about as much as the trees have blocks, so only the finer levels run it (lod-voxel.js); coarser levels
 // use the biome's canopy as the top block.

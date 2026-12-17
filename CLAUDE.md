@@ -7,7 +7,7 @@ Guidance for AI coding agents (and humans) working on this repository. Read it b
 Seedcraft ([seedcraft.app](https://seedcraft.app/), [github.com/mrdarrengriffin/seedcraft](https://github.com/mrdarrengriffin/seedcraft))
 is a free, open-source, unofficial toolkit for Minecraft: Java Edition: 19 tools for seeds, worlds, players and servers. It is
 an Astro static site on Cloudflare Workers static assets, plus one small Worker for `/api/*`. Its core is the **Explorer**
-(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`), checked block by block against
+(`/explorer/`): an exact JavaScript port of the 26.3 and 26.4 world generator (`demo/vanilla/`; 1.20 to 26.2 too, `demo/vanilla/legacy/`), checked block by block against
 the official server, with a WebGL2 renderer and module workers (`demo/`). Several other tools (seed finder, structure finders,
 spawn, loot, seed cracker, schematic viewer) reuse the same engine. Game data is read from Mojang's jar **in the visitor's
 browser**; nothing of Mojang's is stored or hosted by the project.
@@ -83,9 +83,9 @@ flowchart LR
 | Game data | `jar.js`, `assets.js`, `entities.js`, `gui-assets.js`, `pixelfont.js`, `fallback.js` | `jar.js` range-reads only the entries it needs (worldgen data first, ~0.4 MB, so the map starts early). Cached in IndexedDB `voxel-demo-gamefiles` under keys ending `:v${CACHE_VERSION}`. Without data, `fallback.js` gives a procedural stand-in world. |
 | Worker pool | `main.js` (pool, scheduler), `worker.js`, `world.js` (`runJob`, mesher, approximate generator) | Jobs: gen, mesh, relight, map tiles, LOD. Cancellable via a shared `Int32Array` epoch when cross-origin isolated. |
 | Conductor | `conductor.js` | Main thread keeps proto-chunk records and lends the 3×3 around a decoration to an idle worker (buffers transferred). Each proto chunk and decoration runs once. |
-| Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data. Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
+| Exact generator | `exact.js` (`ExactWorld`), `demo/vanilla/` | `vanilla/version.js` detects 26.3 vs 26.4 from the data, and an older release (1.20 to 26.2, `legacy/`) by its worldgen data's fingerprint (`EXACT_LEGACY_VERSIONS`). Data it can't generate gets the approximate generator, with a status line; the page never mixes the two (`main.js` `checkGenerator`). |
 | Meshing and rendering | `world.js` `meshChunk`, `main.js` WebGL section | One quad = 12 bytes in an RGB32UI texture, expanded in the vertex shader. |
-| Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Voxy-style voxels of real block states, from final density at noise-cell corners. |
+| Far view (LOD) | `lod-voxel.js` (workers), `lod-view.js` (quadtree, GPU), `lod-trees.js` | Coarse voxels of real block states (one state per voxel), from final density at noise-cell corners. |
 | Map and finder | `main.js`, `finder.js`, `finder-job.js`, `vanilla/structures/locate.js`, `vanilla/biome-locate.js` | Structure icons, `/locate`, biome finder. |
 | Service worker | `public/sw.js`, registered by `demo/app.js` and `Site.astro` | App shell, one **generation** per deploy (see Hard rules): each page load asks for `/build.json` (a hash of the build, `integrations/build-id.mjs`) uncached; a new id means that load gets the new deploy from the network. Skips `/api/`, Range requests and `/_blob/`. Locally only with `#sw`; `#nosw` unregisters it. |
 
@@ -105,6 +105,30 @@ IndexedDB `seedcraft-game-icons` (`game-icons.js`).
   `finder/[structure].astro` makes one page per structure from `src/data/structures.ts`.
 - Page logic lives in `src/lib/*.ts`. Engine-backed tools talk to `demo/*-api.js` modules: `finder-api.js`, `spawn-api.js`,
   `loot-api.js`, `schematic-view.js`, and the seed finder's `demo/seedfinder/`.
+- **Shared interface pieces.** Build tool interfaces from `src/styles/site.css`'s building blocks and these components (the
+  seed finder's look; each file's top comment says how to use it; their CSS is in `site.css`, never page-local):
+  - `ModeTabs.astro` (+ `src/lib/mode-tabs.ts`): a page's modes as big tabs, each with a one-line description; arrow keys,
+    Home and End; `role="tablist"`/`tab`/`tabpanel`; the page keeps the mode in its link.
+  - `Accordion.astro` (+ `src/lib/accordion.ts`): a panel folded to one line. With `choices`, the line names the current
+    choice (", changed" once edited) and opens into described cards (presets); without, a foldable section ("How it works",
+    a settings group; `level` makes its title a heading), closed by default, a `<details>` (keyboard, screen readers and
+    Ctrl+F work; printing shows the body); `quiet` for long small print folded under a muted line.
+  - `Steps.astro` (+ `src/lib/steps.ts`): a chain of steps on a numbered line from a start, each a card headed by a plain
+    sentence that opens to edit it, with add and remove; `drawSteps()` keeps the focus through a redraw.
+  - `Progress.astro` (+ `src/lib/progress.ts`): one game-style bar (a boss bar) per job that never starts over: a coloured
+    chunk per step (the boss bar's colours), each as wide as the step's usual time (`ms`, measured), steps to come dim. The
+    current step's name and counts are centred above it in the pixel font, the steps' names in a row under it. `start(steps)`,
+    `at(step, title, done, total)` (fills from real counts; a step without counts fills at its usual pace and never ends on
+    its own), `loading(step, message)` (a game-data loader's MB), `note()`, `idle(text)`. One step: the full width, no names,
+    the percentage in the title; `busy(title)` for work that can't know its length (a sliding chunk, still under reduced
+    motion). Leave out steps already done (cached data). `role="progressbar"` with `aria-valuetext`; `createProgress()` for
+    markup a page draws.
+  - `src/lib/combo.ts` `combo()`: a searchable dropdown for one of many options (more than a dozen) in a form a script builds:
+    a `.field` showing the choice and its icon; a click, tap, ↓ or typing opens its list (grouped, icons, narrowed as you
+    type), ↑/↓/Home/End move, Enter picks, Escape closes; a WAI-ARIA 1.2 combobox with a listbox, as the top bar's search
+    (`HeaderSearch.astro`). Short lists stay a plain `<select>`. `multi: true` picks several (removable chips over the field,
+    the list stays open, `pattern()` can offer what was typed, e.g. a wildcard). Its CSS is `src/styles/combo.css` (imported
+    by `Site.astro`, and by the Explorer's page, which hands `combo` to `demo/ui.js` as `globalThis.__siteUi`).
 
 ### Cloudflare Worker (`worker/`)
 
@@ -160,6 +184,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
 - **Commits:** subject `Area: what changed, in plain words` (e.g. `Seed finder: …`, `Exact 3D: …`, `Worker: …`), then a body
   that says why, wrapped near 120 columns, ending with the `Co-Authored-By:` trailer the session asks for. One logical change
   per commit.
+- **Issue labels:** a type (`bug`, `accuracy`, `feature`, `idea`, `docs`, `housekeeping`), an `area: …`, and while open a
+  status (`needs info`, `planned`, `in progress`, `blocked`, `won't do`). Label issues you open the same way.
 - **`main` auto-deploys to seedcraft.app** (Workers Builds: `npm run build`, then `npx wrangler deploy`). Push to `main` only
   verified work. Work on a branch or worktree; merge when it's checked.
 - **Branch previews.** Every other branch pushed to GitHub is built and deployed by Workers Builds to its own preview URL
@@ -175,7 +201,8 @@ targets are refused. Textures are never fetched or proxied by the Worker.
   `gh release create <version> --target main --title "<title>" --notes "$(node tools/release-notes.mjs <version>)"`.
 - **Keep screenshots current. Every change that alters what a page looks like must also update the pictures that show it,
   in the same branch, before it merges.** Check each one and retake any that no longer match:
-  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid;
+  - `docs/*.webp`: README hero, 2D map, caves, phone and tool grid (the hero, caves and tool grid made by
+    `node tools/readme-shots.mjs [hero caves tools]`, with `python serve.py 8770 --prod` running; heavy; the 3D views in a fixed decoration order, so their blocks come out the same every run);
   - `public/hero.webp`: the landing page background;
   - `public/explorer-map.webp`: the landing page's map preview;
   - `public/og.jpg`: the social card (the landing page and pages without their own);
@@ -201,12 +228,26 @@ targets are refused. Textures are never fetched or proxied by the Worker.
     never kill the user's own Chrome.
   - Use a port other than 8765 for your own servers (the user's own `serve.py` often runs there).
 
+## Starting a Seedcraft session
+
+Several Claude Code sessions (and their background agents) can work on Seedcraft at once, one topic each:
+
+- Start in the repo, in a worktree of its own, named for the topic: `claude -w seed-cracker -n "Seedcraft: seed cracker"`
+  (from the repo's folder). `claude -w #<n>` opens a worktree on **pull request** #<n>'s branch (not an issue).
+  Worktrees live in `.claude/worktrees/` (gitignored). Work on a branch there and open a PR; never on `main`.
+- Pick a port for your own servers that no one else is using (never 8765, and never 8790: the owner's soundboard).
+- One heavy process at a time (the Java server, headless Chrome): the shared lock folder (`%TEMP%/seedcraft-heavy.lock`,
+  taken with an atomic `mkdir`, removed when done). If another session holds it, ask it (sessions on this PC can message
+  each other); a short run alongside is often fine on this PC.
+- One session acts as the coordinator (issues, reviews, merges, releases); topic sessions hand their PRs to it or to the owner.
+
 ## Adding a tool page (brief)
 
 1. Add or find the entry in `src/data/tools.ts` with `live: false`.
 2. Copy `src/pages/_template.astro` to `src/pages/<slug>/index.astro`; its comments are the checklist.
 3. Build it, keeping state in the URL hash; check it at 360 px.
-4. Set `live: true`; run `npm run icons` if you added an `item`.
+4. Set `live: true`; run `npm run icons` if you added an `item`. Add the tool to `.github/issue-areas.json` and the issue
+   forms' "Which tool?" dropdowns (`npm test` checks).
 5. `npm run build`, browser check; make its social card (`SHOTS` in `tools/og-cards.mjs`, then `node tools/og-cards.mjs <slug>`).
 6. Commit page + registry + card (+ `_redirects` rule) together.
 
@@ -216,12 +257,12 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 | Area | State |
 |---|---|
-| Seed finder / speedrun spawn | Exact to the spawn **chunk** only (the game's spawn chunk; the exact block needs full decoration, done afterwards on the speedrun page). |
-| Decoration order | Where neighbouring chunks' decorations meet (jungle canopies, dripstone clusters, sculk patches, Nether fungi), the game's result depends on which chunk was decorated first, which its threads decide; the port's tree, dripstone and sculk code match the game's own exactly (NOTES.md "Determinism", "Jungles: decoration order"). Full pipeline in such areas: 99.0–99.9%. |
-| Loot | Abandoned-camp containers are approximate (their secret chest isn't placed yet, which shifts the seeds); stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. The scan is slow: about 30 s for 512 × 512 blocks. |
-| Player / skin | The default-skin formula (`src/lib/game-skins.ts`, `floorMod(uuid.hashCode(), 18)`) isn't verified against the game. |
+| Seed finder / speedrun spawn | Conditions measured from spawn are checked from the exact spawn block (`demo/seedfinder/exact-spawn.js`, after a first pass over the spawn chunk). A seed whose spawn chunk is all water (the game moves the spawn to another chunk) can be missed, never wrongly shown. Queries with nothing measured from spawn report the spawn chunk only. |
+| Decoration order | Where neighbouring chunks' decorations meet (jungle canopies, dripstone clusters, sculk patches, Nether fungi), the game's result depends on which chunk was decorated first, which its threads decide; the port's tree, dripstone and sculk code match the game's own exactly (NOTES.md "Determinism", "Jungles: decoration order"). Full pipeline in such areas: 99.0–99.9%. The 1.20 server decorates in a different order from 1.21's (close to symmetric rather than request order), so 1.20's determinism sets are lower (99.86–99.89%, against about 99.96% for 1.21.x) although its generator matches. Counting only blocks the port gets the same in two decoration orders (`feature-diff.mjs --stable`): 99.966–99.978%, against 99.989% for 1.21.1 (NOTES.md "1.20.x"). |
+| Loot | Stronghold library chests (and other chests next to cross-chunk features) depend on the server's chunk order, so both outcomes are shown. An area is decorated in blocks of 8 × 8 chunks shared out between up to 6 workers (desktop: ~4–5 s for 512 × 512, ~10 s for 1,024 × 1,024); a block decorates on its own world, so chests at block borders are checked against their own block only. |
 | Speed | The noise core in WebAssembly (beyond today's `perlin.wat` octave kernel) is the next generator speed step; 3D far-view (LOD) performance needs work. |
-| World types | Large Biomes, Amplified, Single Biome and Superflat (`#type=`, `&biome=`, `&preset=` or `&layers=`; exact.js `packLoader`, `vanilla/flat.js`): checked against server worlds of those types (NOTES.md "World types"). A superflat world's spawn isn't worked out; the Seed finder doesn't search Superflat. |
+| World types | Large Biomes, Amplified, Single Biome and Superflat (`#type=`, `&biome=`, `&preset=` or `&layers=`; exact.js `packLoader`, `vanilla/flat.js`; the game's Superflat strings both ways, `flat-string.js`): checked against server worlds of those types (NOTES.md "World types"). A superflat world's spawn isn't worked out; the Seed finder doesn't search Superflat. |
+| Older versions | Every release from 1.20 to 26.4 is exact (`src/data/versions.ts`); earlier ones get the stand-in world. The loot tool (and Search my seed's chest step) works from 1.21 only: before, enchantments were the game's code rather than its data. Structures that came later (trial chambers before 1.21, abandoned camps before 26.3) aren't in older versions' data; the structure finders say so. |
 | Not generated | Post-generation ticks (fluid flow, leaf distances, random-tick ice/snow), light-dependent survival, the dragon fight's exit portal. |
 
 ## Where to find things
@@ -230,15 +271,16 @@ Full steps: [CONTRIBUTING.md](CONTRIBUTING.md).
 |---|---|
 | `src/data/tools.ts` | The tool registry, `DISCLAIMER`, `SITE`, `REPO` |
 | `src/pages/<slug>/index.astro` | One page per tool; `_template.astro` is the starting point |
-| `src/layouts/Site.astro` | Shared head, top bar, footer |
-| `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…) |
+| `src/layouts/Site.astro` | Shared head, top bar (`src/components/SiteBar.astro`, which the Explorer shares), footer |
+| `src/styles/site.css` | Tokens and building blocks (`.panel`, `.btn`, `.field`…), and the shared components' CSS |
+| `src/components/ModeTabs.astro`, `Accordion.astro`, `Steps.astro`, `Progress.astro`, `src/lib/combo.ts` | Shared interface pieces: mode tabs, accordion (presets, folded sections), step chain, progress bar, searchable dropdown |
 | `src/lib/` | Page logic (`engine.ts` loads `/demo/` modules; `search.ts`, `enchant.ts`, `cracker/`…) |
 | `demo/app.js`, `demo/ui.js`, `demo/main.js` | Explorer entry, interface, scheduler + renderer |
 | `demo/jar.js`, `demo/assets.js` | Game data from the jar; compiling it for the GPU and workers |
 | `demo/exact.js`, `demo/conductor.js`, `demo/worker.js`, `demo/world.js` | Exact world in workers, job store, worker entry, mesher |
 | `demo/chunk-cache.js`, `demo/code-fp.js` | IndexedDB cache, generator code fingerprint |
 | `demo/lod-voxel.js`, `demo/lod-view.js`, `demo/lod-trees.js` | Far view |
-| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`) |
+| `demo/vanilla/` | The 26.3 / 26.4 world generator port (`version.js`, `chunkgen.js`, `density.js`, `noise.js`, `features/`, `structures/`); `legacy/`: the generator before 26.3 (every release from 1.20 to 26.2, #77; the list of exact versions for the site's tools is `src/data/versions.ts`; `tools/version-facts.mjs` sets a version up) |
 | `demo/*-api.js`, `*-worker.js` | Engine entry points for other tools (finder, spawn, loot, schematic) |
 | `demo/seedfinder/` | Seed finder query, search, 48-bit RNG, spawn |
 | `demo/game-icons.js`, `demo/icon-index.js` | Game icons read from Mojang at run time; generated offsets |

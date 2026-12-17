@@ -1,15 +1,20 @@
-// ui.js — the interface: an ordinary map app (top bar, collapsible side panel, map controls) drawn with the game's widgets.
+// ui.js — the interface: an ordinary map app (collapsible side panel, map controls; the site's top bar is the page's own) drawn with the game's widgets.
 // Buttons, sliders, checkboxes, text fields, tooltips and panels use the game's GUI sprites and font when the visitor's game
 // data is loaded (gui-assets.js), and CSS look-alikes otherwise. It builds the DOM before main.js starts (main.js looks its
 // controls up by id) and talks to the explorer through globalThis.__app and the 'app-gamedata' / 'app-say' events.
 import {NAME, VERSION, REPO, COFFEE} from './brand.js';
-import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon} from './gui-assets.js';
+import {applyGameGui, gameIcons, loadFallbackFont, drawnIcon, cachedIcon, earlyGameFont, keepIcons} from './gui-assets.js';
 import {initAttach} from './attach.js';
 import {parseSeed} from './seed.js';
 import {houseLoader, setHouseFiles} from './house-loader.js';
 import {track} from './track.js';
+import {parseFlatString, flatString, flatLinkSettings, OTHER_BIOMES} from './flat-string.js';
+import {flatParams, flatSpecOf} from './exact.js';
+import {xrayAllowedOn} from './world.js';
 
 const app = () => globalThis.__app;
+// x-ray is never offered on a live server's world (world.js xrayAllowedOn: the Server map): no controls, no shortcut
+const XRAY_OK = xrayAllowedOn(document);
 // Superflat's layer choices (#preset): the world type's own (''), then the game's flat_level_generator_presets the Explorer can
 // make (not The Void: its biome isn't one of the overworld's)
 const FLAT_PRESETS = [['', 'Default'], ['classic_flat', 'Classic Flat'], ['tunnelers_dream', 'Tunnelers’ Dream'], ['water_world', 'Water World'],
@@ -22,7 +27,7 @@ if (!document.title) document.title = NAME;   // (the site page has its own titl
 
 // ---- markup ------------------------------------------------------------------------------------------------------------
 // One small design system (ui.css): a clean UI font at 12/13/15 px, one control height, one button family. The game's look
-// is the accent: item icons, the wordmark in its bitmap font, and its tooltip.
+// is the accent: item icons, its bitmap font in the F3 overlay, and its tooltip.
 const icon = name => `<img alt="" class="icon" data-icon="${name}">`;
 const check = (id, label, tip = '') => `<label class="check"${tip ? ` data-tip="${esc(tip)}"` : ''}><input type="checkbox" id="${id}"><span class="box" aria-hidden="true"></span><span class="txt">${label}</span></label>`;
 const slider = (id, label, min, max, step, out, value) => `<div class="slider"><div class="srow"><label for="${id}">${label}</label><span class="val">${out}</span></div><input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}"></div>`;
@@ -31,49 +36,51 @@ const select = (id, label, options = '') => `<label class="sel"><span>${label}</
 // the panel sections a recent release changed, tagged "New" until their date
 const RELEASE = (() => { try { return JSON.parse(document.getElementById('release')?.textContent ?? 'null'); } catch { return null; } })();
 const today = new Date().toISOString().slice(0, 10);
-// a release not yet seen on the What's new page: the top bar's "New" badge (src/pages/whats-new marks it seen)
-try { if (RELEASE && localStorage.getItem('seedcraft-seen-release') !== RELEASE.version) document.documentElement.classList.add('wn-unseen'); } catch {}
 const fresh = id => RELEASE?.sections?.[id] && today <= RELEASE.sections[id] ? ' <span class="tag-new">New</span>' : '';
 const section = (id, title, body, open = false) => `<details class="sec" id="sec-${id}"${open ? ' open' : ''}><summary>${title}${fresh(id)}</summary><div class="sec-body">${body}</div></details>`;
 const VIEWS = [['flyout', 'map', 'Map', '2D map of the whole world · 1'], ['flyin', 'spyglass', '3D', 'Zoom into the 3D world · 2'], ['flyMode', 'elytra', 'Fly', 'Free-flying camera · 3 or F']];
 
-document.body.insertAdjacentHTML('afterbegin', `
-<div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas></div>
+// The site's own top bar (src/components/SiteBar.astro, on the Explorer's page) comes first; this markup goes after it, so the
+// keyboard reaches the bar first, as on every other page. (The engine's development page, /demo/, has no bar.)
+const bar = document.querySelector('.site-bar');
+(bar ? bar.insertAdjacentHTML.bind(bar, 'afterend') : document.body.insertAdjacentHTML.bind(document.body, 'afterbegin'))(`
+<div id="view"><canvas id="gl"></canvas><canvas id="map"></canvas><canvas id="icons3d"></canvas></div>
 <div id="fatal" hidden><p>${esc(NAME)} needs WebGL 2, which this browser doesn't offer.</p></div>
 
-<header id="topbar" class="surface chrome">
-  <button class="btn ghost square" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
-  <button class="brand" id="siteBtn" type="button" data-tools-menu aria-haspopup="true" aria-expanded="false" aria-controls="tools-menu" aria-label="${esc(NAME)}: Seedcraft home and all tools" data-tip="All Seedcraft tools"><img alt="" class="icon brand-mark" src="/brand-mark.svg" width="16" height="16"><canvas id="wordmark" role="img" aria-label="${esc(NAME)}" width="0" height="0"></canvas><span class="caret" aria-hidden="true"></span></button>
-  <form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
-  <button class="btn only-wide" id="random" type="button" data-tip="A random seed, as the game picks one">Random</button>
-  <form id="gotoForm" class="field only-wide" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
-  <span class="grow only-wide"></span>
-  ${RELEASE ? `<a class="btn ghost only-wide wn-btn" href="/whats-new/" data-tip="What's new in ${esc(NAME)}"><svg class="wn-star" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.5 9.6 6.4 14.5 8 9.6 9.6 8 14.5 6.4 9.6 1.5 8 6.4 6.4Z" fill="currentColor"/></svg><span class="wn-txt">What's new</span><span class="wn-badge">New</span></a>` : ''}
-  <button class="btn ghost only-wide" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label" id="dataChipTxt">Loading…</span></button>
-  <button class="btn ghost square only-wide" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
-  <button class="btn ghost square only-wide" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
-  ${COFFEE ? `<a class="btn ghost square tipjar" href="${esc(COFFEE)}" target="_blank" rel="noopener" aria-label="Buy me a coffee" data-tip="Buy me a coffee"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5h8.5v4a3 3 0 0 1-3 3H5.5a3 3 0 0 1-3-3z"/><path d="M11 7.5h1.25a1.75 1.75 0 0 1 0 3.5H11"/><path d="M5 1.75c-.5.75.5 1.25 0 2.25M8 1.75c-.5.75.5 1.25 0 2.25"/></svg></a>` : ''}
-  ${REPO ? `<a class="btn ghost square gh" id="repoLink" href="${esc(REPO)}" target="_blank" rel="noopener" aria-label="Source code on GitHub" data-tip="Source code on GitHub"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>` : ''}
-</header>
 <p id="seedHelp" hidden>A number from −9223372036854775808 to 9223372036854775807, or any text (turned into a number the way the game does).</p>
 
+<button class="btn chrome" id="panelBtn" type="button" aria-controls="panel" aria-expanded="true" aria-label="Show or hide the panel (P)" data-tip="Panel · P"><span class="burger" aria-hidden="true"></span></button>
 <aside id="panel" class="surface chrome" aria-label="Controls">
   <div class="peek">
-    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Controls</button>
+    <button class="btn ghost grab" id="sheetBtn" type="button" aria-controls="panel" aria-label="Expand the controls"><span class="handle" aria-hidden="true"></span>Seed and controls</button>
+  </div>
+  <div class="panel-tools" role="group" aria-label="Game data, report and about">
+    <button class="btn ghost" id="dataChip" type="button" data-tip="Game data: where textures, structures and terrain come from">${icon('chest_minecart')}<span class="label"><span class="muted">Game data:</span> <span id="dataChipTxt">Loading…</span></span></button>
+    <button class="btn ghost square" id="reportBtn" type="button" aria-label="Report a problem" data-tip="Report a problem: a screenshot and the details, ready for a GitHub issue"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M3 1h1v14H3zM5 2h7l-1.5 3L12 8H5z"/></svg></button>
+    <button class="btn ghost square" id="aboutBtn" type="button" aria-label="About" data-tip="About, credits and shortcuts">?</button>
+  </div>
+  <div class="seedbox" role="group" aria-label="Seed and position">
+    <div class="row"><form id="seedForm" class="field" autocomplete="off"><label for="seed">Seed</label><input id="seed" type="text" spellcheck="false" aria-describedby="seedHelp"></form>
+      <button class="btn square" id="random" type="button" aria-label="Random seed" data-tip="Random seed\nA random seed, as the game picks one"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="5.5" r="1.2"/><circle cx="10.5" cy="5.5" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="5.5" cy="10.5" r="1.2"/><circle cx="10.5" cy="10.5" r="1.2"/></svg></button></div>
+    <form id="gotoForm" class="field" autocomplete="off"><label for="pos">Go to</label><input id="pos" type="text" spellcheck="false" placeholder="x, z"></form>
   </div>
   ${section('view', 'View', `
     ${select('dimension', 'Dimension', '<option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option>')}
     ${select('worldType', 'World type', '<option value="normal">Default</option><option value="large_biomes">Large Biomes</option><option value="amplified">Amplified</option><option value="single_biome">Single Biome</option><option value="flat">Superflat</option>')}
     <div id="biomeRow" hidden>${select('singleBiome', 'Biome', '<option value="plains">Plains</option>')}</div>
-    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}</div>
+    <div id="flatRow" hidden>${select('flatPreset', 'Layers', FLAT_PRESETS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''))}
+      <form class="field" id="flatStrForm" autocomplete="off" data-tip="The game’s Superflat string, as on its Presets screen: layers from the bottom up (2*minecraft:dirt is two dirt), then ; and the biome. Paste one in, or copy this world’s into the game."><label for="flatStr">String</label><input id="flatStr" type="text" spellcheck="false" autocapitalize="off" placeholder="minecraft:bedrock,2*minecraft:dirt,…"></form>
+      <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
+      <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
-    <div class="row only-narrow"><form class="field" id="gotoForm2" autocomplete="off"><label for="pos2">Go to</label><input id="pos2" type="text" spellcheck="false" placeholder="x, z"></form>
-      <button class="btn" id="random2" type="button">Random seed</button></div>
-    ${slider('fov', 'Field of view', 30, 110, 1, '<span id="fovOut">45°</span>', 45)}
+    <div class="xray"${XRAY_OK ? '' : ' hidden'} data-tip="See underground in 3D: common filler left out so what's buried shows through, lit full bright. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Filter</option>')}</div>
+    <div id="xrayRow" class="xray-pick" hidden><div id="xrayPick"></div><p class="note">Only these blocks are drawn. Pick them from the list, or type a pattern with * (any letters) and press Enter: diamond* is both diamond ores.</p>
+      <form class="field" id="xrayForm" autocomplete="off" hidden><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
+    <p class="note" id="xrayNote" aria-live="polite" hidden></p>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
-    <div class="checks">${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
+    <div class="checks">${check('auto3d', 'Automatic 3D', 'Zooming in close turns the map into the 3D view. Off: the map stays 2D however far you zoom in (the 3D button still opens 3D)')}${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerChunks', 'Chunk borders', 'A line every 16 blocks where chunks meet, and a stronger one every 512 where region files meet, with their coordinates. In 3D and fly, every chunk nearby as a faint glass box from the bottom of the world to the top, with the chunk you\'re in in yellow. The readout shows the chunk under the cursor')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
     <a class="btn wide" id="findSeeds" href="/seed-finder/" data-tip="The seed finder, set up for this version and dimension">Find seeds like this…</a>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
   ${section('biomes', 'Biomes', `<div id="finderBiomes" class="finder"></div>`)}
@@ -84,7 +91,7 @@ document.body.insertAdjacentHTML('afterbegin', `
       <button class="btn" id="jarPick" type="button" data-tip=".minecraft/versions/&lt;version&gt;/&lt;version&gt;.jar — or drop it on the page">Use my .jar…</button></div>
     <input type="file" id="jarFile" accept=".jar,application/java-archive" hidden>
     <p class="note" id="genStatus"></p>
-    <p class="note">Textures, models, structures, world-generation data, item icons and the wordmark's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
+    <p class="note">Textures, models, structures, world-generation data, item icons and the game's font are read from the game's client jar in your browser: from Mojang's servers (about 7 MB of it) or your own copy. Nothing is uploaded; files stay in this browser's storage. Without them you get a procedural stand-in world.</p>
     <div class="save" id="saveBox">
       <p class="note strong">Open your world</p>
       <div class="row"><button class="btn" id="saveOpen" type="button" data-tip="Your world's folder: .minecraft/saves/&lt;world&gt;, or a server's world folder">Open your world…</button>
@@ -168,17 +175,17 @@ document.body.insertAdjacentHTML('afterbegin', `
 <dialog id="about" class="surface dialog" aria-labelledby="aboutH">
   <h2 id="aboutH">About ${esc(NAME)}</h2>
   <div class="prose">
-    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's 26.3 world generator, checked block by block against chunks from the official server.</p>
+    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks with ${XRAY_OK ? 'x-ray and ' : ''}chunk borders, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's world generator for every version from 1.20 to 26.4, checked block by block against chunks from each version's official server.</p>
     <h3>Credits</h3>
-    <p>Built on what open-source seed tools taught everyone: <a href="https://github.com/Cubitect/cubiomes" target="_blank" rel="noopener">Cubiomes</a> and <a href="https://github.com/toolbox4minecraft/amidst" target="_blank" rel="noopener">Amidst</a>.</p>
+    <p>Built on the game's own data and the Minecraft community's shared research into how worlds are generated.</p>
     <h3>Unofficial</h3>
     <p>Not an official Minecraft product; not approved by or associated with Mojang or Microsoft. Minecraft is a trademark of Mojang. No game files are included: textures, data, item icons and the font are read at runtime from your own copy of the game (or Mojang's official download) and stay in your browser.</p>
     <h3>License</h3>
     <p>MIT${REPO ? ` · <a href="${esc(REPO)}" target="_blank" rel="noopener">source code</a>` : ''}${COFFEE ? ` · <a href="${esc(COFFEE)}" target="_blank" rel="noopener">buy me a coffee</a>` : ''} · version ${RELEASE?.version ?? VERSION}</p>
     <h3>Shortcuts</h3>
-    <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn</li>
-      <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
-      <li><kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
+    <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn · click or tap a structure icon for its details</li>
+      <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, then click with a structure icon in the middle for its details, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
+      <li>${XRAY_OK ? '<kbd>X</kbd> x-ray (see underground in 3D) · ' : ''}<kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>
 </dialog>
@@ -195,7 +202,7 @@ document.body.insertAdjacentHTML('afterbegin', `
 // ---- layout class and pixel-art scale -------------------------------------------------------------------------------------
 // One layout switch (≤700 px: bottom sheet) and no per-component scaling. Pixel art is drawn at a whole number of device
 // pixels per source pixel, so it stays crisp at 125 % / 150 % display scaling: icons are 16 source px × round(dpr) device
-// px; the wordmark and the F3 font 2 CSS px per font pixel, rounded to whole device pixels.
+// px; the F3 font 2 CSS px per font pixel, rounded to whole device pixels.
 const root = document.documentElement;
 let dpr = devicePixelRatio || 1;
 const narrow = () => innerWidth <= 700;
@@ -207,20 +214,6 @@ function applyLayout() {
     const k = Math.max(1, Math.round(dpr)), f = fontScale();
     root.style.setProperty('--icon', (16 * k / dpr) + 'px');
     root.style.setProperty('--f3-fs', (8 * f / dpr) + 'px');
-    drawWordmark();
-}
-/** The wordmark: the bitmap font drawn into a canvas at device resolution (a whole number of device pixels per font pixel). */
-function drawWordmark() {
-    const c = $('wordmark'), f = fontScale(), x = c.getContext('2d');
-    const family = root.classList.contains('font-game') ? 'GuiGame' : root.classList.contains('font-fallback') ? 'GuiFallback' : '';
-    if (!family) { c.width = c.height = 0; c.style.width = c.style.height = '0'; return; }
-    const font = `${8 * f}px ${family}`;
-    x.font = font;
-    const w = Math.ceil(x.measureText(NAME).width), h = 8 * f;
-    c.width = w; c.height = h; c.style.width = (w / dpr) + 'px'; c.style.height = (h / dpr) + 'px';
-    x.font = font; x.textBaseline = 'alphabetic';
-    x.fillStyle = getComputedStyle(root).getPropertyValue('--text-strong').trim();
-    x.fillText(NAME, 0, 7 * f);
 }
 let dprQuery = null;
 function watchDpr() { dprQuery?.removeEventListener('change', onDpr); dprQuery = matchMedia(`(resolution: ${devicePixelRatio}dppx)`); dprQuery.addEventListener('change', onDpr); }
@@ -231,17 +224,22 @@ applyLayout();
 
 // ---- icons, font ---------------------------------------------------------------------------------------------------------
 let icons = {};
-const iconFor = (name, color) => icons[name] ?? drawnIcon(name, color);
+const iconFor = (name, color) => icons[name] ?? cachedIcon(name) ?? drawnIcon(name, color);
 // [data-brand]: the mark beside the wordmark is the site's own branding, so it stays the drawn map even with game data in
 // (Mojang's brand guidelines: their assets are not to be used as anyone else's branding). [data-game]: the tools menu's
 // icons, already swapped to the registry's game textures by game-icons.js.
 function paintIcons() {
-    for (const img of document.querySelectorAll('img[data-icon]:not([data-game])')) img.src = img.hasAttribute('data-brand') ? drawnIcon(img.dataset.icon) : iconFor(img.dataset.icon);
+    const shown = new Set();
+    for (const img of document.querySelectorAll('img[data-icon]:not([data-game])')) {
+        if (img.hasAttribute('data-brand')) img.src = drawnIcon(img.dataset.icon); else { img.src = iconFor(img.dataset.icon); shown.add(img.dataset.icon); }
+    }
+    keepIcons(icons, shown);   // the game's, for the next load's first paint
 }
 /** The site's game icons (the tools menu's, and every other page's through their cache) from the game files just loaded. */
 const rememberGameIcons = files => import('./game-icons.js').then(m => m.rememberIcons(files)).catch(err => console.warn('game icons', err));
 paintIcons();
-loadFallbackFont().then(drawWordmark);
+loadFallbackFont();   // the F3 overlay's font until the game's is in
+earlyGameFont();
 
 // ---- panel: side panel on wide screens, bottom sheet at ≤700 px --------------------------------------------------------
 // On narrow screens the sheet has three heights: a peek bar (title + view switch, the map takes the screen), half, full.
@@ -275,6 +273,8 @@ sheetBtn.addEventListener('pointerup', e => {
     if (dragged) setSheet(SHEETS[Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1) * (Math.abs(dy) > innerHeight * 0.3 ? 2 : 1)))]);
 });
 sheetBtn.addEventListener('click', () => { if (dragged) { dragged = false; return; } setSheet(SHEETS[(SHEETS.indexOf(sheet) + 1) % 3]); });
+// tabbing into the sheet while it's only the peek bar (the seed is the first field in it): open it, so the field shows
+$('panel').addEventListener('focusin', e => { if (isMobile() && sheet === 'peek' && e.target !== sheetBtn) setSheet('half'); });
 /** Open the panel on one section (and scroll it into view). */
 function showSection(id) {
     setPanel(true);
@@ -367,8 +367,8 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     const showBiome = () => { $('biomeRow').hidden = sel.value !== 'single_biome'; $('flatRow').hidden = sel.value !== 'flat'; };
     // Superflat: the world type's own layers, one of the game's presets, or a world's own (opened from a save: #layers=…)
     const fsel = $('flatPreset'), hp = new URLSearchParams(location.hash.slice(1));
-    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds) or one of the game’s presets.';
-    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('This world’s own', 'custom')); fsel.value = 'custom'; }
+    fsel.closest('.sel').dataset.tip = 'A Superflat world’s layers, biome and structures: the world type’s own (bedrock, two dirt, grass; villages and strongholds), one of the game’s presets, or your own (a string pasted below, or a world you opened).';
+    if (hp.has('layers') && !hp.has('preset')) { fsel.add(new Option('Custom', 'custom')); fsel.value = 'custom'; }
     else fsel.value = FLAT_PRESETS.some(([v]) => v === hp.get('preset')) ? hp.get('preset') : '';
     showBiome(); fillBiomes();
     const FLAT_KEYS = ['preset', 'layers', 'structures', 'features', 'lakes'];
@@ -383,6 +383,67 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     sel.addEventListener('change', () => { showBiome(); go(); });
     bsel.addEventListener('change', go);
     fsel.addEventListener('change', go);
+    if (sel.value === 'flat') superflatString(FLAT_KEYS);
+}
+// Superflat string (#48, flat-string.js): paste the game's string (its Presets screen) to make that world here, or copy this
+// world's to paste into the game. As in the game, the string sets the layers and biome; structures, features and lakes stay
+// as they are. A pasted world is the #layers=…&biome=… link (exact.js flatParams), so it can be shared; the page reloads with
+// it, and the pasted text and its notes cross that reload in sessionStorage.
+function superflatString(FLAT_KEYS) {
+    const input = $('flatStr'), note = $('flatStrNote'), KEY = 'seedcraft-flat-string';
+    const hp = new URLSearchParams(location.hash.slice(1)), linkNow = hp.has('layers') ? flatParams(flatSpecOf(hp)) : null;
+    let blocks = null, shown = null;   // the game data's blocks (its blockstates files); the string of the world shown
+    addEventListener('app-gamedata', e => {
+        const b = new Set();
+        for (const n of e.detail.files?.keys() ?? []) { const m = /^assets\/minecraft\/blockstates\/(.+)\.json$/.exec(n); if (m && !/^(glow_)?item_frame$/.test(m[1])) b.add('minecraft:' + m[1]); }
+        blocks = b.size ? b : null;
+    });
+    const tell = (problems, ok = '') => {
+        note.textContent = [ok, ...problems.map(p => p.text)].filter(Boolean).join(' ');
+        note.classList.toggle('bad', problems.some(p => p.level === 'error'));
+    };
+    const opts = () => {
+        const ow = new Set((app()?.singleBiomes?.() ?? []).map(([v]) => 'minecraft:' + v));
+        return {blocks, overworld: ow.size ? ow : null, biomes: ow.size ? new Set([...ow, ...OTHER_BIOMES]) : null};
+    };
+    // the world's own string, once the world generator's data is in (a string pasted before the reload: that text, if it's this world)
+    let pasted = null; try { pasted = JSON.parse(sessionStorage.getItem(KEY) ?? 'null'); } catch { /* none */ }
+    const fill = () => {
+        const s = app()?.flatSettings?.(); if (!s) return setTimeout(fill, 300);
+        shown = flatString(s);
+        const norm = l => flatParams(flatSpecOf(new URLSearchParams(String(l).slice(1))));
+        if (pasted?.link && linkNow && norm(pasted.link) === linkNow) {
+            const p = parseFlatString(pasted.text, opts());
+            shown = p.layers ? flatString(p) : shown;
+            if (document.activeElement !== input) input.value = pasted.text;
+            tell(p.problems.filter(q => q.level === 'warn'), pasted.from === 'save' ? 'Your world’s own string.' : 'This is your pasted string’s world.');
+        } else if (document.activeElement !== input && !input.value) input.value = shown;
+    };
+    fill();
+    $('flatStrForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const p = parseFlatString(input.value, opts()), base = app()?.flatSettings?.();
+        if (p.gameDefault || !p.show) return tell(p.problems);
+        if (!base) return tell([{level: 'error', text: 'The world is still loading: try again in a moment.'}]);
+        if (!blocks) return tell([{level: 'error', text: 'The blocks can be checked once the game data has loaded: try again in a moment.'}]);
+        const settings = flatLinkSettings(p, base), link = flatParams({settings});
+        if (!flatSpecOf(new URLSearchParams(link.slice(1)))?.settings) return tell([{level: 'error', text: 'The Explorer can’t show that string’s blocks.'}]);
+        track('Explorer superflat string', {result: p.problems.length ? 'used with notes' : 'used'});
+        if (flatString(settings) === flatString(base)) { shown = flatString(p); return tell(p.problems, 'That’s the world shown now.'); }
+        try { sessionStorage.setItem(KEY, JSON.stringify({text: input.value, link})); } catch { /* private mode: the notes are lost, the world still opens */ }
+        tell(p.problems, 'Making the world…');
+        const q = new URLSearchParams(location.hash.slice(1));
+        FLAT_KEYS.forEach(k => q.delete(k)); q.delete('biome'); q.set('type', 'flat');
+        location.hash = q.toString() + link;   // main.js reloads for new superflat settings
+    });
+    input.addEventListener('focus', () => input.select());   // so a paste replaces the string shown
+    input.addEventListener('paste', () => setTimeout(() => $('flatStrForm').requestSubmit(), 0));
+    $('flatStrCopy').addEventListener('click', async () => {
+        if (!shown) return tell([{level: 'error', text: 'The world is still loading: try again in a moment.'}]);
+        input.value = shown; tell([]);
+        try { await navigator.clipboard.writeText(shown); say('Copied this world’s Superflat string: paste it on the game’s Presets screen'); }
+        catch { input.select(); say('Copy the selected string (Ctrl+C)'); }
+    });
 }
 // ---- dimension (#dim): reopens the page in the other dimension at the matching x/z (overworld = nether × 8)
 {
@@ -401,8 +462,118 @@ seedIn.addEventListener('change', () => { const {seed, text} = parseSeed(seedIn.
     showCut(sel.value);
     addEventListener('app-dimension', e => { sel.value = e.detail.dimension; showCut(e.detail.dimension); });
 }
+// ---- x-ray (#134): main.js setXray remeshes the loaded chunks in the chosen mode; X switches between off and the last mode.
+// Filter: the blocks to show, picked in the site's searchable dropdown (src/lib/combo.ts, several at once, handed over by the
+// Explorer's page as globalThis.__siteUi); on the engine's own page (/demo/, no site scripts) a plain comma-separated field.
+const XRAY_LABEL = {ores: 'ores and structures', caves: 'caves', custom: 'your filter'};
+let xrayLast = 'ores', xraySeen = null, xrayList = [], xrayCombo = null;
+const blocksOfLink = () => (new URLSearchParams(location.hash.slice(1)).get('xrayblocks') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+function applyXray(mode) {
+    const a = app(); if (!a?.setXray) return;
+    if (!xrayCombo) xrayList = $('xrayBlocks').value.split(/[\s,]+/).filter(Boolean);
+    if (mode === 'custom' && !xrayList.length) {
+        $('xrayRow').hidden = false; (xrayCombo?.querySelector('input') ?? $('xrayBlocks')).focus();
+        say(xrayCombo ? 'Pick the blocks to show' : 'Type the blocks to show, then press Enter', 'warn'); return;
+    }
+    a.setXray(mode || null, xrayList.join(','));
+    if (mode) xrayLast = mode;
+    syncXray();
+    if (mode && a.mode === '2d') say(`X-ray on (${XRAY_LABEL[mode]}): it shows in the 3D view (2 or F)`);
+    else say(mode ? `X-ray on: ${XRAY_LABEL[mode]}` : 'X-ray off');
+}
+function syncXray() {
+    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayNote']) $(id).hidden = true; return; }
+    const x = app()?.xray;
+    if (x || document.activeElement !== $('xray')) $('xray').value = x?.mode ?? ($('xray').value === 'custom' && !xrayList.length ? 'custom' : '');
+    if (x) xrayLast = x.mode;
+    $('xrayRow').hidden = $('xray').value !== 'custom';
+    if (x?.mode === 'custom' && document.activeElement !== $('xrayBlocks')) $('xrayBlocks').value = x.blocks.join(', ');
+}
+const toggleXray = () => applyXray(app()?.xray ? '' : xrayLast);
+// the picker's options: every block the game data has, in groups, and a few patterns
+// [pattern, label, the block its icon shows]
+const XRAY_PATTERNS = [['*_ore', 'Every ore', 'diamond_ore'], ['diamond*', 'Diamond ores', 'deepslate_diamond_ore'], ['*amethyst*', 'Amethyst (geodes)', 'amethyst_cluster'],
+    ['*spawner', 'Spawners', 'spawner'], ['*chest', 'Chests', 'chest'], ['*copper*', 'Copper blocks', 'copper_block'], ['*_bricks', 'Bricks of every kind', 'stone_bricks']];
+const PATTERN_ICON = new Map(XRAY_PATTERNS.map(([v, , b]) => [v, b]));
+const XRAY_GROUPS = [
+    ['Ores and minerals', /_ore$|^ancient_debris$|^raw_\w+_block$|amethyst|^(diamond|gold|iron|emerald|lapis|redstone|coal|netherite|copper)_block$/],
+    ['Containers and spawners', /chest$|barrel|shulker_box|spawner|^vault$|furnace|smoker|hopper|dispenser|dropper|brewing_stand|decorated_pot|^suspicious_|lectern|crafter/],
+    ['Utility and redstone', /crafting_table|anvil|_bed$|^bell$|enchanting|cartography|fletching|smithing|stonecutter|grindstone|loom|composter|cauldron|beacon|lodestone|respawn|portal|bookshelf|jukebox|note_block|target|lantern|torch|campfire|candle|rail$|lever|button|pressure_plate|redstone|^tnt$|piston|observer|sculk_(sensor|shrieker|catalyst)|reinforced_deepslate|cobweb|^infested_/],
+    ['Plants and trees', /leaves|sapling|flower|tulip|grass(?!_block)|fern|bush|vine|kelp|seagrass|mushroom|fungus|roots|moss|dripleaf|azalea|lichen|cactus|cane|bamboo|lily|petal|berry|blossom|wart|chorus|pumpkin|melon|cocoa|_log$|_wood$|_stem$|hyphae|propagule|pickle|coral|eyeblossom|leaf_litter|resin|creaking/],
+    ['Building blocks', /planks|brick|polished|^cut_|chiseled|^smooth_(?!basalt)|tiles|cobble|stairs|slab|_wall$|fence|door|glass|wool|carpet|concrete|stripped|quartz|prismarine|purpur|copper|iron_bars|chain$|ladder|scaffolding|glazed|hay_block|bone_block|^gilded/],
+    ['Rock, soil and fluids', /./],
+];
+const prettyBlock = n => n.charAt(0).toUpperCase() + n.slice(1).replace(/_/g, ' ');
+let xrayOpts = null;
+function xrayOptions() {
+    const names = app()?.blockNames?.() ?? [];
+    if (xrayOpts && xrayOpts.n === names.length) return xrayOpts.list;
+    const byGroup = XRAY_GROUPS.map(() => []);
+    for (const full of names) { const n = full.replace(/^minecraft:/, ''); if (/^(air|cave_air|void_air)$/.test(n)) continue; byGroup[XRAY_GROUPS.findIndex(([, re]) => re.test(n))].push(n); }
+    const list = XRAY_PATTERNS.map(([v, d]) => ({value: v, label: d, group: 'Patterns', detail: v}));
+    byGroup.forEach((ns, g) => ns.sort().forEach(n => list.push({value: n, label: prettyBlock(n), group: XRAY_GROUPS[g][0]})));
+    xrayOpts = {n: names.length, list};
+    return list;
+}
+// every option's icon drawn the same way, by main.js from the 3D view's textures (a block, an isometric cube; a plant or
+// a torch, its sprite); a pattern shows its first match's; the game's item icon only where the block has no texture of its
+// own here (block entities); a plain stand-in where there is nothing at all (air, light, barrier…)
+let standIn = null;
+function standInIcon() {
+    if (standIn) return standIn;
+    const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d');
+    x.strokeStyle = 'rgba(160, 170, 185, 0.8)'; x.lineWidth = 2; x.setLineDash([4, 3]); x.strokeRect(5, 5, 22, 22);
+    return standIn = c.toDataURL();
+}
+async function xrayIcons(values, some) {
+    const a = app(), names = (a?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, ''));
+    if (!names.length) return {};   // (asked again when the game data is in: refresh)
+    const rx = v => new RegExp('^' + v.split('*').map(s => s.replace(/[^a-z0-9_]/g, '')).join('.*') + '$');
+    const blockOf = new Map(values.map(v => [v, v.includes('*') ? (names.includes(PATTERN_ICON.get(v)) ? PATTERN_ICON.get(v) : names.find(n => rx(v).test(n)) ?? null) : v]));
+    // drawn a few dozen at a time, so a long list (all ~1,300 blocks) never holds the page up
+    const want = [...new Set([...blockOf.values()].filter(Boolean))], drawn = {};
+    // (the options asked for first, the ones in view, come first; each slice is shown as it's drawn)
+    const show = got => { if (!some) return; const o = {}; for (const [v, n] of blockOf) if (n && got[n]) o[v] = got[n]; some(o); };
+    for (let i = 0; i < want.length; i += 40) { const got = a.blockIcons(want.slice(i, i + 40)); Object.assign(drawn, got); show(got); if (i + 40 < want.length) await new Promise(r => setTimeout(r, 0)); }
+    const missing = [...new Set([...blockOf.values()].filter(n => n && !drawn[n]))];
+    const items = missing.length && globalThis.__siteUi?.itemIcons ? await globalThis.__siteUi.itemIcons(missing.map(n => 'minecraft:' + n)).catch(() => ({})) : {};
+    const out = {};
+    for (const [v, n] of blockOf) out[v] = (n && (drawn[n] ?? items['minecraft:' + n])) || standInIcon();
+    return out;
+}
+// the icons drawn ahead while the page is idle, once the game data is in (the list then opens with all of them)
+let warmed = false;
+function warmXrayIcons() {
+    if (warmed) return; warmed = true;
+    const names = (app()?.blockNames?.() ?? []).map(n => n.replace(/^minecraft:/, '')), idle = globalThis.requestIdleCallback ?? (f => setTimeout(() => f({timeRemaining: () => 8}), 50));
+    let i = 0;
+    const step = d => { while (i < names.length && d.timeRemaining() > 2) app()?.blockIcons?.([names[i++]]); if (i < names.length) idle(step); };
+    idle(step);
+}
+function mountXrayPicker() {
+    const ui = globalThis.__siteUi;
+    if (xrayCombo || !ui?.combo) return;
+    xrayCombo = ui.combo({id: 'xrayPickIn', label: 'Show', multi: true, values: [...xrayList], placeholder: 'Search blocks, or type a pattern with *',
+        options: xrayOptions,
+        pattern: q => { const v = q.toLowerCase().replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, ''); return v.includes('*') ? {value: v, label: `Blocks matching ${v}`, group: 'Your pattern'} : null; },
+        icons: xrayIcons,
+        onChange: values => { xrayList = values; $('xrayBlocks').value = values.join(', '); if (values.length) applyXray('custom'); else if (app()?.xray?.mode === 'custom') { app().setXray(null); syncXray(); say('Filter empty: pick blocks to show'); } }});
+    $('xrayPick').append(xrayCombo); $('xrayForm').hidden = true;
+}
+{
+    const h = new URLSearchParams(location.hash.slice(1));
+    $('xray').value = XRAY_OK && ['ores', 'caves', 'custom'].includes(h.get('xray')) ? h.get('xray') : '';
+    xrayList = blocksOfLink(); $('xrayBlocks').value = xrayList.join(', ');
+    $('xrayRow').hidden = $('xray').value !== 'custom';
+    if ($('xray').value) xrayLast = $('xray').value;
+    $('xrayForm').hidden = false;
+    mountXrayPicker(); addEventListener('site-ui', mountXrayPicker);
+    $('xray').addEventListener('change', () => { $('xrayRow').hidden = $('xray').value !== 'custom'; applyXray($('xray').value); });
+    $('xrayForm').addEventListener('submit', e => { e.preventDefault(); applyXray('custom'); $('xrayBlocks').blur(); });
+}
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
-for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2')]]) {
+{
+    const form = $('gotoForm'), input = $('pos');
     form.addEventListener('submit', e => {
         e.preventDefault();
         const m = /^\s*(o|ow|overworld|n|nether)\s*:?\s*(?=[-\d])/i.exec(input.value), from = m ? (m[1][0].toLowerCase() === 'o' ? 'overworld' : 'nether') : null;
@@ -418,7 +589,6 @@ for (const [form, input] of [[$('gotoForm'), $('pos')], [$('gotoForm2'), $('pos2
 
 // ---- view mode, map controls ---------------------------------------------------------------------------------------------
 document.addEventListener('click', e => { if (e.detail > 0 && e.target.closest('#viewbar, #mapctl')) e.target.closest('button')?.blur(); });
-$('random2').addEventListener('click', () => $('random').click());
 $('zoomIn').addEventListener('click', () => app()?.zoomBy(0.5));
 $('zoomOut').addEventListener('click', () => app()?.zoomBy(2));
 const layerStructs = $('layerStructs'), layerLabels = $('layerLabels'), layerOutlines = $('layerOutlines'), layerGrid = $('layerGrid');
@@ -426,17 +596,19 @@ layerStructs.checked = store.get('seedx-structs') !== '0'; layerLabels.checked =
 layerGrid.checked = store.get('seedx-grid') !== '0';
 const layerSlime = $('layerSlime');
 layerSlime.checked = store.get('seedx-slime') === '1';   // off by default
+const layerChunks = $('layerChunks');
+layerChunks.checked = store.get('seedx-chunks') === '1';   // off by default
 const layerMini = $('layerMini');
 layerMini.checked = store.get('seedx-minimap') !== '0';
 function applyLayers() {
     document.body.classList.toggle('minimap-on', layerMini.checked);
     const L = app()?.mapLayers; if (!L) return;
-    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked;
+    L.structures = layerStructs.checked; L.labels = layerLabels.checked; L.outlines = layerOutlines.checked; L.grid = layerGrid.checked; L.minimap = layerMini.checked; L.slime = layerSlime.checked; L.chunks = layerChunks.checked;
     store.set('seedx-structs', layerStructs.checked ? '1' : '0'); store.set('seedx-labels', layerLabels.checked ? '1' : '0'); store.set('seedx-outlines-v2', layerOutlines.checked ? '1' : '0'); store.set('seedx-grid', layerGrid.checked ? '1' : '0');
     store.set('seedx-minimap', layerMini.checked ? '1' : '0');
-    store.set('seedx-slime', layerSlime.checked ? '1' : '0');
+    store.set('seedx-slime', layerSlime.checked ? '1' : '0'); store.set('seedx-chunks', layerChunks.checked ? '1' : '0');
 }
-for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime]) el.addEventListener('change', applyLayers);
+for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime, layerChunks]) el.addEventListener('change', applyLayers);
 applyLayers();
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 // ---- Find seeds like this…: the seed finder (/seed-finder/) set up for this version, dimension and world type -------------
@@ -451,7 +623,16 @@ function seedFinderHref() {
 for (const ev of ['pointerenter', 'focus', 'pointerdown']) findSeeds.addEventListener(ev, () => { findSeeds.href = seedFinderHref(); });
 findSeeds.addEventListener('click', () => { findSeeds.href = seedFinderHref(); track('Explorer find seeds', {dimension: app()?.dimension ?? 'overworld'}); });
 
-// ---- the site: the wordmark ([data-tools-menu]) opens the tools menu, which the page carries (src/components/ToolsMenu.astro) --
+// ---- the site: the top bar's brand ([data-tools-menu], src/components/SiteBar.astro) opens the tools menu, which the page carries
+// (src/components/ToolsMenu.astro). Its "Seed or tool" box (HeaderSearch.astro) asks first before it opens the Explorer: here,
+// that's this page, so the seed changes in place (main.js setSeed keeps the dimension, world type and version) without a reload.
+addEventListener('seed-box-go', e => {
+    const u = new URL(e.detail?.href ?? '', location.href), seed = new URLSearchParams(u.hash.slice(1)).get('seed'), a = app();
+    if (u.pathname !== location.pathname || seed == null || !a?.setSeed) return;
+    e.preventDefault();
+    a.setSeed(seed); track('Explorer seed', {how: 'search box'});
+    say(`Seed ${a.seed}`);
+});
 
 // ---- structures and biomes: finder.js fills the two sections (#finderStructs, #finderBiomes) ----------------------------
 
@@ -470,12 +651,14 @@ addEventListener('keydown', e => {
     if (k === 'F2') { e.preventDefault(); takeShot(); return; }
     if (k === 'F3') { e.preventDefault(); $('f3on').checked = !$('f3on').checked; $('f3').hidden = !$('f3on').checked; return; }
     if (k === 'Escape') {
+        if (e.target.closest?.('.site-bar')) return;   // the top bar's search box closes its own list (HeaderSearch.astro)
         if (typing) { e.target.blur(); e.stopPropagation(); return; }
         if (isMobile() && document.body.classList.contains('panel-open') && !app()?.fly) { setPanel(false); e.stopPropagation(); }
         return;   // otherwise main.js: leave the fly camera
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (k === 'p' || k === 'P') { setPanel(!document.body.classList.contains('panel-open')); return; }
+    if ((k === 'x' || k === 'X') && XRAY_OK) { toggleXray(); return; }
     if (k === '1' || k === '2' || k === '3') { const id = VIEWS[Number(k) - 1][0]; if (!(k === '3' && app()?.fly)) $(id).click(); }
 }, true);
 
@@ -491,18 +674,18 @@ addEventListener('app-early-icons', e => {
 addEventListener('app-gamedata', async e => {
     const {files, label} = e.detail;
     ({icons} = await applyGameGui(files).catch(err => { console.warn('GUI sprites', err); return {icons: {}}; }));
-    paintIcons(); drawWordmark(); applyLayers(); dispatchEvent(new Event('ui-icons'));
+    paintIcons(); applyLayers(); dispatchEvent(new Event('ui-icons'));
     rememberGameIcons(files);
     setHouseFiles(/procedural/i.test(label) ? null : files);   // the loading banner's house (house-loader.js), from the same files
     // The favicon is never swapped for a game texture (it once became the game's map here): the tab icon is the site's
     // branding, and Mojang's brand guidelines don't allow their assets as anyone's branding. Game icons are content only.
     const stand = /procedural/i.test(label);
-    $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || 'Game data'}${app()?.exact ? ' · exact' : ''}`;
+    $('dataChipTxt').textContent = stand ? 'Stand-in world' : `${label.replace(/^Minecraft\s*/, '').replace(/\s*\(.*\)$/, '') || (app()?.exact && app()?.genVersion) || 'loaded'}${app()?.exact ? ' · exact' : ''}`;
     $('dataChip').classList.toggle('warn', stand);
 });
 let needsJarSaid = false;
 new MutationObserver(() => {
-    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'Load game data'; $('dataChip').classList.add('warn'); }
+    if (document.body.classList.contains('needs-jar') && !needsJarSaid) { needsJarSaid = true; $('dataChipTxt').textContent = 'not loaded'; $('dataChip').classList.add('warn'); }
 }).observe(document.body, {attributes: true, attributeFilter: ['class']});
 initAttach({box: $('attachBox'), status: $('attachStatus'), pick: $('attachPick'), file: $('attachFile'), remove: $('attachRemove')});
 
@@ -516,10 +699,29 @@ const niceLen = b => { const p = 10 ** Math.floor(Math.log10(b)), m = b / p; ret
 // a block is a metre: past 1,000 the scale bar reads in km
 const fmtLen = b => b >= 1000 ? `${(b / 1000).toLocaleString('en-US')} km` : `${b} block${b === 1 ? '' : 's'}`;
 let slow = 0, lastMode = '';
+// With chunk borders on, the readout shows the chunk (block >> 4) under the cursor: at the end of the first line, with its region
+// file (chunk >> 5, as the game names them: r.0.-1.mca); on narrow screens, where the first line is already full, compactly at
+// the start of the second. Only then: the readout stays short for everyone else.
+const readout = (pos, bio, x, z) => {
+    const bx = Math.floor(Number(x)), bz = Math.floor(Number(z));
+    if (layerChunks.checked && Number.isFinite(bx) && Number.isFinite(bz)) {
+        const cx = Math.floor(bx / 16), cz = Math.floor(bz / 16);
+        if (narrow()) bio = `Chunk ${cx}, ${cz} · ${bio}`;
+        else pos += ` · Chunk ${cx}, ${cz} · r.${Math.floor(cx / 32)}.${Math.floor(cz / 32)}`;
+    }
+    $('roPos').textContent = pos; $('roBiome').textContent = bio;
+};
 function tick(now) {
     const a = app();
     if (a && now - slow > 120) {
         slow = now;
+        // x-ray: how many loaded chunks are still being remeshed for the mode just picked
+        const xp = a.xrayProgress, xn = $('xrayNote');
+        if (xrayCombo && (a.blockNames?.().length ?? 0) !== (xrayOpts?.n ?? 0)) xrayCombo.refresh();   // the game data arrived: the chips' names
+        if (xrayCombo && $('xray').value === 'custom' && a.blockNames?.().length) warmXrayIcons();   // (only once the Filter is chosen)
+        if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
+        if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
+            if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
         if (mode !== lastMode) {
             lastMode = mode;
@@ -532,8 +734,8 @@ function tick(now) {
         const other = (x, z) => { const o = a.otherXZ?.(x, z); return o ? ` · ${o.label} ${o.x}, ${o.z}` : ''; };
         if (parts.length >= 2) {
             const [xz, biome, surf = ''] = parts, [x, z] = xz.split(',').map(s => s.trim());
-            $('roPos').textContent = `X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`; $('roBiome').textContent = biome + other(Number(x), Number(z));
-        } else { $('roPos').textContent = `X ${Math.round(p.x)} Y ${Math.round(p.y)} Z ${Math.round(p.z)}`; $('roBiome').textContent = (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z); }
+            readout(`X ${x} Z ${z}${surf ? ' ' + surf.replace('surface Y≈', 'Y ') : ''}`, biome + other(Number(x), Number(z)), x, z);
+        } else readout(`X ${Math.floor(p.x)} Y ${Math.floor(p.y)} Z ${Math.floor(p.z)}`, (a.biomeAt(p.x, p.z) ?? '') + other(p.x, p.z), p.x, p.z);
         // what's still loading, stage by stage: map tiles and structure icons in 2D; terrain and caves, then trees, plants and
         // buildings, then far terrain in 3D and fly. One line, the active stages only; gone when everything in view is in.
         let big = false, turn = -1;

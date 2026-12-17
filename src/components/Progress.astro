@@ -1,0 +1,55 @@
+---
+// Progress: one game-style bar (a boss bar) for a whole job, which fills from 0 to 100% and never starts over, with the
+// tool's status text under it when it's idle. Styles: .progress in src/styles/site.css. Behaviour: progressBar() in
+// src/lib/progress.ts.
+//
+// The bar is split into one coloured chunk per step of the job, each as wide as that step's usual share of the time (`ms`,
+// measured on a desktop). Steps still to come are a dim version of their colour. The current step's name, with its counts
+// ("Placing strongholds 84 of 128"), is centred above the bar in the pixel font; the steps' names sit in a row under it, each
+// at its chunk's left edge (finished ones light, the current one in its colour, the rest dim). A one-step job is one chunk the
+// full width with no names row and its percentage in the title; a job that can't know its length has a chunk sliding across.
+//
+// Usage:
+//   const STEPS: Step[] = [{name: 'Reading game data', short: 'Data', colour: 'blue', ms: 1500},
+//                          {name: 'Placing strongholds', short: 'Strongholds', colour: 'pink', ms: 900}];
+//   <Progress id="status" label="Spawn progress" steps={STEPS} text="Enter a seed." />
+//   const bar = progressBar($('status'));
+//   bar.start();                                          // a new job at 0 (or start(otherSteps) for another job)
+//   bar.loading(0, message);                              // a game-data loader's message: fills when it names "1.2 / 4.8 MB"
+//   bar.at(1, `Placing strongholds ${n} of 128`, n, 128); // step 1, filled from real counts (earlier steps finish)
+//   bar.at(2);                                            // step 2 without counts: fills at its usual pace, never to the end
+//   bar.note('About 20 s to go.');                        // a small line under the bar while working
+//   bar.busy('Looking up MrDarrenGriffin…');              // a one-step job that can't know its length: a sliding chunk
+//   bar.idle('Seed 1, Java Edition 26.3.');               // done (or waiting): the bar goes, the text shows; idle(t, true) warns
+//
+// - Real counts where the tool has them (stages, chunks, structures, bytes). A step never goes back; a skipped step
+//   (cached data) just fills. A step with `ms: 0` can't know its length: a chunk slides inside it (static under reduced motion).
+// - Colours: the boss bar's pink, blue, red, green, yellow, purple and white.
+// - role="progressbar" with aria-valuenow (the whole job, %) and aria-valuetext (the step's name and counts, "step 2 of 3");
+//   no value while the current step can't know its length. The step's name is announced politely when it changes; the
+//   text line is a polite live region too.
+// - Fits at 360 px: a name that doesn't fit its chunk wraps between words, then uses `short`, then is left out (the title
+//   names the step while it runs); words never break letter by letter and nothing overflows.
+// - Pages that draw their own markup (a status inside a result) make one with createProgress() instead.
+// `class` goes on the root (a page's scoped styles reach it), `textClass` on the text ('note' by default; '' for none);
+// `hidden` hides the whole thing until the page shows it; `busy` draws it already working on its first step (titled `text`,
+// or a one-step job of unknown length when there are no `steps`), for a page that starts loading straight away.
+// Any other attribute goes on the root too (Astro's scoping attribute among them).
+import type {Step} from '@/lib/progress';
+import {sharesOf} from '@/lib/progress';
+interface Props { id: string; label?: string; steps?: Step[]; text?: string; class?: string; textClass?: string; hidden?: boolean; busy?: boolean; [attr: string]: unknown }
+const {id, label = 'Progress', steps = [], text = '', class: cls, textClass = 'note', hidden = false, busy = false, ...rest} = Astro.props;
+const first: Step[] = busy ? (steps.length ? steps : [{name: text, colour: 'green'}]) : [];
+const shares = sharesOf(first.length ? first : [{name: '', colour: 'green'}]);
+---
+<div {...rest} class:list={['progress', cls, busy && 'working']} id={id} hidden={hidden} data-steps={steps.length ? JSON.stringify(steps) : undefined}>
+  <div class="pg-job" hidden={!busy}>
+    <p class="pg-title" aria-hidden="true">{busy ? text : ''}</p>
+    <div class="pg-bar" role="progressbar" aria-label={label}>{first.map((s, i) =>
+      <span class:list={['pg-seg', `pg-${s.colour}`, i === 0 && !(s.ms && s.ms > 0) && 'slide']} style={`flex:${shares[i]}`}><i></i></span>)}</div>
+    <ol class="pg-steps" aria-hidden="true" hidden={first.length < 2}>{first.length > 1 && first.map((s, i) =>
+      <li class:list={[`pg-${s.colour}`, i === 0 && 'now']} style={`flex:${shares[i]}`}>{s.name}</li>)}</ol>
+    <span class="pg-live sr-only" aria-live="polite"></span>
+  </div>
+  <p class:list={['progress-text', textClass]} aria-live="polite">{busy ? '' : text}</p>
+</div>

@@ -8,7 +8,7 @@
 //   - anything else is still a seed: the game turns text into a number, and so does the Explorer.
 // Options for tools that aren't live come back with enabled: false ("coming soon"); Enter takes the first enabled one.
 // parseSeed is the Explorer's (demo/seed.js), passed in so the engine's code isn't bundled into the site.
-import {TOOLS, toolUrl, toolBySlug, type Tool, type IconName} from '../data/tools';
+import {TOOLS, toolUrl, toolBySlug, type Tool, type IconName} from '../data/tools.ts';   // with .ts, so `npm test` can import this file under Node
 
 export type ParseSeed = (text: string) => {seed: string; text?: boolean};
 export interface Option { kind: 'seed' | 'tool' | 'player' | 'server'; label: string; detail: string; href: string | null; enabled: boolean; icon: IconName; item?: string }
@@ -67,3 +67,28 @@ export function interpret(raw: string, parseSeed: ParseSeed): Option[] {
 
 /** The option Enter takes: the first enabled one. */
 export const best = (options: Option[]) => options.find(o => o.enabled) ?? null;
+
+// ---- the header's box (src/components/HeaderSearch.astro): a seed, and where to open it, or a tool ----
+
+/** A suggestion in the header's box, with the heading of the group it's listed under. */
+export interface BoxOption { group: string; label: string; detail: string; href: string; icon: IconName; item?: string }
+
+/** The tools that open a seed from their link (`seed` in src/data/tools.ts): the registry's order (the Explorer first), but the
+ *  seed finder last, as it asks for more before it shows anything. */
+export const seedTools = () => TOOLS.filter(t => t.live && t.seed).sort((a, b) => Number(a.slug === 'seed-finder') - Number(b.slug === 'seed-finder'));
+
+/** What the header's box suggests for `raw`: a whole number is a seed first, then any tools it names; words are the tools they
+ *  name first (at most `maxTools`), then the same text as a seed (the game turns any text into a number, and so does parseSeed). */
+export function boxOptions(raw: string, parseSeed: ParseSeed, maxTools = 5): BoxOption[] {
+    const text = String(raw ?? '').trim();
+    if (!text) return [];
+    const q = norm(text);
+    const tools: BoxOption[] = TOOLS.filter(t => t.live).map(t => [t, toolScore(t, q)] as const).filter(([, s]) => s > 0)
+        .sort((a, b) => b[1] - a[1]).slice(0, maxTools)
+        .map(([t]) => ({group: 'Tools', label: t.name, detail: t.blurb, href: toolUrl(t), icon: t.icon, item: t.item}));
+    const {seed, text: isText} = parseSeed(text);
+    const group = isText ? `Seed “${text}” (${seed})` : `Seed ${seed}`;
+    const seeds: BoxOption[] = seedTools().map(t => ({group, label: t.seed!.action, detail: t.name,
+        href: t.seed!.link.replace('{seed}', encodeURIComponent(seed)), icon: t.icon, item: t.item}));
+    return isText ? [...tools, ...seeds] : [...seeds, ...tools];
+}

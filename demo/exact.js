@@ -18,7 +18,8 @@ import {flatSettings} from './vanilla/flat.js';
 import {STATES} from './vanilla/surface.js';
 import {SamplerContext, makeVolume, SUPPORTED_DF_TYPES} from './vanilla/density.js';
 import {ALL_BIOMES as OW_BIOMES} from './vanilla/biome-parameters.js';   // every version's overworld biomes (26.4 adds ice_caves)
-import {detectWorldgenVersion, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
+import {detectWorldgenVersion, isLegacyWorldgen, EXACT_LEGACY_VERSIONS, SUPPORTED_FEATURE_TYPES, NON_WORLDGEN_FEATURE_TYPES} from './vanilla/version.js';
+import {legacyLoader} from './vanilla/legacy/data.js';
 import {NETHER_TABLE, END_BIOMES} from './vanilla/biomes.js';
 import {resPath, registryOrder} from './vanilla/ids.js';
 // the page's biome ids: the overworld's (ids as in its chunks), then the nether's and the End's (#dim; ExactWorld maps them)
@@ -32,7 +33,7 @@ import {cacheGet, cacheGetRaw, inflateEntry, cachePut, cacheKeys, fingerprint, e
 import {mapShade, mapPixelsWith, decodeMapTileWith, encodeMapTile} from './map-pixels.js';
 
 /** Bump when generator output changes (part of the IndexedDB chunk-cache keys, with a fingerprint of the game data). */
-export const GENERATOR_VERSION = 'vanilla-26.3+26.4-2026-12-08b';
+export const GENERATOR_VERSION = 'vanilla-1.20+26.1+26.2+26.3+26.4-2026-12-14c';
 
 const MINY = -64, HEIGHT = 384, SEA = 63, P = 18, PH = HEIGHT + 2, LAYER = P * P;
 /** The exact generator's biome list (overworld ids as in its chunks, then nether and End biomes); tint-table column = 16 + id. */
@@ -41,7 +42,7 @@ export const VBIOMES = VB;
 const words = s => s.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
 export const biomeLabel = n => { const i = n.indexOf(':'), ns = i < 0 ? 'minecraft' : n.slice(0, i), p = n.slice(i + 1).split('/').at(-1); return ns === 'minecraft' ? words(p) : `${words(ns)}: ${words(p)}`; };
 
-// Map colours: the demo's own where the names match, the rest after Amidst / cubiomes conventions.
+// Map colours: the demo's own where the names match, the rest after common seed-map conventions.
 const COLORS = {
     ocean: [0, 0, 112], deep_ocean: [0, 0, 80], beach: [250, 222, 85], plains: [141, 179, 96], forest: [5, 102, 33], desert: [250, 148, 24],
     snowy_plains: [255, 255, 255], taiga: [11, 102, 89], stony_peaks: [123, 143, 116], river: [0, 0, 255],
@@ -92,12 +93,28 @@ const END_VOID = [16, 12, 22];
 
 // ---- main thread ---------------------------------------------------------------------------------------
 /** The game version whose generator the data needs ('26.3' | '26.4', vanilla/version.js). json(path under the jar) → object|null. */
-export function worldgenVersionOf(json) {
-    return detectWorldgenVersion({json: p => json('data/' + p)});
+export function worldgenVersionOf(json, files = null) {
+    const v = detectWorldgenVersion({json: p => json('data/' + p)});
+    return isLegacyWorldgen(v) && files ? legacyVersionOf(files) ?? v : v;
+}
+/** A fingerprint of every worldgen file (sorted names and bytes): what tells the older game versions apart, as their data
+ *  alone reads the same to detectWorldgenVersion. */
+export function worldgenFingerprint(files) {
+    const enc = new TextEncoder();
+    let h = 0x811c9dc5;
+    for (const n of [...files.keys()].filter(n => n.startsWith('data/minecraft/worldgen/')).sort()) { h = fingerprint(enc.encode(n), 1, h); h = fingerprint(files.get(n), 1, h); }
+    return h;
+}
+/** The pre-26.3 game version whose worldgen data these files hold, if it is one the port generates exactly (else null). */
+export function legacyVersionOf(files) {
+    const v = EXACT_LEGACY_VERSIONS[worldgenFingerprint(files)];
+    return v ?? null;
 }
 /** Whether this port generates the game data's world exactly (26.3 and 26.4): every overworld density function type and
  *  every configured feature type must be one it implements. Returns null if fine, else the first unknown type. */
-export function unsupportedWorldgen(files, json) {
+export function unsupportedWorldgen(files, json, {legacy = false} = {}) {   // legacy: the caller generates older versions (every tool does)
+    // before 26.3 (legacy/): only the versions checked against their own server (their worldgen data, by fingerprint)
+    if (isLegacyWorldgen(worldgenVersionOf(json))) return legacy && legacyVersionOf(files) ? null : 'older game version';
     for (const n of files.keys()) {
         if (!/^data\/minecraft\/worldgen\/feature\/.+\.json$/.test(n)) continue;
         const t = String(json(n)?.type ?? '').replace(/^minecraft:/, '');
@@ -262,6 +279,8 @@ export function packLoader(pack) {
     if (pack.worldType === 'flat') loader.flat = flatSettings(loader, pack.flat ?? null);
     // data packs' own biomes get page ids after vanilla's, here in each worker as on the page (packWorldgen)
     setPackBiomes(pack.names, p => { try { return loader.json(p.slice(5)); } catch { return null; } });
+    // data from before 26.3: read through legacy/data.js, its version named (pack.version: worldgenVersionOf)
+    if (isLegacyWorldgen(detectWorldgenVersion(loader))) { const L = legacyLoader(loader); L.version = pack.version; return L; }
     return loader;
 }
 
@@ -270,7 +289,16 @@ const STALE = Object.freeze({cancelled: true});
 // placed features the finder lists as they are found (finder.js 'Found so far near you')
 const SPAWNER_MOBS = ['Skeleton', 'Zombie', 'Zombie', 'Spider'];
 const copyRandom = r => Object.assign(Object.create(Object.getPrototypeOf(r)), r, {x: Object.assign(Object.create(Object.getPrototypeOf(r.x)), r.x)});
-const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'amethyst_geode', 'monster_room', 'monster_room_deep'].map(n => 'minecraft:' + n));   // neighbour order of a chunk job's `nb`
+const FIND_FEATURES = new Set(['desert_well', 'fossil_upper', 'fossil_lower', 'amethyst_geode', 'monster_room', 'monster_room_deep'].map(n => 'minecraft:' + n));
+/** A find as decoration's K.onPlaced reports it: [id, x, y, z], or for a dungeon [id, x, y, z, its spawner's mob] (MonsterRoomFeature
+ *  picks the mob with the feature's random right after placing it: skeleton, zombie, zombie, spider; read from a copy, so
+ *  decoration's own random isn't touched). undefined: not a find. */
+const findOf = (id, x, y, z, r) => {
+    if (!FIND_FEATURES.has(id)) return undefined;
+    const mob = id.startsWith('minecraft:monster_room') && r?.x ? SPAWNER_MOBS[copyRandom(r).nextIntBound(4)] : undefined;
+    return mob ? [id, x, y, z, mob] : [id, x, y, z];
+};
+// (NB: neighbour order of a chunk job's `nb`)
 // the strip of a neighbour the padding needs: 0 its x=0 side, 1 x=15, 2 z=0, 3 z=15
 export const NB_SIDE = NB.map(([dx, dz]) => dx === 1 ? 0 : dx === -1 ? 1 : dz === 1 ? 2 : 3);
 export const NB_OFFSETS = NB;
@@ -356,7 +384,8 @@ export class ExactWorld {
                 if (t === undefined) { const [ns, p] = id.includes(':') ? id.split(':') : ['minecraft', id], f = `${ns}/structure/${p}.nbt`; t = L.has(f) ? parseNBT(gunzipSync(L.bytes(f))) : null; parsed.set(id, t); }
                 return t;
             };
-            const sg = this.sg = this.sgFull = createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            this.newStructureGen = () => createStructureGenerator({seed: BigInt(this.seed), loader: L, generator: this.gen, biomeSource: this.bs, templates, dimension: this.dim});
+            const sg = this.sg = this.sgFull = this.newStructureGen();
             this.startsKey = startsKeyOf(this.seed, this.dim);
             if (sharedStarts.key === this.startsKey) for (const l of sharedStarts.lists) sg.addSharedStarts(l);
             sharedStarts.worlds.clear(); sharedStarts.worlds.add(this);   // (one world per worker: the latest)
@@ -366,21 +395,26 @@ export class ExactWorld {
     async setup() {
         if (!this.features || this.deco) return;
         try {
-            const [{createDecorator}, {createPlacer}, sg] = await Promise.all([
-                import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), this.structureGen()]);
+            const [{createDecorator}, {createPlacer}, {createAlone}, sg] = await Promise.all([
+                import('./vanilla/decorate.js'), import('./vanilla/structures/place.js'), import('./vanilla/alone.js'), this.structureGen()]);
             const L = this.loader;
             this.deco = createDecorator(this.cg, L, {mode: 'shared', cacheChunks: DECO_RECORDS, hot: DECO_HOT, finalsCache: 2});
             // the explorer's finds (finder.js): wells, fossils, geodes and dungeons where decoration places them (reporting only)
-            this.finds = [];
+            this.finds = []; this.unchecked = [];
             this.deco.K.onPlaced = (id, x, y, z, r) => {
-                if (!FIND_FEATURES.has(id)) return;
-                // a dungeon's spawner: MonsterRoomFeature picks its mob with the feature's random right after placing it
-                // (skeleton, zombie, zombie, spider); read from a copy, so decoration's own random isn't touched
-                const mob = id.startsWith('minecraft:monster_room') && r?.x ? SPAWNER_MOBS[copyRandom(r).nextIntBound(4)] : undefined;
-                this.finds.push(mob ? [id, x, y, z, mob] : [id, x, y, z]);
+                const f = findOf(id, x, y, z, r);
+                if (!f) return;
+                this.finds.push(f);
+                if (f[4]) this.unchecked.push(f);   // a dungeon: checked against its chunk decorated alone (takeFinds)
             };
             const placer = createPlacer(sg, this.deco.B);
             if (this.structures) this.deco.setStructures({sg, placer}); else this.deco.setTemplatePlacer(placer);
+            // the dungeons' check (vanilla/alone.js), set up as above when the first dungeon turns up; with structures, a
+            // structure generator of its own (pieces remember where they were placed)
+            this.alone = createAlone({cg: this.cg, loader: L, setup: d => {
+                const own = this.structures ? this.newStructureGen() : sg, p = createPlacer(own, d.B);
+                if (this.structures) d.setStructures({sg: own, placer: p}); else d.setTemplatePlacer(p);
+            }});
         }
         catch (e) {
             // never fall back to undecorated chunks (they would be cached and shown as final): retry with the next jobs (a
@@ -432,7 +466,8 @@ export class ExactWorld {
         const A = this.A, k = renderKey(name, A.renderProps);
         let id = this.index.get(k);
         if (id !== undefined) return id;
-        const {name: block, props} = parseKey(name), cands = this.byBlock.get(block);
+        // short grass is called minecraft:grass in a jar before 1.20.3 (the generator always uses the new name)
+        const {name: block, props} = parseKey(name), cands = this.byBlock.get(block) ?? (block === 'minecraft:short_grass' ? this.byBlock.get('minecraft:grass') : undefined);
         if (block === 'minecraft:cave_air' || block === 'minecraft:void_air') return 0;   // air (no model)
         if (!cands) { if (!this.warned?.has(block)) { (this.warned ??= new Set()).add(block); console.warn('exact: no model for', name); } return 0; }
         let best = cands[0].id, bs = -1e9;
@@ -539,7 +574,7 @@ export class ExactWorld {
     terrain(cx, cz) {
         const k = cx + ',' + cz, t = this.tcache.get(k);
         if (t) return t;
-        const c = this.dim === 'overworld' && !this.flat ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});
+        const c = this.dim === 'overworld' && !this.flat && !this.cg.legacy ? this.surfacePreview(cx, cz) : this.cg.generateChunkNoFeatures(cx, cz, {keepChunk: false});   // (older versions: the whole chunk)
         const src = this.dimAdapt(c.blocks), n = src.length;   // nether / End: into the renderer's frame, cut, as final chunks are
         if (this.map.length < STATES.names.length) this.rid(STATES.names.length - 1);
         const map = this.map, ids = new Uint16Array(n);
@@ -589,8 +624,18 @@ export class ExactWorld {
         return known.has(this.ckey + cx + ',' + cz);
     }
     /** The edge strips of the chunks finalised since the last call (for the main thread's edge store). */
-    /** The finds placed since the last call: [[placed feature id, x, y, z]…] (decoration's K.onPlaced). */
-    takeFinds() { const f = this.finds ?? []; this.finds = []; return f; }
+    /** The finds placed since the last call: [[placed feature id, x, y, z, mob?, alone?]…] (decoration's K.onPlaced; mob: a
+     *  dungeon's spawner). alone is set when a dungeon depends on the order the game decorates the chunks around it
+     *  (vanilla/alone.js): '' if its chunk, decorated before its neighbours, has no dungeon there, else the mob it has then. */
+    takeFinds() {
+        for (const f of this.unchecked ?? []) {
+            const [id, x, y, z, mob] = f;
+            const a = this.alone.placed(x >> 4, z >> 4, findOf).find(g => g[0] === id && g[1] === x && g[2] === y && g[3] === z);
+            if (!a) f[5] = ''; else if (a[4] !== mob) f[5] = a[4];
+        }
+        if (this.unchecked?.length) this.unchecked = [];
+        const f = this.finds ?? []; this.finds = []; return f;
+    }
     takeEdges() { const out = this.finished.map(f => ({cx: f.cx, cz: f.cz, L: f.L, sides: f.sides})); this.finished = []; return out; }
 
     /** The mesher's input: the chunk plus a 1-block border (18x18 columns), layer = y - MINY + 1 (layer 0 = below the world).
@@ -674,7 +719,7 @@ export class ExactWorld {
     /** heights() on an n x n grid, through a cache of columns: a column's height doesn't depend on the grid it is part of
      *  (map-heights-test.mjs: any grid, step or single column gives the same value), so neighbouring map tiles share their
      *  edges and a level's grid points are reused by the finer levels' (each 4th point). Columns not cached are worked out
-     *  one by one, or as one grid when none is cached. */
+     *  as one grid (the rectangle round them), or one by one when only a few are missing. */
     gridHeights(x0, z0, n, step) {
         const C = this.hcols ??= new Map(), out = new Float32Array(n * n), miss = [];
         const key = (x, z) => (x + 33554432) * 67108864 + (z + 33554432);
@@ -683,7 +728,15 @@ export class ExactWorld {
             if (h === undefined) miss.push(j * n + i); else out[j * n + i] = h;
         }
         if (miss.length === n * n) out.set(this.heights(x0, z0, n, n, step));
-        else for (const p of miss) out[p] = this.heights(x0 + (p % n) * step, z0 + Math.floor(p / n) * step, 1, 1, step)[0];
+        else if (miss.length > 4) {
+            // a column alone costs ~3x its share of a grid (each makes its own volume): the rectangle round the missing columns
+            // (a neighbouring tile's: all but a shared edge) as one grid, the missing ones taken from it (any grid gives the
+            // same values: map-heights-test.mjs)
+            let i0 = n, i1 = -1, j0 = n, j1 = -1;
+            for (const p of miss) { const i = p % n, j = (p - i) / n; if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j; }
+            const w = i1 - i0 + 1, g = this.heights(x0 + i0 * step, z0 + j0 * step, w, j1 - j0 + 1, step);
+            for (const p of miss) { const i = p % n, j = (p - i) / n; out[p] = g[(j - j0) * w + i - i0]; }
+        } else for (const p of miss) out[p] = this.heights(x0 + (p % n) * step, z0 + Math.floor(p / n) * step, 1, 1, step)[0];
         for (const p of miss) C.set(key(x0 + (p % n) * step, z0 + Math.floor(p / n) * step), out[p]);
         if (C.size > 200000) { let k = C.size - 150000; for (const x of C.keys()) { if (k-- <= 0) break; C.delete(x); } }
         return out;

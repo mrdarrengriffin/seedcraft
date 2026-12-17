@@ -27,7 +27,7 @@ const PIECE_TABLES = {
 };
 const DISPENSER_TABLES = {'minecraft:tejp': T('jungle_temple_dispenser')};
 // containers by block (getAvailableSlots: the container's size)
-const SIZE = {chest: 27, trapped_chest: 27, barrel: 27, dispenser: 9, dropper: 9, hopper: 5, minecart: 27, decorated_pot: 1};
+const SIZE = {chest: 27, trapped_chest: 27, barrel: 27, dispenser: 9, dropper: 9, crafter: 9, hopper: 5, minecart: 27, decorated_pot: 1};
 const sizeOf = b => SIZE[(b ?? 'chest').replace('minecraft:', '')] ?? (/shulker_box$/.test(b) ? 27 : 27);
 // pieces that can hold loot (so only their chunks are decorated)
 const CODE_LOOT = new Set([...Object.keys(PIECE_TABLES), 'minecraft:mscorridor']);
@@ -58,14 +58,9 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
     const deco = createDecorator(cg, loader, {cacheChunks, hot, finalsCache: 1});
     const placer = createPlacer(sg, deco.B);
     deco.setStructures({sg, placer});
-    // The game decorates a chunk once its neighbours have terrain, in whatever order its threads get there, and a neighbour that
-    // was decorated first can change what this chunk's decoration finds (a tree beside a temple, a lake beside a mineshaft).
-    // So each chunk is decorated twice: on the shared world after its neighbours in this list ("shared"), and on its own, before
-    // any neighbour ("alone"). Where the two disagree, the chest depends on that order and is marked as such.
-    // (its own structure generator: pieces remember what they placed, such as a temple's height and its chests, per world)
-    const sgSolo = createStructureGenerator({seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates, dimension: dim});
+    // the "alone" decoration order (blockEvents below): a decorator of its own, on a fresh world for every chunk
     const solo = createDecorator(cg, loader, {cacheChunks: 12, hot: 12, finalsCache: 1});
-    solo.setStructures({sg: sgSolo, placer: createPlacer(sgSolo, solo.B)});
+    solo.setStructures({sg, placer: createPlacer(sg, solo.B)});
     const loot = createLoot(lootJson);
     const lootTemplates = new Map();   // template id → whether it can hold loot (a container with a LootTable, a data marker)
     function templateLoot(id) {
@@ -118,12 +113,9 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         return null;
     }
 
-    const reported = new Map(), reportedSolo = new Map();   // chunk 'cx,cz' → the loot events of its decoration
-    /** Loot containers within `radius` blocks (square) of x, z. dungeons: also every chunk's dungeons (decorates them all). */
-    function run({x, z, radius = 256, dungeons = false, maxChunks = 4000, part = null}, progress = () => {}) {
-        const t0 = performance.now();
+    /** The chunks to decorate for an area, nearest each other in turn, and the structure starts that reach the area. */
+    function plan({x, z, radius = 256, dungeons = false, maxChunks = 4000}) {
         const cx0 = (x - radius) >> 4, cz0 = (z - radius) >> 4, cx1 = (x + radius) >> 4, cz1 = (z + radius) >> 4;
-        const inArea = (bx, bz) => bx >= x - radius && bx <= x + radius && bz >= z - radius && bz <= z + radius;
         // starts that reach the area (pieces assembled), and the chunks of their loot pieces
         const want = new Set(), starts = new Map();
         for (let sx = cx0 - 8; sx <= cx1 + 8; sx++) for (let sz = cz0 - 8; sz <= cz1 + 8; sz++) {
@@ -139,29 +131,71 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
         }
         // dungeons: every chunk, and the ring around the area (a dungeon of the chunk next door can put its chests inside)
         if (dungeons && dim === 'overworld') for (let qx = cx0 - 1; qx <= cx1 + 1; qx++) for (let qz = cz0 - 1; qz <= cz1 + 1; qz++) want.add(qx + ',' + qz);
-        let list = [...want].map(k => k.split(',').map(Number));
+        const list = [...want].map(k => k.split(',').map(Number));
         if (list.length > maxChunks) throw new Error(`that's ${list.length} chunks to build; make the area smaller`);
-        // part [i, n]: this worker's share, in blocks of 8 x 8 chunks (several workers split an area between them)
-        if (part) list = list.filter(([qx, qz]) => ((((qx >> 3) * 7919 + (qz >> 3)) % part[1]) + part[1]) % part[1] === part[0]);
         // nearby chunks one after another (they share their neighbours' terrain): rows of 4-chunk strips
         list.sort((a, b) => (a[0] >> 2) - (b[0] >> 2) || a[1] - b[1] || a[0] - b[0]);
-        // each chunk is decorated once per world (a later search reuses what its decoration reported)
+        return {list, starts};
+    }
+    /** The area's chunks in blocks of 8 x 8 chunks: [{bx, bz, list}], in the order of their first chunk in plan()'s list. */
+    function blocks(q) {
+        const by = new Map();
+        for (const c of plan(q).list) { const k = (c[0] >> 3) + ',' + (c[1] >> 3); let b = by.get(k); if (!b) by.set(k, b = {bx: c[0] >> 3, bz: c[1] >> 3, list: []}); b.list.push(c); }
+        return [...by.values()];
+    }
+
+    // ---- the jigsaw starts (the slow ones), made once. Several workers (loot-api.js LootPool) make a band of the area each and
+    // hand them round; every decoration world's structure generator then takes them, wired and unwired (structures/index.js
+    // addSharedStarts: a copy, the same as making it again; pieces remember what they placed, so each world needs its own).
+    const wiredIn = new Map();   // chunk 'cx,cz' → its wired jigsaw starts (this worker's generator, made or handed in)
+    const wiredAt = (sx, sz) => { const k = sx + ',' + sz; let w = wiredIn.get(k); if (!w) { w = sg.jigsawStartsIn(sx, sz, 1); wiredIn.set(k, w); if (wiredIn.size > 40000) wiredIn.delete(wiredIn.keys().next().value); } return w; };
+    /** Worker i of n: the jigsaw starts of its band of the area (and the 9 chunks around it: the structure references of the
+     *  regions around the chunks decorated), wired for the others. */
+    function jigsawStarts({x, z, radius = 256}, [i, n]) {
+        const cx0 = ((x - radius) >> 4) - 9, cx1 = ((x + radius) >> 4) + 9, cz0 = ((z - radius) >> 4) - 9, cz1 = ((z + radius) >> 4) + 9;
+        const rows = cx1 - cx0 + 1, a = cx0 + Math.floor(rows * i / n), b = cx0 + Math.floor(rows * (i + 1) / n);
+        const out = [];
+        for (let sx = a; sx < b; sx++) for (let sz = cz0; sz <= cz1; sz++) for (const s of wiredAt(sx, sz)) out.push(s);
+        return out;
+    }
+    /** The other workers' jigsaw starts. */
+    function addStarts(list) { sg.addSharedStarts(list); }
+
+    // ---- decoration, a block of 8 x 8 chunks at a time.
+    // The game decorates a chunk once its neighbours have terrain, in whatever order its threads get there, and a neighbour that
+    // was decorated first can change what this chunk's decoration finds (a tree beside a temple, a lake beside a mineshaft).
+    // So each chunk is decorated twice: on a shared world after its neighbours in the list ("shared"), and on its own, before any
+    // neighbour ("alone"). Where the two disagree, the chest depends on that order and is marked as such. The shared world is
+    // the chunk's block (8 x 8 chunks) with fresh structure generators, so a block's answer is the same whichever worker makes
+    // it, after whichever other blocks: blocks are shared out between any number of workers, as they come free.
+    const blockCache = new Map();   // 'bx,bz' → {sig, shared, alone}: a block's loot events (a later search with the same chunks)
+    function blockEvents(b, progress = () => {}, i0 = 0, n = b.list.length) {
+        const sig = b.list.map(c => c[0] + ',' + c[1]).join(';'), key = b.bx + ',' + b.bz, had = blockCache.get(key);
+        if (had?.sig === sig) return had;
+        let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+        for (const [qx, qz] of b.list) { x0 = Math.min(x0, qx); x1 = Math.max(x1, qx); z0 = Math.min(z0, qz); z1 = Math.max(z1, qz); }
+        const wiredList = [];
+        for (let sx = x0 - 9; sx <= x1 + 9; sx++) for (let sz = z0 - 9; sz <= z1 + 9; sz++) for (const s of wiredAt(sx, sz)) wiredList.push(s);
+        const fresh = d => { const g = createStructureGenerator({seed: BigInt(seed), loader, generator: cg.gen, biomeSource: cg.biomes, templates, dimension: dim}); g.addSharedStarts(wiredList); d.setStructures({sg: g, placer: createPlacer(g, d.B)}); };
+        fresh(deco); fresh(solo);
         const shared = [], alone = [];
         let mine = null;
         LOOT.on = e => mine.push({...e, start: LOOT.start});
-        const decorate = (cache, W, qx, qz) => {
-            const k = qx + ',' + qz;
-            let ev = cache.get(k);
-            if (!ev) { mine = ev = []; (W === deco.world ? deco : solo).decorateOnly(W, qx, qz); cache.set(k, ev); }
-            return ev;
-        };
         try {
-            list.forEach(([qx, qz], i) => {
-                progress({i, n: list.length, cx: qx, cz: qz});
-                shared.push(...decorate(reported, deco.world, qx, qz));
-                alone.push(...decorate(reportedSolo, reportedSolo.has(qx + ',' + qz) ? null : solo.newWorld(), qx, qz));
+            b.list.forEach(([qx, qz], i) => {
+                progress({i: i0 + i, n, cx: qx, cz: qz});
+                mine = shared; deco.decorateOnly(deco.world, qx, qz);
+                mine = alone; solo.decorateOnly(solo.newWorld(), qx, qz);
             });
         } finally { LOOT.on = null; LOOT.start = null; }
+        const r = {sig, shared, alone};
+        blockCache.set(key, r); if (blockCache.size > 64) blockCache.delete(blockCache.keys().next().value);
+        return r;
+    }
+    /** A block's loot containers within the area: {chests, chunks}. */
+    function runBlock(q, b, progress) {
+        const {x, z, radius = 256} = q, inArea = (bx, bz) => bx >= x - radius && bx <= x + radius && bz >= z - radius && bz <= z + radius;
+        const {shared, alone} = blockEvents(b, progress);
         // a container's seed is the last one it was given
         const lastOf = events => { const m = new Map(); for (const e of events) if (inArea(e.x, e.z)) { const k = e.x + ',' + e.y + ',' + e.z; m.delete(k); m.set(k, e); } return m; };
         const A = lastOf(alone), S = lastOf(shared), chests = [];
@@ -185,8 +219,22 @@ export function createLootScan({seed, loader, lootJson, dim = 'overworld', cache
             chests.push(c);
         }
         for (const [k, e] of S) if (!A.has(k)) { const c = roll(e); if (c) { c.order = 'shared'; chests.push(c); } }   // only after its neighbours
-        return {chests, chunks: list.length, starts: starts.size, ms: performance.now() - t0};
+        return {chests, chunks: b.list.length};
+    }
+    /** Blocks' answers merged in block order (a container two blocks report: the first block's). */
+    function merge(parts) {
+        const seen = new Set(), chests = [];
+        for (const r of parts) for (const c of r.chests) { const k = c.x + ',' + c.y + ',' + c.z; if (!seen.has(k)) { seen.add(k); chests.push(c); } }
+        return chests;
+    }
+
+    /** Loot containers within `radius` blocks (square) of x, z, on this thread. dungeons: also every chunk's dungeons (decorates them all). */
+    function run(q, progress = () => {}) {
+        const t0 = performance.now(), {starts} = plan(q), bl = blocks(q), n = bl.reduce((a, b) => a + b.list.length, 0);
+        let i0 = 0;
+        const parts = bl.map(b => { const r = runBlock(q, b, p => progress({...p, i: i0 + p.i, n})); i0 += b.list.length; return r; });
+        return {chests: merge(parts), chunks: n, starts: starts.size, ms: performance.now() - t0};
     }
     const biomeAt = (x, y, z) => cg.biomes.biomeAt(x, y, z) ?? null;
-    return {run, loot, sg, cg, locator, deco};
+    return {run, plan, blocks, runBlock, merge, jigsawStarts, addStarts, loot, sg, cg, locator, deco};
 }

@@ -12,6 +12,7 @@
   /* colour */
   --bg: #0d1117;
   --surface: rgba(17, 19, 23, 0.86);
+  --surface-solid: #111317;   /* (src/styles/site.css: the top bar's search list and menus) */
   --surface-raised: #262a30;
   --surface-hover: #30353d;
   --sunken: #0b0d11;
@@ -41,7 +42,7 @@
   /* size */
   --h: 28px;
   --h-zoom: 32px;
-  --bar-h: 44px;
+  --bar-h: 44px;            /* the site's top bar (src/styles/site.css: the same) */
   --panel-w: 280px;
   --radius: 2px;
   --icon: 16px;            /* ui.js: 16 × round(dpr) / dpr */
@@ -72,6 +73,7 @@ kbd { display: inline-block; font: 600 var(--fs-meta) / var(--lh-meta) var(--fon
 #view:active { cursor: grabbing; }
 #view canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #map { pointer-events: none; image-rendering: pixelated; }
+#icons3d { pointer-events: none; opacity: 0; }
 body.dropping #view { outline: 2px dashed var(--warn); outline-offset: -8px; }
 #fatal { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); padding: var(--s6); text-align: center; z-index: 50; }
 body.hide-gui .chrome { display: none !important; }
@@ -167,19 +169,15 @@ a.btn { text-decoration: none; }
 .tip .t-title { color: var(--text-strong); }
 .tip .t-sub { color: var(--text-muted); }
 
-/* ---- top bar: 44 px, --h controls centred ---- */
-#topbar { position: fixed; top: 0; left: 0; right: 0; height: var(--bar-h); z-index: 12; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2);
-  border-width: 0 0 1px; border-radius: 0; }
-.brand { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2) 0 var(--s1); white-space: nowrap; }
-.brand canvas { display: block; flex: none; }
-button.brand { height: var(--h); margin: 0; border: 0; background: none; border-radius: var(--radius); color: var(--text-muted); cursor: pointer; }
-button.brand:hover, button.brand[aria-expanded="true"] { background: var(--surface-hover); color: var(--text); }
-.brand .caret { width: 6px; height: 6px; flex: none; margin-left: calc(-1 * var(--s1)); border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
-#seedForm { width: 248px; flex: 0 1 auto; }
-#gotoForm { width: 160px; flex: 0 1 auto; }
-#dataChip { max-width: 240px; }
-#dataChip .label { color: var(--text-muted); }
-#dataChip.warn .label { color: var(--warn); }
+/* ---- the top bar is the site's own (src/components/SiteBar.astro, its styles there), laid over the map at --bar-h ---- */
+/* the panel button: over the map at its top left, beside the panel when it's open (the panel can't hold its own show button) */
+#panelBtn { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(var(--off, 0px) + var(--edge)); z-index: 11;
+  width: var(--h-zoom); height: var(--h-zoom); min-width: 0; padding: 0; transition: left .16s ease-out; }
+/* the panel's first row: the game data in use (opens its section), report a problem, about */
+.panel-tools { display: flex; align-items: center; gap: var(--s1); padding: var(--s2) var(--s3) 0; }
+#dataChip { flex: 1; min-width: 0; justify-content: flex-start; padding: 0 var(--s2); overflow: hidden; }
+#dataChip .label { color: var(--text); }
+#dataChip.warn #dataChipTxt { color: var(--warn); }
 
 /* ---- side panel: 280 px, 16 px padding, sections divided by 1 px lines ---- */
 #panel { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: var(--edge); bottom: var(--edge); width: var(--panel-w); z-index: 11;
@@ -187,6 +185,9 @@ button.brand:hover, button.brand[aria-expanded="true"] { background: var(--surfa
   display: flex; flex-direction: column; transform: translateX(calc(-100% - 2 * var(--edge))); visibility: hidden; transition: transform .16s ease-out, visibility .16s; }
 body.panel-open #panel { transform: none; visibility: visible; }
 .peek { display: none; }
+/* the seed (and Random) and Go to: the panel's first block, always open, above the View section */
+.seedbox { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
+.seedbox .row > .btn { flex: none; }
 .sec { padding: var(--s3) var(--s4); border-top: 1px solid var(--border); }
 .sec:first-of-type { border-top: 0; }
 .sec > summary { list-style: none; display: flex; align-items: center; gap: var(--s2); height: var(--h); margin: 0 calc(-1 * var(--s2)); padding: 0 var(--s2);
@@ -201,8 +202,9 @@ body.panel-open #panel { transform: none; visibility: visible; }
 .note { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); overflow-wrap: anywhere; }
 .note.strong { color: var(--text); }
 .note:empty { display: none; }
+.note.bad { color: var(--warn); }
+#flatRow:not([hidden]) { display: flex; flex-direction: column; gap: var(--s2); }
 .attach { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s3); border-top: 1px solid var(--border); }
-.only-narrow { display: none !important; }
 
 /* structures: checkbox · icon · name · go */
 .list { list-style: none; margin: 0 calc(-1 * var(--s2)); padding: 0; display: flex; flex-direction: column; }
@@ -260,7 +262,7 @@ body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }
 .toast.fade { opacity: 0; }
 
 /* F3: the game's debug overlay, in its font (size set by ui.js to a whole number of device pixels per font pixel) */
-#f3 { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(var(--off, 0px) + var(--edge)); right: calc(var(--h-zoom) + 2 * var(--edge)); z-index: 9;
+#f3 { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: calc(var(--off, 0px) + var(--h-zoom) + var(--s2) + var(--edge)); right: calc(var(--h-zoom) + 2 * var(--edge)); z-index: 9;
   display: flex; justify-content: space-between; gap: var(--s3); pointer-events: none; color: var(--text);
   font: var(--f3-fs, 16px) / 1.125 var(--pixel); -webkit-font-smoothing: none; }
 .f3col { display: flex; flex-direction: column; max-width: 50%; }
@@ -278,12 +280,9 @@ body.panel-open { --off: calc(var(--panel-w) + var(--edge)); }
 .prose p { margin: 0 0 var(--s2); } .prose ul { padding-left: var(--s4); margin: 0; } .prose li { margin: var(--s1) 0; }
 .prose h3 { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; color: var(--text-strong); margin: var(--s3) 0 var(--s1); }
 
-/* ---- ≤700 px: the panel is a bottom sheet (peek bar · half · full); the top bar keeps the seed and a menu button ---- */
+/* ---- ≤700 px: the panel is a bottom sheet (peek bar · half · full), the seed at its top; its peek bar opens it, so no panel button ---- */
+html.narrow #panelBtn { display: none; }
 html.narrow .only-wide { display: none !important; }
-html.narrow .only-narrow { display: flex !important; }
-html.narrow .brand { padding: 0 var(--s1); }
-html.narrow .brand canvas { display: none; }
-html.narrow #seedForm { flex: 1 1 auto; width: auto; }
 html.narrow #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: var(--bar-h); transform: none; visibility: visible; overflow: hidden;
   border-width: 1px 0 0; border-radius: 0; transition: height .2s ease-out; }
 html.narrow body[data-sheet="half"] #panel { height: 50vh; overflow-y: auto; }
@@ -303,10 +302,10 @@ html.narrow body.panel-open #mapctl, html.narrow body.panel-open #readout, html.
 html.narrow { --mini: 88px; }
 html.narrow body.panel-open #minimapBox { display: none; }
 html.narrow body.minimap-on #readout { max-width: calc(100vw - 3 * var(--edge) - var(--mini)); }
-html.narrow #f3 { flex-direction: column; gap: var(--s2); right: var(--edge); top: calc(var(--bar-h) + 80px); }
+html.narrow #f3 { flex-direction: column; gap: var(--s2); left: var(--edge); right: var(--edge); top: calc(var(--bar-h) + 80px); }
 html.narrow .f3col { max-width: 100%; }
 html.narrow #stats > div { align-self: flex-start; text-align: left; }
-@media (prefers-reduced-motion: reduce) { #panel { transition: none; } #maploading .spin { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #panel, #panelBtn { transition: none; } #maploading .spin { animation: none; } }
 
 /* fly pad: touch screens only, while flying. Left: move (D-pad); right: up, down, fast. Drag anywhere else to look. */
 #flypad { display: none; }
@@ -324,14 +323,5 @@ html.narrow #flypad .dpad, html.narrow #flypad .updown { bottom: calc(var(--bar-
 html.narrow body.panel-open #flypad { display: none; }
 html:not(.narrow) body.minimap-on #f3 { right: calc(var(--mini) + 2 * var(--edge)); }
 #reportDlg form { gap: var(--s2); flex-wrap: wrap; }
-.brand .brand-mark { image-rendering: pixelated; flex: none; }
-
-/* the top bar's tip-jar button: a line icon in the text colour, like the GitHub mark */
-.btn.tipjar svg { width: 16px; height: 16px; display: block; }
 /* a panel section a recent release changed (src/data/releases.ts, via the Explorer page) */
 .tag-new { font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
-/* "What's new" in the top bar; a small "New" beside it until the visitor has opened the latest release (html.wn-unseen) */
-.wn-btn { gap: var(--s1); padding-inline: calc((var(--h) - 16px) / 2); }   /* the same space at the sides as above and below the icon */
-.wn-btn .wn-star { color: #ffd84a; }
-.wn-badge { display: none; font-size: 11px; font-weight: 600; line-height: 16px; padding: 0 5px; border-radius: 3px; color: var(--text-strong); background: #388539; }
-html.wn-unseen .wn-badge { display: inline-block; }

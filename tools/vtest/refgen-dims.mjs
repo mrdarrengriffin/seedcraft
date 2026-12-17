@@ -6,7 +6,7 @@
 // Waits until every requested chunk is saved at status minecraft:full, then stops the server.
 import { spawn } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
 import { toolsDir } from './dims-common.mjs';
-import { TOOLS, jdkJava, serverJar, packFormat } from './tools-dir.mjs';
+import { TOOLS, jdkJava, serverJar, packFormat, packVersion } from './tools-dir.mjs';
 const here = TOOLS;
 const tools = toolsDir();
 const [seed, name, stripArg, ...rectArgs] = process.argv.slice(2);
@@ -21,10 +21,10 @@ if (strip.includes('carvers') || strip.includes('features')) {
   const pack = path.join(dir, 'world/datapacks/strip');
   const biomeSrc = path.join(here, 'vanilla/data/minecraft/worldgen/biome'), biomeDst = path.join(pack, 'data/minecraft/worldgen/biome');
   fs.mkdirSync(biomeDst, { recursive: true });
-  fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip ' + strip.join('+'), min_format: packFormat(), max_format: packFormat() } }));
+  fs.writeFileSync(path.join(pack, 'pack.mcmeta'), JSON.stringify({ pack: { description: 'strip ' + strip.join('+'), ...packVersion() } }));
   for (const f of fs.readdirSync(biomeSrc).filter(f => f.endsWith('.json'))) {
     const b = JSON.parse(fs.readFileSync(path.join(biomeSrc, f), 'utf8'));
-    if (strip.includes('carvers')) b.carvers = [];
+    if (strip.includes('carvers')) b.carvers = Array.isArray(b.carvers) ? [] : {};   // before 1.21.2: {air: [...], liquid: [...]}
     if (strip.includes('features')) b.features = [];
     fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
   }
@@ -35,7 +35,8 @@ async function missing() {   // a fresh anvil.mjs instance each poll (it caches 
   const { readChunk } = await import(`../anvil.mjs?poll=${gen++}`);
   let n = 0;
   for (const [d, x0, z0, x1, z1] of rects) {
-    const region = path.join(dir, `world/dimensions/minecraft/${d}/region`);
+    const region26 = path.join(dir, `world/dimensions/minecraft/${d}/region`), OLD = { the_nether: "DIM-1", the_end: "DIM1", overworld: "" };
+    const region = fs.existsSync(region26) ? region26 : path.join(dir, "world", OLD[d], "region");   // before 26.1: world/DIM-1, world/DIM1
     for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) { const c = fs.existsSync(region) ? readChunk(region, x, z) : null; if (!c || c.status !== 'minecraft:full') n++; }
   }
   return n;

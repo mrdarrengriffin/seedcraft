@@ -1,10 +1,21 @@
 ---
 // /spawn/ — world spawn, spawn chunks, stronghold rings, an eye of ender triangulator and the End's gateways for a seed.
-// The engine (demo/spawn.js, demo/spawn-worker.js, demo/spawn-api.js) runs the game's own spawn search on the exact 26.3 / 26.4
-// generator, in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
+// The engine (demo/spawn.js, demo/spawn-worker.js, demo/spawn-api.js) runs the game's own spawn search on the exact generator
+// (1.20 to 26.4), in a worker; the triangulation is plain maths (src/lib/triangulate.ts).
 import Site from '@/layouts/Site.astro';
+import {EXACT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
+import type {Step} from '@/lib/progress';
 
 const slug = 'spawn';
+// one bar for a lookup: the game data (left out when it's already here), the strongholds (after the climate search, a
+// moment), then the spawn chunk (after the structure templates, which are nearly always read by then). Usual times: a
+// desktop, first visit (data 1.2 s on a fast line, strongholds 1.4 s, spawn chunk 0.8 s)
+const STEPS: Step[] = [
+  {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000},
+  {name: 'Placing strongholds', short: 'Strongholds', colour: 'pink', ms: 1400},
+  {name: 'Generating the spawn chunk', short: 'Spawn chunk', colour: 'green', ms: 800},
+];
 ---
 <Site
   ogTitle="Spawn and strongholds · Seedcraft"
@@ -15,16 +26,16 @@ const slug = 'spawn';
   <div class="page-head">
     <h1>Spawn and strongholds</h1>
     <p class="lede">Where a seed's world spawn is, all 128 strongholds ring by ring, a triangulator for your eye of ender throws, and
-      the End's gateways. Worked out with the game's own 26.x world generation, in your browser.</p>
+      the End's gateways. Worked out with the game's own world generation, in your browser.</p>
   </div>
 
   <section class="panel seedbar" aria-label="Seed">
     <form class="row" id="seedForm">
       <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" inputmode="text" placeholder="a number or any text"></label>
-      <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <label class="field"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <button class="btn primary" type="submit">Show</button>
     </form>
-    <p id="status" class="note" aria-live="polite">Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+    <Progress id="status" label="Spawn and strongholds progress" steps={STEPS} text="Enter a seed. The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache." />
   </section>
 
   <nav class="jump row" aria-label="On this page">
@@ -60,8 +71,9 @@ const slug = 'spawn';
     </details>
     <div class="callout">
       <h3>Spawn chunks</h3>
-      <p>In 26.x there are <b>no spawn chunks</b>. They were removed in Java Edition 1.21.9, together with the <code>spawnChunkRadius</code> game rule (it was 2 by default before that, keeping a small square of chunks around spawn loaded all the time). Now nothing at spawn stays loaded when no player is nearby: farms and redstone there stop like anywhere else.</p>
-      <p>To keep chunks running in 26.x, use <code>/forceload add</code>, or keep an ender pearl in flight (a thrown pearl keeps the chunks around it loaded).</p>
+      <p>Since Java Edition 1.21.9 (and in 26.x) there are <b>no spawn chunks</b>. They were removed together with the <code>spawnChunkRadius</code> game rule, so nothing at spawn stays loaded when no player is nearby: farms and redstone there stop like anywhere else.</p>
+      <p>In 1.21.8 and earlier, a small square of chunks around the world spawn stays loaded all the time (<code>spawnChunkRadius</code>, 2 by default).</p>
+      <p>To keep chunks running without spawn chunks, use <code>/forceload add</code>, or keep an ender pearl in flight (a thrown pearl keeps the chunks around it loaded).</p>
     </div>
   </section>
 
@@ -199,8 +211,10 @@ const slug = 'spawn';
 
 <script>
   import {loadParseSeed} from '@/lib/engine';
+  import {versionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
   import {parseThrows, triangulate, nearestTo, yawTo, angleDiff} from '@/lib/triangulate';
+  import {progressBar} from '@/lib/progress';
 
   // ---- the engine (loaded at run time from /demo/, never bundled) ----
   const load = (u: string) => import(/* @vite-ignore */ u);
@@ -229,7 +243,7 @@ const slug = 'spawn';
   // ---- state in the URL ----
   const hash = new URLSearchParams(location.hash.slice(1));
   const state = {
-    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    seedText: hash.get('seed') ?? '', version: versionFrom(hash.get('v')),
     fromX: hash.get('fx') ?? '', fromZ: hash.get('fz') ?? '', all: hash.get('all') === '1', zoom: hash.get('zoom') === '8' ? 8 : 3,
     throws: (hash.get('t') ?? '').split(';').filter(Boolean).map(s => s.split(',').join(' ')).join('\n'), sigma: hash.get('s') ?? '0.3',
     selected: Number(hash.get('sel')) || 0,
@@ -253,8 +267,12 @@ const slug = 'spawn';
   let seed: string | null = null, ringsDone = false, rings: Ring[] | null = null, spawn: Spawn | null = null, origin: Spawn['origin'] | null = null;
   let gateways: Gateway[] = [];
   let worker: any = null, api: any = null, ask = 0, havePack = false, haveTemplates = false;
-  const status = $('status');
-  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
+  // the status line: one bar for a lookup (STEPS: the game data's bytes, strongholds placed of 128, the spawn chunk), the
+  // text alone when done. The loader's messages drive the data step until the worldgen data is here
+  const status = progressBar($('status')), STEPS = status.own;   // the steps from the frontmatter
+  const begin = () => status.start(havePack ? STEPS.slice(1) : STEPS);
+  const setStatus = (t: string, warn = false) => status.idle(t, warn);
+
 
   async function engine() {
     if (!api) {
@@ -269,7 +287,8 @@ const slug = 'spawn';
     if (dataFor === state.version) return;
     dataFor = state.version; havePack = haveTemplates = false;
     const v = state.version;
-    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !haveTemplates) setStatus(t); },
+    if (!status.working) begin();
+    a.loadSpawnData({version: v, onProgress: (t: string) => { if (dataFor === v && !havePack) status.loading(STEPS[0].name, t); },
       onPack: (pack: unknown, info: {templates: boolean; id: string}) => {
         if (dataFor !== v) return;
         worker.data(pack, info.templates);
@@ -289,25 +308,27 @@ const slug = 'spawn';
     if (!seed || !havePack) return;
     const my = ask, s = seed;
     try {
+      if (!status.working && (!origin || !ringsDone || !spawn)) begin();
       if (!origin) {
+        status.at(STEPS[1].name, 'Finding the spawn area');
         const r = await worker.ask({op: 'origin', seed: s});
         if (my !== ask) return;
         origin = r.origin; drawSpawn();
       }
       if (!ringsDone) {
-        setStatus('Placing the 128 strongholds…');
+        status.at(STEPS[1].name, 'Placing strongholds 0 of 128', 0, 128);
         const r = await worker.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
           if (my !== ask) return;
           rings = p.rings; drawRings(); drawEye();
-          setStatus(`Placing the 128 strongholds… ${p.rings.length} done`);
+          status.at(STEPS[1].name, `Placing strongholds ${p.rings.length} of 128`, p.rings.length, 128);
         });
         if (my !== ask) return;
         rings = r.rings; ringsDone = true; drawRings(); drawEye();
       }
       if (!spawn) {
-        if (!haveTemplates) { setStatus('Strongholds done. Reading the structure templates for the exact spawn block…'); return; }
-        setStatus('Generating the spawn chunk (terrain, caves, trees and buildings)…');
-        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) setStatus(`No dry land in the spawn chunk: trying chunk ${p.i + 1} of 121…`); });
+        if (!haveTemplates) { status.at(STEPS[2].name, 'Reading the structure templates'); return; }
+        status.at(STEPS[2].name, STEPS[2].name);
+        const r = await worker.ask({op: 'spawn', seed: s}, (p: {i: number}) => { if (my === ask && p.i) status.at(STEPS[2].name, `No dry land: trying chunk ${p.i + 1} of 121`); });
         if (my !== ask) return;
         spawn = r.spawn; origin = spawn!.origin; drawSpawn();
         if (state.fromX === '' && state.fromZ === '') drawRings();
@@ -326,7 +347,7 @@ const slug = 'spawn';
     if (!state.seedText) { seed = null; return; }
     parseSeed ??= await loadParseSeed();
     const s = parseSeed(state.seedText).seed;
-    if (s !== seed) { seed = s; rings = null; ringsDone = false; spawn = null; origin = null; state.selected = 0; ask++; }
+    if (s !== seed) { seed = s; rings = null; ringsDone = false; spawn = null; origin = null; state.selected = 0; ask++; begin(); }
     const gw = await load('/demo/spawn.js');
     gateways = gw.gatewayOrder(seed).order;
     drawSpawn(); drawRings(); drawEnd(); drawEye();
@@ -576,8 +597,10 @@ const slug = 'spawn';
   ($('sigma') as HTMLSelectElement).value = state.sigma;
   $('seedForm').addEventListener('submit', e => { e.preventDefault(); setSeed(($('seed') as HTMLInputElement).value); });
   $('version').addEventListener('change', e => {
-    state.version = (e.target as HTMLSelectElement).value === '26.4' ? '26.4' : '26.3';
+    state.version = versionFrom((e.target as HTMLSelectElement).value);
     rings = null; ringsDone = false; spawn = null; origin = null; ask++; writeUrl();
+    if (dataFor !== state.version) havePack = false;   // that version's data is still to read: the bar includes it
+    if (seed) begin();
     if (seed) setSeed(state.seedText);
   });
   drawSpawn(); drawRings(); drawEnd(); drawEye();

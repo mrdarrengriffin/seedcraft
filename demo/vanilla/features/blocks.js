@@ -13,6 +13,7 @@ import { STATES } from '../surface.js';
 import { INFO } from './block-info.js';
 import { defaultState } from '../block-defaults.js';
 import { resPath } from '../ids.js';
+import { CODE_TAGS as LEGACY_CODE_TAGS } from '../legacy/code-tags.js';
 
 export const DIRS = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];   // Direction.values()
 export const DOWN = 0, UP = 1, NORTH = 2, SOUTH = 3, WEST = 4, EAST = 5;
@@ -126,8 +127,24 @@ export function createBlocks(loader) {
   }
   const tagFns = new Map();
   B.tagSet = tagSet;
+  // Tags 26.3 made out of what older versions kept in code: data from before 26.3 doesn't have them, so they are worked out as
+  // that code did (Heightmap's blocksMotion: legacy solid, but not cobweb or a bamboo sapling; the no-leaves one without leaves)
+  const motion = id => B.solid(id) && !B.is(id, 'cobweb') && !B.is(id, 'bamboo_sapling');
+  const CODE_TAGS = {
+    'minecraft:blocks_motion_in_heightmap': motion,
+    'minecraft:blocks_motion_in_heightmap_no_leaves': id => motion(id) && !/_leaves$/.test(B.blockName(id)),
+    'minecraft:sculk_growth_inhibitors': id => B.is(id, 'sculk_sensor') || B.is(id, 'sculk_shrieker'),   // SculkBlock.canPlaceGrowth
+  };
+  const hasTagFile = t => { try { loader.json(`minecraft/tags/block/${t.slice(10)}.json`); return true; } catch { return false; } };
   B.tag = t => {
     let f = tagFns.get(t);
+    if (!f && CODE_TAGS[t] && !hasTagFile(t)) { f = CODE_TAGS[t]; tagFns.set(t, f); }
+    // before 26.1 more of these were code (legacy/code-tags.js: their blocks, as 26.1's tags put them)
+    if (!f && LEGACY_CODE_TAGS[t.slice(10)] && !hasTagFile(t)) {
+      const set = new Set();
+      for (const v of LEGACY_CODE_TAGS[t.slice(10)]) { if (v.startsWith('#')) for (const x of tagSet(v)) set.add(x); else set.add(v); }
+      f = id => set.has(B.blockName(id)); tagFns.set(t, f);
+    }
     if (!f) {
       const set = tagSet(t), memo = [];
       f = id => { ensure(id); const b = baseOf[id]; let v = memo[b]; if (v === undefined) memo[b] = v = set.has(blockNames[b]); return v; };
@@ -139,8 +156,8 @@ export function createBlocks(loader) {
   return B;
 }
 
-// Parse a BlockState JSON ({id, properties} as the game writes it, or the older {Name, Properties}) or "name[k=v]" string
-// into a STATES id (properties merged over the default state).
+// Parse a BlockState JSON ({Name, Properties}, or {id, properties} as 26.3 writes it) or "name[k=v]" string into a STATES id
+// (properties merged over the default state).
 export function stateFromJson(s) {
   if (typeof s === 'string') return STATES.id(s.includes(':') || s.includes('[') ? s : 'minecraft:' + s);
   const n = s.Name ?? s.id, P = s.Properties ?? s.properties;

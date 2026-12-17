@@ -1,11 +1,13 @@
 ---
-// /speedrun/ — practice seeds for 26.x speedruns: filtered-seed presets (MCSR Ranked's seed types, speedrun.com FSG's
+// /speedrun/ — practice seeds for speedruns (1.20 to 26.4): filtered-seed presets (MCSR Ranked's seed types, speedrun.com FSG's
 // filters) as seed finder queries (src/lib/speedrun.ts), one random match on demand (src/lib/speedrun-search.ts, on the seed
 // finder's own workers: demo/seedfinder/), a route through it (demo/spawn-api.js: strongholds and the exact spawn), an
 // Overworld/Nether converter (src/lib/portal.ts) and an MCSR Ranked player lookup (api.mcsrranked.com, CORS *).
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {PRESETS, LIMITS, START_LABEL} from '@/lib/speedrun';
+import {EXACT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
 
 const slug = 'speedrun';
 const tool = toolBySlug(slug);
@@ -23,7 +25,7 @@ const groups = [
   <div class="sr">
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Speedrun seeds</h1>
-    <p class="lede">Practice seeds for 26.x speedruns, filtered like the seeds of MCSR Ranked and Filtered Seed Glitchless: a good
+    <p class="lede">Practice seeds for speedruns on any version from 1.20 to 26.4, filtered like the seeds of MCSR Ranked and Filtered Seed Glitchless: a good
       start by spawn, a bastion and a fortress close together. Each one comes with its route, down to the stronghold. Every seed is
       checked with the game's own world generation, in your browser.</p>
   </div>
@@ -67,12 +69,12 @@ const groups = [
     </details>
 
     <div class="row go">
-      <label class="field" for="version"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+      <label class="field" for="version"><span class="label">Version</span><select id="version">{EXACT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
       <label class="field" for="threads"><span class="label">Threads</span><select id="threads"></select></label>
       <button class="btn primary" type="button" id="find">New practice seed</button>
       <button class="btn" type="button" id="stop" disabled>Stop</button>
     </div>
-    <p class="note" id="status" aria-live="polite">The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache.</p>
+    <Progress id="status" label="Practice seed progress" text="The game data comes from Mojang's own servers the first time (about 5 MB), then from this browser's cache." />
 
     <div class="result" id="result" hidden>
       <div class="seedline">
@@ -88,6 +90,7 @@ const groups = [
       <details id="routeBox" open>
         <summary>Route (spoilers)</summary>
         <ol class="route" id="route"></ol>
+        <Progress id="routeStatus" label="Route progress" />
         <p class="note" id="routeNote"></p>
       </details>
     </div>
@@ -95,11 +98,12 @@ const groups = [
 
   <section class="panel" aria-labelledby="limits-h">
     <h2 id="limits-h">What the filters can't check</h2>
-    <p>Every structure here is placed by the game's own 26.x generator, so where it says a bastion is, a bastion is. Some things
+    <p>Every structure here is placed by the game's own world generation for the version you pick, so where it says a bastion is, a bastion is. Some things
       filtered-seed runners care about aren't structures, or depend on more than where a structure stands, and these filters leave them out:</p>
     <ul class="limits">{LIMITS.map(t => <li>{t}</li>)}</ul>
-    <p class="note">Spawn is the game's own spawn search, to the chunk: distances are from that chunk's north-west corner. The game
-      puts you on the first dry block from there, usually right at it, and you appear within 10 blocks of that.</p>
+    <p class="note">Spawn is the world spawn block the game picks (its spawn search, then the first dry block it finds, with trees
+      and buildings in place), and distances are from that block; you appear within 10 blocks of it. A seed whose spawn chunk is
+      all water (the game then moves the spawn up to five chunks away) can be passed over, but it is never shown wrongly.</p>
     <p class="note">The route lists the nearest of each structure. In game, <code>/locate</code> answers with the first one its
       search finds, going out grid cell by grid cell, and that isn't always the nearest: it can name a bastion 900 blocks away
       when there is one 120 blocks away in a cell it reaches later.</p>
@@ -135,7 +139,7 @@ const groups = [
     </form>
     <div id="ranked" aria-live="polite"></div>
     <p class="note">From MCSR Ranked's public API (mcsrranked.com, a fan project for 1.16.1 matches; not part of Seedcraft). Its seeds
-      are 1.16.1 worlds, so they aren't the same worlds in 26.x.</p>
+      are 1.16.1 worlds, so they aren't the same worlds in the versions here (1.20 to 26.4).</p>
   </section>
   <!-- questions: below the page, from src/data/help.ts (Site.astro, ToolHelp.astro) -->
   </div>
@@ -194,11 +198,13 @@ const groups = [
   import {PRESETS, presetByKey, toQuery, readFilter, writeFilter, compass, START_LABEL, type Filter} from '@/lib/speedrun';
   import {PracticePool, type Match, type Item} from '@/lib/speedrun-search';
   import {toNether} from '@/lib/portal';
+  import {versionFrom} from '@/data/versions';
   /** A Nether block's Overworld counterpart: x and z × 8 (the 8 × 8 patch from there to +7 all lead to it). */
   const toOverworld = (p: {x: number; y: number; z: number}) => ({x: p.x * 8, y: p.y, z: p.z * 8});
   import {yawTo, nearestTo} from '@/lib/triangulate';
   import {paintGameIcons} from '@/lib/engine';
   import {track} from '@/lib/track';
+  import {progressBar, type Step} from '@/lib/progress';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -219,7 +225,7 @@ const groups = [
   // ---- state in the link: the filter (#p=<preset> or its fields), &v=26.4, &seed=<the practice seed>, &w=<threads>
   const hash = new URLSearchParams(location.hash.slice(1));
   let {filter, preset} = readFilter(hash);
-  let version = hash.get('v') === '26.4' ? '26.4' : '26.3';
+  let version = versionFrom(hash.get('v'));
   let seed: string | null = /^-?\d{1,20}$/.test(hash.get('seed') ?? '') ? hash.get('seed') : null;
   const cores = Math.max(1, navigator.hardwareConcurrency || 4);
   const defThreads = Math.min(4, Math.max(1, cores - 1));
@@ -295,14 +301,23 @@ const groups = [
   $('version').onchange = (e: any) => { version = e.target.value; stop(); pool?.terminate(); pool = null; pack = null; spawnW?.terminate(); spawnW = null; writeUrl(); if (seed) showSeed(seed, false); };
 
   // ---- game data (demo/spawn-api.js: Mojang's jar, read in this browser and kept in its cache) and the workers
-  const status = (t: string, warn = false) => { $('status').textContent = t; $('status').classList.toggle('warn', warn); };
+  // the status line: one bar per job, the text alone when done. A new practice seed reads the game data (its bytes), then
+  // looks for a seed: that has no end to count towards (rare presets take minutes), so a chunk slides in its step, with the
+  // seeds checked under the bar. A seed from the link is read and checked instead. The data step is left out once it's here.
+  // Usual times: a desktop, first visit
+  const bar = progressBar($('status'));
+  const DATA: Step = {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000};
+  const FIND: Step[] = [DATA, {name: 'Looking for a seed', short: 'Looking', colour: 'green'}];
+  const CHECK: Step[] = [DATA, {name: 'Checking the seed', short: 'Checking', colour: 'green', ms: 1000}];
+  const withData = (steps: Step[]) => pack && packFor === version ? steps.slice(1) : steps;
+  const status = (t: string, warn = false) => bar.idle(t, warn);
   let api: any = null, pack: any = null, packFor = '', mojangId = '', pool: PracticePool | null = null, spawnW: any = null;
   async function ensureData(): Promise<void> {
     api ??= await load('/demo/spawn-api.js');
     if (pack && packFor === version) return;
     const want = version;
     await new Promise<void>((resolve, reject) => {
-      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want) status(t); },
+      api.loadSpawnData({version: want, onProgress: (t: string) => { if (version === want && bar.working) bar.loading(DATA.name, t); },
         onPack: (p: unknown, info: {templates: boolean; id: string}) => {
           if (!info.templates || version !== want) return;
           pack = p; packFor = want; mojangId = info.id; resolve();
@@ -325,12 +340,12 @@ const groups = [
     finding = true;
     ($('find') as HTMLButtonElement).disabled = true; ($('stop') as HTMLButtonElement).disabled = false;
     try {
-      status('Reading the game data…');
+      bar.start(withData(FIND));
       await ensurePool();
       const slow = presetByKey(preset)?.slow ? ' This one is rare: it can take a minute or two.' : '';
-      status('Looking for a seed…' + slow);
+      bar.at(FIND[1].name); bar.note(slow.trim());
       const t0 = performance.now();
-      const r = await pool!.find(toQuery(filter, {hint: true}), p => status(`Looking for a seed… ${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
+      const r = await pool!.find(toQuery(filter, {hint: true}), p => bar.note(`${fmtRate(p.checked)} seeds checked (${fmtRate(p.rate)} a second).${slow}`));
       if (r) {
         status(`Found in ${((performance.now() - t0) / 1000).toFixed(1)} s. Every structure below is from the game's own ${mojangId || version} world generation.`);
         seed = r.seed; writeUrl(); showMatch(r);
@@ -351,9 +366,9 @@ const groups = [
   /** A seed from the link: check it against the filter, then show it. */
   async function showSeed(s: string, quiet = true) {
     try {
-      status('Reading the game data…');
+      bar.start(withData(CHECK));
       await ensurePool();
-      status(`Checking seed ${s} against this filter…`);
+      bar.at(CHECK[1].name, `Checking seed ${s}`);
       const r = await pool!.check(toQuery(filter), s);
       if (r) { status(quiet ? `Seed ${s} matches this filter in ${mojangId || version}.` : `Seed ${s} still matches in ${mojangId || version}.`); showMatch(r); }
       else { status(`Seed ${s} doesn't match this filter in ${mojangId || version}. Press "New practice seed" for one that does.`, true); $('result').hidden = true; }
@@ -368,6 +383,13 @@ const groups = [
   const yawText = (yaw: number) => `${yaw >= 0 ? '' : '−'}${Math.abs(yaw).toFixed(1)}°`;
   type Ring = {n: number; ring: number; x: number; z: number; cx: number; cz: number};
 
+  const routeBar = progressBar($('routeStatus'));
+  // the route's steps: the strongholds (then their portal room, a moment), and the exact spawn when the search didn't work it
+  // out already (strongholds 2.9 s on a desktop, the spawn chunk about 1 s)
+  const ROUTE: Step[] = [
+    {name: 'Placing strongholds', short: 'Strongholds', colour: 'pink', ms: 2900},
+    {name: 'Finding the exact spawn', short: 'Exact spawn', colour: 'green', ms: 1000},
+  ];
   function showMatch(r: Match) {
     const ask = ++routeAsk;
     $('result').hidden = false;
@@ -381,7 +403,8 @@ const groups = [
     const bastion = by('ba'), fortress = by('fo');
     const list = $('route');
     list.replaceChildren();
-    const spawnLi = h('li', {}, h('b', {}, 'Spawn '), at(sx, sz), h('span', {class: 'sub', id: 'spawnSub'}, 'The spawn chunk\'s corner; working out the exact spawn block…'));
+    const spawnLi = h('li', {}, h('b', {}, 'Spawn '), r.spawnExact ? at(sx, sz, 'overworld', r.spawnY) : at(sx, sz),
+      h('span', {class: 'sub', id: 'spawnSub'}, r.spawnExact ? 'The exact world spawn block. You appear within 10 blocks of it.' : 'The spawn chunk\'s corner; working out the exact spawn block…'));
     list.append(spawnLi);
     if (start && filter.start !== 'ruined_portal') {
       const lbl = start.node === 'ov' ? 'Village' : start.node === 'os' ? 'Shipwreck' : START_LABEL[filter.start];
@@ -418,21 +441,35 @@ const groups = [
     const s = r.seed;
     // where you leave the Nether: the last structure's Overworld point, or where you came in
     const leave = last ? toOverworld({x: last.x, y: 64, z: last.z}) : toOverworld({x: entry.x, y: 64, z: entry.z});
+    // the route's own bar: strongholds placed of 128 (then the portal room), and the exact spawn at its usual pace
+    const mine = () => ask === routeAsk, one = r.spawnExact;
+    const placing = (n: number) => one ? 'Placing strongholds' : `Placing strongholds ${n} of 128`;
+    routeBar.start(one ? ROUTE.slice(0, 1) : ROUTE);
+    routeBar.at(0, placing(0), 0, 128);
     try {
-      const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => { if (ask === routeAsk && p.rings.length <= 3) showStrongholds(p.rings, leave, null, true); });
+      const done = await spawnW.ask({op: 'rings', seed: s}, (p: {rings: Ring[]}) => {
+        if (!mine()) return;
+        if (p.rings.length <= 3) showStrongholds(p.rings, leave, null, true);
+        routeBar.at(0, placing(p.rings.length), p.rings.length, 128);
+      });
       if (ask !== routeAsk) return;
       const rings: Ring[] = done.rings;
       const near = nearestTo(rings, leave.x, leave.z)!.p;
       showStrongholds(rings, leave, null, false);
+      routeBar.at(0, 'Finding the portal room');
       const pr = await spawnW.ask({op: 'portal', seed: s, cx: near.cx, cz: near.cz});
       if (ask !== routeAsk) return;
       showStrongholds(rings, leave, pr.portal, false);
+      if (r.spawnExact) { routeBar.idle(''); return; }   // the search already worked it out
+      routeBar.at(1);
       const sp = await spawnW.ask({op: 'spawn', seed: s});
       if (ask !== routeAsk) return;
       const [x, y, z] = sp.spawn.pos;
       const sub = $('spawnSub');
       sub.replaceChildren(`The exact world spawn block is `, at(x, z, 'overworld', y), sp.spawn.fallback ? ' (no dry land in the spawn chunk: the game moved it)' : '', '. You appear within 10 blocks of it.');
+      routeBar.idle('');
     } catch (e: any) {
+      if (ask === routeAsk) routeBar.idle('');
       if (ask === routeAsk) { const sub = document.getElementById('shSub'); if (sub) sub.textContent = 'Couldn\'t place the strongholds: ' + (e?.message ?? e); }
     }
   }

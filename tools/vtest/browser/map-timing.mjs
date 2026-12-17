@@ -11,7 +11,19 @@ const W = Number(env('W', 1920)), H = Number(env('H', 1080)), DSF = Number(env('
 const PROFILE = env('PROFILE', process.env.TEMP + '/seedcraft-maptiming-' + PORT);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let chrome, ws, id = 0; const pending = new Map(), errors = [];
-const send = (method, params = {}) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({id: i, method, params})); });
+const send = (method, params = {}, sessionId) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({id: i, method, params, sessionId})); });
+// the workers' own uncaught errors, and with NETLOG=1 their failed requests (a worker that can't load a module), go in errors too
+const NETLOG = env('NETLOG', '0') === '1';
+function fromWorker(m) {
+    if (m.method === 'Target.attachedToTarget') {
+        const s = m.params.sessionId;
+        send('Runtime.enable', {}, s); if (NETLOG) send('Network.enable', {}, s);
+        send('Runtime.runIfWaitingForDebugger', {}, s);
+    } else if (m.method === 'Runtime.exceptionThrown') errors.push('WORKER EXCEPTION ' + JSON.stringify(m.params.exceptionDetails).slice(0, 300));
+    else if (m.method === 'Network.requestWillBeSent') urls.set(m.params.requestId, m.params.request.url);
+    else if (m.method === 'Network.loadingFailed') errors.push(`WORKER REQUEST FAILED ${urls.get(m.params.requestId)}: ${m.params.errorText}${m.params.blockedReason ? ' ' + m.params.blockedReason : ''}`);
+}
+const urls = new Map();
 const ev = async expr => { const r = await send('Runtime.evaluate', {expression: expr, awaitPromise: true, returnByValue: true}); if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 300)); return r.result?.result?.value; };
 // page probe: the frame the world generator's data came in, the first full screen (every tile in view drawn at some level),
 // full detail (every tile at the view's level)
@@ -29,6 +41,16 @@ const PROBE = `(() => {
     raf(probe); };
   raf(probe);
 })();`;
+// FAULT=n: the first n map-only workers of each page load fail to start (an error event before they ever answer, as when one of
+// their module requests fails), to check the page carries on (issue #110); with FAULT_ALL=1 every worker fails, so the page
+// falls back to the main thread
+const FAULTS = Number(env('FAULT', 0)) > 0 || env('FAULT_ALL', '0') === '1';
+const FAULT = `(() => {
+  const W = globalThis.Worker; let n = 0; globalThis.__faults = 0;
+  globalThis.Worker = class extends W { postMessage(m, t) { super.postMessage(m, t);
+    if (this.__seen) return; this.__seen = true;
+    if (${env('FAULT_ALL', '0') === '1'} || m?.mapOnly && n++ < ${Number(env('FAULT', 0))}) setTimeout(() => { globalThis.__faults++; this.dispatchEvent(new ErrorEvent('error', {message: 'forced start-up failure (FAULT)'})); }, 0); } };
+})();`;
 async function launch() {
     fs.rmSync(PROFILE, {recursive: true, force: true});
     chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', `--remote-debugging-port=${PORT}`, '--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist',
@@ -37,12 +59,15 @@ async function launch() {
     if (!ws) throw new Error('Chrome did not start');
     await new Promise(r => ws.onopen = r);
     ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+        else if (m.sessionId || m.method === 'Target.attachedToTarget') fromWorker(m);
         else if (m.method === 'Runtime.exceptionThrown') errors.push('EXCEPTION ' + JSON.stringify(m.params.exceptionDetails).slice(0, 300));
         else if (m.method === 'Runtime.consoleAPICalled' && /error/.test(m.params.type)) errors.push('CONSOLE ' + JSON.stringify(m.params.args.map(a => a.value ?? a.description)).slice(0, 300)); };
     await send('Runtime.enable'); await send('Page.enable');
+    await send('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
     await send('Emulation.setDeviceMetricsOverride', {width: W, height: H, deviceScaleFactor: DSF, mobile: MOBILE});
     if (MOBILE) await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await send('Page.addScriptToEvaluateOnNewDocument', {source: PROBE});
+    if (FAULTS) await send('Page.addScriptToEvaluateOnNewDocument', {source: FAULT});
 }
 async function open(hash, until, max = 120000) {
     await send('Page.navigate', {url: 'about:blank'}); await sleep(300);
@@ -82,11 +107,13 @@ try {
             const p = await ev(PAN(STEPS));
             console.log(`${label} pan ${STEPS} screens: there ${JSON.stringify(p.there)} · back ${JSON.stringify(p.back)} · drawn from the compressed tier ${p.packed} · saved-tile misses ${p.misses} · tiles in memory ${p.tiles}`);
             await sleep(2000);
+            if (FAULTS) console.log(`${label} forced worker failures: ${await ev('globalThis.__faults')} · map-only workers ${await ev('__demo.mapWorkers')} · workers on the main thread: ${await ev('__demo.pool.inline')} · exact ${await ev('__demo.exact')}`);
             console.log(`${label} memory after the pan: ${memMB()} MB (Chrome processes, private)`);
         }
     }
 } finally {
-    if (errors.length) console.log('errors:', errors.slice(0, 8).join('\n'));
+    const exceptions = errors.filter(e => e.startsWith('EXCEPTION'));
+    if (errors.length) console.log(`errors (${errors.length}, ${exceptions.length} uncaught):`, [...exceptions, ...errors.filter(e => !e.startsWith('EXCEPTION'))].slice(0, 8).join('\n'));
     try { await send('Browser.close'); } catch { /* gone */ }
     await new Promise(r => { chrome.once('exit', r); setTimeout(r, 8000); });
     try { chrome.kill(); } catch { /* gone */ }

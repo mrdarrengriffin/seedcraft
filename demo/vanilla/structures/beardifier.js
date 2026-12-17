@@ -28,6 +28,14 @@ function beard(dx, dy, dz, yToGround) {
   const v = f(f(-dyo * f(fastInvSqrt(f(d / 2)))) / 2);
   return f(v * KERNEL[zi * 576 + xi * 24 + yi]);
 }
+// the same in doubles (Beardifier before 26.3)
+function buryD(dx, dy, dz) { const t = Math.sqrt(dx * dx + dy * dy + dz * dz) / 6.0; return t < 0.0 ? 1.0 : t > 1.0 ? 0.0 : 1.0 + t * (0.0 - 1.0); }
+function beardD(dx, dy, dz, yToGround) {
+  const xi = dx + 12, yi = dy + 12, zi = dz + 12;
+  if (xi < 0 || xi >= 24 || yi < 0 || yi >= 24 || zi < 0 || zi >= 24) return 0.0;
+  const dyo = yToGround + 0.5, d = dx * dx + dyo * dyo + dz * dz;
+  return -dyo * fastInvSqrt(d / 2.0) / 2.0 * KERNEL[zi * 576 + xi * 24 + yi];
+}
 const ADJ = { none: 0, bury: 1, beard_thin: 2, beard_box: 3, encapsulate: 4 };
 
 export function forChunk(starts, cx, cz) {
@@ -71,8 +79,25 @@ export function forChunk(starts, cx, cz) {
     for (const j of J) { const dy = y - j.groundY; n = f(n + f(beard(x - j.x, dy, z - j.z, dy) * f(0.4))); }
     return n;
   }
+  // before 26.3 the beardifier is a density function in doubles (legacy/terrain.js asks compute(x, y, z) per block)
+  function valueD(x, y, z) {
+    let n = 0.0;
+    for (const { b, adj, gld } of rigids) {
+      const dx = Math.max(0, Math.max(b.minX - x, x - b.maxX)), dz = Math.max(0, Math.max(b.minZ - z, z - b.maxZ));
+      const groundY = b.minY + gld, dyToGround = y - groundY;
+      switch (adj) {
+        case 1: n += buryD(dx, dyToGround / 2.0, dz); break;
+        case 2: n += beardD(dx, dyToGround, dz, dyToGround) * 0.8; break;
+        case 3: n += beardD(dx, Math.max(0, Math.max(groundY - y, y - b.maxY)), dz, dyToGround) * 0.8; break;
+        case 4: { const dy = Math.max(0, Math.max(b.minY - y, y - b.maxY)); n += buryD(dx / 2.0, dy / 2.0, dz / 2.0) * 0.8; break; }
+      }
+    }
+    for (const j of junctions) { const dy = y - j.groundY; n += beardD(x - j.x, dy, z - j.z, dy) * 0.4; }
+    return n;
+  }
   return {
     box, rigids, junctions,
+    compute: (x, y, z) => (box.isInside(x, y, z) ? valueD(x, y, z) : 0.0),
     sampleValue: (ctx, x, y, z) => (box.isInside(x, y, z) ? value(x, y, z) : 0),
     sampleVolume(ctx, out, vol) {
       out.fill(0);

@@ -5,19 +5,22 @@
 // /locate biome search and the patch flood fill); nothing here generates terrain.
 const load = (u: string) => import(/* @vite-ignore */ u);
 
-export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find';
+export type Kind = 'structure' | 'biome' | 'cluster' | 'slime' | 'height' | 'find' | 'ore' | 'loot';
 /** One step. structure: s (a src seed finder STRUCTURES key) and v (a variant: 'zombie', 'giant'); biome: b (a biome name);
  *  cluster: s and n (how many); slime: n slime chunks wholly within 128 blocks of one spot (1: a slime chunk); height: m, the
  *  terrain's top solid block at or above y ('above'), at or below y ('below'), or land with water all round ('island'); find
- *  (slower, near an earlier step only): s a FINDS key (a dungeon, a desert well…), v a dungeon spawner's mob. r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
+ *  (slower, near an earlier step only): s a FINDS key (a dungeon, a desert well, a lava lake…), v one of its kinds (a dungeon
+ *  spawner's mob, a lava lake at the surface or underground); ore (slower, near an earlier step only): s an ORES key, n the
+ *  fewest blocks a vein has (1: any). r: how far from `f`, the place it's measured from: the step before (left out), 'start', an
  *  earlier step's index (0 = step 1), or a fixed place: 's' the world spawn, 'o' 0, 0, [x, z] a point. So a chain can mix
  *  steps relative to each other with searches around fixed places. */
 export type From = 'start' | 's' | 'o' | number | [number, number];
-export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From; m?: 'above' | 'below' | 'island'; y?: number }
+export interface Step { k: Kind; s?: string; b?: string; v?: string; n?: number; r: number; f?: From; m?: 'above' | 'below' | 'island'; y?: number; w?: 'overworld' | 'nether' }
 export type Start = 'o' | 's' | [number, number];
 export interface Chain { seed: string; start: Start; steps: Step[] }
-/** What a step found: the point the next step measures from, and what to show. */
-export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; of?: string; detail?: string; members?: {x: number; z: number; label: string}[] }
+/** What a step found: the point the next step measures from, and what to show. block: a block's own place (Copy /tp goes to
+ *  its y, not the ground's). */
+export interface Found { x: number; z: number; y?: number; dim: Dim; label: string; d: number; of?: string; detail?: string; members?: {x: number; z: number; label: string}[]; block?: boolean }
 type Dim = 'overworld' | 'nether' | 'end';
 type Pt = {x: number; z: number};
 
@@ -30,17 +33,225 @@ export const SLIME_MAX = 8000, HEIGHT_MAX = 4000, FIND_MAX = 300;
 /** Decoration finds (a slower step: the chunks around are generated in full, as the Explorer does): the features each is,
  *  roughly how many a chunk has, and the biomes they need (none: any). Dungeons and geodes: counted on 3 × 1,024 chunks of
  *  three seeds (0.030 and 0.048 a chunk); wells: the game's 1 in 1,000 desert chunks; fossils: 2 chances in 64 a chunk of
- *  desert or swamp, of which some fail (too much air or water around), so a guess. */
-export const FINDS: Record<string, {label: string; ids: string[]; perChunk: number; biomes?: string[]}> = {
+ *  desert or swamp, of which some fail (too much air or water around), so a guess; lava lakes: LAVA_LAKE_RATE.
+ *  kinds: what a step's v can ask for, with the share of them each is (id: a feature of its own; else a dungeon's mob);
+ *  kindLabel: the field's name. */
+export interface FindKind { label: string; share: number; id?: string }
+export const FINDS: Record<string, {label: string; ids: string[]; perChunk: number; biomes?: string[]; kinds?: Record<string, FindKind>; kindLabel?: string}> = {
     dungeon: {label: 'Dungeon', ids: ['monster_room', 'monster_room_deep'], perChunk: 0.030},
     well: {label: 'Desert well', ids: ['desert_well'], perChunk: 0.001, biomes: ['desert']},
     fossil: {label: 'Fossil', ids: ['fossil_upper', 'fossil_lower'], perChunk: 0.02, biomes: ['desert', 'swamp', 'mangrove_swamp']},
     geode: {label: 'Amethyst geode', ids: ['amethyst_geode'], perChunk: 0.048},
+    lava_lake: {label: 'Lava lake', ids: ['lake_lava_underground', 'lake_lava_surface'], perChunk: 0},
 };
 /** A dungeon's spawner: its mob (the game picks skeleton, zombie, zombie, spider). */
-export const SPAWNER_MOBS: Record<string, {label: string; share: number}> = {skeleton: {label: 'Skeleton', share: 0.25}, zombie: {label: 'Zombie', share: 0.5}, spider: {label: 'Spider', share: 0.25}};
+export const SPAWNER_MOBS: Record<string, FindKind> = {skeleton: {label: 'Skeleton', share: 0.25}, zombie: {label: 'Zombie', share: 0.5}, spider: {label: 'Spider', share: 0.25}};
+FINDS.dungeon.kinds = SPAWNER_MOBS; FINDS.dungeon.kindLabel = 'Spawner';
+/** Lava lakes a chunk: underground (the game tries one chunk in 9, somewhere below the surface; most fail for air or water
+ *  around): 50 on 3 × 1,024 chunks of three seeds and 400 of a fourth, so about 0.015; at the surface (one chunk in 200, on
+ *  the ground; they fail on any slope or water): none in those, so a guess. */
+export const LAVA_LAKE_RATE = {underground: 0.015, surface: 0.0005};
+FINDS.lava_lake.perChunk = LAVA_LAKE_RATE.underground + LAVA_LAKE_RATE.surface;
+FINDS.lava_lake.kindLabel = 'Where';
+FINDS.lava_lake.kinds = {
+    surface: {label: 'At the surface', share: LAVA_LAKE_RATE.surface / FINDS.lava_lake.perChunk, id: 'lake_lava_surface'},
+    underground: {label: 'Underground', share: LAVA_LAKE_RATE.underground / FINDS.lava_lake.perChunk, id: 'lake_lava_underground'},
+};
+/** Ores (a slower step, as the finds: the chunks around generated in full, then their blocks read; demo/finds-job.js BLOCKS
+ *  has their block names): the dimension each is in, and veins a chunk with at least 1, 2, … 8 blocks (`veins[n - 1]`),
+ *  counted on 3 × 1,024 chunks of three seeds (ancient debris: 3 × 1,024 Nether chunks; emeralds only form in mountains, so
+ *  their rate is the seeds' average and a mountain has many more). */
+export const ORES: Record<string, {label: string; dim: Dim; veins: number[]}> = {
+    diamond: {label: 'Diamond ore', dim: 'overworld', veins: [5.644, 5.17, 4.127, 3.342, 2.204, 1.571, 0.817, 0.741]},
+    ancient_debris: {label: 'Ancient debris', dim: 'nether', veins: [1.063, 0.41, 0.082, 0, 0, 0, 0, 0]},
+    emerald: {label: 'Emerald ore', dim: 'overworld', veins: [0.147, 0.046, 0.003, 0.001, 0, 0, 0, 0]},
+    gold: {label: 'Gold ore', dim: 'overworld', veins: [4.006, 3.884, 3.753, 3.61, 3.115, 2.648, 1.73, 1.438]},
+    lapis: {label: 'Lapis lazuli ore', dim: 'overworld', veins: [4.943, 4.786, 4.489, 4.047, 2.255, 1.392, 0.58, 0.469]},
+};
+/** Chest loot (a slower step: the loot tool's own engine, demo/loot-api.js, on every chest, barrel, dispenser, pot and chest
+ *  minecart within 300 blocks of an earlier step, dungeons included). Any item a container's loot table can give: the list,
+ *  which tables can give it and with which enchantments, and the odds, come from the game's own tables in the browser
+ *  (demo/loot-catalog.js, lootCatalog()). Below: what those tables can't say. */
+/** The structure each container loot table belongs to (the tables world generation gives a container; other tables, such as
+ *  a vault's or a table only used inside another, aren't searched). */
+const TABLE_STRUCTURES: [RegExp, string][] = [
+    [/^chests\/village\//, 'village'], [/^chests\/abandoned_mineshaft$/, 'mineshaft'], [/^chests\/ancient_city(_ice_box)?$/, 'ancient_city'],
+    [/^chests\/bastion_(bridge|hoglin_stable|other|treasure)$/, 'bastion'], [/^chests\/buried_treasure$/, 'buried_treasure'],
+    [/^chests\/desert_pyramid$/, 'desert_pyramid'], [/^chests\/end_city_treasure$/, 'end_city'], [/^chests\/igloo_chest$/, 'igloo'],
+    [/^chests\/jungle_temple(_dispenser)?$/, 'jungle_pyramid'], [/^chests\/nether_bridge$/, 'fortress'], [/^chests\/pillager_outpost$/, 'pillager_outpost'],
+    [/^chests\/ruined_portal$/, 'ruined_portal'], [/^chests\/shipwreck_(map|supply|treasure)$/, 'shipwreck'], [/^chests\/simple_dungeon$/, 'dungeon'],
+    [/^chests\/stronghold_(corridor|crossing|library)$/, 'stronghold'], [/^chests\/underwater_ruin_(big|small)$/, 'ocean_ruin'],
+    [/^chests\/woodland_mansion$/, 'mansion'], [/^chests\/abandoned_camp_\w+$/, 'abandoned_camp'],
+    [/^chests\/trial_chambers\/(corridor|entrance|intersection|intersection_barrel|supply|reward)$/, 'trial_chambers'],
+    [/^(dispensers|pots)\/trial_chambers\/\w+$/, 'trial_chambers'],
+];
+/** A container table's structure (a seed finder STRUCTURES key, or 'dungeon'), or null if no container gets that table. */
+export const tableStructure = (t: string) => TABLE_STRUCTURES.find(([re]) => re.test(t))?.[1] ?? null;
+const STRUCTURE_NAMES: Record<string, [string, string]> = {   // [one, many]
+    village: ['village', 'villages'], mineshaft: ['mineshaft', 'mineshafts'], ancient_city: ['ancient city', 'ancient cities'], bastion: ['bastion', 'bastions'],
+    buried_treasure: ['buried treasure', 'buried treasure'], desert_pyramid: ['desert temple', 'desert temples'], end_city: ['End city', 'End cities'],
+    igloo: ['igloo', 'igloos'], jungle_pyramid: ['jungle temple', 'jungle temples'], fortress: ['nether fortress', 'nether fortresses'],
+    pillager_outpost: ['pillager outpost', 'pillager outposts'], ruined_portal: ['ruined portal', 'ruined portals'], shipwreck: ['shipwreck', 'shipwrecks'],
+    dungeon: ['dungeon', 'dungeons'], stronghold: ['stronghold', 'strongholds'], ocean_ruin: ['ocean ruin', 'ocean ruins'], mansion: ['woodland mansion', 'woodland mansions'],
+    abandoned_camp: ['abandoned camp', 'abandoned camps'], trial_chambers: ['trial chambers', 'trial chambers'],
+    swamp_hut: ['witch hut', 'witch huts'], monument: ['ocean monument', 'ocean monuments'], trail_ruins: ['trail ruins', 'trail ruins'], end_ship: ['End ship', 'End ships'],
+};
+/** A structure's name: 'desert temple' (many: 'desert temples'). */
+export const structureName = (k: string, many = false) => STRUCTURE_NAMES[k]?.[many ? 1 : 0] ?? words(k);
+/** The seed finder's structure keys as the loot tables' structures (variants and the Nether's portals). */
+const STRUCTURE_OF_KEY: Record<string, string> = {village_plains: 'village', village_desert: 'village', village_savanna: 'village', village_snowy: 'village',
+    village_taiga: 'village', nether_portal: 'ruined_portal', end_ship: 'end_city'};
+export const lootStructure = (key: string) => STRUCTURE_OF_KEY[key] ?? key;
+/** Where a container table is (the Overworld unless it's a Nether or End structure's). */
+const tableDim = (t: string): Dim => /^chests\/(bastion_|nether_bridge)/.test(t) ? 'nether' : /^chests\/end_city/.test(t) ? 'end' : 'overworld';
+/** Containers a chunk of each table, by dimension: measured with the loot tool's scan of 512 × 512 blocks around 0, 0 of five
+ *  seeds (5,445 chunks a dimension), dungeons included (26.3); tables that didn't turn up there (rarer structures) have a
+ *  guess from their spacing, marked. A chest step's estimate: each table's odds times these, over the step's area. */
+export const TABLE_DENSITY: Record<'overworld' | 'nether', Record<string, number>> = {
+    overworld: {'chests/abandoned_mineshaft': 0.00973, 'chests/ancient_city': 0.00294, 'chests/ancient_city_ice_box': 0.00018, 'chests/ruined_portal': 0.00037,
+        'chests/shipwreck_map': 0.00037, 'chests/shipwreck_supply': 0.00073, 'chests/shipwreck_treasure': 0.00037, 'chests/simple_dungeon': 0.03453,
+        'chests/trial_chambers/corridor': 0.00184, 'chests/trial_chambers/entrance': 0.00092, 'chests/trial_chambers/intersection_barrel': 0.00055,
+        'chests/trial_chambers/reward': 0.00073, 'chests/trial_chambers/supply': 0.00018, 'chests/underwater_ruin_big': 0.00055, 'chests/underwater_ruin_small': 0.00349,
+        'chests/village/village_plains_house': 0.00018, 'chests/village/village_tannery': 0.00018, 'dispensers/trial_chambers/chamber': 0.01065,
+        'pots/trial_chambers/corridor': 0.02259,
+        // guesses (none in the sample)
+        'chests/desert_pyramid': 0.0004, 'chests/jungle_temple': 0.0001, 'chests/pillager_outpost': 0.0002, 'chests/igloo_chest': 0.0001,
+        'chests/buried_treasure': 0.0005, 'chests/woodland_mansion': 0.00003, 'chests/stronghold_corridor': 0.00005, 'chests/stronghold_library': 0.00002,
+        'chests/stronghold_crossing': 0.00002, 'chests/trial_chambers/intersection': 0.0001},
+    nether: {'chests/bastion_bridge': 0.00018, 'chests/bastion_other': 0.00404, 'chests/bastion_treasure': 0.00037, 'chests/nether_bridge': 0.00478,
+        'chests/ruined_portal': 0.00037, 'chests/bastion_hoglin_stable': 0.0002},
+};
+/** About how many containers of each table a structure has (some vary a lot): a chest step measured from a structure expects
+ *  its own containers on top of the area's average. Villages: a few houses' chests, any of the village tables. */
+export const STRUCTURE_TABLES: Record<string, [string, number][]> = {
+    desert_pyramid: [['chests/desert_pyramid', 4]], jungle_pyramid: [['chests/jungle_temple', 2], ['chests/jungle_temple_dispenser', 2]], igloo: [['chests/igloo_chest', 0.5]],
+    pillager_outpost: [['chests/pillager_outpost', 1]], mansion: [['chests/woodland_mansion', 6]], ancient_city: [['chests/ancient_city', 12], ['chests/ancient_city_ice_box', 1]],
+    ruined_portal: [['chests/ruined_portal', 1]], shipwreck: [['chests/shipwreck_supply', 1], ['chests/shipwreck_treasure', 0.7], ['chests/shipwreck_map', 0.7]],
+    ocean_ruin: [['chests/underwater_ruin_small', 0.5], ['chests/underwater_ruin_big', 0.3]], buried_treasure: [['chests/buried_treasure', 1]],
+    abandoned_camp: [['chests/abandoned_camp_common_chest', 1], ['chests/abandoned_camp_secret_chest', 1]],
+    trial_chambers: [['chests/trial_chambers/reward', 2], ['chests/trial_chambers/corridor', 6], ['chests/trial_chambers/intersection', 1], ['chests/trial_chambers/intersection_barrel', 2], ['chests/trial_chambers/supply', 3], ['chests/trial_chambers/entrance', 2], ['dispensers/trial_chambers/chamber', 10], ['pots/trial_chambers/corridor', 8]],
+    stronghold: [['chests/stronghold_corridor', 3], ['chests/stronghold_crossing', 1], ['chests/stronghold_library', 1.5]],
+    fortress: [['chests/nether_bridge', 3]], bastion: [['chests/bastion_other', 4], ['chests/bastion_bridge', 0.5], ['chests/bastion_hoglin_stable', 0.5], ['chests/bastion_treasure', 0.25]],
+    end_city: [['chests/end_city_treasure', 3]], mineshaft: [['chests/abandoned_mineshaft', 6]],
+    village: ['armorer', 'butcher', 'cartographer', 'desert_house', 'fisher', 'fletcher', 'mason', 'plains_house', 'savanna_house', 'shepherd', 'snowy_house',
+        'taiga_house', 'tannery', 'temple', 'toolsmith', 'weaponsmith'].map(h => [`chests/village/village_${h}`, 0.2] as [string, number]),
+    swamp_hut: [], monument: [], trail_ruins: [], end_ship: [['chests/end_city_treasure', 2]],
+};
+/** Quick picks shown first in the item list. */
+export const POPULAR_ITEMS = ['enchanted_golden_apple', 'golden_apple', 'enchanted_book', 'diamond', 'emerald', 'name_tag', 'saddle', 'diamond_horse_armor',
+    'heart_of_the_sea', 'netherite_upgrade_smithing_template', 'netherite_ingot', 'music_disc_pigstep', 'echo_shard', 'trident'];
+/** The loot catalog (demo/loot-catalog.js) as this file uses it. */
+export interface Catalog {
+    tables: string[]; can(table: string, item: string, ench?: string): boolean; tablesFor(item: string, ench?: string): string[];
+    odds(table: string, item: string, ench?: string, minLevel?: number, n?: number): number; maxLevel(ench: string): number;
+    items(): {id: string; tables: string[]; ench: Set<string>}[];
+}
+const catalogs = new Map<string, Promise<Catalog>>();
+/** The game version's container loot tables, read in the browser (the loot tool's files: ~1 MB, kept in this browser's cache). */
+export function lootCatalog(version: string, onProgress: (t: string) => void = () => {}): Promise<Catalog> {
+    let p = catalogs.get(version);
+    if (!p) {
+        p = (async () => {
+            const [api, E, C]: any[] = await Promise.all([load('/demo/loot-api.js'), load('/demo/exact.js'), load('/demo/loot-catalog.js')]);
+            const pack = await api.loadLootTables({version, onProgress});
+            const L = E.packLoader(pack);
+            return C.createCatalog((path: string) => L.has(path) ? L.json(path) : null, pack.names) as Catalog;
+        })();
+        catalogs.set(version, p);
+        p.catch(() => catalogs.delete(version));
+    }
+    return p;
+}
+/** The containers (by table) that can hold a step's item, as structures: [structure key, its tables]… */
+export function lootSources(cat: Catalog, item: string, ench?: string) {
+    const by = new Map<string, string[]>();
+    for (const t of cat.tablesFor(item, ench)) { const k = tableStructure(t); if (k) by.set(k, [...(by.get(k) ?? []), t]); }
+    return [...by].sort((a, b) => structureName(a[0]).localeCompare(structureName(b[0])));
+}
+/** An item's name: 'diamond_axe' → 'diamond axe' (British: 'armour'). */
+export const itemName = (id: string) => words(id).replace(/\bsmithing template\b/, 'smithing template');
+/** A loot step's item in words: "an enchanted diamond axe", "a diamond axe with Efficiency III or better". */
+export function lootWords(s: Step, plural = false) {
+    const item = s.s ?? 'enchanted_golden_apple', name = itemName(item), e = s.v;
+    const what = e === '*' && item !== 'enchanted_book' ? `enchanted ${name}` : e && e !== '*' ? `${name} with ${enchName(e)}${(s.n ?? 1) > 1 ? ` ${ROMAN[s.n!] ?? s.n} or better` : ''}` : name;
+    return plural ? what : (/^[aeiou]/i.test(what) ? 'an ' : 'a ') + what;
+}
+/** An enchantment's name: 'silk_touch' → 'Silk Touch'. */
+export const enchName = (e: string) => { const m = /^(\w+)_curse$/.exec(e.replace(/^minecraft:/, '')); return m ? `Curse of ${m[1][0].toUpperCase()}${m[1].slice(1)}` : words(e).replace(/\b\w/g, c => c.toUpperCase()).replace(/ Of /g, ' of '); };
+export const enchLabel = (e: string) => words(e);
+/** Where a loot step searches: its `w`, else the Nether if only Nether structures' containers can hold its item. */
+export function lootDim(s: Step, cat?: Catalog | null): Dim {
+    if (s.w === 'nether' || s.w === 'overworld') return s.w;
+    if (!cat) return 'overworld';
+    const dims = new Set(cat.tablesFor(s.s ?? 'enchanted_golden_apple', s.v).filter(t => tableStructure(t)).map(tableDim));
+    return dims.size && [...dims].every(d => d === 'nether') ? 'nether' : 'overworld';
+}
+/** How many of an item a container's stacks hold (ench '*': with any enchantment; else with that one at minLevel or more),
+ *  and the levels of that enchantment among them. A stack: loot.js's {id, count, enchantments?: [[id, level]…]}. */
+export function lootCount(slots: any[] | undefined, item: string, ench?: string, minLevel = 1) {
+    let n = 0; const levels: number[] = [];
+    for (const s of slots ?? []) {
+        if (!s || s.id !== 'minecraft:' + item) continue;
+        if (ench === '*') { if (!s.enchantments?.length) continue; }
+        else if (ench) {
+            const e = (s.enchantments ?? []).find((x: any) => x[0] === 'minecraft:' + ench);
+            if (!e || e[1] < minLevel) continue;
+            levels.push(e[1]);
+        }
+        n += s.count ?? 1;
+    }
+    return {n, levels};
+}
+/** Why a chest step after a structure can't find anything, if so: that structure's containers can never hold the item.
+ *  "Village chests never hold a diamond axe; it comes from trial chambers." null: they can (or the structure isn't known). */
+export function neverIn(cat: Catalog, s: Step, anchorKey: string): string | null {
+    const k = lootStructure(anchorKey), tables = STRUCTURE_TABLES[k];
+    if (!tables) return null;
+    const item = s.s ?? 'enchanted_golden_apple', ench = s.v;
+    if (tables.some(([t]) => cat.can(t, item, ench))) return null;
+    const from = lootSources(cat, item, ench).map(([x]) => structureName(x, true));
+    const where = from.length ? `; it can come from ${from.length > 1 ? from.slice(0, -1).join(', ') + ' and ' + from.at(-1) : from[0]}` : '; no structure\'s chests have it';
+    const own = tables.length ? `${structureName(k)[0].toUpperCase() + structureName(k).slice(1)} chests never hold ${lootWords(s)}` : `${structureName(k, true)[0].toUpperCase() + structureName(k, true).slice(1)} have no chests`;
+    return own + where;
+}
+const words = (id: string) => id.replace(/^minecraft:/, '').replace(/_/g, ' ').replace(/\barmor\b/g, 'armour');
+/** Structures as the loot scan names them, in the seed finder's words. */
+const LOOT_STRUCTURES: Record<string, string> = {desert_pyramid: 'desert temple', jungle_pyramid: 'jungle temple', mansion: 'woodland mansion', fortress: 'nether fortress', bastion_remnant: 'bastion', feature: ''};
+const pretty = (s: string) => { const w = LOOT_STRUCTURES[String(s).replace(/^minecraft:/, '')] ?? words(String(s ?? '')).replace(/^village (\w+)$/, '$1 village'); return w ? w[0].toUpperCase() + w.slice(1) : ''; };
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+/** A container's stacks in words: "3 bread, an enchanted book (mending), 2 iron ingots…" (each item once, counts added up). */
+function stacks(slots: any[]) {
+    const by = new Map<string, number>();
+    for (const s of slots ?? []) {
+        if (!s) continue;
+        const e = s.enchantments?.length ? ` (${s.enchantments.map((x: any) => `${words(x[0])}${ROMAN[x[1]] ? ' ' + ROMAN[x[1]] : ' ' + x[1]}`).join(', ')})` : '';
+        const k = words(s.id) + e; by.set(k, (by.get(k) ?? 0) + (s.count ?? 1));
+    }
+    return [...by].map(([k, n]) => `${n} ${k}`).join(', ') || 'nothing';
+}
+/** Game versions the loot engine works for: 1.21 and later (before, enchantments were the game's code, not its data). */
+export const lootWorks = (version: string) => !/^1\.(20|1\d|[0-9])(\.|$)/.test(version);
+/** Blocks (each [x, y, z]) grouped into veins: blocks that touch, at a face, an edge or a corner. */
+export function veinsOf(blocks: [number, number, number][]): [number, number, number][][] {
+    const at = new Map(blocks.map(b => [b.join(','), b])), out: [number, number, number][][] = [];
+    for (const b of blocks) {
+        if (!at.has(b.join(','))) continue;
+        const v = [b], st = [b]; at.delete(b.join(','));
+        while (st.length) {
+            const [x, y, z] = st.pop()!;
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+                const k = `${x + dx},${y + dy},${z + dz}`, q = at.get(k);
+                if (q) { at.delete(k); v.push(q); st.push(q); }
+            }
+        }
+        out.push(v.sort((p, q) => q[1] - p[1] || p[0] - q[0] || p[2] - q[2]));
+    }
+    return out;
+}
 /** ms to generate and decorate a chunk in full (measured in Node on a desktop). */
 const CHUNK_MS = 40;
+/** ms a chunk of a loot scan (decorated twice, in two orders; containers filled), measured in Node on a desktop. */
+const LOOT_CHUNK_MS = 45;
 /** A slime farm's reach: slimes spawn within 128 blocks of the player (flat distance here). */
 export const SLIME_RANGE = 128;
 /** The terrain's sample spacing for a height step searching out to r blocks (every column would be too slow). */
@@ -63,6 +274,12 @@ export const PRESETS: {key: string; label: string; chain: Omit<Chain, 'seed'>}[]
     {key: 'island', label: 'An island near spawn', chain: {start: 's', steps: [{k: 'height', m: 'island', r: 3000}]}},
     {key: 'mountain-village', label: 'Village by a mountain', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 3000}, {k: 'height', m: 'above', y: 150, r: 300}]}},
     {key: 'village-dungeon', label: 'Village with a dungeon nearby', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1500}, {k: 'find', s: 'dungeon', r: 150}]}},
+    {key: 'portal-lava', label: 'Ruined portal with a lava lake nearby', chain: {start: 's', steps: [{k: 'structure', s: 'ruined_portal', r: 1000}, {k: 'find', s: 'lava_lake', r: 150}]}},
+    {key: 'pyramid-gapple', label: 'Desert temple with an enchanted golden apple', chain: {start: 's', steps: [{k: 'structure', s: 'desert_pyramid', r: 5000}, {k: 'loot', s: 'enchanted_golden_apple', r: 30}]}},
+    {key: 'trial-axe', label: 'Trial chambers with an enchanted diamond axe', chain: {start: 's', steps: [{k: 'structure', s: 'trial_chambers', r: 1000}, {k: 'loot', s: 'diamond_axe', v: '*', r: 80}]}},
+    {key: 'city-swift-sneak', label: 'Ancient city with a Swift Sneak book', chain: {start: 's', steps: [{k: 'structure', s: 'ancient_city', r: 3000}, {k: 'loot', s: 'enchanted_book', v: 'swift_sneak', r: 100}]}},
+    {key: 'village-diamonds', label: 'Diamonds near a village', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 1000}, {k: 'ore', s: 'diamond', n: 4, r: 100}]}},
+    {key: 'fortress-debris', label: 'Ancient debris near a fortress', chain: {start: 's', steps: [{k: 'structure', s: 'fortress', r: 300}, {k: 'ore', s: 'ancient_debris', n: 2, r: 100}]}},
     {key: 'chain', label: 'Village, then a mushroom island, then a stronghold', chain: {start: 's', steps: [{k: 'structure', s: 'village', r: 500}, {k: 'biome', b: 'mushroom_fields', r: 2500}, {k: 'structure', s: 'stronghold', r: 2500}]}},
 ];
 
@@ -102,6 +319,10 @@ export interface Engine {
     Q: any; VBIOMES: string[]; spiralLength: (r: number) => number; spawn: () => Promise<Pt>;
     /** The decoration-finds workers (finds-worker.js's messages); made when a chain first needs them. */
     findsPool?: () => Promise<{run(msg: any): Promise<any>; terminate(): void; workers?: unknown[]}>;
+    /** The loot tool's scan (loot-api.js LootPool's scan(q, progress)), made when a chain first needs it. */
+    lootPool?: () => Promise<{scan(q: any, progress?: (p: any) => void): Promise<any>; terminate(): void}>;
+    /** The container loot tables (demo/loot-catalog.js on the version's tables); else read in the browser (lootCatalog()). */
+    lootCatalog?: () => Promise<Catalog>;
 }
 /** Biome search costs, measured in Node on a desktop (a phone's are a few times longer): ms per spiral position of
  *  /locate biome (7 heights each, and the check against patches already found), and per 32-block cell of a patch's fill. */
@@ -130,7 +351,9 @@ export class ChainSearch {
     private dens = new Map<string, Promise<Density>>();
     private readyP: Promise<unknown> | null = null;
     private findsPoolOf: (() => Promise<any>) | null = null; private findsP: Promise<any> | null = null; private fpool: any = null;
-    private chunkFinds = new Map<string, any[]>(); private decorated = new Set<string>();
+    private lootPoolOf: (() => Promise<any>) | null = null; private lootP: Promise<any> | null = null; private lpool: any = null; private lootScans = new Map<string, Promise<any[]>>();
+    private catOf: (() => Promise<Catalog>) | null = null; private catP: Promise<Catalog> | null = null; private cat: Catalog | null = null;
+    private chunkFinds = new Map<string, any[]>(); private chunkBlocks = new Map<string, any[]>(); private decorated = new Set<string>();
     /** While a slow step searches: its share of the progress (0…1), set by run(). */
     private sub: (f: number) => void = () => {};
     constructor(seed: string, version: string, onStatus: (t: string) => void) { this.seed = seed; this.version = version; this.onStatus = onStatus; }
@@ -138,7 +361,7 @@ export class ChainSearch {
     /** Load the game data and start the workers (once). engine: a ready-made one instead (tests in Node). */
     ready(engine?: Engine) { return this.readyP ??= this.start(engine); }
     private async start(engine?: Engine) {
-        if (engine) { ({pool: this.pool, Q: this.Q, VBIOMES: this.VBIOMES, spiralLength: this.spiralLength, spawn: this.spawnOf} = engine as any); this.findsPoolOf = engine.findsPool ?? null; return null; }
+        if (engine) { ({pool: this.pool, Q: this.Q, VBIOMES: this.VBIOMES, spiralLength: this.spiralLength, spawn: this.spawnOf} = engine as any); this.findsPoolOf = engine.findsPool ?? null; this.lootPoolOf = engine.lootPool ?? null; this.catOf = engine.lootCatalog ?? null; return null; }
         const api: any = await load('/demo/finder-api.js');
         this.Q = await load('/demo/seedfinder/query.js');
         ({VBIOMES: this.VBIOMES} = await load('/demo/exact.js'));
@@ -148,7 +371,7 @@ export class ChainSearch {
         this.pool = new api.FinderPool(data.pack);
         return data;
     }
-    stop() { this.stopped = true; this.pool?.terminate(); this.fpool?.terminate(); }
+    stop() { this.stopped = true; this.pool?.terminate(); this.fpool?.terminate(); this.lpool?.terminate(); }
     /** The decoration-finds workers, started when first needed (they read every structure template, and each builds the
      *  Explorer's whole generator). */
     private findsPool(): Promise<any> {
@@ -184,14 +407,19 @@ export class ChainSearch {
      *  The samples are kept, so changing a distance re-estimates at once. */
     async estimate(chain: Omit<Chain, 'seed'>, {first = 40, each = 3, max = 20} = {}): Promise<Estimate> {
         const start: Pt = await this.fixed(chain.start);
+        if (chain.steps.some(s => s.k === 'loot') && lootWorks(this.version)) await this.catalog();
         const steps: Estimate['steps'] = [];
-        let chains = 1, run = 1, chance = 1, paths = 1, firstMs = 0, laterMs = 0, setup = 0;
+        let chains = 1, run = 1, chance = 1, paths = 1, firstMs = 0, laterMs = 0, setup = 0, lootSetup = 0;
         for (let i = 0; i < chain.steps.length; i++) {
             const s = chain.steps[i], dim = this.dimOf(s), relative = i > 0 && (s.f === undefined || typeof s.f === 'number');
             const near = relative || s.f === undefined || s.f === 'start' || typeof s.f === 'number' ? start : await this.fixed(s.f);
             const d = await this.density(s, into(near, 'overworld', dim), dim, s.r);
-            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' ? FIND_MAX : Infinity);   // how far each search reaches
-            const expected = d.perArea * Math.PI * (r + d.spread) ** 2, cap = relative ? each : first, kept = cappedMean(expected, cap);
+            const r = Math.min(s.r, s.k === 'biome' ? 6400 : s.k === 'slime' ? SLIME_MAX : s.k === 'height' ? HEIGHT_MAX : s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? FIND_MAX : Infinity);   // how far each search reaches
+            // (a chest step next to a structure with chests: that structure's own chests' odds too)
+            const anchor = s.k === 'loot' ? chain.steps[typeof s.f === 'number' ? s.f : i - 1] : undefined;
+            const cat = this.cat, never = anchor?.k === 'structure' && cat && lootWorks(this.version) ? neverIn(cat, s, anchor.s!) : null;
+            const own = anchor?.k === 'structure' && cat && lootWorks(this.version) ? (STRUCTURE_TABLES[lootStructure(anchor.s!)] ?? []).reduce((t, [table, n]) => t + n * cat.odds(table, s.s ?? 'enchanted_golden_apple', s.v, s.n ?? 1), 0) : 0;
+            const expected = never ? 0 : d.perArea * Math.PI * (r + d.spread) ** 2 + own, cap = relative ? each : first, kept = cappedMean(expected, cap);
             if (i > 0 && !relative) { chance *= 1 - Math.exp(-run); run = 1; }
             // the searches this step makes: one per path reaching it (one in all for a fixed place), each costing…
             const searches = relative ? paths : i === 0 ? 1 : 1 - Math.exp(-paths);
@@ -205,9 +433,12 @@ export class ChainSearch {
                 ms = pos * BIOME_MS / this.workers + kept * d.patchCells * PATCH_MS;
             } else if (s.k === 'height') {   // …every column of the area, on a grid
                 ms = (2 * (r + 2 * heightStep(r)) / heightStep(r) + 1) ** 2 * COLUMN_MS / this.workers;
-            } else if (s.k === 'find') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
+            } else if (s.k === 'find' || s.k === 'ore') {   // …every chunk in range generated in full (the first time: chunks are shared between searches)
                 ms = Math.PI * (r + 16) ** 2 / 256 * CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
                 if (!this.findsP && !setup) firstMs += setup = 4000;   // once: the structure files and each worker's generator
+            } else if (s.k === 'loot') {   // …every chunk in range decorated twice (in two orders), and every container filled
+                ms = Math.PI * (r + 16) ** 2 / 256 * LOOT_CHUNK_MS / Math.max(1, Math.min(3, ((globalThis.navigator?.hardwareConcurrency) || 4) - 1));
+                if (!this.lootP && !lootSetup) firstMs += lootSetup = 6000;   // once: the loot tables and each worker's generator
             } else if (s.k === 'slime') {   // …seed maths over every chunk in range (a few ms)
                 ms = 5 + Math.PI * r * r / 256 * 0.002 * ((s.n ?? 1) > 1 ? 10 : 1);
             } else {   // …the nearest search out to the distance (or as far as the matches it needs), at the sample's cost per block²
@@ -216,7 +447,7 @@ export class ChainSearch {
             }
             if (i === 0) firstMs += ms * searches; else laterMs += ms * searches;
             paths *= kept; run *= kept; chains *= kept;
-            steps.push({expected, note: (expected >= 10 ? `about ${Math.round(expected)} in range` : expected >= 1 ? `about ${expected.toFixed(1)} in range` :
+            steps.push({expected, note: s.k === 'loot' && !lootWorks(this.version) ? 'Chest loot works on 1.21 and later: pick a newer version' : never ? never : (expected >= 10 ? `about ${Math.round(expected)} in range` : expected >= 1 ? `about ${expected.toFixed(1)} in range` :
                 expected >= 0.05 ? `about ${expected < 0.1 ? expected.toFixed(2) : expected.toFixed(1)} in range: a larger distance helps` : 'very rare at this distance')
                 + (r < s.r ? ` (this step looks ${r.toLocaleString('en-GB')} blocks at most)` : '')});
         }
@@ -237,11 +468,23 @@ export class ChainSearch {
         const key = [s.k, s.s, s.b, s.v, s.n, s.m, s.y, dim, Math.round(c.x / 1000), Math.round(c.z / 1000), size].join('|');
         if (!this.dens.has(key)) {
             const p = s.k === 'biome' ? this.biomeDensity(s, c, size) : s.k === 'slime' ? this.slimeDensity(s, c, size)
-                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : this.structureDensity(s, c, dim, size);
+                : s.k === 'height' ? this.heightDensity(s, c, size) : s.k === 'find' ? this.findDensity(s, c) : s.k === 'ore' ? this.oreDensity(s) : s.k === 'loot' ? this.lootDensity(s) : this.structureDensity(s, c, dim, size);
             p.catch(() => this.dens.delete(key));
             this.dens.set(key, p);
         }
         return this.dens.get(key)!;
+    }
+    /** Ore veins of at least n blocks: ORES' counted rate a chunk (beyond 8 blocks, halved for each block more). */
+    private async oreDensity(s: Step): Promise<Density> {
+        const v = (ORES[s.s ?? 'diamond'] ?? ORES.diamond).veins, n = Math.max(1, s.n ?? 1);
+        return {perArea: (n <= v.length ? v[n - 1] : v.at(-1)! / 2 ** (n - v.length)) / 256, spread: 0, msPerArea: 0, patchCells: 0};
+    }
+    /** Chests holding an item a chunk: each container table's odds (the loot catalog's sample) times how many there are a chunk in
+     *  the step's dimension (TABLE_DENSITY); none for a version the loot engine can't do. */
+    private async lootDensity(s: Step): Promise<Density> {
+        const item = s.s ?? 'enchanted_golden_apple', dim = lootDim(s, this.cat), cat = this.cat;
+        const rate = !lootWorks(this.version) || !cat ? 0 : Object.entries(TABLE_DENSITY[dim === 'nether' ? 'nether' : 'overworld']).reduce((t, [table, n]) => t + n * cat.odds(table, item, s.v, s.n ?? 1), 0);
+        return {perArea: rate / 256, spread: 0, msPerArea: 0, patchCells: 0};
     }
     /** Decoration finds: FINDS' rough rate a chunk (a dungeon's mob: its share), times the share of the biomes they need in a
      *  coarse map of 8,192 blocks around c. */
@@ -255,7 +498,7 @@ export class ChainSearch {
             for (const t of tiles as any[]) for (const id of t.ids) { all++; if (ids.has(id)) n++; }
             share = n / all;
         }
-        return {perArea: F.perChunk * share * (s.v ? SPAWNER_MOBS[s.v]?.share ?? 1 : 1) / 256, spread: 0, msPerArea: 0, patchCells: 0};
+        return {perArea: F.perChunk * share * (s.v ? F.kinds?.[s.v]?.share ?? 1 : 1) / 256, spread: 0, msPerArea: 0, patchCells: 0};
     }
     /** Slime chunks: one chunk in ten, exactly (the formula is uniform); farm spots counted within R of c. */
     private async slimeDensity(s: Step, c: Pt, R: number): Promise<Density> {
@@ -307,6 +550,12 @@ export class ChainSearch {
      *  search stops at `max` chains, so finding them counts too). */
     async run(chain: Chain, onChain: (found: Found[]) => void, {max = 20, first = 40, each = 3, onProgress = (_f: number) => {}} = {}) {
         let count = 0, done = 0;
+        // a chest step: the loot tables first, and a step after a structure whose chests can never hold its item says so instead of searching
+        if (chain.steps.some(s => s.k === 'loot')) {
+            if (!lootWorks(this.version)) throw new Error(`Chest loot works on 1.21 and later (this is ${this.version}): pick a newer version, or take out the chest step.`);
+            const cat = await this.catalog();
+            chain.steps.forEach((s, i) => { const a = s.k === 'loot' ? chain.steps[typeof s.f === 'number' ? s.f : i - 1] : null; const why = a?.k === 'structure' ? neverIn(cat, s, a.s!) : null; if (why) throw new Error(why + '.'); });
+        }
         const report = (f: number) => { done = Math.max(done, f, count / max); onProgress(done); };
         const start = await this.fixed(chain.start);
         // where a step measures from, and in which dimension: the step before, an earlier step, the start or a fixed place
@@ -325,7 +574,7 @@ export class ChainSearch {
             this.onStatus(`Step ${i + 1} of ${chain.steps.length}: looking near ${Math.round(a.x)}, ${Math.round(a.z)}…`);
             const key = i > 0 && !relative ? `${i}|${a.x}|${a.z}` : '';
             // a slow step (decoration finds) takes the first part of its share of the progress while it searches
-            const slow = step.k === 'find' ? 0.6 : 0;
+            const slow = step.k === 'find' || step.k === 'ore' || step.k === 'loot' ? 0.6 : 0;
             this.sub = f => report(lo + (hi - lo) * slow * f);
             const found = await (key ? (cache.get(key) ?? (cache.set(key, this.find(step, a, dim, k)), cache.get(key)!)) : this.find(step, a, dim, k));
             this.sub = () => {};
@@ -344,12 +593,12 @@ export class ChainSearch {
         return count;
     }
 
-    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
+    private dimOf(step: Step): Dim { return step.k === 'biome' || step.k === 'slime' || step.k === 'height' || step.k === 'find' ? 'overworld' : step.k === 'ore' ? (ORES[step.s ?? 'diamond']?.dim ?? 'overworld') : step.k === 'loot' ? lootDim(step, this.cat) : (this.Q.STRUCTURE_BY_KEY[step.s!]?.dim ?? 'overworld'); }
 
     private find(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
         return step.k === 'biome' ? this.biomes(step, a, k) : step.k === 'cluster' ? this.clusters(step, a, dim, k)
             : step.k === 'slime' ? this.slimes(step, a, k) : step.k === 'height' ? this.heights(step, a, k)
-            : step.k === 'find' ? this.finds(step, a, k) : this.structures(step, a, dim, k);
+            : step.k === 'find' ? this.finds(step, a, k) : step.k === 'ore' ? this.ores(step, a, dim, k) : step.k === 'loot' ? this.chests(step, a, dim, k) : this.structures(step, a, dim, k);
     }
 
     private target(step: Step) {
@@ -397,43 +646,127 @@ export class ChainSearch {
         }).filter(f => f.d <= r).sort((p, q) => p.d - q.d).slice(0, k);
     }
 
+    /** Every chunk within r of a (in `dim`), generated in full on the finds workers, once per search engine whichever step or
+     *  path asked: their finds and blocks kept per chunk (keys `dim|cx,cz`). → the chunks within r. */
+    private async generate(a: Pt, r: number, dim: Dim): Promise<string[]> {
+        const want: string[] = [], todo: [number, number][] = [];
+        for (let cz = Math.floor((a.z - r) / 16); cz <= Math.floor((a.z + r) / 16); cz++) for (let cx = Math.floor((a.x - r) / 16); cx <= Math.floor((a.x + r) / 16); cx++) {
+            const nx = Math.max(cx * 16, Math.min(a.x, cx * 16 + 15)), nz = Math.max(cz * 16, Math.min(a.z, cz * 16 + 15));
+            if (Math.hypot(nx - a.x, nz - a.z) > r) continue;
+            want.push(`${dim}|${cx},${cz}`);
+            if (!this.decorated.has(want.at(-1)!)) todo.push([cx, cz]);
+        }
+        if (!todo.length) return want;
+        const pool = await this.findsPool();
+        // 4 × 4 chunk groups: a worker decorates a group's chunks on one shared neighbourhood
+        const groups = new Map<string, [number, number][]>();
+        for (const c of todo) { const g = (c[0] >> 2) + ',' + (c[1] >> 2); if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(c); }
+        let done = 0;
+        this.onStatus(`Generating ${todo.length.toLocaleString('en-GB')} chunks in full near ${Math.round(a.x)}, ${Math.round(a.z)}${dim === 'nether' ? ' (Nether)' : ''} (slower)…`);
+        const add = (map: Map<string, any[]>, key: string, f: any[]) => {
+            let l = map.get(key); if (!l) map.set(key, l = []);
+            if (!l.some(g => g[0] === f[0] && g[1] === f[1] && g[2] === f[2] && g[3] === f[3])) l.push(f);
+        };
+        await Promise.all([...groups.values()].map(chunks => pool.run({op: 'finds', seed: this.seed, chunks, dim}).then((res: any) => {
+            for (const f of res.finds as any[]) add(this.chunkFinds, `${dim}|${f[1] >> 4},${f[3] >> 4}`, f);
+            for (const b of res.blocks ?? []) add(this.chunkBlocks, `${dim}|${b[1] >> 4},${b[3] >> 4}`, b);
+            for (const [cx, cz] of chunks) this.decorated.add(`${dim}|${cx},${cz}`);
+            done += chunks.length;
+            this.sub(done / todo.length);
+        })));
+        return want;
+    }
+
+    /** Ore veins within r (at most FIND_MAX) of a: the chunks around generated in full (generate()), the step's ore blocks
+     *  grouped into veins (blocks touching, edges and corners too), the veins of at least n blocks, nearest first. Each at its
+     *  highest block (Copy /tp goes there), with every block listed. */
+    private async ores(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
+        const O = ORES[step.s ?? 'diamond'] ?? ORES.diamond, r = Math.min(step.r, FIND_MAX), n = Math.max(1, step.n ?? 1);
+        const want = await this.generate(a, r, dim), blocks: [number, number, number][] = [];
+        for (const key of want) for (const b of this.chunkBlocks.get(key) ?? []) if (b[0] === (step.s ?? 'diamond')) blocks.push([b[1], b[2], b[3]]);
+        const veins = veinsOf(blocks).filter(v => v.some(([x, , z]) => dist(a, {x, z}) <= r));
+        const all = veins.reduce((t, v) => t + v.length, 0);
+        const out: Found[] = [];
+        for (const v of veins) {
+            if (v.length < n) continue;
+            const top = v.reduce((p, q) => q[1] > p[1] ? q : p), p = {x: top[0], z: top[2]};
+            out.push({...p, y: top[1], dim, d: dist(a, p), block: true,
+                label: `${O.label} (${v.length === 1 ? 'one block' : `a vein of ${v.length}`})`,
+                detail: `${v.length === 1 ? 'the block' : `its ${v.length} blocks`} (x y z): ${v.map(b => b.join(' ')).join(' · ')}. In all, ${all.toLocaleString('en-GB')} ${O.label.toLowerCase()} blocks in ${veins.length.toLocaleString('en-GB')} vein${veins.length === 1 ? '' : 's'} within ${r} blocks (the chunks were generated in full)`});
+        }
+        return out.filter(f => f.d <= r).sort((p, q) => p.d - q.d).slice(0, k);
+    }
+
+    /** The loot tool's workers (loot-api.js: the structure templates and loot tables, ~1 MB more), started when first needed. */
+    private lootPool(): Promise<any> {
+        return this.lootP ??= (async () => {
+            if (this.lootPoolOf) return this.lpool = await this.lootPoolOf();
+            const api: any = await load('/demo/loot-api.js');
+            const pool = new api.LootPool(Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1)));
+            await api.loadLootData({version: this.version, onProgress: (t: string) => this.onStatus(t), onReady: (pack: any, loot: any) => pool.data(pack, loot)});
+            if (this.stopped) { pool.terminate(); throw new Error('stopped'); }
+            return this.lpool = pool;
+        })();
+    }
+    /** The version's container loot tables (lootCatalog(), or the engine's), read once. */
+    private catalog(): Promise<Catalog> {
+        return this.catP ??= (this.catOf ? this.catOf() : lootCatalog(this.version, t => this.onStatus(t))).then(c => this.cat = c, e => { this.catP = null; throw e; });
+    }
+    /** Chests (barrels, chest minecarts: every loot container but suspicious sand) within r (at most FIND_MAX) of a whose loot
+     *  holds the step's item: the loot tool's own scan of the area (structures' containers and every dungeon's, and what each
+     *  holds when first opened), nearest first. A container whose loot depends on the order the game generates the chunks
+     *  around it (the loot tool decorates each chunk both ways) counts if either way holds the item, and says so. */
+    private async chests(step: Step, a: Pt, dim: Dim, k: number): Promise<Found[]> {
+        if (!lootWorks(this.version)) throw new Error(`Chest loot works on 1.21 and later (this is ${this.version}): pick a newer version, or take out the chest step.`);
+        const item = step.s ?? 'enchanted_golden_apple', ench = step.v, minLevel = step.n ?? 1, r = Math.min(step.r, FIND_MAX);
+        const x = Math.round(a.x), z = Math.round(a.z), key = `${dim}|${x}|${z}|${r}`;
+        if (!this.lootScans.has(key)) {
+            const p = (async () => {
+                const pool = await this.lootPool();
+                this.onStatus(`Opening every chest within ${r} blocks of ${x}, ${z}${dim === 'nether' ? ' (Nether)' : ''} (slower)…`);
+                return (await pool.scan({seed: this.seed, dim, x, z, radius: r, dungeons: true}, (q: any) => this.sub(q.n ? (q.i + 1) / q.n : 0))).chests as any[];
+            })();
+            p.catch(() => this.lootScans.delete(key));
+            this.lootScans.set(key, p);
+        }
+        const out: Found[] = [];
+        for (const c of await this.lootScans.get(key)!) {
+            if (c.kind === 'brushable' || !c.slots) continue;
+            const p = {x: c.x, z: c.z}, d = dist(a, p);
+            if (d > r) continue;
+            const mine = lootCount(c.slots, item, ench, minLevel), other = c.alt?.slots ? lootCount(c.alt.slots, item, ench, minLevel) : null;
+            if (!mine.n && !other?.n) continue;
+            const got = mine.n ? mine : other!, what = pretty(`${pretty(c.structure)} ${c.kind === 'minecart' ? 'chest minecart' : /barrel/.test(c.block ?? '') ? 'barrel' : 'chest'}`.trim());
+            const name = ench && ench !== '*' ? `${itemName(item)} (${enchLabel(ench)} ${[...new Set(got.levels)].sort().map(l => ROMAN[l] ?? l).join(', ')})` : ench === '*' && item !== 'enchanted_book' ? `enchanted ${itemName(item)}` : itemName(item);
+            const order = c.order === 'seed' ? (mine.n && other?.n ? '. If the game builds the chunks next to it first, it holds other loot, with the item too'
+                    : mine.n ? '. If the game builds the chunks next to it first, it holds other loot, without the item'
+                    : '. Only if the game builds the chunks next to it first: built the other way round, its loot is different')
+                : c.order === 'alone' ? '. It\'s only there if the game builds its chunk before the ones next to it'
+                : c.order === 'shared' ? '. It\'s only there if the game builds the chunks next to it first' : '';
+            out.push({...p, y: c.y, dim, d, block: true, label: `${what} with ${got.n === 1 ? (/^[aeiou]/.test(name) ? 'an ' : 'a ') + name : `${got.n} × ${name}`}`,
+                detail: `holds ${stacks((mine.n ? c : c.alt).slots)} when first opened (loot table: ${String(c.table).replace('minecraft:chests/', '').replace(/_/g, ' ')})${order}`});
+        }
+        return out.sort((p, q) => p.d - q.d).slice(0, k);
+    }
+
     /** Decoration finds within r (at most FIND_MAX) of a: every chunk around generated in full on the finds workers (the
      *  Explorer's own pipeline: noise, surface, caves, structures, then decoration, which reports where it places a dungeon,
      *  a well, a fossil or a geode). Chunks are generated once per search engine, whichever step or path asked. */
     private async finds(step: Step, a: Pt, k: number): Promise<Found[]> {
         const F = FINDS[step.s ?? 'dungeon'] ?? FINDS.dungeon, r = Math.min(step.r, FIND_MAX), ids = new Set(F.ids.map(x => 'minecraft:' + x));
-        const want: [number, number][] = [];
-        for (let cz = Math.floor((a.z - r) / 16); cz <= Math.floor((a.z + r) / 16); cz++) for (let cx = Math.floor((a.x - r) / 16); cx <= Math.floor((a.x + r) / 16); cx++) {
-            const nx = Math.max(cx * 16, Math.min(a.x, cx * 16 + 15)), nz = Math.max(cz * 16, Math.min(a.z, cz * 16 + 15));
-            if (Math.hypot(nx - a.x, nz - a.z) <= r) want.push([cx, cz]);
-        }
-        const todo = want.filter(([cx, cz]) => !this.decorated.has(cx + ',' + cz));
-        if (todo.length) {
-            const pool = await this.findsPool();
-            // 4 × 4 chunk groups: a worker decorates a group's chunks on one shared neighbourhood
-            const groups = new Map<string, [number, number][]>();
-            for (const c of todo) { const g = (c[0] >> 2) + ',' + (c[1] >> 2); if (!groups.has(g)) groups.set(g, []); groups.get(g)!.push(c); }
-            let done = 0;
-            this.onStatus(`Generating ${todo.length.toLocaleString('en-GB')} chunks in full near ${Math.round(a.x)}, ${Math.round(a.z)} (slower)…`);
-            await Promise.all([...groups.values()].map(chunks => pool.run({op: 'finds', seed: this.seed, chunks}).then((res: any) => {
-                for (const f of res.finds as any[]) {
-                    const key = (f[1] >> 4) + ',' + (f[3] >> 4);
-                    let l = this.chunkFinds.get(key); if (!l) this.chunkFinds.set(key, l = []);
-                    if (!l.some(g => g[1] === f[1] && g[2] === f[2] && g[3] === f[3])) l.push(f);
-                }
-                for (const [cx, cz] of chunks) this.decorated.add(cx + ',' + cz);
-                done += chunks.length;
-                this.sub(done / todo.length);
-            })));
-        }
-        const out: Found[] = [];
-        for (const [cx, cz] of want) for (const f of this.chunkFinds.get(cx + ',' + cz) ?? []) {
-            if (!ids.has(f[0]) || (step.v && String(f[4] ?? '').toLowerCase() !== step.v)) continue;
+        const want = await this.generate(a, r, 'overworld');
+        const out: Found[] = [], kind = step.v ? F.kinds?.[step.v] : undefined;
+        for (const key of want) for (const f of this.chunkFinds.get(key) ?? []) {
+            if (!ids.has(f[0]) || (kind && (kind.id ? f[0] !== 'minecraft:' + kind.id : String(f[4] ?? '').toLowerCase() !== step.v))) continue;
             const p = {x: f[1], z: f[3]}, d = dist(a, p);
             if (d > r) continue;
-            const deep = /_deep$|_lower$/.test(f[0]);
-            out.push({...p, y: f[2], dim: 'overworld', d, label: f[4] ? `Dungeon (${f[4].toLowerCase()} spawner)` : F.label,
-                detail: `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}: where the game's decoration places it (the chunks were generated in full)`});
+            const deep = /_deep$|_lower$/.test(f[0]), lake = /lake_lava/.test(f[0]);
+            out.push({...p, y: f[2], dim: 'overworld', d,
+                label: f[4] ? `Dungeon (${f[4].toLowerCase()} spawner)` : lake ? `Lava lake (${/_surface$/.test(f[0]) ? 'at the surface' : 'underground'})` : F.label,
+                detail: (lake ? `the middle of a lake of ${f[6]} lava blocks, its top layer at Y ${f[2]}` : `at Y ${f[2]}${deep && F.ids.length > 1 ? ' (the deep kind)' : ''}`)
+                    + `: where the game's decoration places it (the chunks were generated in full)`
+                    // f[5] (exact.js takeFinds): it depends on which chunks around it the game decorates first
+                    + (f[5] === undefined ? '' : f[5] ? `; it may have a ${f[5].toLowerCase()} spawner instead, depending on the order the game generates the chunks around it` : '; it may not be there: it depends on the order the game generates the chunks around it')});
         }
         return out.sort((p, q) => p.d - q.d).slice(0, k);
     }
@@ -567,9 +900,9 @@ export function decodeChain(t: string): Omit<Chain, 'seed'> | null {
     try {
         const c = JSON.parse(atob(t.replace(/-/g, '+').replace(/_/g, '/')));
         const start: Start = c.start === 's' || c.start === 'o' ? c.start : Array.isArray(c.start) ? [Math.round(+c.start[0] || 0), Math.round(+c.start[1] || 0)] : 'o';
-        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find'].includes(s?.k) && (s.k !== 'find' || i > 0))
-            .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? (s.k === 'slime' ? Math.min(60, Math.max(1, Math.round(s.n))) : Math.min(4, Math.max(2, Math.round(s.n)))) : undefined,
-                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), f: s.k === 'find' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
+        const steps: Step[] = (Array.isArray(c.steps) ? c.steps : []).slice(0, 8).filter((s: any, i: number) => ['structure', 'biome', 'cluster', 'slime', 'height', 'find', 'ore', 'loot'].includes(s?.k) && (s.k !== 'find' && s.k !== 'ore' && s.k !== 'loot' || i > 0))
+            .map((s: any, i: number) => ({k: s.k, s: s.s && String(s.s).slice(0, 40), b: s.b && String(s.b).slice(0, 40), v: s.v && String(s.v).slice(0, 20), n: s.n ? (s.k === 'slime' ? Math.min(60, Math.max(1, Math.round(s.n))) : s.k === 'ore' || s.k === 'loot' ? Math.min(16, Math.max(1, Math.round(s.n))) : Math.min(4, Math.max(2, Math.round(s.n)))) : undefined,
+                m: ['above', 'below', 'island'].includes(s.m) ? s.m : undefined, y: typeof s.y === 'number' && Number.isFinite(s.y) ? Math.min(320, Math.max(-64, Math.round(+s.y))) : undefined, r: Math.min(30000, Math.max(16, Math.round(+s.r || 500))), w: s.w === 'nether' || s.w === 'overworld' ? s.w : undefined, f: s.k === 'find' || s.k === 'ore' || s.k === 'loot' ? (Number.isInteger(s.f) && s.f >= 0 && s.f < i ? s.f : undefined) : fromOf(s.f, i)}));
         return steps.length ? {start, steps} : null;
     } catch { return null; }
 }

@@ -1,15 +1,25 @@
 ---
 // /loot/ — the exact contents of the chests in a seed. The engine (demo/loot-api.js, demo/loot-worker.js, demo/loot-scan.js,
-// demo/loot.js) builds the area's structures on the exact 26.x generator, in a worker, records the loot-table seed the game gives
+// demo/loot.js) builds the area's structures on the exact generator (1.21 to 26.4), in workers, records the loot-table seed the game gives
 // each container (demo/vanilla/loot-hook.js) and fills it as the server does when it is first opened, from the game's own loot
 // tables read in the browser.
 import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
+import {LOOT_VERSIONS} from '@/data/versions';
+import Progress from '@/components/Progress.astro';
+import type {Step} from '@/lib/progress';
 
 const slug = 'loot';
 const tool = toolBySlug(slug);
+// one bar for a search: the game data (left out once it's here), the structures in the area, then its chunks. Usual times:
+// a desktop, first visit; building the chunks is scaled by the area (about 3 s for 512 × 512, 13 s for 1,024 × 1,024)
+const STEPS: Step[] = [
+  {name: 'Reading game data', short: 'Data', colour: 'blue', ms: 2000},
+  {name: 'Placing structures', short: 'Structures', colour: 'purple', ms: 1000},
+  {name: 'Building chunks', short: 'Chunks', colour: 'green', ms: 3200},
+];
 ---
-<Site
+<Site about="How the loot is worked out"
   ogTitle="Seed-aware loot · Seedcraft"
   tool={slug}
 >
@@ -18,15 +28,15 @@ const tool = toolBySlug(slug);
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Seed-aware loot</h1>
     <p class="lede">What's in the chests of a seed before you open them: temples, shipwrecks, buried treasure, villages, bastions, End
-      cities and more. Search for enchanted golden apples, Mending books or diamonds near you. Worked out with the game's own 26.x
-      world generation and loot tables, in your browser.</p>
+      cities and more. Search for enchanted golden apples, Mending books or diamonds near you. Worked out with the game's own world
+      generation and loot tables for every version from 1.21 to 26.4, in your browser.</p>
   </div>
 
   <section class="panel" aria-label="Seed and area">
     <form class="stack" id="form">
       <div class="row">
         <label class="field grow seedfield"><span class="label">Seed</span><input id="seed" type="text" spellcheck="false" autocomplete="off" placeholder="a number or any text"></label>
-        <label class="field"><span class="label">Version</span><select id="version"><option value="26.3">26.3</option><option value="26.4">26.4</option></select></label>
+        <label class="field"><span class="label">Version</span><select id="version">{LOOT_VERSIONS.map(v => <option value={v}>{v}</option>)}</select></label>
         <label class="field"><span class="label">Dimension</span><select id="dim"><option value="overworld">Overworld</option><option value="nether">Nether</option><option value="end">The End</option></select></label>
       </div>
       <div class="row">
@@ -39,8 +49,7 @@ const tool = toolBySlug(slug);
         <button class="btn primary" type="submit" id="go">Find chests</button>
       </div>
     </form>
-    <p id="status" class="note" aria-live="polite">Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache.</p>
-    <div class="bar" id="bar" hidden><div id="barFill"></div></div>
+    <Progress id="status" label="Chest search progress" steps={STEPS} text="Enter a seed and where to look. The game data comes from Mojang's own servers the first time (about 6 MB), then from this browser's cache." />
   </section>
 
   <section class="panel" id="results" hidden aria-labelledby="res-h">
@@ -68,21 +77,19 @@ const tool = toolBySlug(slug);
     </div>
   </section>
 
-  <section class="panel" aria-labelledby="how-h">
-    <h2 id="how-h">How it works</h2>
-    <div class="stack prose">
-      <p>When the game builds a structure, every chest, barrel or chest minecart it places gets a <b>loot table</b> and a <b>loot seed</b>,
-        a 64-bit number drawn from the world generation's random numbers at that moment. Nothing is in the chest yet. The first time
-        anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
-        enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
-        decided by the world seed.</p>
-      <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the 26.x world generator
-        (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
-        notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
-        Suspicious sand and gravel get their item the same way, when brushed.</p>
-      <p>It was checked against the official 26.3 server: chests in a reference world were opened and their items compared slot by slot.</p>
-    </div>
-  </section>
+  </div>
+
+  <div slot="about">
+    <p>When the game builds a structure, every chest, barrel or chest minecart it places gets a <b>loot table</b> and a <b>loot seed</b>,
+      a 64-bit number drawn from the world generation's random numbers at that moment. Nothing is in the chest yet. The first time
+      anyone opens it, the game rolls the table with that seed: the pools, the weighted entries, the stack sizes and the
+      enchantments, then shuffles the stacks into random slots. Opening adds no randomness of its own, so the contents are already
+      decided by the world seed.</p>
+    <p>This page does the same. It builds the structures in the area with the Explorer's exact copy of the game's world generator
+      (terrain, caves and features included, since they decide where a mineshaft's minecarts or a dungeon's chests end up),
+      notes each container's loot seed, then rolls the game's own loot tables, read from Mojang's files in your browser.
+      Suspicious sand and gravel get their item the same way, when brushed.</p>
+    <p>It was checked against the official servers of 26.3 and of the older versions it offers, back to 1.21: chests in a reference world were opened and their items compared slot by slot.</p>
   </div>
 </Site>
 
@@ -92,9 +99,6 @@ const tool = toolBySlug(slug);
   .lt .within { width: 190px; }
   .lt .check { display: inline-flex; align-items: center; gap: var(--s2); min-height: var(--h); cursor: pointer; }
   .lt .check input { width: 16px; height: 16px; accent-color: var(--accent); }
-  .lt #status.warn { color: var(--warn); }
-  .lt .bar { height: 4px; margin-top: var(--s2); background: var(--sunken); border-radius: var(--radius); overflow: hidden; }
-  .lt .bar > div { height: 100%; width: 0; background: var(--accent); transition: width 0.15s; }
   .lt .res-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); margin-bottom: var(--s3); }
   .lt .search { margin-bottom: var(--s3); }
   .lt .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
@@ -127,14 +131,15 @@ const tool = toolBySlug(slug);
   .lt .slot:focus-visible { outline: 2px solid var(--focus); z-index: 1; }
   .lt .items { margin-top: var(--s2); font-size: var(--fs-meta); line-height: var(--lh-meta); color: var(--text-muted); }
   .lt .items b { color: var(--text); font-weight: 600; }
-  .lt .prose p { max-width: 70ch; }
   .lt details summary { cursor: pointer; color: var(--text-strong); }
   .lt details p { margin-top: var(--s2); max-width: 70ch; }
 </style>
 
 <script>
   import {loadParseSeed, loadGameIcons} from '@/lib/engine';
+  import {lootVersionFrom} from '@/data/versions';
   import {track, bucket} from '@/lib/track';
+  import {progressBar} from '@/lib/progress';
 
   const load = (u: string) => import(/* @vite-ignore */ u);
   type Stack = {id: string; count: number; enchantments?: [string, number][]; stored?: boolean; damage?: number; maxDamage?: number; potion?: string;
@@ -201,7 +206,7 @@ const tool = toolBySlug(slug);
   const hash = new URLSearchParams(location.hash.slice(1));
   const num = (v: string | null, d: number) => { const n = Number(v); return v !== null && v !== '' && Number.isFinite(n) ? Math.round(n) : d; };
   const state = {
-    seedText: hash.get('seed') ?? '', version: hash.get('v') === '26.4' ? '26.4' : '26.3',
+    seedText: hash.get('seed') ?? '', version: lootVersionFrom(hash.get('v')),
     dim: ['nether', 'end'].includes(hash.get('dim') ?? '') ? hash.get('dim')! : 'overworld',
     x: num(hash.get('x'), 0), z: num(hash.get('z'), 0), r: [128, 256, 512, 1024].includes(num(hash.get('r'), 256)) ? num(hash.get('r'), 256) : 256,
     dungeons: hash.get('dg') === '1', q: hash.get('q') ?? '', within: hash.get('w') ?? '', kind: hash.get('k') ?? '',
@@ -229,27 +234,26 @@ const tool = toolBySlug(slug);
   ($('q') as HTMLInputElement).value = state.q;
   ($('within') as HTMLInputElement).value = state.within;
 
-  const status = $('status');
-  const setStatus = (t: string, warn = false) => { status.textContent = t; status.classList.toggle('warn', warn); };
-  const bar = $('bar'), barFill = $('barFill');
+  // the status line: one bar for a search (STEPS: the game data's bytes, the structures placed, the area's chunks built of
+  // all of them), the text alone when done
+  const status = progressBar($('status')), STEPS = status.own;   // the steps from the frontmatter
+  const setStatus = (t: string, warn = false) => status.idle(t, warn);
 
   // ---- the engine ----
-  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null;
+  let api: any = null, worker: any = null, dataFor: string | null = null, dataP: Promise<unknown> | null = null, dataReady = false;
   async function ensureData(v: string) {
     api ??= await load('/demo/loot-api.js');
     worker ??= new api.LootPool();
     if (dataFor !== v || !dataP) {
-      dataFor = v;
-      dataP = api.loadLootData({version: v, onProgress: (t: string) => setStatus(t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+      dataFor = v; dataReady = false;
+      dataP = api.loadLootData({version: v, onProgress: (t: string) => status.loading(STEPS[0].name, t), onReady: (pack: unknown, loot: unknown) => worker.data(pack, loot)})
+        .then((x: unknown) => { if (dataFor === v) dataReady = true; return x; })
         .catch((e: Error) => { dataP = null; dataFor = null; throw e; });
     }
     return dataP;
   }
 
   let chests: Chest[] = [], seed: string | null = null, scanned: typeof state | null = null, ask = 0, selected = -1, shown = 60;
-  // the chest types checked against the official server (tools/loot/verify.mjs): others are shown as "may differ"
-  // (abandoned camps: their secret chest isn't placed yet, which shifts the seeds of the camp's other containers)
-  const APPROX = new Set<string>(['minecraft:chests/abandoned_camp_common_chest', 'minecraft:chests/abandoned_camp_secret_chest', 'minecraft:barrels/abandoned_camp_barrel']);
   async function scan() {
     const my = ++ask;
     const parseSeed = await loadParseSeed();
@@ -257,21 +261,18 @@ const tool = toolBySlug(slug);
     if (!st.seedText.trim()) { setStatus('Enter a seed.'); return; }
     seed = parseSeed(st.seedText.trim()).seed;
     try {
-      setStatus('Loading the game data…');
+      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
+      status.start([...(dataReady && dataFor === st.version ? [] : [STEPS[0]]), STEPS[1], {...STEPS[2], ms: STEPS[2].ms! * (r / 256) ** 2}]);
       await ensureData(st.version);
       if (my !== ask) return;
-      const r = st.dungeons && st.dim === 'overworld' ? Math.min(st.r, 256) : st.r;
-      if (r !== st.r) setStatus('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
-      setStatus('Building the structures in the area…');
-      bar.hidden = false; barFill.style.width = '0';
+      if (r !== st.r) status.note('Dungeons need every chunk built, so the area is 512 × 512 at most with them.');
+      status.at(STEPS[1].name);
       const t0 = performance.now();
       const res = await worker.scan({seed, dim: st.dim, x: st.x, z: st.z, radius: r, dungeons: st.dungeons && st.dim === 'overworld'}, (p: {i: number; n: number}) => {
         if (my !== ask) return;
-        barFill.style.width = ((p.i + 1) / p.n * 100).toFixed(1) + '%';
-        setStatus(`Building chunk ${nf.format(p.i + 1)} of ${nf.format(p.n)}…`);
+        status.at(STEPS[2].name, `Building chunks ${nf.format(p.i + 1)} of ${nf.format(p.n)}`, p.i + 1, p.n);
       });
       if (my !== ask) return;
-      bar.hidden = true;
       scanned = st;
       chests = (res.chests as Chest[]).map((c, i) => ({...c, i, d: Math.hypot(c.x - st.x, c.z - st.z)})).sort((a, b) => a.d! - b.d!);
       chests.forEach((c, i) => { c.i = i; });
@@ -282,7 +283,6 @@ const tool = toolBySlug(slug);
       track('Loot scan', {result: 'done', chests: bucket(chests.length, [20, 100, 500]), dim: st.dim, dungeons: st.dungeons && st.dim === 'overworld' ? 'yes' : 'no'});
       fillKinds(); fillSuggestions(); render(); loadIcons();
     } catch (e) {
-      bar.hidden = true;
       if (my === ask) track('Loot scan', {result: 'error', dim: st.dim});
       if (my === ask) setStatus(`Something went wrong: ${(e as Error).message}`, true);
     }
@@ -359,9 +359,7 @@ const tool = toolBySlug(slug);
     shared: 'Only there if the game builds the chunks next to this one first (it builds chunks in whatever order its threads get to them).',
   };
   function chestHtml(c: Chest, q: string) {
-    const approx = APPROX.has(c.table);
-    const tag = c.order ? ' <span class="tag approx" title="Depends on the order the game builds the chunks around it">depends on chunk order</span>'
-      : approx ? ' <span class="tag approx" title="Not checked item for item against the game yet">may differ</span>' : '';
+    const tag = c.order ? ' <span class="tag approx" title="Depends on the order the game builds the chunks around it">depends on chunk order</span>' : '';
     const alt = c.order === 'seed' && c.alt ? `<details class="alt"><summary>The other way round</summary><p class="note">${esc(ORDER_NOTE.seed)}</p>${invHtml(c.alt, q)}</details>`
       : c.order ? `<p class="note">${esc(ORDER_NOTE[c.order])}</p>` : '';
     return `<li class="chest${c.i === selected ? ' sel' : ''}" id="chest-${c.i}">

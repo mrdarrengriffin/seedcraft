@@ -32,5 +32,5 @@ if (rest.length) out.push('### Also new', '', ...rest.map(h => {
 }), '');
 if (r.fixes.length) out.push('### Also fixed', '', ...r.fixes.map(f => `- ${f.text}`), '');
 out.push('<details><summary>All changes (technical)</summary>', '', ...r.technical.map(c => `- ${c.text}${c.refs?.length ? ` (${refs(c.refs)})` : ''}`), '', '</details>', '',
-    `Every release, with pictures: ${SITE}/whats-new/`);
+    `This release on the What's new page, with every release before it: ${SITE}/whats-new/#${r.version}`);
 console.log(out.join('\n'));

@@ -189,8 +189,8 @@ Run from `tools/vtest/` (as `suite.mjs` does; `@areas.txt` arguments are read fr
 | Decoration order | `deco-order.mjs`, `lent-test.mjs` | Infers server order; lent records vs shared mode |
 | Structures | `structure-test.mjs`, `beard-test.mjs`, `structure-blocks-test.mjs` | StructProbe starts / beardifier; `struct` worlds |
 | Nether / End | `dim-diff.mjs`, `dim-feature-diff.mjs`, `dim-structure-test.mjs`, `dim-structure-blocks-test.mjs` | `dims-*` worlds, StructProbe with `DIM=` |
-| Finder, locate | `finder-test.mjs`, `finds-test.mjs`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files; `locate-ref.mjs` answers |
-| Search my seed | `my-seed-server-test.mjs [--refresh]` (runs the server the first time), `my-seed-estimate.mjs` | Chains of steps on two seeds, each step's `/locate structure` / `/locate biome` from its start asked of the server (in all three dimensions) and kept in `vtest/ref/my-seed-server-<seed>.json`; the estimate beside real searches |
+| Finder, locate | `finder-test.mjs`, `finds-test.mjs [seed] [world] [rect] [--also=…]`, `locate-test.mjs`, `finder-api-test.mjs` | Probe starts; region files (dungeon spawners and their mobs; see "Finds and decoration order"); `locate-ref.mjs` answers |
+| Search my seed | `my-seed-server-test.mjs [--refresh]` (runs the server the first time), `my-seed-estimate.mjs` | Chains of steps on two seeds (an older version: `TOOLS_DIR=<its folder> VERSION=<version>`; 1.21.1 and 1.20.4 on 2026-12-14: 276 of 312 agree, 36 /locate search order, 0 differ, as 26.3), each step's `/locate structure` / `/locate biome` from its start asked of the server (in all three dimensions) and kept in `vtest/ref/my-seed-server-<seed>.json`; the estimate beside real searches; `my-seed-finds-test.mjs [seed] [world] [rect]`: the slower steps' finds job (`demo/finds-job.js`) against a full world's region files. Lava lakes, 2026-12-15: 14 of 14 lakes (12 in `server-20261130` −10..9, 2 in `-det1`) have exactly the server's number of lava blocks in their box, and all 17 feature-placed lava groups there are reported (no surface lake turned up). Ores, 2026-12-15, `server-20261130` −10..9, every block's position: diamond 99.70% (9,829 of 9,845 reported and 9,843 in the server's world at the same block; the rest are veins crossing chunk borders), emerald 99.63%, gold 99.97%, lapis 99.94%; ancient debris (`dims-struct --dim=nether`, 2,-9,15,3 and 12,0,27,11) 200 of 200. 26.4 (`TOOLS_DIR=mc-26.4`, its `server-20261130`): diamond 99.34%, gold 99.22%, lapis 99.99%, emerald only 94.42% (scattered single blocks in the mountains, not at chunk borders: the 26.4 port's features are 98.3% there, see "Game versions"; the test fails on it); lakes 12 of 12. `my-seed-loot-test.mjs [seed]`: the chest loot step (`lootCount` on the loot tool's scan) against `server-loot-<seed>/loot-ref.json`, container by container, for every item any container table can give (`demo/loot-catalog.js`), enchanted or not and with each enchantment it can have (an order-dependent container against the outcome the server took); and the catalog must allow every item the server put in each container (its "never" answers rest on that). 2026-12-15, seed 20261130: 622 item questions (254 items), 202 server containers, 783 container–item pairs agree, 0 differ, 0 server items the catalog rules out; 2 dungeon chests the loot tool misses (as `tools/loot/verify.mjs` lists), 4 jungle temple containers a block lower in a scan that small (the piece takes the height of the first chunk that places it in its 8 × 8 block), 1 chest minecart that rolled |
 | Spawn, strongholds | `spawn-test.mjs [--full]`, `strongholds-test.mjs`, `triangulate-test.mjs` | `level.dat` spawns; `/locate` answers; synthetic throws |
 | Superflat | `FLAT=1\|<preset> flat-test.mjs [seed] [world] [rects]`, `flat-starts.mjs`, `FLAT=1 locate-test.mjs` | `LEVEL_TYPE=flat` worlds (`FLAT_PRESET=` for a preset): every block, stored biomes, saved structure starts; `/locate` answers |
 | Slime chunks | `slime-test.mjs` | `slime-vectors.json` (the game's own answers) |
@@ -261,6 +261,28 @@ villages); compared by `flat-test.mjs` with structures and decoration as the Exp
 | `overworld` preset (features and lakes on; `flat-overworld`, 2,−4..14,12) | 221 | 99.99960% (86: grass and flowers) | 2 of 2 (village, ruined portal) |
 | `snowy_kingdom` (a snow layer; `flat-snowy_kingdom`, 2,−4..14,12) | 221 | 100% | 2 of 2 (snowy village, igloo) |
 
+Pasted Superflat strings (2026-12-10, #48; `demo/flat-string.js`, the Explorer's String box). Each string as pasted into a
+new Superflat world (the world type's own structures, no features): reference worlds from
+`LEVEL_TYPE=flat FLAT_STRING='<string>' refgen-features.mjs 20261130 flat-str-<name> none <rects>`, compared by
+`FLAT_STRING='<string>' flat-test.mjs 20261130 flat-str-<name> <rects>` (the port reads the string as the Explorer does,
+through its `#layers=…&biome=…` link):
+
+| String | Chunks | Blocks | Structure starts |
+|---|---|---|---|
+| Desert preset's own: `minecraft:bedrock,3*minecraft:stone,52*minecraft:sandstone,8*minecraft:sand;minecraft:desert` (4,−4..16,8) | 169 | 100% | 1 of 1 (desert village) |
+| `minecraft:bedrock,2*minecraft:stone,minecraft:water,minecraft:air,minecraft:oak_leaves,3*minecraft:sand;minecraft:savanna` (4,−4..16,8) | 169 | 100% | 1 of 1 (savanna village) |
+| 388 layers, taller than the world: `minecraft:bedrock,380*minecraft:stone,6*minecraft:dirt,minecraft:grass_block;minecraft:plains` (4,−4..16,8 and −23,−112..−15,−104) | 250 | 99.99999% (3 fence connections across chunk borders) | 2 of 2 (village, stronghold) |
+
+The tall one needed a fix: `FlatLevelSource.getBaseHeight` starts at layer index min(layers − 1, the level's top Y), taking
+Y 319 as an index, so over 320 layers the game's structures stand on the layer at Y 255 (before the fix: 99.97886%, the
+village 64 blocks too high).
+
+The reading itself is checked against the game's own parser: `flat-string-test.mjs` runs `PresetFlatWorldScreen.fromString`
+(26.4 client jar, `probe/FlatStringProbe.java`) on the 9 presets' strings, 54 hand-written edge cases and 3,000 random
+strings: the same reading for 3,064 of 3,064 (1,459 of them strings the game ignores for its default world), the string
+written back the same as the game's box for all 1,605 it reads, the link round trip 1,299 of 1,299, and the six superflat
+reference worlds' saves (`save.js` → string → link → world → string) 6 of 6.
+
 `/locate` from six points (`LEVEL_TYPE=flat locate-ref.mjs`, then `FLAT=1 locate-test.mjs`): 18 of 18 (villages and strongholds).
 What it took beyond laying the layers: the flat generator's own frame (min Y 0, sea level −63: strongholds and mineshafts move
 below that, `ChunkGenerator.getMinY` — 0 here, −64 in a noise world); strongholds' rings from seed 0 with FixedBiomeSource's
@@ -306,7 +328,31 @@ all match; feature order 171/171; Nether / End: terrain 100% (`dims-nfs`, `dims-
 pieces), End 4/4 in the default range; structure blocks Nether 100% (316,558), End cities 100% (71,352); `struct` world (1,982
 chunks) 99.7013% inside structure boxes, `struct2` (1,075 chunks) 99.9349%; render states 100% (`struct`, `full`); sweeps:
 terrain 99.9993–100% in all 26 areas; loot 294/300 slot for slot (the abandoned-camp and stronghold-library cases of the
-backlog, and two dungeons the scan doesn't report).
+backlog, and two dungeons the scan doesn't report). Since #88 (copper chests in templates take their loot seed): 296/300,
+and a second loot world of 16 abandoned camps (`SETS=abandoned_camp node tools/loot/areas.mjs 1 16`, then `loot/ref.mjs 1`;
+`server-loot-1`) 143/143.
+
+Loot in older versions (2026-12-14, #77; `TOOLS_DIR=~/seedcraft-mc-data/mc-<v> VERSION=<v> node tools/loot/verify.mjs 20261130`,
+each version's own loot world from `loot/ref.mjs 20261130 <26.3's areas.json>`): before 26.3 a loot table's item modifiers are
+a `functions` list of `{function}` and its conditions a `conditions` list of `{condition}` (`loot.js` modernTable writes them
+as 26.3's `modifier` / `condition`), and a treasure map is an empty `minecraft:map` the exploration_map function fills. A goat
+horn with its default instrument (ponder) is saved without it. Every container whose seed doesn't depend on decoration order
+matches slot for slot in every version; what's left is the known two (stronghold libraries next to a neighbour's decoration,
+dungeons the scan doesn't report):
+
+| Version | slot for slot | order-independent |
+|---|---|---|
+| 26.2 | 294 / 299 | 292 / 292 |
+| 26.1.2 | 293 / 297 | 292 / 292 |
+| 1.21.11 | 295 / 297 | 292 / 292 |
+| 1.21.10 | 293 / 298 | 292 / 292 |
+| 1.21.8 | 295 / 297 | 292 / 292 |
+| 1.21.5 | 295 / 297 | 292 / 292 |
+| 1.21.4 | 293 / 297 | 292 / 292 |
+| 1.21.3 | 295 / 297 | 292 / 292 |
+| 1.21.1 | 297 / 301 | 295 / 295 |
+
+26.3 is unchanged (296 / 300). 1.20 isn't offered: before 1.21 the enchantments are the game's code, not data.
 
 ---
 
@@ -564,6 +610,20 @@ probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/soli
   deco-order.mjs finds no consistent total order. `shared` mode (default): each chunk decorated once, in request order
   (undecorated 3×3 neighbours x-major) — deterministic for a request sequence. `isolated` mode (fresh 5×5, 9 decorations per
   chunk) is request-order independent but 9× the work.
+- **Finds and decoration order** (2026-12-09): a dungeon needs a solid floor and ceiling and 1–5 wall openings when its chunk
+  decorates, so a neighbour decorated first can make or break it. `finds-test.mjs` (default area, −7..6) used to report one
+  dungeon the game doesn't have, −70,−54,−4 (deep, spider): its ceiling at −71,−50,−7 is air unless chunks −6,−3, −5,−3 and
+  −5,−2 have decorated first, in that order: their deep dark sculk then puts a vein there (sculk veins are legacy-solid). No one
+  of them does it alone. The shared order had decorated all three before −5,−1; the server hadn't. Each dungeon the Explorer
+  reports is now checked on its chunk decorated alone, before any neighbour (`vanilla/alone.js`, an order the game can take
+  too; exact.js `takeFinds`): where that gives no dungeon or another mob, the find carries it and the finder says it depends
+  on the order. `finds-test.mjs` scores only the unmarked dungeons and lists the marked ones with what each server run has.
+  Over every features-on world here (`nostruct` −7..6, `full` −8..7, `normal-full`, `det1` with `det2,det3` over the 18
+  determinism rectangles, the 26 sweep areas of three seeds): every unmarked dungeon is at a game spawner with its mob; two are
+  marked (−70,−54,−4: not in the game; 3,824,649,−9,−9,867,630 in seed 1's sweep: in the game); one sweep chunk would have a
+  dungeon only if it went first (−347,362,−41,627,873, seed 20261130: not in the game, and not reported); and one game dungeon
+  is missed: 1,499,596,−37,8,563,044 (seed 1's sweep), where none of the chunk's 14 dungeon attempts lands (not an order
+  effect; open).
 - **Verification** (ours vs tick-frozen worlds with structures off): 17 biome-diverse rectangles (320 chunks): blocks 99.934%,
   feature blocks (ref ≠ no-features) 99.38% reproduced; 2/3 of the remaining 20.6k mismatches are order-explained (the reference
   block is what a single neighbour decoration writes there). Spawn rectangle (256 chunks, cherry grove with many cross-border
@@ -574,6 +634,20 @@ probe/FeatProbe.java: blocks (per-state flags: air/replaceable/legacy solid/soli
 - **Speed** (node, shared mode, 10×10 block): ~45–60 ms per final chunk incl. the amortised no-features generation of the
   neighbour ring (25–35 ms of it); a decoration alone ~10–20 ms (sculk/geode chunks more). One chunk record = 196 KB;
   `cacheChunks` (default 1024) bounds it; only finalised records are evicted (decorations never touch a final chunk again).
+- **Warm-ocean reefs** (2026-12-09, issue #30): in 26.x there are no `coral_mushroom` or `sea_pickle` feature types any more.
+  `warm_ocean_vegetation` picks one of 15 shapes (5 corals × tree, claw, mushroom); the mushroom is the coral block feature
+  placed through `offset` + `cuboid` (hollow, no edges) + `random_chance` 0.9 + a water/coral filter, and `sea_pickle` is a
+  `simple_block` with a `randomized_int` pickles provider (also one of `coral/block_decoration`'s picks). The port has all of
+  them (K.missing stays empty in a reef). None of the suite's worlds has a warm ocean, so three tick-frozen runs of one were made:
+  `refgen-features.mjs 20261130 warm|warm2|warm3 structures -204,-52,-196,-44` (81 chunks around −3,200, −768). `feature-diff.mjs
+  20261130 warm -204,-52,-196,-44 --also=warm2,warm3`: the runs differ from each other at 20,263 blocks (0.254%, set aside); on the
+  blocks they agree on the port matches 99.96889% (2,471 differ); feature blocks 99.772% reproduced. 2,385 of those 2,471 are in
+  the reef (y 30–69), and 2,230 of them come out as the game has them when the same chunks are requested in another order
+  (reversed, or rows instead of columns): corals overwrite corals ("water or coral" is their filter), so the reef depends on
+  which neighbour decorated first. Block counts at y 30–63 (three runs / port): coral blocks 8,221 / 8,044 / 8,002 / 8,025;
+  wall fans 5,023 / 4,935 / 4,884 / 4,911; fans 754 / 697 / 690 / 711; corals 712 / 666 / 648 / 671; sea pickles 361 / 349 /
+  364 / 354 (1 to 4 a block in like shares). 26.4 (`mc-26.4/server-20261130-warm`, one run): 99.84662% of blocks (26.3, one run:
+  99.86052%).
 
 ### Nether and End (2026-12-01) — `createChunkGenerator(seed, loader, {dimension: 'nether' | 'end'})`
 ```
@@ -644,6 +718,247 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
   types agree (55). Its data packs need format 129 (pre-2: 128).
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
+
+### Older versions (#77) — `demo/vanilla/legacy/`
+```
+node tools/version-facts.mjs <version> [--no-datagen]   # the official jars (Mojang's manifest, sha1 checked), inner jar, data/, datagen
+                                                        # reports and facts.json into ~/seedcraft-mc-data/mc-<version>/ (outside the
+                                                        # repo; SEEDCRAFT_VERSIONS=<dir> moves it); facts.json lists the data's
+                                                        # density function, feature and carver types and its data pack format
+TOOLS_DIR=~/seedcraft-mc-data/mc-<version> JAVA=<a java.exe> node tools/vtest/refgen-features.mjs …   # its reference worlds
+TOOLS_DIR=~/seedcraft-mc-data/mc-<version> node tools/vtest/surface-diff.mjs | feature-diff.mjs | starts-diff.mjs …
+node tools/vtest/gen-biome-params.mjs                   # also writes each older version's biome table as a patch (PATCHES)
+```
+Every test reads the version's data through `loader.mjs`, which notices data from before 26.3 (`surface_rule` in the noise
+settings) and wraps it in `legacy/data.js`; `chunkgen.js` then hands it to `legacy/chunkgen.js`. `VERSION=<id>` names the
+version when it matters (the data alone reads as 26.2). The tools (`refgen*`, `regionPath`) find the old save layout
+(`world/region`) by themselves; the data pack format comes from `facts.json`.
+
+What 26.3 changed in code, so the older generator has its own modules:
+- **Noise and density functions in doubles** (`legacy/noise.js`, `legacy/density.js`): ImprovedNoise, PerlinNoise (octave
+  seeds `octave_<n>` from a positional factory; BlendedNoise's three stacks with the old sequential initialisation),
+  NormalNoise (value factor 1/6 / (0.1 (1 + 1/(span + 1)))). One evaluation path: a value depends only on its position,
+  except where NoiseChunk wraps a function. A function runs with one of three contexts: the router as RandomState holds it
+  (markers do nothing), a wrapped function asked at a single point (flat_cache answers from its per-chunk quart grid, sampled
+  at y 0), or the NoiseChunk itself (interpolated answers from its cell corners: Mth.lerp3, x then y then z, while the cell is
+  being filled — the final density — and step by step, y then x then z, in the block loop — the ore veins). cache_2d,
+  cache_once and cache_all_in_cell never change a value. add/mul with an inline constant is MulOrAdd (no zero shortcut).
+  1.18–1.21's weird_scaled_sampler is in; end_islands is ported but the End isn't checked yet.
+- **The noise router holds everything** (`legacy/terrain.js`): final density, the aquifer's noises (barrier with the NoiseChunk
+  context, floodedness/spread/lava at single points; the deep dark exclusion is OverworldBiomeBuilder.isDeepDarkRegion on
+  erosion and depth) and the ore veins, which are part of the fill (vein toggle/ridged interpolated step by step; 0.4F etc.
+  as floats widened to double). The preliminary surface level is NoiseChunk's (find_top_surface at quart-quantised x/z, y 0).
+  `baseColumn` is iterateNoiseColumn's one-cell NoiseChunk (its aquifer is the cell's chunk's).
+- **Surface rules** (`legacy/surface.js`): `surface_rule` (the same condition types as 26.3's material rules), but they only
+  replace blocks that are still the default block (ore-vein granite and tuff stay), and the preliminary surface is
+  interpolated between the corners of the block's 16 × 16 cell (Mth.lerp2, float fractions).
+- **Carvers** (`legacy/carvers.js`): `configured_carver`; each block is carved as its tunnel is traced (no mask pass): below
+  `lava_level` lava, else the aquifer's substance, only for blocks in the `replaceable` tag; cave count
+  nextInt(nextInt(nextInt(15) + 1) + 1), thickness with the 1-in-10 bias in code, tunnel y scale 1; the grass fix-up per
+  ellipsoid column. Nether caves: lava up to 31 above the bottom, cave air above.
+- **Biomes**: the version's own parameter table (a patch in `biome-parameters.js`) and `Climate.RTree` with 6 children a node
+  (19 from 26.3). The climate sampler casts each value to float.
+- **Features**: `legacy/data.js` reads `configured_feature` as 26.3's `feature` (config unwrapped, `random_offset` → `offset`,
+  states `{Name, Properties}` → `{id, properties}`); the types 26.3 replaced with data have their old code
+  (`legacy/features.js`, `legacy/features-nether.js`: coral tree/claw/mushroom, kelp, seagrass, sea pickles, the desert well,
+  glowstone, basalt, weeping and twisting vines, nether forest vegetation); the heightmap tags 26.3 introduced
+  (`blocks_motion_in_heightmap…`) are worked out as the old code did (`blocks.js` CODE_TAGS).
+- **Structures**: the same code (26.3's structure classes are refactors of 26.2's); sets a version doesn't have are skipped;
+  the beardifier in doubles (`beardifier.js` compute).
+
+#### 26.2 (2026-12-11, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-26.2`
+Reference worlds made by the 26.2 server as for 26.x (`refgen-features.mjs`; the names as above), seed 20261130:
+
+| Test | 26.2 | 26.x for comparison |
+|---|---|---|
+| stripped, 256 chunks (`surface-diff … stripped surface`) | 25,165,811 / 25,165,824 (99.99995%, the same 13 flowing-water blocks) | 26.3: the same |
+| carvers, 256 chunks (`no-features-structures`) | 25,165,735 / 25,165,824 (99.99965%, 89 differ: fluid ticks) | 26.3: 99.99965% (88) |
+| areas with carvers, 320 chunks (`areas-no-features-structures @areas.txt`) | 99.99988% (39 differ: flowing water / lava) | 26.3: 99.99962% |
+| stored biomes | 100% (393,216 + 491,520 quarts) | 100% |
+| features, 256 chunks (`nostruct`, −8..7) | 99.79348%; feature blocks 98.248%; not order-dependent (`--explain`) 18,898 | 26.3 same rectangle: 99.83904%, 98.457%, 16,896 |
+| determinism set, features + structures (`det1 --also=det2,det3`, areas.txt + jungle, 300 chunks) | runs differ at 0.142%; fixed blocks 99.97264% (9,560 differ) | 26.3 today: 0.134%; 99.97675% (8,124) |
+| structure starts (`starts-diff.mjs`, the `struct` rectangles, 1,214 chunks) | 27 / 27 | |
+
+| Nether / End terrain (`dim-diff.mjs`, `dims-nfs`) | 100% / 100% (320 / 420 chunks, stored biomes 100%) | 100% / 100% |
+| Nether / End features (`dim-feature-diff.mjs`, `dims-feat`) | 99.90938% (feature blocks 97.754%) / 100% | 99.90296% (97.857%) / 100% |
+| with structures (`dims-sf`, features on) | Nether 99.74790% (fortresses' nether bricks 100%; the rest crimson / warped forests and basalt deltas, decoration order); End with its cities 100% | |
+| the Explorer (`#version=26.2`, production build) | "26.2 · exact": map, 3D, Nether, End at 1400 and 360 px, no errors | |
+
+The 26.x suite (`suite.mjs quick`) and the 26.3 determinism diff are unchanged by these changes (99.97675%, 8,124 differ, before
+and after).
+
+What is left is mostly the deep dark's sculk (~5,000 blocks of the 9,560, in 21,−22..24,−19 and −86,6..−83,9): sculk patches
+spread a little differently from the server's; the rest is the decoration-order noise every version has (trees, vines).
+
+#### 26.1.x (2026-12-11, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-26.1.2 VERSION=26.1.2`
+26.1, 26.1.1 and 26.1.2 have byte-identical worldgen data (the same fingerprint) and identical classes under
+`world/level/{levelgen,biome,chunk,block}` and the value providers (`tools/vtest/data`-style jar comparison of CRCs), so 26.1.2's
+server stands for all three. In code 26.1.x is 26.2 with `weird_scaled_sampler` instead of `interval_select` (the caves) and
+dripstone's own features before 26.2 made them `speleothem*` (`legacy/data.js` writes `pointed_dripstone`, `dripstone_cluster`,
+and the lake's and large dripstone's code-side checks in 26.2's form). Its biome table is a patch of its own (`26.1.2`).
+
+| Test | 26.1.2 |
+|---|---|
+| stripped, 256 chunks | 99.99995% (the same 13 flowing-water blocks) |
+| carvers, 256 chunks | 99.99965% (89, fluid ticks) |
+| stored biomes | 100% |
+| determinism set, features + structures (3 runs) | runs differ at 0.095%; fixed blocks 99.97876% (7,425 differ: mostly the deep dark's sculk and a dripstone cave) |
+| Nether / End terrain | 100% / 100% |
+| Nether / End features | 99.96812% (feature blocks 98.861%) / 100% |
+
+#### 1.21.11 (2026-12-11, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-1.21.11 VERSION=1.21.11`
+The first obfuscated version: its classes were read through Mojang's own mappings (`server_mappings.txt`, from the version's
+manifest entry). What it does differently from 26.1, all switched by version:
+- **Feature data from before 26.1** (`legacy/data.js`): the features 26.1 rewrote as data are translated into their 26.1 form:
+  `random_patch`, `flower`, `no_bonemeal_flower` (`legacy/features.js`), trees' `dirt_provider` / `force_dirt` (below-trunk
+  rule), huge mushrooms' soil, `disk`'s state provider, `forest_rock` (block blob), `ice_spike`.
+- **Block tags 26.1 made out of code** (which blocks support a cactus, kelp, nether roots…): `legacy/code-tags.js`, generated by
+  `tools/vtest/gen-code-tags.mjs` from 26.1.2's tags (names only), is used where the data has no such tag. Not the bubble
+  column ones: in 1.21 a finished chunk's water over magma stays water.
+- **Lakes** start at their origin (26.1 moved them by −8, −8).
+- **The Nether's climate**: its router reads the overworld's `temperature`, `vegetation` and `offset` noises; a legacy random
+  source swaps them in code for the legacy noises (seed + 0, seed + 1; first octave −7, two octaves of 1) and a flat offset.
+- The old save layout (`world/region`, `world/DIM-1`, `world/DIM1`) is found by the tools (`dims-common.mjs`, `refgen-dims.mjs`).
+
+| Test | 1.21.11 |
+|---|---|
+| stripped, 256 chunks | 99.99995% (the same 13 flowing-water blocks) |
+| carvers, 256 chunks | 99.99965% (89, fluid ticks); stored biomes 100% |
+| determinism set, features + structures (3 runs) | runs differ at 0.157%; fixed blocks 99.97183% (9,842 differ: the deep dark's sculk and the jungle canopy at −86,6, decoration order) |
+| structure starts (`struct`, 1,214 chunks) | 27 / 27 |
+| Nether / End terrain | 100% / 100% (stored biomes 100%) |
+| Nether / End features | 99.96302% (feature blocks 98.619%; the rest crimson / warped forest order) / 100% |
+
+#### 1.21.9 and 1.21.10 (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+They share one worldgen fingerprint (1012629874), not 1.21.11's: their worldgen data differs from 1.21.11's only in the
+biomes' effects (colours and sounds as numbers, before 1.21.11's environment attributes; `assets.js` reads both), and their
+biome parameter tables are the same as 1.21.11's and 26.1.2's (`gen-biome-params.mjs` now keeps only the oldest of a run of
+identical older tables, so the patch is stored as `1.21.9`). No code change was needed. Each was checked against its own
+server with the same worlds as 1.21.11 (`stripped`, `no-features-structures`, `struct`, `det1..3`, `dims-nfs`, `dims-feat`):
+
+| Test | 1.21.9 | 1.21.10 |
+|---|---|---|
+| stripped, 256 chunks | 99.99995% (the same 13 flowing-water blocks) | the same |
+| carvers, 256 chunks; stored biomes | 99.99965% (89, fluid ticks); 100% | the same |
+| determinism set, features + structures (3 runs) | runs differ at 0.141%; fixed blocks 99.96000% (13,980 differ) | 0.131%; 99.96819% (11,119) |
+| structure starts (`struct`, 1,214 chunks) | 27 / 27 | 27 / 27 |
+| Nether / End terrain (stored biomes 100%) | 100% / 100% | 100% / 100% |
+| Nether / End features (`dims-feat`, every `FEAT_RECTS` rectangle) | 99.84670% / 100% | 99.91427% / 100% |
+
+What differs is the same as in 1.21.11: the deep dark's sculk (21,−22..24,−19: 10,424 in 1.21.9's runs, 4,914 in 1.21.10's;
+1.21.11's runs had 4,072 there and 4,660 at −86,6) and decoration order in the jungle (−137,135) and the Nether's forests.
+How much of it shows depends on the order the server's threads happened to decorate in, which the three runs share by
+chance. The Nether's lower figure is the basalt deltas at 41,−59..46,−54, which 1.21.11's `dims-feat` world is missing
+(36 chunks): there the server's own runs differ by about 2% from each other (three 1.21.9 runs), and the port matches each
+run at 99.06–99.47% (1.21.9), 99.79% (1.21.11, a run made now) and 99.47–99.60% (26.2, two runs); 26.3 99.99%. Basalt
+columns and the delta feature cross chunk borders, so their result is the decoration order's.
+
+#### 1.21 to 1.21.8 (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+Five sets of worldgen data: 1.21 = 1.21.1, 1.21.2 = 1.21.3, 1.21.4, 1.21.5, 1.21.6 = 1.21.7 = 1.21.8. The versions in a set
+have the same worldgen classes too (by Mojang's mappings: every method's name, signature and source
+line span under `levelgen` and `biome`), so one server stands for its set (1.21.1, 1.21.3, 1.21.4, 1.21.5, 1.21.8). What
+changed, all switched by version or by the data:
+- **The router before 1.21.9** has `initial_density_without_jaggedness` instead of `preliminary_surface_level`:
+  NoiseChunk.computePreliminarySurfaceLevel walks down from the top of the noise in cell-height steps to the first y where it
+  is above 0.390625, else Integer.MAX_VALUE (`legacy/terrain.js` initialSurface; the int sums that use it wrap as in Java).
+  The aquifer then samples every height (its skip above the highest surface came with 1.21.9).
+- **Before 1.21.2** a biome's carvers are `{air: [...]}`, and `seagrass_simple` is placed on the carving mask of the liquid
+  carvers, which no biome has: always empty (`legacy/data.js`: a count of 0). The spawn search's fitness weighed distance
+  differently: (long) (10000F² × ((x² + z²) / 2500²)²) + the climate's fitness, not × 2048² + x² + z²
+  (`seedfinder/spawn.js` spawnFitness).
+- **1.21.5's place_on_ground decorator** (leaf litter around trees) doesn't check the heightmap; 1.21.6 added that.
+- **alter_ground** (podzol under big spruces) replaced only `#dirt` before 26.1 made the check data (Feature.isGrassOrDirt;
+  `legacy/data.js`). This also fixes 1.21.9 to 1.21.11 (1.21.11's determinism set 99.97183% → 99.97242%).
+- Biome tables: 1.21–1.21.3, 1.21.4, and 1.21.5–26.1.2 (stored as patches `1.21`, `1.21.4`, `1.21.5`).
+- The `refgen-*` scripts write `pack_format` before 1.21.9 and an empty carver map before 1.21.2 (`tools-dir.mjs` packVersion).
+
+| Test | 1.21.1 | 1.21.3 | 1.21.4 | 1.21.5 | 1.21.8 |
+|---|---|---|---|---|---|
+| stripped / carvers, 256 chunks | 99.99995% / 99.99965% | the same | the same | the same | the same |
+| stored biomes | 100% | 100% | 100% | 100% | 100% |
+| determinism set (3 runs) | 99.96052% | 99.96810% | 99.95090% | 99.98130% | 99.96988% |
+| structure starts (1,214 chunks) | 27 / 27 | 27 / 27 | 27 / 27 | 27 / 27 | 27 / 27 |
+| Nether / End terrain | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% | 100% / 100% |
+| Nether / End features | 99.86981% / 100% | 99.89739% / 100% | 99.89251% / 100% | 99.93637% / 100% | 99.90210% / 100% |
+| spawn chunk / exact x, z (9 seeds) | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 | 9 / 9, 9 / 9 |
+| finder vs `/locate` | 66 / 66 (seed 1) | | | 66 / 66 (20261130) | |
+
+What differs is the same as in 1.21.9–1.21.11: the deep dark's sculk (21,−22: 5,970 to 11,280 depending on the runs), the
+jungle's and the Nether forests' decoration order, and up to 1.21.4 some granite / diorite / andesite blobs where two
+chunks' ores meet (−194,−46, 19,96, −130,42: every block of them is order-dependent). Seed finder: `logic-test.mjs` 25 / 25
+on 1.21.1. Determinism sets of the versions already supported: 26.3 99.97675%, 26.2 99.97264%, 26.1.2 99.97876% (unchanged),
+1.21.11 99.97242%, 1.21.10 99.96878%, 1.21.9 99.96058% (the podzol fix). Spawn checks of 26.2, 26.1.2 and 1.21.11 with the
+same nine seeds: chunks 9 / 9, x and z 9 / 9 each; y is one of the server's own values (the runs disagree on 3 of them).
+
+#### 1.20.x (2026-12-14, this PC) — `TOOLS_DIR=~/seedcraft-mc-data/mc-<version> VERSION=<version>`
+Four sets of worldgen data, each with the same worldgen classes (by Mojang's mappings): 1.20 = 1.20.1, 1.20.2, 1.20.3 =
+1.20.4, 1.20.5 = 1.20.6. The generator needed nothing new; reading their data did:
+- **Folders**: before 1.21 the data folders are plural (`structures/`, `tags/blocks/`, `tags/fluids/`). `demo/jar.js` lists a
+  jar's entries under the 1.21 names (modernName), and `tools/version-facts.mjs` extracts them that way.
+- **Providers**: before 1.20.5 bounded int and float providers wrap their bounds in `value` (`legacy/data.js`).
+- **Short grass** is `minecraft:grass` before 1.20.3: the block registry (`surface.js` STATES.id) and the region reader take the
+  new name, and the renderer draws an older jar's `grass` model for it (`exact.js` resolveName).
+- Biome table: 1.20 to 1.21.3 share one (patch `1.20.1`).
+
+Checked against each set's server (seed 20261130; worlds as for 1.21): stripped and carvers as 1.21 (99.99995% / 99.99965%;
+1.20.2 and older 99.99964%, one more fluid-tick block), stored biomes 100%, structure starts 25 / 25 (no trial chambers
+before 1.21), Nether / End terrain 100%.
+
+Features match chunk by chunk, but the determinism set is lower than 1.21's because **the 1.20 server decorates chunks in
+another order**. Decorated alone, the port's trees, ores and plants in the chunks that differ are the server's exactly. The
+inferred order (`deco-order.mjs`): 1.21's servers decorate the later of two neighbours mostly at +x / +z, i.e. in request
+order, as the port does; 1.20's order is close to symmetric (deterministic enough that all three runs often share it). Example: a jungle tree at
+−2191, 63, 2163 stands on gravel in 1.20.4 and 1.20.6 (the tree was placed first, a neighbour's gravel blob replaced the dirt
+under it later), and isn't there in 1.21 or in the port (the gravel came first, so the sapling check fails). Requesting the
+chunks in the order of a hash set of their positions (`--prewarm … --porder=hash`) brings the jungle from 16,150 to 12,197
+mismatches, so the 1.20 order isn't simply that either. The **stable** score (`feature-diff.mjs --stable`) leaves out blocks
+the port itself gets differently when decorated in another order (rectangles backwards, neighbours z-major), on top of the
+blocks the server runs disagree on:
+
+| Version | determinism set (fixed blocks) | stable blocks |
+|---|---|---|
+| 1.20.6 | 99.85874% (49,291 differ) | 99.96621% (11,766) |
+| 1.20.4 | 99.88645% (39,603) | 99.97453% (8,865) |
+| 1.20.2 (`--leafdist=off`) | 99.87249% (44,481) | 99.96717% (11,426) |
+| 1.20.1 (`--leafdist=off`) | 99.89123% (37,935) | 99.97833% (7,543) |
+| 1.21.1 for comparison | 99.96052% (13,793) | 99.98858% (3,979) |
+
+Nether features (`dims-feat`): 1.20.6 99.61478%, 1.20.4 99.63463%, 1.20.2 99.63605%, 1.20.1 99.67991% (1.21.1: 99.86981%).
+Most of it is huge crimson and warped fungi standing elsewhere: their placement (`count_on_every_layer`) reads blocks that
+neighbouring decorations wrote, and HugeFungusFeature / NetherForestVegetationFeature are the same code as 1.21's. End:
+100% (1.20.1: 3 fire blocks with another age). Spawns: chunk 9 / 9 and the exact block's x, z 9 / 9 for each of the four
+(y as in 1.21: one of the server's own). Finder vs `/locate`: 63 / 63 (1.20.4 seed 1, 1.20.1 seed 20261130).
+
+What the stable score still counts is order too: the jungle, the deep dark's sculk and ore blobs at chunk borders, as in
+1.21. Before 1.20.3 the server can't freeze ticks (`/tick freeze` came in 1.20.3), so its leaves update their distance after
+generation: `--leafdist=off` compares leaves without it.
+
+The Explorer generates an older version exactly only once it is listed in `version.js` EXACT_LEGACY_VERSIONS (by the
+fingerprint of its worldgen data, `exact.js` worldgenFingerprint: the data can't name its version), after it matched its
+server at the level 26.x does. The other engine tools (structure finders, seed finder, spawn, speedrun) offer the same
+versions (`src/data/versions.ts`, which lists each version people pick, including those that share data).
+
+#### World spawn and the tools before 26.3 (2026-12-14)
+Climate.SpawnFinder (1.21.x; read through Mojang's mappings) is the same search as 26.3's NoiseSpawnFinder (0, 0, then the
+spirals 512..2048 by 512 and 32..512 by 32, fitness × 2048² + x² + z²), with `spawn_target` points of climate parameters
+instead of density functions: the router's climate functions are sampled (cast to float), depth is asked as 0 and the
+point's offset adds offset². MinecraftServer.setInitialSpawn's 11 × 11 spiral and PlayerSpawnFinder.getSpawnPosInChunk are
+the same as 26.3's. `seedfinder/spawn.js` legacySpawnSource maps the parameters; `demo/spawn.js` and the seed finder's
+SeedCtx use it, and the seed finder samples the older climate functions itself (legacy/density.js, one at a time).
+
+Checked with fresh worlds of nine seeds per version (`refgen-features.mjs <seed> spawn none`: start, stop, read level.dat):
+- `tools/seedfinder/spawn-test.mjs` (VERSION=, TOOLS_DIR=): the spawn chunk 9 / 9 in 1.21.9 and in 1.21.10; the pruned
+  search = the plain one for 20 random seeds.
+- `tools/vtest/spawn-test.mjs --full` (the /spawn/ tool's and the Explorer marker's exact block): x and z match every
+  level.dat; y matches unless the server's own runs disagree with each other. The block's height is the top of the column when
+  the server picks it, and a neighbouring chunk's tree may or may not have been placed by then: seed 2026 gave y 118 in one
+  run and 123 in another, seed 42 gave 71 and 80, and 20261130 gave 111 and 122. The port always gives one of the server's
+  values (123, 80, 111).
+- `tools/seedfinder/logic-test.mjs` (the seed finder's shortcuts against the full older engine): 40 / 40 seeds, 20 / 20 with
+  scores (`k`), 6 / 6 in exact-spawn mode.
+- `/locate` (`locate-ref.mjs` now skips structures and biomes the version's data doesn't have, such as 26.x's abandoned camps;
+  it runs the folder's own server jar): `finder-api-test.mjs` (VERSION=) 1.21.9 seed 20261130: 66 / 66;
+  1.21.10 seeds 1 and −4172144997902289642: 66 / 66 each (all in the nearest-5 list too).
 
 ### Browser integration (demo/exact.js)
 First written for the 2026-12-01 integration; the later sections (Performance, the 3D pipeline, integrity) supersede it where

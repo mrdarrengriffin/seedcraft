@@ -14,6 +14,10 @@
 #markers .mk-dot { width: var(--s3); height: var(--s3); flex: none; border-radius: 50%; background: var(--warn); border: 2px solid var(--sunken); box-shadow: 0 0 0 1px var(--text-strong); }
 #markers .mk-name { padding: 0 var(--s1); border-radius: var(--radius); background: var(--surface); text-shadow: none; }
 #markers .mk-player:hover .mk-name { background: var(--surface-hover); }
+/* a plain label beside its spot, nothing to click: the corners of your chunk in 3D (main.js), marked in its yellow */
+#markers .mk-label { pointer-events: none; cursor: default; height: var(--h); margin: calc(var(--h) / -2) 0 0 var(--s1);
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font); }
+#markers .mk-label .mk-name { border-left: 3px solid #ffeb33; font-variant-numeric: tabular-nums; }
 
 /* Open your world (Game data section) */
 .save { display: flex; flex-direction: column; gap: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--border); }

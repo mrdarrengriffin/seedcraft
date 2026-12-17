@@ -41,3 +41,7 @@ dist/
 # Wrangler's local secrets (CRAFTY_TOKEN for npm run dev:worker): never committed
 .dev.vars
 .dev.vars.*
+
+# Claude Code: each session's or agent's own working copy (claude -w <name>), and personal settings: never committed
+.claude/worktrees/
+.claude/settings.local.json

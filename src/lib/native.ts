@@ -74,11 +74,19 @@ async function sprites(): Promise<NativeArt | null> {
         const b = await bitmap(got['gui/container/anvil']).catch(() => null);
         if (b && b.width >= 176) { out.plus = await cut(b, 13, 13, [[53, 49, 13, 13, 0, 0]]); out.arrow = await cut(b, 22, 15, [[102, 48, 22, 15, 0, 0]]); }
     }
-    for (const [k, u] of Object.entries(out)) root.style.setProperty('--spr-' + k, `url("${u}")`);
+    // As data URLs: kept for the next page, which puts them on before its first paint (src/lib/paint-cache.ts, PaintEarly),
+    // and compared with what that put on this page.
+    const data = Object.fromEntries(await Promise.all(Object.entries(out).map(async ([k, u]) => [k, await dataUrl(u)] as const)));
+    // Only the sprites that differ from the ones already on are swapped (none, usually), and only once their new images are
+    // decoded: a CSS image whose URL changes is painted without it until it has loaded and decoded, so swapping the cached
+    // copies for identical blob URLs made panels and buttons go plain for a frame or more on every page.
+    const change = Object.entries(out).filter(([k]) => !data[k] || root.style.getPropertyValue('--spr-' + k) !== `url("${data[k]}")`);
+    const ready = await Promise.all(change.map(async ([, u]) => { const img = new Image(); img.src = u; await img.decode().catch(() => {}); return img; }));
+    for (const [k, u] of change) root.style.setProperty('--spr-' + k, `url("${u}")`);
     root.classList.add('mc-gui');
-    // kept for the next page, which puts them on before its first paint (src/lib/paint-cache.ts, Site.astro)
-    Promise.all(Object.entries(out).map(async ([k, u]) => [k, await dataUrl(u)] as const))
-        .then(e => savePaint({gui: Object.fromEntries(e.filter(([, u]) => u)) as Record<string, string>}));
+    // the decoded images stay referenced until the swap has painted, so they're still in the image cache for it
+    if (ready.length) requestAnimationFrame(() => requestAnimationFrame(() => ready.length = 0));
+    savePaint({gui: Object.fromEntries(Object.entries(data).filter(([, u]) => u)) as Record<string, string>});
     return {sprites: out};
 }
 

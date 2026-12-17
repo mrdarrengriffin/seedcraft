@@ -1,11 +1,11 @@
 // main.js — scheduler, worker pool, WebGL2 renderer, 2D <-> 3D hand-off, fly camera, game data.
-import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
+import {World, BIOMES, SEA, MINY, MAP_TILE, runJob, setAssets, relightSeeds, firstSeeds, lockXray, xrayAllowedOn, SECTIONS, GROUPS, EDGE_GROUP, CAVE_KEY, PAIR, ALL_PAIRS} from './world.js';
 import {compileAssets, jarSource, canonical, QUAD_GLSL, QUAD_LOW} from './assets.js';
 import {fallbackSource} from './fallback.js';
 import {versionedSource, isLegacyJar} from './legacy-assets.js';
 import {loadGameFiles, prefetchRelease, cachedVersions, loadCachedFiles, loadBundle, isComplete, hasWorldgen} from './jar.js';
 import {DIMENSION_INFO, dimensionFromParams, convertXZ} from './dimension.js';
-import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES, flatSpecOf, flatParams} from './exact.js';
+import {VBIOMES, biomeLabel, packWorldgen, worldgenStateKeys, unsupportedWorldgen, worldgenVersionOf, NB_OFFSETS, NB_SIDE, generatorFingerprint, lodFingerprint, generatorId, mapKeyOf, mapKeyFrom, decodeMapTile, MAP_PALETTE, dimKey, startsKeyOf, WORLD_TYPES, flatSpecOf, flatParams, packLoader} from './exact.js';
 import {cacheGetRaw, inflateEntry, cacheKeys} from './chunk-cache.js';
 import {loadCompiled, saveCompiled, sourceFingerprint} from './asset-cache.js';
 import {Conductor} from './conductor.js';
@@ -39,12 +39,18 @@ const MAX_BPP = 4 ** Math.ceil(Math.log(2 * BORDER * 1.12 / 240) / Math.log(4));
 const TILT_START = 220, TILT_FULL = 45, MAX_TILT = 35 * Math.PI / 180;
 const EXACT_DIST = 560, SURF_TILE = 128, COV = 128;
 const SPLIT_D = 900;   // depth partition boundary (blocks from the eye) for deep 3D views (draw3D)
-const LOD_FRAME = {overworld: [-64, 62.9], nether: [0, 31.9], end: [0, -1000]};   // voxel layer 0's block y; the default fluid's surface (LOD)
+// voxel layer 0's block y; the default fluid's surface (LOD): exactly where the exact chunks draw a still sea's surface (a source
+// block's corners at 13/15, less the 0.001 FACE_VS takes off), so the two meet flush at the edge of the loaded chunks (it was
+// 0.03 higher: a step there, #80)
+const SEA_TOP = 13 / 15 - 0.001;
+const LOD_FRAME = {overworld: [-64, 62 + SEA_TOP], nether: [0, 31 + SEA_TOP], end: [0, -1000]};
 const ICON = {village: '#f5c542', outpost: '#e74c3c', trail_ruins: '#c0874f', portal: '#9b59b6', igloo: '#d6eaf8', well: '#e6c07b', shipwreck: '#a0522d', ocean_ruin: '#48c9b0', fossil: '#eeeeee'};
 
 const $ = id => document.getElementById(id);
 const glCanvas = $('gl'), mapCanvas = $('map'), ctx = mapCanvas.getContext('2d');
-const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, powerPreference: 'high-performance'});
+// the structure icons over the 3D view and fly (finder.js icons3D): their own canvas, faded in with the 3D view
+const iconCanvas = $('icons3d'), ictx = iconCanvas?.getContext('2d');
+const gl = glCanvas.getContext('webgl2', {antialias: true, alpha: false, stencil: true, powerPreference: 'high-performance'});   // stencil: drawChunkBorders3D
 if (!gl) { $('fatal').hidden = false; throw new Error('WebGL 2 is required'); }
 
 // ---- state -------------------------------------------------------------------------------------
@@ -89,7 +95,9 @@ const PAGE_SEA = WORLD_TYPE === 'flat' ? -63 : SEA;
 /** The dimension a saved map tile is drawn for (map-pixels.js): 'flat' draws a superflat overworld's ground unshaded */
 const mapDim = () => WORLD_TYPE === 'flat' && DIMENSION === 'overworld' ? 'flat' : DIMENSION;
 const store = {get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }};
-let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || Number(store.get('voxel-demo-fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
+// the field of view: 45° (the panel's slider is gone; a #fov= link still sets it, for screenshots). A value saved by the old
+// slider is ignored, so nobody is left on one they can't change back
+let fovDeg = Math.min(110, Math.max(30, Number(params.get('fov')) || 45)), TAN3 = Math.tan(fovDeg * Math.PI / 360);
 // the seed: a signed 64-bit long kept as its canonical decimal string (seed.js); text seeds become String.hashCode like the game
 let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 // #dim=nether|end (demo/dimension.js): the workers' exact generator runs that dimension (jobs carry `dim`); switching reloads
@@ -97,13 +105,40 @@ let seed = params.get('seed') ? canonicalSeed(params.get('seed')) : '20261130';
 let DIMENSION = dimensionFromParams(params), DIM = DIMENSION_INFO[DIMENSION];
 // the nether is cut at this Y (#cut): its bedrock roof would hide everything from above
 let netherCut = Math.max(32, Math.min(127, Math.round(Number(params.get('cut')) || 100)));
+// x-ray (#134, world.js xrayMask): #xray=ores | caves | custom (&xrayblocks=diamond_ore,spawner,…). Each mesh job carries it; the
+// chunks' own blocks, light and cache keys don't change. Switching it remeshes the loaded chunks (scheduler: xk, a chunk's mesh's mode)
+const XRAY_MODES = ['ores', 'caves', 'custom'];
+const xrayOf = (mode, blocks) => {
+    if (!XRAY_MODES.includes(mode)) return null;
+    const list = mode === 'custom' ? [...new Set(String(blocks ?? '').toLowerCase().split(/[\s,]+/).map(b => b.replace(/^minecraft:/, '').replace(/[^a-z0-9_*]/g, '')).filter(Boolean))] : [];
+    return {mode, blocks: list, key: mode + (list.length ? ':' + list.join(',') : '')};
+};
+// never on a live server's world (world.js xrayAllowedOn: the Server map): locked here and in every worker (setup noXray), the
+// link's x-ray settings dropped, no controls (ui.js)
+const XRAY_ALLOWED = xrayAllowedOn(document);
+if (!XRAY_ALLOWED) {
+    lockXray();
+    if (['xray', 'xrayblocks'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks']) params.delete(k);
+        try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+    }
+}
+let xray = XRAY_ALLOWED ? xrayOf(params.get('xray'), params.get('xrayblocks')) : null;
+// what x-ray leaves out, drawn faintly (each mesh's ghost faces, world.js) at this opacity: enough to tell where you are
+const XRAY_GHOST = 0.05;   // (5 %: change here to make them fainter or stronger)
+if (params.has('xrayghost')) {   // (the opacity was a setting once: older links carry it; dropped)
+    params.delete('xrayghost');
+    try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+}
+const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
 let entryWant = null;   // the distance a zoom or link asked for while the 3D view wasn't ready yet
 let outFrom = Infinity;   // the zoom distance last frame (zooming out of 3D turns the camera north-up, top-down)
-let ground = 70, mode = '2d', fade = 0, enterAskedAt = 0, epoch = 0, fly = null, underground = false, underwater = false;
-const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0'};
+// camLift: blocks the orbit camera's eye is raised by to stay clear of the ground under it (orbitLift; 0 in 2D and fly)
+let ground = 70, camLift = 0, mode = '2d', fade = 0, enterAskedAt = 0, ask3d = false, epoch = 0, fly = null, underground = false, underwater = false;
+const opts = {exact: true, surface: true, cover: true, tint: params.has('tint'), budget: true, nearest: true, radius: 10, sun: 1, mips: true, ssaa: false, clouds: store.get('seedx-clouds') !== '0', auto3d: store.get('seedx-auto3d') !== '0'};
 // Far view (View > Far view, #far=chunks): the voxel LOD's radius in chunks, 0 = off. Default: 256 chunks, 128 on phones and
 // small devices (fewer workers and less memory there)
 const FAR_STEPS = [0, 32, 64, 128, 256, 512];
@@ -129,7 +164,7 @@ function updateExact() {
     const el = $('genStatus');
     if (el) el.textContent = exact ? `Exact Minecraft ${genVersion()}${typeName(genPack)} world generation (biomes, noise, surface, carvers${FEATURES ? ', features' + (STRUCTURES ? ', structures' : '') : ''}) in the workers; finished chunks are kept in this browser (IndexedDB). Map icons: structure placement + biome checks.`
         : genPack ? 'Approximate generator (workers unavailable here)'
-        : standInFor ? `Stand-in world: exact generation covers 26.3 and 26.4 so far, not ${standInFor}`
+        : standInFor ? `Stand-in world: exact generation covers every release from 1.20 to 26.4, not ${standInFor}`
         : 'Approximate generator (load the game data for the real world)';
 }
 let standInFor = null;   // the game version whose data is loaded but isn't generated exactly (install)
@@ -183,7 +218,7 @@ function exactUnavailable(reason, worker) {
     trackOnce('Explorer problem', {what: 'exact generator unavailable'});
     console.error(`exact generator unavailable in worker ${worker}:`, reason);
     genPack = null; exactSets = [];
-    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null});
+    if (assets) pool.broadcast({type: 'setup', payload: assets.payload, gen: null, noXray: !XRAY_ALLOWED});
     updateExact(); clearAll();
     const el = $('dataStatus');
     if (el) el.textContent = `The exact Minecraft ${genVersion()} generator couldn't run in this browser (${reason}), so the whole world is now the approximate stand-in generator. Reload to try again.`;
@@ -205,14 +240,19 @@ class Pool {
         // one block-state registry for every worker (vanilla/surface.js STATES.share): chunk records mean the same in any of them
         this.reg = this.ctl ? reg ?? sharedRegistry() : null;
         this.cancelled = 0; this.mapOnly = mapOnly; this.idleSince = performance.now();
-        this.respawns = 0; this.n = n; this.workers = [];
+        this.respawns = 0; this.startFails = new Set(); this.broken = false; this.n = n; this.workers = [];
         if (!defer) this.start();
     }
     start() {
         if (this.workers.length || this.inline) return;
         try { this.workers = Array.from({length: this.n}, (_, idx) => this.spawn(idx)); }
-        catch (e) { console.warn('workers unavailable', e); this.goInline(); }
-        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack});
+        catch (e) {
+            console.warn('workers unavailable', e);
+            // the map-only workers are extras: without them the main pool makes every tile (never the main thread for them)
+            if (this.mapOnly) { this.close(); return; }
+            this.goInline();
+        }
+        if (assets && !this.mapOnly) this.broadcast({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
         else if (genPack) this.broadcast({type: 'worldgen', gen: genPack});
         if (!this.mapOnly) askTree(genPack?.version ?? '26.3', this.workers[0]);   // the biome tree, built once (sharedTrees)
     }
@@ -233,17 +273,29 @@ class Pool {
             const cb = this.cbs.get(data.id); this.cbs.delete(data.id); cb?.(data); pump(); };
         w.onerror = e => {
             console.error('worker error', e.message, e.filename, e.lineno);
-            if (!this.answered) { this.goInline(); return; }
+            if (this.workers[idx] !== w || this.inline || this.broken) return;
+            // before any answer: only when every worker of the pool has failed (module workers don't run on this page) do its
+            // jobs go to the main thread (the map-only workers' to the main pool). One failing to start (a module request
+            // failed) is one worker lost, replaced below: going inline for it put the whole page on the approximate generator
+            // and, for the map-only pool, map tiles on the main thread (#110)
+            if (!this.answered && this.startFails.add(idx).size >= this.workers.length) { if (this.mapOnly) this.close(); else this.goInline(); return; }
             // one worker lost (e.g. a module fetch failed while 12 start at once): replace it, hand its jobs back as failed
-            if (this.workers[idx] !== w || this.inline || ++this.respawns > 8) return;
+            if (++this.respawns > 8) return;
             w.terminate();
             const nw = this.workers[idx] = this.spawn(idx);
-            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack});
+            if (assets && !this.mapOnly) nw.postMessage({type: 'setup', payload: assets.payload, gen: genPack, noXray: !XRAY_ALLOWED});
             else if (genPack) nw.postMessage({type: 'worldgen', gen: genPack});
             for (const id of w.jobs) { const cb = this.cbs.get(id); this.cbs.delete(id); this.running.delete(id); cb?.({id, failed: true, worker: idx}); }
             pump();
         };
         return w;
+    }
+    /** The map-only pool when its workers can't start: none at all (run() finds no worker), and it isn't started again. */
+    close() {
+        const cbs = [...this.cbs];
+        this.broken = true; this.terminate(); this.workers = []; this.running.clear();
+        for (const [id, cb] of cbs) cb({id, failed: true});   // its jobs handed back (the tiles go to the main pool)
+        pump();
     }
     /** Fallback when this page can't start module workers (some sandboxes): the same jobs, on the main thread. */
     goInline() {
@@ -292,7 +344,7 @@ class Pool {
                 const {msg: out} = await runJob(inlineWorld, m);
                 w.busy--; cb(out); pump();
             }, 0);
-            return true;
+            return {w, id: m.id, pool: this};   // the same record as a worker's (mapSent cancels through r.pool; inline, a no-op)
         }
         // finder searches can run for seconds: they never get the last two workers, so map tiles (and everything else) always
         // have a worker that isn't stuck behind one
@@ -346,6 +398,7 @@ const hc = navigator.hardwareConcurrency || 4;
 const MAP_EXTRA = Math.max(0, Number(params.get('mapworkers') ?? (phoneLike ? 0 : Math.min(hc - 1, (navigator.deviceMemory ?? 8) >= 8 ? 16 : 8))) - (Number(params.get('workers')) || Math.min(8, Math.max(2, hc >> 1))));
 let mapPool = null;
 function manageMapPool(mapView) {
+    if (mapPool?.broken) return;   // its workers couldn't start: the main pool makes the tiles from now on
     // (only once the first screen of map is drawn and the block assets are in: started earlier, their module loading and set-up
     // held up the first tiles and, by seconds, the assets' compile on this thread)
     if (mapView && MAP_EXTRA > 0 && exact && genPack && pool?.workers.length && !pool.inline && (mapPool || (stats.mapCovered && assets))) {
@@ -394,6 +447,11 @@ if (showcase) {
     put(9, 0, 10, 'water[level=0]'); put(9, 1, 10, 'water[level=8]'); put(9, 2, 10, 'water[level=8]'); put(10, 0, 10, 'water[level=0]');   // a little waterfall
     for (let i = 0; i < 4; i++) put(12 + i, 0, 10, `lava[level=${i * 2}]`);
     put(17, 0, 10, 'oak_fence[east=true,north=false,south=false,waterlogged=false,west=false]'); put(18, 0, 10, 'oak_fence[east=false,north=false,south=false,waterlogged=false,west=true]');
+    // water and lava against blocks that don't hide a fluid's face (#72): the fluid's faces sit just inside its cell, never in the block's plane
+    ['glass', 'white_stained_glass', 'ice', 'slime_block', 'honey_block', 'oak_leaves[distance=7,persistent=true,waterlogged=false]', 'tinted_glass',
+        'oak_stairs[facing=east,half=bottom,shape=straight' + W + ']'].forEach((k, i) => { put(i * 2, 0, 12, 'water[level=0]'); put(i * 2 + 1, 0, 12, k); });
+    put(16, 0, 12, 'water[level=0]'); put(5, 1, 12, 'water[level=0]'); put(1, 1, 12, 'water[level=0]');   // and water on ice and on glass
+    put(18, 0, 12, 'lava[level=0]'); put(19, 0, 12, 'glass'); put(20, 0, 12, 'lava[level=0]'); put(21, 0, 12, 'ice'); put(22, 0, 12, 'water[level=0]');
 }
 let showcaseIds = null;
 const showcaseMsg = () => showcaseIds ? {showcase: showcaseIds} : {};
@@ -563,6 +621,7 @@ precision highp float; precision highp int; precision highp sampler2D; precision
 uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
+uniform int uSolidOnly;   // 1: only the faces of full opaque cubes (the fly camera's caps); the others collapse
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
 out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
@@ -574,6 +633,7 @@ void main() {
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
   int fl = int(info.w + 0.5);
+  if (uSolidOnly == 1 && (fl & 256) == 0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec3 cp = k.xyz;
   float u = floor(k.w / 1024.0), v = k.w - u * 1024.0;   // 1/32 texture units (16 units = the whole layer)
   bool fluid = (fl & 16) != 0;
@@ -599,7 +659,7 @@ void main() {
   float layer = ti.x;
   if (ti.y > 0.5) layer = texelFetch(uTexInfo, ivec2(int(mod(floor(uTick / ti.w), ti.z)), int(ti.y + 0.5)), 0).x;
   vUV = vec3(u / 512.0, v / 512.0, layer);
-  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn)
+  vHi = ((fl & 8) != 0 ? 1 : 0) | (fluid ? 2 : 0) | ((fl & 128) != 0 ? 4 : 0);   // 1: the hi-res texture array; 2: a fluid face (both sides drawn); 4: a sheet
   int tint = int(info.y + 0.5);
   vTint = tint == 0 ? vec3(1.0) : texelFetch(uTints, ivec2(biome, tint), 0).rgb;
   // smooth light: sky 5 bits per corner, block light 3 + 2 bits; half-level units
@@ -614,7 +674,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack; uniform float uDay, uLamp, uCutY, uHide;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide, uGhost;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -624,12 +684,17 @@ void main() {
   vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
   if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  // caps: only a solid's back faces. A sheet (a flat element: plant crosses, fire, vines) has no inside: its back is the other
+  // face of the same plane (that one drawn already) or nothing (one-sided), so a cap there fought it or darkened it (#73)
+  if (uPass == 2 && (vHi & 4) != 0) discard;
   // a chunk coming in dissolves in over the far view, which dissolves out with the same pattern and timing (lod-view.js): every
   // pixel shows one of the two, so there is never a gap and nothing pops
   if (uHide > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= 1.0 - uHide) discard;   // uHide: how much is still to come
-  if (uBack == 0 && (uPass == 0 || uPass == 2 ? t.a < 0.5 : t.a < 0.02)) discard;
+  if (uBack == 0 && (uPass == 0 || uPass >= 2 ? t.a < 0.5 : t.a < 0.02)) discard;
   if (uBack == 2) { o = vec4(1.0, 0.0, 1.0, 1.0); return; }   // (__demo.holes: a back face, cut-outs drawn whole)
-  if (uPass == 2) { o = vec4(mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }   // a back face seen through the cut: the solid's cap
+  // a back face: seen through the Nether's cut, the solid's cap; seen from inside rock (the fly camera's caps, uSolidOnly), the rock
+  // around the eye, as dark as the game draws the block a player is stuck in, and flat (no fog), so no cave shows its shape
+  if (uPass == 2) { o = vec4(uSolidOnly == 1 ? t.rgb * vTint * 0.12 : mix(t.rgb * vTint * 0.42, uFogColor, vFog), 1.0); return; }
   vec3 light;
   if (vSL.x < 0.0) light = vec3(1.0);   // emissive
   else {
@@ -638,7 +703,7 @@ void main() {
     light = max(max(max(sky, blk), vLamp), vec3(0.09 + 0.08 * uLamp));   // unlit places read as deep shadow, not void
   }
   vec3 c = mix(t.rgb * vTint * light * vShade, uTint.rgb, uTint.a);
-  o = vec4(mix(c, uFogColor, vFog), uPass == 1 ? max(t.a, 0.6) : 1.0);
+  o = vec4(mix(c, uFogColor, vFog), uPass == 3 ? uGhost : uPass == 1 ? max(t.a, 0.6) : 1.0);   // 3: x-ray's ghost faces
 }`;
 const SURF_VS = `#version 300 es
 precision highp float; precision highp int;
@@ -752,8 +817,20 @@ async function uploadArray(unit, old, size, count, data, solid = null) {
     if (old) gl.deleteTexture(old);
     return t;
 }
+/** The quad table's flag 256 (FACE_VS uSolidOnly): the quads of full opaque cubes (payload stateFlags bit 1), every variant of
+ *  every slot. Set here rather than in assets.js, whose code is part of the generator's cache fingerprint. */
+function markSolidQuads(g, p) {
+    if (!p?.stateFlags || !p.stateSlot0) return;
+    for (let s = 1; s < p.N; s++) {
+        if (!(p.stateFlags[s] & 1)) continue;
+        for (let sl = p.stateSlot0[s], se = sl + p.stateSlotN[s]; sl < se; sl++)
+            for (let o = p.slotOpt0[sl], oe = o + p.slotOptN[sl]; o < oe; o++)
+                for (let q = p.optQ0[o], qe = q + p.optQN[o]; q < qe; q++) { const i = q * 20 + 19; if (!(g.quadTex[i] & 256)) g.quadTex[i] += 256; }
+    }
+}
 /** Upload compiled assets: texture array (every frame of every animation), quad table, animation table, biome tints. */
-async function uploadAssets(g) {
+async function uploadAssets(g, p) {
+    markSolidQuads(g, p);
     tex.array = await uploadArray(gl.TEXTURE0, tex.array, 16, g.layers, g.texData, g.leafLayers);
     tex.hi = await uploadArray(gl.TEXTURE5, tex.hi, 64, g.hiLayers, g.hiData);
     applyFiltering();
@@ -783,8 +860,8 @@ async function installWorldgen(files, version, stage) {
     const level = templateLevel(files, stage), upgrade = () => !!genPack && mapOnly && level > (genPack.templates ?? 0);
     if (assets || (genPack && !upgrade()) || params.has('approx') || params.has('procedural') || !hasWorldgen(files)) return;
     const dec = new TextDecoder(), json = n => { const b = files.get(n); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
-    if (unsupportedWorldgen(files, json)) return;
-    const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json)}, files);
+    if (unsupportedWorldgen(files, json, {legacy: true})) return;
+    const pack = typed({...packWorldgen(files), code: await generatorFingerprint(), templates: level, version: worldgenVersionOf(json, files)}, files);
     if (assets || (genPack && !upgrade())) return;   // the full data (or more of the templates) won the race
     genPack = pack; mapOnly = true; exactSets = setsOf(json); worldJson = json;
     mark('worldgen');
@@ -829,8 +906,8 @@ function compileOffThread(src, opts, wg) {
 }
 async function install(src, label, {fresh = false} = {}) {
     // the real game data carries the worldgen JSON too: every block state the exact generator can place joins the registry
-    // the exact generator ports 26.3 and 26.4: other versions' data (unknown density function or feature types) get the approximate one
-    const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json) : null;
+    // the exact generator ports 26.3 and 26.4, and the older releases back to 1.20 (legacy/): other versions' data (unknown density function or feature types) get the approximate one
+    const unsupported = src.files && hasWorldgen(src.files) ? unsupportedWorldgen(src.files, src.json, {legacy: true}) : null;
     if (unsupported) console.info('exact generator: unsupported', unsupported, '- approximate world for', label);
     const wg = !!src.files && hasWorldgen(src.files) && !params.has('approx') && !unsupported;
     mark('compile0');
@@ -849,7 +926,7 @@ async function install(src, label, {fresh = false} = {}) {
         if (saveKey) saveCompiled(saveKey, compiled);   // (cloned now, before anything hands its buffers on)
     }
     // code: fingerprint of the generator's source, part of the chunk-cache keys (exact.js)
-    const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json)}, src.files) : null;
+    const pack = wg ? typed({...packWorldgen(src.files), code: await generatorFingerprint(), templates: templateLevel(src.files), version: worldgenVersionOf(src.json, src.files)}, src.files) : null;
     // the map drawn from the early world generator data is this world's map too: keep it (no flash, no redraw)
     const keepMap = !!pack && mapOnly && !!genPack && mapKeyOf(pack, seed) === mapKeyOf(genPack, seed);
     if (pack && genPack) mark(generatorId(pack, seed, true, true) === generatorId(genPack, seed, true, true) ? 'sameGen' : 'newGen');   // (the workers keep their worlds when the same)
@@ -857,19 +934,19 @@ async function install(src, label, {fresh = false} = {}) {
     exactSets = !wg ? [] : setsOf(src.json); worldJson = wg ? src.json : null;
     checkSavedMap(); bootMap = null;
     mark('compiled');
-    await uploadAssets(compiled.gpu);
+    await uploadAssets(compiled.gpu, compiled.payload);
     warmUp();
     await loadClouds(src.files);
     mark('assets');
     assets = compiled; assetLabel = label; structuresOn = compiled.stats.templates > 0;
     if (showcase) { const ix = new Map(compiled.payload.keys.map((k, i) => [k, i])); showcaseIds = showcaseAt.map(([x, y, z, k]) => [x, y, z, ix.get(canonical(k)) ?? 0]); }
     setAssets(compiled.payload);
-    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack}); askTree(genPack?.version);
+    pool.broadcast({type: 'setup', payload: compiled.payload, gen: genPack, noXray: !XRAY_ALLOWED}); askTree(genPack?.version);
     updateExact();
     clearAll(keepMap); mapStarts.clear();
     $('dataStatus').textContent = `${label}: ${compiled.stats.states} block states, ${compiled.stats.quads} quads, ${compiled.stats.layers} texture layers (${compiled.stats.animated} animated)` +
         (structuresOn ? `, ${compiled.stats.templates} structure templates` : '') + ` · compiled in ${compiled.stats.ms} ms`;
-    if (src.files && !wg && !params.has('approx')) { standInFor = label.replace(/^Minecraft /, '').replace(/ \(.*$/, ''); updateExact(); $('dataStatus').textContent = `Exact world generation covers Minecraft 26.3 and 26.4 so far: this is a stand-in world, built from ${standInFor}'s own blocks. ` + $('dataStatus').textContent; }
+    if (src.files && !wg && !params.has('approx')) { standInFor = label.replace(/^Minecraft /, '').replace(/ \(.*$/, ''); updateExact(); $('dataStatus').textContent = `Exact world generation covers every Minecraft release from 1.20 to 26.4: this is a stand-in world, built from ${standInFor}'s own blocks. ` + $('dataStatus').textContent; }
     else standInFor = null;
     document.body.classList.toggle('has-structures', structuresOn);
     // the UI (ui.js) takes its GUI sprites and font from the same files, and redraws its structure list
@@ -983,7 +1060,7 @@ function sortTranslucent(m, lx, ly, lz) {
     return n;
 }
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
-function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); freeFaces(c.ghost); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
@@ -1008,7 +1085,7 @@ function upload(job) {
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
-        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain});
+        chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), ghost: d.ghost ? faceBuffer(d.ghost) : null, solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
         chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
@@ -1040,7 +1117,7 @@ function mat(pos, r, u, d, aspect, near, far, tan) {
     return VP;
 }
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-function camera(w, h) {
+function camera(w, h, lift = camLift) {
     const aspect = w / h;
     if (fly) {
         const cp = Math.cos(fly.pitch), d = [Math.sin(fly.yaw) * cp, Math.sin(fly.pitch), -Math.cos(fly.yaw) * cp], r = [Math.cos(fly.yaw), 0, Math.sin(fly.yaw)], u = cross3(r, d);
@@ -1050,13 +1127,30 @@ function camera(w, h) {
     const auto = cam.dist >= TILT_START ? 0 : cam.dist <= TILT_FULL ? MAX_TILT : MAX_TILT * (TILT_START - cam.dist) / (TILT_START - TILT_FULL);
     const tilt = Math.min(1.3, auto + cam.tiltBias), sy = Math.sin(cam.yaw), cy = Math.cos(cam.yaw), st = Math.sin(tilt), ct = Math.cos(tilt);
     const f = [sy, 0, -cy], r = [cy, 0, sy], back = [-f[0] * st, ct, -f[2] * st];
-    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist, cam.z + back[2] * cam.dist], d = back.map(v => -v), u = cross3(r, d);
+    const pos = [cam.x + back[0] * cam.dist, ground + back[1] * cam.dist + lift, cam.z + back[2] * cam.dist];
+    // raised over high ground (orbitLift): the eye still looks at the target, from a little more overhead
+    let d = back.map(v => -v);
+    if (lift > 0) { const t = [cam.x - pos[0], ground - pos[1], cam.z - pos[2]], n = Math.hypot(...t); d = t.map(v => v / n); }
+    const u = cross3(r, d);
     const tan = TAN3;   // the 2D map uses the 3D view's field of view too: the same framing in both, no jump at the hand-off
     const halfDiag = cam.dist * tan * Math.hypot(1, aspect);
     const radius = Math.min(2800, Math.max(320, halfDiag * 1.35 + Math.sin(tilt) * cam.dist * 3));
     // with the far view the fog and the far plane move out to its radius (the LOD fills everything up to there)
     const far = lodOn() ? Math.max(radius, farBlocks()) : radius, near = Math.max(0.1, cam.dist * 0.02), zfar = cam.dist + (lodOn() ? far * 1.15 : radius * 1.6) + 400;
     return {pos, r, u, d, tilt, aspect, radius, far, tan, near, zfar, VP: mat(pos, r, u, d, aspect, near, zfar, tan)};
+}
+/** How far the orbit camera's eye must rise (blocks, 0 if none) to stay clear of the ground under it and around it (#76).
+ *  The eye sits back from the target along the view, only cos(tilt) × distance above the target's own height, so at a low
+ *  tilt with higher ground behind the target (a hillside) it would be inside the hill, looking out through the backs of its
+ *  faces at the unlit caves within. The samples reach past the near plane's corners. */
+function orbitLift(W, H) {
+    const c = camera(W, H, 0), [ex, ey, ez] = c.pos, R = 2 + cam.dist * 0.03, margin = 3 + cam.dist * 0.04, k = R * 0.7;
+    let top = -Infinity;
+    for (const [dx, dz] of [[0, 0], [R, 0], [-R, 0], [0, R], [0, -R], [k, k], [-k, k], [k, -k], [-k, -k]]) {
+        const h = exact ? exactInfo(ex + dx, ez + dz)?.h : world.sample(ex + dx, ez + dz);
+        if (h != null && h > top) top = h;
+    }
+    return Math.max(0, top + margin - ey);
 }
 function groundAt(c, px, py, w, h) {
     const nx = (px / w) * 2 - 1, ny = 1 - (py / h) * 2;
@@ -1191,7 +1285,7 @@ function schedule(c, W, H) {
     desiredChunkKeys = []; nearExact = {have: 0, want: 0};
     const conducting = useConductor(), targets = [], targetSeen = new Set();
     // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
-    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST;
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (opts.auto3d || ask3d);
     // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
     // chunks (the renderer's block ids) wait for the block assets
     const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
@@ -1263,12 +1357,18 @@ function schedule(c, W, H) {
         }
         // second light pass: chunks whose edges see brighter light from a neighbour, rebuilt with that light seeded in
         const desiredSet = new Set(desiredChunkKeys);
+        // a strict order over chunks (distance from the camera, then x, then z): which of two wanted neighbours goes first
+        const relightRank = (x, z) => Math.hypot(x * 16 + 8 - cam.x, z * 16 + 8 - cam.z) + (x & 1023) * 1e-7 + (z & 1023) * 1e-10;
         for (const key of relightWanted) {
             if (!hasFinal(key)) { relightWanted.delete(key); continue; }
             if (pendingRelight.has(key)) continue;
             // coalesce: wait until every wanted neighbour is on the GPU, then relight once with all their edge light
-            { const [kx, kz] = key.split(',').map(Number); let waiting = false;
-              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz); if (!hasFinal(nk) && desiredSet.has(nk)) { waiting = true; break; } }
+            // and while a neighbour's own relight is running, or wanted and nearer the camera (it goes first): its new light would
+            // only ask for this one again. Nearest first, a ring at a time, most chunks are lit again once. (The nearest wanted
+            // chunk never waits for another wanted one, so it always goes.)
+            { const [kx, kz] = key.split(',').map(Number), rank = relightRank(kx, kz); let waiting = false;
+              for (const [dx, dz] of NB_OFFSETS) { const nk = (kx + dx) + ',' + (kz + dz);
+                  if ((!hasFinal(nk) && desiredSet.has(nk)) || pendingRelight.has(nk) || (relightWanted.has(nk) && relightRank(kx + dx, kz + dz) < rank)) { waiting = true; break; } }
               if (waiting) continue; }
             const ch = chunks.get(key), cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z) + 24;
             jobs.push({pri: d, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
@@ -1277,6 +1377,22 @@ function schedule(c, W, H) {
                 return sd && {type: 'chunk', cx, cz, prefer: chunks.get(key)?.worker ?? -1, ownEdges: useConductor(), ...sd, ...showcaseMsg()};
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); stats.relitCached += dd.cached ? 1 : 0; stats.relitMs.push(dd.genMs + dd.meshMs); if (stats.relitMs.length > 60) stats.relitMs.shift(); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d}); }});
         }
+        // x-ray switched: every final chunk meshed again in the new mode (its seeds as its last build, so the same light), kept
+        // on screen until its new mesh replaces it; nearest first, ahead of new chunks
+        const xk = xray?.key ?? '';
+        let xrayLeft = 0;
+        for (const [key, ch] of chunks) {
+            if (ch.terrain || ch.xk === xk) continue;
+            xrayLeft++;
+            if (pendingRelight.has(key) || pendingChunks.has(key)) continue;
+            const cx = ch.cx, cz = ch.cz, d = Math.hypot(cx * 16 + 8 - cam.x, cz * 16 + 8 - cam.z);
+            jobs.push({pri: d - 7e5, key, set: pendingRelight, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
+                const c2 = chunks.get(key); if (!c2 || c2.terrain || c2.xk === (xray?.key ?? '')) return null;
+                return {type: 'chunk', cx, cz, prefer: c2.worker ?? -1, ownEdges: useConductor(), ...relightSeeds(cx, cz, chunkAt, true), ...showcaseMsg()};
+            }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d - 7e5}); }});
+        }
+        stats.xrayLeft = xrayLeft;
+        if (xrayRun.t0 && !xrayLeft) { xrayRun.ms = performance.now() - xrayRun.t0; xrayRun.t0 = 0; console.info(`x-ray: ${xrayRun.total} chunks remeshed in ${Math.round(xrayRun.ms)} ms`); }
         if (conducting) {
             targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6);
             // the chunks within NEAR_BLOCKS (what the hand-off into 3D waits for) and the ring their meshes need go first
@@ -1322,6 +1438,9 @@ function cancelStale() {
 }
 // exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
 const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
+// #fixedorder: decorations in a fixed order for the view (conductor.js fixedOrder), so a link's blocks come out the same on
+// every load where neighbouring chunks' features overlap (tools/readme-shots.mjs: the README's lush cave)
+conductor.fixedOrder = params.has('fixedorder');
 let conductorGen = 0;
 const PREGEN_DIST = 1800;      // the map zoomed in closer than this: the 3D view's chunks are made ahead of the hand-off
 // the hand-off into 3D waits for every final chunk this close to the target (centres): the ones the view centres on; the rest
@@ -1487,7 +1606,7 @@ function exactInfo(x, z) {
     }
     return null;
 }
-const mapSent = new Map();   // map tile key → the job sent for it ({w, id}), until it's answered
+const mapSent = new Map();   // map tile key → the job sent for it ({w, id, pool} from Pool.run), until it's answered
 /** Refill the pool from this frame's ranked list; also called the moment any worker finishes. */
 function pump() {
     const e = jobEpoch;
@@ -1518,9 +1637,14 @@ function pump() {
             const sv = savedOn();
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
         }
+        // a first build takes the light its loaded neighbours already give its edges (world.js firstSeeds): no relight for them
+        if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
+        if ((msg.type === 'chunk' || msg.type === 'terrain') && xray) msg = {...msg, xray};
         if (idle >= 0) msg = {...msg, prefer: idle};
-        const sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
+        // (an answer forgets its own record only: after clearAll the same tile may have been sent again)
+        let sent = null;
+        sent = (job.set === pendingMap ? runMapJob : (m, cb) => pool.run(m, cb))(msg, d => { if (job.set === pendingMap && mapSent.get(job.key) === sent) mapSent.delete(job.key); return d.failed ? (job.set.delete(job.key), job.failed?.()) : job.done(d, e); });
         if (sent && job.set === pendingMap) mapSent.set(job.key, sent);
         if (!sent) {
             if (msg.type === 'find') { k++; continue; }   // its workers are full; the two kept free can take what follows
@@ -1555,7 +1679,21 @@ function visibleMapTiles(W, H, bpp, grow = 1, cx = cam.x, cz = cam.z) {   // cx,
 }
 const mapStarts = new Map();
 /** Map layers the interface toggles: structure icons, their labels, and structure types hidden from the map (by id). */
-const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, hidden: new Set()};
+const mapLayers = {structures: true, labels: true, outlines: false, grid: true, minimap: true, slime: false, chunks: false, hidden: new Set()};
+// the interface's boxes over the map (top bar, panel, readout, minimap, buttons) in map canvas pixels, so the chunk border
+// labels stay clear of them; measured at most twice a second (a layout read every frame would cost more than the labels)
+let chromeRects = [], chromeAt = -1e9;
+function chromeBoxes(now, dpr) {
+    if (now - chromeAt < 500) return chromeRects;
+    chromeAt = now; chromeRects = [];
+    const base = mapCanvas.getBoundingClientRect();
+    for (const el of document.querySelectorAll('.chrome')) {
+        if (el.id === 'tooltip' || el.id === 'toasts' || el.hidden) continue;
+        const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1 || r.width * r.height > base.width * base.height / 2) continue;   // not the markers' full-view layer
+        chromeRects.push([(r.left - base.left) * dpr, (r.top - base.top) * dpr, (r.right - base.left) * dpr, (r.bottom - base.top) * dpr]);
+    }
+    return chromeRects;
+}
 // slime chunks (ui.js 'Slime chunks' layer; overworld only): the game's test for the seed (slime.js), remembered per seed
 let slimeFor = {seed: null, test: null};
 /** 1, 2 or 5 times a power of ten, at least v. */
@@ -1624,6 +1762,28 @@ function drawMap(W, H, dpr) {
     const R = Math.hypot(W, H) / 2 / zc + span, x0 = Math.max(-BORDER, cam.x - R), x1 = Math.min(BORDER, cam.x + R), z0 = Math.max(-BORDER, cam.z - R), z1 = Math.min(BORDER, cam.z + R);
     // coordinate grid (1-2-5 steps about 160 px apart; the 0 lines a little stronger), inside the border
     const gstep = niceStep(160 / zc), grid = mapLayers.grid && gstep >= 50 && x1 > x0 && z1 > z0;
+    // chunk borders (ui.js 'Chunk borders'): a line every 16 blocks once a chunk is 6 px across, and the region files' borders
+    // (every 512 blocks, 32 chunks: the game's r.X.Z.mca) stronger, still drawn further out while a region is 6 px across.
+    // Warm colours under the white grid, so both read when both are on.
+    const chunkLines = mapLayers.chunks && 16 * zc >= 6 && x1 > x0 && z1 > z0, regionLines = mapLayers.chunks && 512 * zc >= 6 && x1 > x0 && z1 > z0;
+    if (regionLines) {
+        const lines = (step, skip) => {   // the lines on multiples of step (not of skip) inside the border, in view
+            ctx.beginPath();
+            const a0 = Math.max(x0, cam.x - R), a1 = Math.min(x1, cam.x + R), b0 = Math.max(z0, cam.z - R), b1 = Math.min(z1, cam.z + R);
+            for (let gx = Math.ceil(a0 / step) * step; gx <= a1; gx += step) if (!skip || gx % skip !== 0) { ctx.moveTo(gx - cam.x, b0 - cam.z); ctx.lineTo(gx - cam.x, b1 - cam.z); }
+            for (let gz = Math.ceil(b0 / step) * step; gz <= b1; gz += step) if (!skip || gz % skip !== 0) { ctx.moveTo(a0 - cam.x, gz - cam.z); ctx.lineTo(a1 - cam.x, gz - cam.z); }
+        };
+        if (chunkLines) {   // faded in from 6 to 24 px a chunk, so the map doesn't turn to graph paper all at once
+            const f = Math.min(1, (16 * zc - 6) / 18 + 0.25);
+            lines(16, 512);
+            ctx.lineWidth = 3 * dpr / z; ctx.strokeStyle = `rgba(13,17,23,${(0.28 * f).toFixed(3)})`; ctx.stroke();
+            ctx.lineWidth = dpr / z; ctx.strokeStyle = `rgba(255,226,140,${(0.55 * f).toFixed(3)})`; ctx.stroke();
+        }
+        const f = Math.min(1, (512 * zc - 6) / 30 + 0.25);   // faded in as well, from 6 to ~28 px a region
+        lines(512, 0);
+        ctx.lineWidth = 4 * dpr / z; ctx.strokeStyle = `rgba(13,17,23,${(0.45 * f).toFixed(3)})`; ctx.stroke();
+        ctx.lineWidth = 2 * dpr / z; ctx.strokeStyle = `rgba(255,164,60,${(0.85 * f).toFixed(3)})`; ctx.stroke();
+    }
     if (grid) {
         for (const axis of [false, true]) {
             ctx.beginPath();
@@ -1656,7 +1816,30 @@ function drawMap(W, H, dpr) {
     const label = (t, sx, sy, color) => { ctx.strokeText(t, sx, sy); ctx.fillStyle = color; ctx.fillText(t, sx, sy); };
     const inside = (sx, sy, m) => sx > m && sy > m && sx < mapCanvas.width - m && sy < mapCanvas.height - m;
     ctx.font = `${12 * dpr}px system-ui, sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center'; ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(13,17,23,0.85)';
-    if (grid) {
+    // chunk border labels: block coordinates where the lines pass nearest the top (X) and the left (Z) of the view, every nth
+    // line as the zoom needs (a power of two, so region lines, every 32 chunks, are always among them), clear of the
+    // interface. With them on, the coordinate grid keeps its lines but not its labels: one set of numbers, not two.
+    if (regionLines) {
+        const unit = chunkLines ? 16 : 512, boxes = chromeBoxes(performance.now(), dpr);
+        let lstep = unit; while (lstep * z < 72 * dpr) lstep *= 2;
+        let topY = 72 * dpr, leftX = 56 * dpr;
+        const clear = (t, sx, sy) => {
+            if (!inside(sx, sy, 24 * dpr)) return false;
+            if (t[0] === 'X' ? sx < leftX + 70 * dpr : sy < topY + 22 * dpr) return false;   // the row and the column don't cross
+            const hw = ctx.measureText(t).width / 2 + 4 * dpr, hh = 9 * dpr;
+            return !boxes.some(b => sx + hw > b[0] && sx - hw < b[2] && sy + hh > b[1] && sy - hh < b[3]);
+        };
+        const put = (t, v, sx, sy) => { if (clear(t, sx, sy)) label(t, sx, sy, v % 512 === 0 ? '#ffc078' : 'rgba(255,236,176,0.95)'); };
+        // the top row a little below the top bar (and below the readout and the minimap where narrow screens put them); the left
+        // column just right of the panel when it's open
+        const MW = mapCanvas.width, MH = mapCanvas.height;
+        for (const b of boxes) if (b[1] < MH * 0.25 && b[3] < MH * 0.3 && b[2] > MW * 0.2 && b[0] < MW * 0.8) topY = Math.max(topY, b[3] + 20 * dpr);
+        for (const b of boxes) if (b[0] < 40 * dpr && b[1] < MH * 0.3 && b[3] > MH * 0.6 && b[2] < MW * 0.6) leftX = Math.max(leftX, b[2] + 48 * dpr);
+        const top = toWorld(cxp, topY), left = toWorld(leftX, cyp);
+        for (let gx = Math.ceil(x0 / lstep) * lstep; gx <= x1; gx += lstep) { const [sx, sy] = toScreen(gx, Math.max(z0, Math.min(z1, top[1]))); put('X ' + fmtCoord(gx), gx, sx, sy); }
+        for (let gz = Math.ceil(z0 / lstep) * lstep; gz <= z1; gz += lstep) { const [sx, sy] = toScreen(Math.max(x0, Math.min(x1, left[0])), gz); put('Z ' + fmtCoord(gz), gz, sx, sy); }
+    }
+    if (grid && !regionLines) {
         const top = toWorld(cxp, 72 * dpr), right = toWorld(mapCanvas.width - 72 * dpr, cyp);
         for (let gx = Math.ceil(x0 / gstep) * gstep; gx <= x1; gx += gstep) { const [sx, sy] = toScreen(gx, Math.max(z0, Math.min(z1, top[1]))); if (inside(sx, sy, 24 * dpr)) label('X ' + fmtCoord(gx), sx, sy, 'rgba(240,246,252,0.92)'); }
         for (let gz = Math.ceil(z0 / gstep) * gstep; gz <= z1; gz += gstep) { const [sx, sy] = toScreen(Math.max(x0, Math.min(x1, right[0])), gz); if (inside(sx, sy, 24 * dpr)) label('Z ' + fmtCoord(gz), sx, sy, 'rgba(240,246,252,0.92)'); }
@@ -1907,11 +2090,19 @@ function drawClouds(c, day, skyCol) {
 // and only through sections in the view frustum. Sections it never reaches are hidden behind solid ground (caves under an
 // orbit camera, the surface seen from inside a cave) and aren't drawn. Chunks not made yet count as open.
 const OPEN_CONN = new Uint16Array(SECTIONS).fill(ALL_PAIRS);
+// EXITS[f << 15 | m]: the faces d (bits) a section with connection mask m can be left by when entered through face f
+// (d !== f, m's pair bit for f and d set): a section's ways out are then the OR over the faces it was entered by
+let EXITS = null;
+function exitTable() {   // (made at the first walk, ~200 KB)
+    EXITS = new Uint8Array(6 << 15);
+    for (let f = 0; f < 6; f++) for (let m = 0; m <= ALL_PAIRS; m++) { let x = 0; for (let d = 0; d < 6; d++) if (d !== f && m >> PAIR[f * 6 + d] & 1) x |= 1 << d; EXITS[f << 15 | m] = x; }
+}
 let vg = null;
 function sectionVisibility(c, pl) {
     const R = opts.radius + 3, G = 2 * R + 1, N = G * G * SECTIONS, gx0 = Math.floor(cam.x / 16) - R, gz0 = Math.floor(cam.z / 16) - R;
     if (!vg || vg.G !== G) vg = {G, conn: new Array(G * G), ch: new Array(G * G), entry: new Uint8Array(N), dirs: new Uint8Array(N), state: new Uint8Array(N), queue: new Int32Array(N * 7)};   // each section: queued once, plus at most once more per face it is entered by
     const {conn, ch, entry, dirs, state, queue} = vg;
+    if (!EXITS) exitTable();
     state.fill(0);
     for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
         const k = (gx0 + i) + ',' + (gz0 + j), h = chunks.get(k), cell = j * G + i;
@@ -1922,14 +2113,79 @@ function sectionVisibility(c, pl) {
         conn[cell] = h ? h.conn ?? OPEN_CONN : OPEN_CONN;
     }
     let qt = 0;
-    const inView = (cell, sy) => {
-        const ox = (gx0 + cell % G) * 16 - c.pos[0], oz = (gz0 + Math.floor(cell / G)) * 16 - c.pos[2], oy = MINY + sy * 16 - c.pos[1];
-        return boxVisible(pl, ox, oy, oz, ox + 16, oy + 16, oz + 16);
+    const np = pl.length, P = vg.planes?.length >= np * 4 ? vg.planes : (vg.planes = new Float64Array(np * 4));
+    for (let k = 0; k < np; k++) for (let q = 0; q < 4; q++) P[k * 4 + q] = pl[k][q];
+    // boxVisible for a section, its three products worked out once per column / layer (the same products, summed in the same
+    // order: the same answers): AX[k * G + i], BY[k * SECTIONS + sy], EZ[k * G + j]
+    if (!vg.AX || vg.AX.length < np * G) { vg.AX = new Float64Array(np * G); vg.EZ = new Float64Array(np * G); vg.BY = new Float64Array(np * SECTIONS); }
+    const {AX, BY, EZ} = vg;
+    for (let k = 0; k < np; k++) {
+        const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2];
+        for (let i = 0; i < G; i++) { const o = (gx0 + i) * 16 - c.pos[0]; AX[k * G + i] = a * (a > 0 ? o + 16 : o); }
+        for (let j = 0; j < G; j++) { const o = (gz0 + j) * 16 - c.pos[2]; EZ[k * G + j] = e * (e > 0 ? o + 16 : o); }
+        for (let sy = 0; sy < SECTIONS; sy++) { const o = MINY + sy * 16 - c.pos[1]; BY[k * SECTIONS + sy] = b * (b > 0 ? o + 16 : o); }
+    }
+    // which sections are in view (0 not yet known, 1 out, 2 in): worked out as the walk asks, or for every section at once
+    // (fillView) when a walk is to be kept or compared with a kept one; the walk depends only on these, the chunks and where it starts
+    if (!vg.view || vg.view.length !== N) vg.view = new Uint8Array(N);
+    const view = vg.view;
+    view.fill(0);
+    const sectionIn = (i, j, sy) => { for (let k = 0; k < np; k++) if (AX[k * G + i] + BY[k * SECTIONS + sy] + EZ[k * G + j] + P[k * 4 + 3] < 0) return 1; return 2; };
+    const inView = n => { let v = view[n]; if (!v) { const sy = n % SECTIONS, cell = (n - sy) / SECTIONS, i = cell % G; v = view[n] = sectionIn(i, (cell - i) / G, sy); } return v === 2; };
+    let full = false;
+    const fillView = () => {
+        if (full) return; full = true;
+        const y0 = MINY - c.pos[1], y1 = y0 + SECTIONS * 16;
+        for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+            const base = (j * G + i) * SECTIONS;
+            // the whole column first: clearly outside a plane (all its sections out) or clearly inside every plane (all in), with
+            // room for rounding, so a section's own sum can't come out on the other side; otherwise section by section
+            const x0 = (gx0 + i) * 16 - c.pos[0], z0 = (gz0 + j) * 16 - c.pos[2], x1 = x0 + 16, z1 = z0 + 16;
+            let out = false, all = true;
+            for (let k = 0; k < np && !out; k++) {
+                const a = P[k * 4], b = P[k * 4 + 1], e = P[k * 4 + 2], d = P[k * 4 + 3];
+                const room = 1e-9 * (Math.abs(a) * (Math.abs(x0) + Math.abs(x1)) + Math.abs(b) * (Math.abs(y0) + Math.abs(y1)) + Math.abs(e) * (Math.abs(z0) + Math.abs(z1)) + Math.abs(d)) + 1e-12;
+                if (a * (a > 0 ? x1 : x0) + b * (b > 0 ? y1 : y0) + e * (e > 0 ? z1 : z0) + d < -room) out = true;
+                else if (!(a * (a > 0 ? x0 : x1) + b * (b > 0 ? y0 : y1) + e * (e > 0 ? z0 : z1) + d > room)) all = false;
+            }
+            if (out || all) { view.fill(out ? 1 : 2, base, base + SECTIONS); continue; }
+            for (let sy = 0; sy < SECTIONS; sy++) if (!view[base + sy]) view[base + sy] = sectionIn(i, j, sy);
+        }
     };
-    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(cell, sy)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
+    // each section's connection mask in one array, and the visible sections of each column (bits) until the end
+    if (!vg.cf || vg.cf.length !== N) { vg.cf = new Uint16Array(N); vg.vis = new Int32Array(G * G); }
+    const {cf, vis} = vg;
+    for (let cell = 0; cell < G * G; cell++) { const m = conn[cell]; for (let sy = 0; sy < SECTIONS; sy++) cf[cell * SECTIONS + sy] = m[sy]; }
+    vis.fill(0);
+    const seed = (cell, sy, e, d) => { const n = cell * SECTIONS + sy; if (state[n] || !conn[cell] || !inView(n)) return; state[n] = 1; entry[n] = e; dirs[n] = d; queue[qt++] = n; };
     const ex = Math.floor(c.pos[0] / 16) - gx0, ez = Math.floor(c.pos[2] / 16) - gz0, ey = Math.floor((c.pos[1] - MINY) / 16);
-    if (ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS) {
-        if (!conn[ez * G + ex][ey]) return false;   // the camera's section is solid (or sealed): it is inside rock
+    const inside = ex >= 0 && ex < G && ez >= 0 && ez < G && ey >= 0 && ey < SECTIONS;
+    // Orbiting, the camera turns every frame, but which sections are in view changes only every few frames, and zoomed out
+    // (the whole box in view) not at all: a long walk (~5 ms zoomed out) is kept and reused while its start, the chunks and the
+    // sections in view are the same as its.
+    const key = inside ? `${G},${gx0},${gz0},${ex},${ey},${ez}` : `${G},${gx0},${gz0},${ey >= SECTIONS}`;
+    const memo = vg.memo;
+    if (memo && memo.key === key) {
+        let same = true;
+        for (let cell = 0; cell < G * G && same; cell++) if (memo.ch[cell] !== ch[cell] || memo.conn[cell] !== conn[cell]) same = false;
+        if (same) fillView();
+        for (let n = 0; n < N && same; n++) if (memo.view[n] !== view[n]) same = false;
+        if (same) {
+            for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = memo.vis[cell];
+            if (memo.sections !== null) stats.sections = memo.sections;
+            return memo.ret;
+        }
+    }
+    const remember = ret => {   // (a short walk isn't kept: comparing would cost about as much)
+        if (!ret || qt < 8192) { vg.memo = null; return ret; }
+        fillView();
+        const m = vg.memo ??= {ch: new Array(G * G), conn: new Array(G * G), vis: new Int32Array(G * G), view: new Uint8Array(N)};
+        m.key = key; m.ret = ret; m.sections = ret ? qt : null; m.view.set(view);
+        for (let cell = 0; cell < G * G; cell++) { m.ch[cell] = ch[cell]; m.conn[cell] = conn[cell]; m.vis[cell] = ch[cell] ? ch[cell].vis : 0; }
+        return ret;
+    };
+    if (inside) {
+        if (!conn[ez * G + ex][ey]) return remember(false);   // the camera's section is solid (or sealed): it is inside rock
         const n = (ez * G + ex) * SECTIONS + ey; state[n] = 1; entry[n] = 64; dirs[n] = 0; queue[qt++] = n;   // entry 64: the start, any way out
     } else {   // camera outside the walkable box (high above the world, or beyond the loaded area): enter from every side it can see
         for (let cell = 0; cell < G * G; cell++) {
@@ -1939,16 +2195,14 @@ function sectionVisibility(c, pl) {
         }
     }
     for (let qh = 0, qn = queue.length; qh < qt && qh < qn; qh++) {   // the queue is bounded: a re-entry past its end is dropped (that section stays as already seen)
-        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = conn[cell][sy], e = entry[n], dd = dirs[n];
-        const h = ch[cell]; if (h) h.vis |= 1 << sy;
+        const n = queue[qh], sy = n % SECTIONS, cell = (n - sy) / SECTIONS, m = cf[n], e = entry[n], dd = dirs[n];
+        vis[cell] |= 1 << sy;
         const i = cell % G, j = (cell - i) / G;
+        let exits = 63;   // out only through a face connected to one it was entered by (entry 64: the start, any way out)
+        if (!(e & 64)) { exits = 0; for (let f = 0; f < 6; f++) if (e & 1 << f) exits |= EXITS[f << 15 | (m & ALL_PAIRS)]; }
         for (let d = 0; d < 6; d++) {
             if (dd & 1 << (d ^ 1)) continue;   // never back towards the camera
-            if (!(e & 64)) {   // out only through a face connected to one it was entered by
-                let ok = false;
-                for (let f = 0; f < 6 && !ok; f++) if (e & 1 << f && f !== d && m >> PAIR[f * 6 + d] & 1) ok = true;
-                if (!ok) continue;
-            }
+            if (!(exits & 1 << d)) continue;
             let ni = i, nj = j, ns = sy;
             if (d === 0) ni++; else if (d === 1) ni--; else if (d === 2) ns++; else if (d === 3) ns--; else if (d === 4) nj++; else nj--;
             if (ni < 0 || nj < 0 || ni >= G || nj >= G || ns < 0 || ns >= SECTIONS) continue;
@@ -1957,23 +2211,26 @@ function sectionVisibility(c, pl) {
                 if (!(entry[nn] & ef) && !(entry[nn] & 64)) { entry[nn] |= ef; dirs[nn] &= dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; }
                 continue;
             }
-            if (!conn[nc] || !inView(nc, ns)) continue;
-            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else if (ch[nc]) ch[nc].vis |= 1 << ns;
+            if (!conn[nc] || !inView(nn)) continue;
+            state[nn] = 1; entry[nn] = ef; dirs[nn] = dd | 1 << d; if (qt < queue.length) queue[qt++] = nn; else vis[nc] |= 1 << ns;
         }
     }
+    for (let cell = 0; cell < G * G; cell++) if (ch[cell]) ch[cell].vis = vis[cell];
     stats.sections = qt;
-    return true;
+    return remember(true);
 }
 const runCounts = new Int32Array(2 * GROUPS * SECTIONS), runOffsets = new Int32Array(2 * GROUPS * SECTIONS);
 const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /** The index ranges of a chunk's visible faces (visible sections; groups that can face the camera; edge faces where the
- *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count. */
-function chunkRuns(ch, ox, oz, cy, caves = true) {
+ *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count.
+ *  back: the opposite, the groups whose faces can face away from the camera (their back sides: the fly camera's caps). */
+function chunkRuns(ch, ox, oz, cy, caves = true, back = false) {
     const off = ch.groups, vis = ch.vis, ng = caves && off.length > CAVE_KEY + 1 ? GROUPS + EDGE_GROUP : GROUPS;   // groups past GROUPS: the cave faces' 0-6
     let n = 0, a0 = -1, a1 = -1, faces = 0;
     for (let gg = 0; gg < ng; gg++) {
         const g = gg < GROUPS ? gg : gg - GROUPS;
-        if (!holeTest && ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0))) continue;   // all facing away (holes: their back sides)
+        if (back ? g === 6 || (g === 0 && ox + 16 <= 0) || (g === 1 && ox >= 0) || (g === 4 && oz + 16 <= 0) || (g === 5 && oz >= 0)   // (6: no full cube faces)
+            : !holeTest && ((g === 0 && ox >= 0) || (g === 1 && ox + 16 <= 0) || (g === 4 && oz >= 0) || (g === 5 && oz + 16 <= 0))) continue;   // all facing away (holes: their back sides)
         if (gg >= EDGE_GROUP && gg < GROUPS) { const [dx, dz] = EDGE_NB[g - EDGE_GROUP]; if (chunks.has((ch.cx + dx) + ',' + (ch.cz + dz))) continue; }
         const base = gg * SECTIONS;
         for (let sy = 0; sy < SECTIONS; sy++) {
@@ -1981,7 +2238,7 @@ function chunkRuns(ch, ox, oz, cy, caves = true) {
             const s0 = off[base + sy], s1 = off[base + sy + 1];
             if (s1 <= s0) continue;
             const y0 = MINY + sy * 16 - cy;
-            if (!holeTest && ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0))) continue;
+            if (back ? (g === 2 && y0 + 16 <= 0) || (g === 3 && y0 >= 0) : !holeTest && ((g === 2 && y0 >= 0) || (g === 3 && y0 + 16 <= 0))) continue;
             if (s0 === a1) { a1 = s1; continue; }
             if (a1 > a0) { runCounts[n] = (a1 - a0) * 6; runOffsets[n] = a0 * 24; faces += a1 - a0; n++; }
             a0 = s0; a1 = s1;
@@ -2028,17 +2285,19 @@ function draw3D(c) {
     programsReady();
     if (timerExt) gpuPoll();
     gpuBegin('clear');
-    const day = opts.sun, skyCol = DIM.sky && exact && !underground ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : underground ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
+    // x-ray: the sky and fog of the open air underground too (the dark cave fog hid what x-ray uncovers)
+    const ug = underground && !xray, day = opts.sun, skyCol = DIM.sky && exact && !ug ? DIM.sky : underwater ? [0.07 * day + 0.02, 0.2 * day + 0.04, 0.42 * day + 0.08] : ug ? [0.03, 0.035, 0.045] : [0.62 * day + 0.03, 0.76 * day + 0.04, 0.96 * day + 0.08];
     gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-    gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.clearColor(...holeTest ? [1, 0, 1] : skyCol, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);   // stencil: drawChunkBorders3D
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
-    if (!holeTest && !DIM.sky && !underground && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
-    const fog = underwater ? [6, 64] : underground ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
+    if (!holeTest && !DIM.sky && !ug && !underwater) lod.drawSky(c, skyCol);   // the fog's colour at the horizon, deeper blue overhead
+    const fog = underwater ? [6, 64] : ug ? [60, 180] : [c.far * (lodOn() ? 0.55 : 0.72), c.far * 0.98], tgt = c.fly ? [0, 0] : [cam.x - c.pos[0], cam.z - c.pos[2]];
     const now = performance.now(), lamp = params.has('nolamp') ? 0 : c.fly ? (underground ? 1 : 0.35 * (1 - day)) : 0;
     let calls = 0, faces = 0, tris = 0, solids = 0;
     // far terrain (voxel LOD). A deep depth range (the fly camera's near plane is 0.05 blocks, the far view thousands) is split
     // in two partitions: the LOD beyond SPLIT_D with a depth range of its own first, then, after a depth clear, everything nearer
-    const lodDraw = lodOn() && !underground, [yBase, fluidY] = LOD_FRAME[DIMENSION];
+    // x-ray: the far view hidden (its surface would cover the see-through chunks at their edges; #xraylod keeps it)
+    const lodDraw = lodOn() && !underground && (!xray || params.has('xraylod')), [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
     let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
     for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
@@ -2070,7 +2329,7 @@ function draw3D(c) {
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
-    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, sliced ? 12 : 0);
+    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
@@ -2093,6 +2352,27 @@ function draw3D(c) {
         }
         gl.cullFace(gl.BACK); gl.uniform1i(U.uPass, 0);
     }
+    if (c.fly && rockProbe.near && !sliced && !holeTest && !xray && visible.length && !params.has('nocaps')) {   // (x-ray: the rock is see-through)
+        // the fly camera goes through rock: with its eye in it (or the near plane cutting into it, pressed against a hillside),
+        // the first thing each view ray meets is the back of a face of the solid around it, and with only front faces drawn it
+        // looked straight through to the caves inside (#80). The back sides of the full opaque cubes' faces, nearer than any
+        // front face, are drawn as the solid's dark cap instead (seen from the open air there are none: their surface is closed).
+        // Only while the eye or a corner of the near plane is in rock (rockProbe): the pass costs about as much as the opaque one
+        gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.depthFunc(gl.LESS);
+        gl.uniform1i(U.uPass, 2); gl.uniform1i(U.uSolidOnly, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.opaque || !ch.vis) continue;
+            const runs = chunkRuns(ch, ox, oz, c.pos[1], caves, true);
+            if (!runs) continue;
+            gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+            if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
+            else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
+            calls++;
+        }
+        gl.cullFace(gl.BACK); gl.depthFunc(gl.LEQUAL); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uSolidOnly, 0);
+    }
     gl.disable(gl.CULL_FACE);
     gpuEnd(); gpuBegin('surface');
     if (lodDraw) {   // opaque, then its water over it (before the exact chunks' water: both blend over what is behind)
@@ -2100,7 +2380,7 @@ function draw3D(c) {
         for (const pass of [0, 1]) { const r = lod.draw(lodArgs(c, c.split ? [0, SPLIT_D] : null, pass)); calls += r.calls; tris += r.tris; }
         stats.lodDrawMs = (stats.lodDrawMs ?? 0) * 0.95 + (performance.now() - t0) * 0.05;
     }
-    else if (opts.surface && tiles.size && !underground) {
+    else if (opts.surface && tiles.size && !underground && !xray) {
         gl.useProgram(surfProg.p); const S = surfProg.u;
         gl.uniformMatrix4fv(S.uVP, false, c.VP); gl.uniform2f(S.uTarget, ...tgt); gl.uniform2f(S.uFog, ...fog); gl.uniform1f(S.uDay, day);
         gl.uniform3f(S.uFogColor, ...skyCol); gl.uniform1i(S.uCov, 1); gl.uniform1i(S.uCover, opts.exact && opts.cover ? 1 : 0);
@@ -2113,6 +2393,19 @@ function draw3D(c) {
             gl.bindVertexArray(t.vao); gl.drawElements(gl.TRIANGLES, t.count, gl.UNSIGNED_SHORT, 0);
             calls++; tris += t.tris;
         }
+    }
+    if (xray && visible.length && !holeTest) {   // x-ray: what it leaves out, faint (blended, no depth written)
+        gpuEnd(); gpuBegin('ghost');
+        gl.useProgram(faceProg.p); gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE);
+        gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, XRAY_GHOST); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
+        for (const [ch, ox, oz] of visible) {
+            if (!ch.ghost || !ch.vis) continue;
+            gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+            gl.bindTexture(gl.TEXTURE_2D, ch.ghost.tex); gl.drawElements(gl.TRIANGLES, ch.ghost.count * 6, gl.UNSIGNED_INT, 0);
+            calls++; faces += ch.ghost.count;
+        }
+        gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.uniform1i(U.uPass, 0);
     }
     gpuEnd(); gpuBegin('translucent');
     if (visible.length) {
@@ -2146,6 +2439,8 @@ function draw3D(c) {
     gl.bindVertexArray(null);
     gpuEnd();
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
+    // chunk borders before the clouds: the clouds write depth, so walls under them would only show in the faint pass
+    if (mapLayers.chunks && !holeTest) { gpuBegin('chunk borders'); drawChunkBorders3D(c); gpuEnd(); }
     if (!holeTest && opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
@@ -2185,6 +2480,257 @@ function drawBoxes3D(c, list) {
     gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
 }
 
+// ---- chunk borders in 3D and fly (ui.js 'Chunk borders'): every chunk within the render distance (at least 8 chunks each
+// way) as a faint glass box the full build height of the dimension: each border a flat, translucent wall, with crisp lines on
+// its edges (a post at each corner and a line along its top).
+// - Light cyan, apart from the terrain and the 2D map's lines; walls on a region border (every 512 blocks, as on the 2D map)
+//   gold; the chunk you're in (in fly the camera's; in 3D the one under the view's centre) yellow, as in the game, and a
+//   little stronger.
+// - Walls fade with their distance from you (the camera in fly, the view's centre in 3D) and out at the edge of the area,
+//   and where they're seen at a grazing angle. Depth-tested without writing depth; a stencil keeps at most the two nearest
+//   walls on any pixel in 3D, the nearest in fly, so looking through many of them doesn't build up a haze. Walls too faint
+//   to see aren't drawn at all.
+// - In 3D, walls and lines are strongest by the ground at the view's centre and fainter higher up, and fade out as they come
+//   near the camera, so the full height doesn't close in on it as a starburst.
+// - The lines are fixed in screen pixels (screen-space quads, as the game's line shader makes them), each with a thin dark
+//   edge so they read on snow, sand, water and sky, pulled 1/256 towards the eye and cut at the near plane; also drawn
+//   faintly through terrain.
+// - A crisp line where each wall meets the terrain or water, in the wall's colour (CONTOUR_FS, from a copy of the depth
+//   buffer), drawn only over the band of heights the ground along that wall spans (the map's heights, sampled every 4 blocks).
+// - Drawn before the clouds, which write depth.
+// Two instanced buffers (walls, lines), rebuilt when the centre chunk, the render distance or the dimension changes (and once
+// a second while some ground heights are still unknown); a depth copy and 4 draws a frame. Your chunk's corners are labelled
+// with their block coordinates by cornerLabels (markers.js).
+const WIDE_VS = `#version 300 es
+layout(location=0) in vec3 aA; layout(location=1) in vec3 aB; layout(location=2) in vec4 aColor; layout(location=3) in float aWidth;
+layout(location=4) in float aLo;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uScreen, uRef; uniform float uPx, uWiden, uAlpha, uFade0, uFade1;
+out vec4 vColor; out vec3 vRel; out float vY, vX; flat out float vLo, vW;
+vec4 clip(vec3 p) { return uVP * vec4((p + uShift) * (1.0 - 1.0 / 256.0), 1.0); }   // camera-relative, pulled towards the eye
+void main() {
+  int k = gl_VertexID;   // 2 triangles: (end, side) = (0,-) (1,-) (1,+) (0,-) (1,+) (0,+)
+  bool atB = k == 1 || k == 2 || k == 4; float side = (k == 2 || k == 4 || k == 5) ? 1.0 : -1.0;
+  vec4 a = clip(aA), b = clip(aB);
+  const float W0 = 0.01;   // cut at the near plane, in clip space
+  if (a.w < W0 && b.w < W0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); vColor = vec4(0.0); return; }
+  if (a.w < W0) a = mix(a, b, (W0 - a.w) / (b.w - a.w));
+  if (b.w < W0) b = mix(b, a, (W0 - b.w) / (a.w - b.w));
+  vec3 na = a.xyz / a.w, nb = b.xyz / b.w;
+  vec2 dir = (nb.xy - na.xy) * uScreen; dir = length(dir) > 1e-6 ? normalize(dir) : vec2(1.0, 0.0);
+  vec2 off = vec2(-dir.y, dir.x) * (aWidth + uWiden) * uPx / uScreen;   // ± width / screen in NDC: the line is width px across
+  vec4 e = atB ? b : a; vec3 n = atB ? nb : na;
+  gl_Position = vec4((n + vec3(off * side, 0.0)) * e.w, e.w);
+  vY = atB ? aB.y : aA.y; vLo = aLo; vRel = (atB ? aB : aA) + uShift; vX = side * (aWidth + uWiden); vW = uWiden > 0.0 ? aWidth : 1e3;
+  // from you: down to 40% by the middle of the area, then out at its edge
+  float r = length(0.5 * (aA.xz + aB.xz) - uRef), fade = mix(1.0, 0.4, smoothstep(24.0, uFade0, r)) * (1.0 - smoothstep(uFade0, uFade1, r));
+  vColor = vec4(aColor.rgb, aColor.a * uAlpha * fade);
+}`;
+const WIDE_FS = `#version 300 es
+precision highp float; uniform vec4 uEdge; uniform vec2 uNear; uniform vec3 uHigh; in vec4 vColor; in vec3 vRel; in float vY, vX; flat in float vLo, vW; out vec4 o;
+void main() {
+  float a = vColor.a * smoothstep(vLo, vLo + 4.0, vY) * smoothstep(uNear.x, uNear.y, length(vRel)) * mix(1.0, uHigh.z, smoothstep(uHigh.x, uHigh.y, vY));   // fade in from the foot, out near the camera and high up
+  if (a <= 0.0) discard;
+  float e = smoothstep(vW - 0.5, vW + 0.5, abs(vX));   // the line's core (vW px across), then its thin dark edge
+  o = vec4(mix(vColor.rgb, uEdge.rgb, e), a * mix(1.0, uEdge.a, e));
+}`;
+// the walls: one quad each, (ax, az) → (bx, bz) from lo to hi
+const PLANE_VS = `#version 300 es
+layout(location=0) in vec4 aEnds; layout(location=1) in vec2 aBand; layout(location=2) in vec4 aColor; layout(location=3) in vec2 aGround;
+uniform mat4 uVP; uniform vec3 uShift; uniform vec2 uRef; uniform float uFall, uAlpha, uFade0, uFade1, uCull, uGround;
+out vec4 vColor; out vec3 vRel; out float vY, vFade; flat out float vLo; flat out vec3 vN;
+void main() {
+  int k = gl_VertexID;   // (end, top) = (a,lo) (b,lo) (b,hi) (a,lo) (b,hi) (a,hi)
+  bool atB = k == 1 || k == 2 || k == 4, top = k == 2 || k == 4 || k == 5;
+  vec2 band = uGround > 0.0 ? aGround : aBand;   // the ground lines' pass: only the heights the ground along the wall spans
+  vec2 xz = atB ? aEnds.zw : aEnds.xy; float y = top ? band.y : band.x;
+  vRel = vec3(xz.x, y, xz.y) + uShift; vN = normalize(vec3(aEnds.w - aEnds.y, 0.0, aEnds.x - aEnds.z));
+  gl_Position = uVP * vec4(vRel, 1.0);
+  float r = length(0.5 * (aEnds.xy + aEnds.zw) - uRef);
+  vColor = vec4(aColor.rgb, aColor.a * uAlpha * exp(-r / uFall) * (1.0 - smoothstep(uFade0, uFade1, r)));
+  if (vColor.a < uCull) gl_Position = vec4(0.0, 0.0, 2.0, 1.0);   // too faint to see: not drawn at all (fill is the cost here)
+  vFade = mix(1.0, 0.4, smoothstep(24.0, uFade0, r)) * (1.0 - smoothstep(uFade0, uFade1, r));   // the ground lines' fade, as the edges'
+  vY = y; vLo = aBand.x;
+}`;
+const PLANE_FS = `#version 300 es
+precision highp float; uniform vec2 uNear; uniform vec3 uHigh; in vec4 vColor; in vec3 vRel; in float vY; flat in float vLo; flat in vec3 vN; out vec4 o;
+void main() {
+  // seen at a grazing angle (from above in 3D, or along it in fly) a wall would only tint everything behind it: fade it
+  float face = smoothstep(0.03, 0.3, abs(dot(normalize(vRel), vN)));
+  float a = vColor.a * face * smoothstep(vLo, vLo + 4.0, vY) * smoothstep(uNear.x, uNear.y, length(vRel)) * mix(1.0, uHigh.z, smoothstep(uHigh.x, uHigh.y, vY));
+  if (a < 0.004) discard;   // nor take a stencil layer (drawChunkBorders3D)
+  o = vec4(vColor.rgb, a);
+}`;
+// the line where each wall meets the terrain (or water): drawn from the walls themselves, where the scene's depth (a copy of
+// the depth buffer, borderDepth) is within about a pixel of the wall's, measured in screen pixels from the two depths'
+// gradients, so it's the same width everywhere and only ever lies on the wall's plane (no block face along a border lights
+// up). Without a depth test: a wall behind a hill has the hill's depth in front of it, far from its own, so it draws nothing
+const CONTOUR_FS = `#version 300 es
+precision highp float; uniform highp sampler2D uDepth; uniform vec2 uNF, uNear; uniform float uPx, uFoot; uniform vec4 uEdge;
+in vec4 vColor; in vec3 vRel; in float vY, vFade; flat in float vLo; flat in vec3 vN; out vec4 o;
+float lin(float z) { float n = uNF.x, f = uNF.y; return 2.0 * n * f / (f + n - (2.0 * z - 1.0) * (f - n)); }
+float at(ivec2 p) { return lin(texelFetch(uDepth, p, 0).r); }
+float slope(float a, float s, float b) { return abs(b - s) < abs(s - a) ? b - s : s - a; }   // the gentler side: not across an edge
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float s = at(p), f = lin(gl_FragCoord.z), d = s - f;
+  if (abs(d) > 40.0 * f * uFoot) discard;   // far from the ground here (40 pixels' worth): the cheap test first
+  vec2 gf = vec2(dFdx(f), dFdy(f));
+  float l = at(p - ivec2(1, 0)), r = at(p + ivec2(1, 0)), b = at(p - ivec2(0, 1)), t = at(p + ivec2(0, 1));
+  vec2 g = vec2(slope(l, s, r), slope(b, s, t)) - gf;
+  // at a jump in the scene's depth (a leaf's cut-out holes, the edge of a block in front) the two sides disagree wildly: the
+  // speckle there isn't a line anyone can read
+  vec2 jump = abs(vec2(r - s, t - s) - vec2(s - l, s - b));
+  if (max(jump.x, jump.y) > 8.0 * f * uFoot + 4.0 * length(gf)) discard;
+  // a block face lying in the wall's own plane has the wall's depth here and at every neighbour (to within the depth buffer's
+  // steps, which are far finer than half a pixel's width): no line on it, only where the two cross. Its slope alone is no test:
+  // the depth buffer's steps make it noise there, which drew shimmering stripes on such faces
+  float tol = 0.5 * f * uFoot;
+  vec4 off = abs(vec4(l - (f - gf.x), r - (f + gf.x), b - (f - gf.y), t - (f + gf.y)));
+  if (abs(d) < tol && max(max(off.x, off.y), max(off.z, off.w)) < tol) discard;
+  float w = abs(d) / length(g) / uPx;   // CSS px from where the two meet
+  float edge = 1.0 - smoothstep(1.6, 2.2, w), core = 1.0 - smoothstep(0.8, 1.3, w);
+  float a = vFade * edge * smoothstep(uNear.x, uNear.y, length(vRel));
+  if (a <= 0.004) discard;
+  o = vec4(mix(uEdge.rgb, vColor.rgb, core), a * mix(uEdge.a, 0.95, core));
+}`;
+let contourProg = null, borderDepth = null;   // borderDepth: {tex, fbo, w, h, ok}
+/** Copy this frame's depth buffer into borderDepth.tex (a resolve of the multisampled one); false if the browser can't. */
+function copyDepth() {
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    if (borderDepth?.ok === false) return false;
+    if (!borderDepth || borderDepth.w !== w || borderDepth.h !== h) {
+        if (borderDepth) { gl.deleteTexture(borderDepth.tex); gl.deleteFramebuffer(borderDepth.fbo); }
+        const tex = gl.createTexture(), fbo = gl.createFramebuffer();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH24_STENCIL8, w, h);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        borderDepth = {tex, fbo, w, h, ok: null};
+    }
+    if (borderDepth.ok === null) gl.getError();   // the first copy is checked: clear older errors
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, borderDepth.fbo);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (borderDepth.ok === null) { borderDepth.ok = gl.getError() === gl.NO_ERROR; if (!borderDepth.ok) console.warn('chunk borders: no depth copy, so no ground lines'); }
+    return borderDepth.ok;
+}
+let wideProg = null, wideVao = null, wideBuf = null, planeProg = null, planeVao = null, planeBuf = null, borderGeo = null;
+const WALL_CYAN = [0.35, 0.9, 1, 0.14], WALL_GOLD = [1, 0.72, 0.15, 0.18], WALL_YELLOW = [1, 0.92, 0.2, 0.2];
+const EDGE_CYAN = [0.45, 0.95, 1, 0.75], EDGE_GOLD = [1, 0.75, 0.2, 0.95], EDGE_YELLOW = [1, 0.95, 0.25, 1];
+const LINE_FLOATS = 12, PLANE_FLOATS = 12;
+// The walls and their edge lines around (x0, z0) ± R chunks, relative to (x0, 0, z0), from yMin to yMax
+function chunkWalls(x0, z0, R, yMin, yMax) {
+    const planes = [], lines = [], mine = [];
+    // the ground's heights every 4 blocks over the area (the map's height; at least the sea in the Overworld), for the band the
+    // ground lines need: drawing them over the full height would cost a full-height wall's worth of fill for each
+    const N = (2 * R + 2) * 4 + 1, gx0 = x0 - R * 16, gz0 = z0 - R * 16, hs = new Float32Array(N * N);
+    let missing = 0;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const h = exact ? exactInfo(gx0 + i * 4, gz0 + j * 4)?.h : null;
+        if (h == null) { missing++; hs[j * N + i] = NaN; } else hs[j * N + i] = DIMENSION === 'overworld' ? Math.max(h, PAGE_SEA) : h;
+    }
+    const groundBand = (i0, j0, di, dj) => {
+        let lo = Infinity, hi = -Infinity;
+        for (let s = 0; s <= 4; s++) { const h = hs[(j0 + dj * s) * N + i0 + di * s]; if (!(h >= -1e9)) return [yMin, yMax]; lo = Math.min(lo, h); hi = Math.max(hi, h); }
+        return [Math.max(yMin, lo - 12), Math.min(yMax, hi + 16)];   // a margin for trees, overhangs and the map's coarser heights
+    };
+    const line = (out, ax, ay, az, bx, by, bz, col, w) => out.push(ax, ay, az, bx, by, bz, col[0], col[1], col[2], col[3], w, yMin);
+    for (let ci = -R; ci <= R + 1; ci++) for (let cj = -R; cj <= R + 1; cj++) {
+        const x = x0 + ci * 16, z = z0 + cj * 16;
+        if (Math.abs(x) > BORDER || Math.abs(z) > BORDER) continue;
+        for (const [di, dj] of [[1, 0], [0, 1]]) {   // the wall from corner (ci, cj) east (di) or south (dj)
+            if (ci + di > R + 1 || cj + dj > R + 1 || Math.abs(x + di * 16) > BORDER || Math.abs(z + dj * 16) > BORDER) continue;
+            const own = di ? ci === 0 && (cj === 0 || cj === 1) : cj === 0 && (ci === 0 || ci === 1);   // a wall of the chunk you're in
+            const region = di ? z % 512 === 0 : x % 512 === 0;
+            const ax = ci * 16, az = cj * 16, bx = ax + di * 16, bz = az + dj * 16;
+            const [wall, edge] = own ? [WALL_YELLOW, EDGE_YELLOW] : region ? [WALL_GOLD, EDGE_GOLD] : [WALL_CYAN, EDGE_CYAN];
+            planes.push([own, ax, az, bx, bz, yMin, yMax, ...wall, ...groundBand((ci + R) * 4, (cj + R) * 4, di, dj)]);
+            line(own ? mine : lines, ax, yMax, az, bx, yMax, bz, edge, own ? 2 : 1.5);   // the top line
+        }
+        // the post at this corner
+        const own = (ci === 0 || ci === 1) && (cj === 0 || cj === 1), reg = x % 512 === 0 && z % 512 === 0;
+        line(own ? mine : lines, ci * 16, yMin, cj * 16, ci * 16, yMax, cj * 16, own ? EDGE_YELLOW : reg ? EDGE_GOLD : EDGE_CYAN, own ? 3 : reg ? 2 : 1.5);
+    }
+    // your chunk's walls first, then the nearest: the stencil (drawChunkBorders3D) keeps the first walls drawn on each pixel
+    const d = p => p[0] ? -1 : Math.hypot((p[1] + p[3]) / 2 - 8, (p[2] + p[4]) / 2 - 8);
+    planes.sort((a, b) => d(a) - d(b));
+    return {lines: new Float32Array([...lines, ...mine]), planes: new Float32Array(planes.flatMap(p => p.slice(1))), missing};
+}
+function drawChunkBorders3D(c) {
+    if (!wideProg) {
+        const attrs = (vao, buf, layout, floats) => {
+            gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+            for (const [loc, size, at] of layout) {
+                gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, floats * 4, at * 4); gl.vertexAttribDivisor(loc, 1);
+            }
+        };
+        wideProg = program(WIDE_VS, WIDE_FS); wideVao = gl.createVertexArray(); wideBuf = gl.createBuffer();
+        attrs(wideVao, wideBuf, [[0, 3, 0], [1, 3, 3], [2, 4, 6], [3, 1, 10], [4, 1, 11]], LINE_FLOATS);
+        planeProg = program(PLANE_VS, PLANE_FS); contourProg = program(PLANE_VS, CONTOUR_FS); planeVao = gl.createVertexArray(); planeBuf = gl.createBuffer();
+        attrs(planeVao, planeBuf, [[0, 4, 0], [1, 2, 4], [2, 4, 6], [3, 2, 10]], PLANE_FLOATS);
+        gl.bindVertexArray(null);
+    }
+    const px = fly ? c.pos[0] : cam.x, pz = fly ? c.pos[2] : cam.z, x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16;
+    // the full build height: the Overworld's (Superflat's too) -64 to 320, the Nether's 0 to 128 (its roof), the End's 0 to 256
+    const R = Math.max(8, opts.radius), yMin = DIMENSION === 'overworld' ? MINY : 0, yMax = DIMENSION === 'overworld' ? MINY + SECTIONS * 16 : DIMENSION === 'nether' ? 128 : 256;
+    const key = x0 + ',' + z0 + ',' + R + ',' + yMin + ',' + yMax;
+    const now = performance.now();
+    if (borderGeo?.key !== key || (borderGeo.missing && now - borderGeo.at > 1000)) {   // (again while ground heights are missing)
+        const {lines, planes, missing} = chunkWalls(x0, z0, R, yMin, yMax);
+        gl.bindBuffer(gl.ARRAY_BUFFER, wideBuf); gl.bufferData(gl.ARRAY_BUFFER, lines, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, planeBuf); gl.bufferData(gl.ARRAY_BUFFER, planes, gl.STATIC_DRAW);
+        borderGeo = {key, x0, z0, R, lines: lines.length / LINE_FLOATS, planes: planes.length / PLANE_FLOATS, missing, at: now};
+    }
+    const far = borderGeo.R * 16, refX = px - borderGeo.x0, refZ = pz - borderGeo.z0;
+    // in 3D the walls rise past the camera (full height): fade them out as they come near it, or they'd close in on it as a
+    // starburst; fly has no fade (uNear below zero)
+    const near = fly ? [-2, -1] : [cam.dist * 0.3, cam.dist * 0.7];
+    // in 3D the walls are strongest by the ground at the view's centre and fainter higher up, so where they meet the terrain
+    // stands out (and the posts don't read as a starburst); in fly they're even all the way up. Full strength for `lo` blocks
+    // over the ground, then easing to `f` at the top of the world (#137: by ground + 120 they had looked cut short)
+    const high = (lo, f) => fly ? [1e5, 2e5, 1] : [ground + lo, Math.max(yMax, ground + 120), f];
+    const shift = [borderGeo.x0 - c.pos[0], -c.pos[1], borderGeo.z0 - c.pos[2]];
+    const hasDepth = copyDepth();   // before anything of ours is drawn
+    gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
+    // the walls: depth-tested, fading with distance (more quickly in fly, where you look through many of them)
+    let U = planeProg.u;
+    gl.useProgram(planeProg.p); gl.bindVertexArray(planeVao);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
+    gl.uniform1f(U.uFall, fly ? 64 : 120); gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8);
+    gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uCull, 0.015); gl.uniform1f(U.uGround, 0); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(40, 0.4));
+    // at most two walls on any pixel in 3D, one in fly (the nearest, as they're sorted): looking through many of them would
+    // build up a haze
+    gl.enable(gl.STENCIL_TEST); gl.stencilFunc(gl.GREATER, fly ? 1 : 2, 0xff); gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    // a block face lying on the border is in the wall's own plane: pulled a few depth steps towards the eye (in the depth
+    // buffer's own units, so it holds at any distance and angle) the wall always wins there, without showing through anything
+    // really in front of it
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -4);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.planes); stats.calls++;
+    gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.STENCIL_TEST);   // (cleared with the frame)
+    if (hasDepth) {   // where the walls meet the ground
+        U = contourProg.u;
+        gl.useProgram(contourProg.p);
+        gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
+        gl.uniform1f(U.uFall, 1e9); gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8); gl.uniform1f(U.uAlpha, 1); gl.uniform1f(U.uCull, -1); gl.uniform1f(U.uGround, 1);
+        gl.uniform2f(U.uNear, ...near); gl.uniform2f(U.uNF, c.near, c.zfar); gl.uniform1f(U.uPx, devicePixelRatio || 1); gl.uniform4f(U.uEdge, 0.04, 0.05, 0.08, 0.6);
+        gl.uniform1f(U.uFoot, 2 * c.tan / gl.drawingBufferHeight);   // a pixel's size per unit of distance
+        const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE15); gl.bindTexture(gl.TEXTURE_2D, borderDepth.tex); gl.uniform1i(U.uDepth, 15); gl.activeTexture(unit);
+        gl.disable(gl.DEPTH_TEST); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.planes); gl.enable(gl.DEPTH_TEST); stats.calls++;
+    }
+    // the edges
+    U = wideProg.u;
+    gl.useProgram(wideProg.p); gl.bindVertexArray(wideVao);
+    gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform3f(U.uShift, ...shift); gl.uniform2f(U.uRef, refX, refZ);
+    gl.uniform2f(U.uScreen, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform1f(U.uPx, devicePixelRatio || 1);
+    gl.uniform1f(U.uFade0, far * 0.6); gl.uniform1f(U.uFade1, far + 8); gl.uniform2f(U.uNear, ...near); gl.uniform3f(U.uHigh, ...high(48, 0.45));
+    const pass = (widen, edge, alpha) => { gl.uniform1f(U.uWiden, widen); gl.uniform4f(U.uEdge, ...edge); gl.uniform1f(U.uAlpha, alpha); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, borderGeo.lines); stats.calls++; };
+    gl.disable(gl.DEPTH_TEST); pass(0, [0, 0, 0, 0], 0.2); gl.enable(gl.DEPTH_TEST);   // faint, through terrain
+    pass(1.5, [0.04, 0.05, 0.08, 0.5], 1);   // each with a thin dark edge (0.75 px a side) so they read on snow, water and sky
+    gl.depthMask(true); gl.disable(gl.BLEND); gl.bindVertexArray(null);
+}
+
 // ---- input ----------------------------------------------------------------------------------------
 const view = $('view');
 let drag = null, keys = new Set(), lastCam = null, flight = null;
@@ -2208,16 +2754,23 @@ function startGesture() {
     const [W, H] = sizeOf(), g = twoPts();
     gesture = {...g, start: g, mode: null, anchor: groundAt(camera(W, H), g.mx, g.my, W, H)};
 }
-// A tap or click on the map (pointerup within ~6 px of its pointerdown, one finger, no gesture): finder.js picks the structure
-// marker under it (its details in the Structures panel).
-let tap = null;
-const TAP_PX = 6;
+// A tap or click on the map, the 3D view or in fly (pointerup within ~6 px of its pointerdown, one finger, no gesture): finder.js
+// picks the structure icon under it and opens its details in the Structures panel, as picking it from the list does. A pan, a
+// turn or a look around moves further than that, so it never counts. In fly with the mouse captured (no cursor), a click picks
+// the icon in the middle of the view (within AIM_PX: there's no cursor to aim with), which is ringed while it's there; the mouse
+// is then let go, for the panel.
+let tap = null, mouseAt = null;   // mouseAt: the cursor over the view (CSS px), for the hover ring and cursor
+const TAP_PX = 6, PICK_PX = 14, AIM_PX = 24;
+const locked = () => document.pointerLockElement === view;
 view.addEventListener('pointerdown', e => {
     flight = null; wheelZoom = null;
-    const touch = e.pointerType === 'touch';
-    tap = !fly && (e.button === 0 || touch) && (!touch || touches.size === 0) ? {id: e.pointerId, x: e.offsetX, y: e.offsetY} : null;
+    const touch = e.pointerType === 'touch', lock = !!fly && !touch && locked(), [W, H] = sizeOf();
+    tap = (e.button === 0 || touch) && (!touch || (fly ? !drag : touches.size === 0))
+        ? {id: e.pointerId, x: lock ? W / 2 : e.offsetX, y: lock ? H / 2 : e.offsetY, lock, moved: 0} : null;
+    view.style.cursor = '';   // a drag shows its own cursor (ui.css), even from an icon
     if (fly) {
-        if (!touch) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
+        // the first click captures the mouse to look around, unless it's on a structure icon: that one opens instead
+        if (!touch && !lock && !globalThis.__finder?.hit?.(e.offsetX, e.offsetY, true)) { try { view.requestPointerLock?.()?.catch?.(() => {}); } catch { /* drag to look instead */ } }
         if (touch && drag) return;   // one finger looks; extra fingers are ignored
         drag = {x: e.offsetX, y: e.offsetY, look: true, id: e.pointerId}; return;
     }
@@ -2231,8 +2784,14 @@ view.addEventListener('pointerdown', e => {
 });
 view.addEventListener('pointermove', e => {
     const [W, H] = sizeOf();
+    if (e.pointerType !== 'touch') mouseAt = [e.offsetX, e.offsetY];
     if (fly) {
         const locked = document.pointerLockElement === view;
+        if (tap && tap.id === e.pointerId) {   // a look around, not a tap
+            tap.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+            if (tap.lock ? tap.moved > TAP_PX : Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) > TAP_PX) tap = null;
+        }
+        if (!locked && !drag) pointerCursor(e);
         if (locked || (drag?.look && (drag.id === undefined || drag.id === e.pointerId))) {
             const dx = locked ? e.movementX : e.offsetX - drag.x, dy = locked ? e.movementY : e.offsetY - drag.y, k = e.pointerType === 'touch' ? 0.005 : 0.003;
             fly.yaw += dx * k; fly.pitch = Math.max(-1.55, Math.min(1.55, fly.pitch - dy * k));
@@ -2244,7 +2803,7 @@ view.addEventListener('pointermove', e => {
     if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
         touches.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
         if (touches.size >= 2 && gesture) { twoFinger(W, H); return; }
-    } else hover(e.offsetX, e.offsetY, W, H);
+    } else { hover(e.offsetX, e.offsetY, W, H); if (!drag) pointerCursor(e); }
     if (!drag) return;
     if (drag.rotate) { cam.yaw += (e.offsetX - drag.x) * 0.006; cam.tiltBias = Math.max(0, Math.min(0.9, cam.tiltBias - (e.offsetY - drag.y) * 0.004)); }
     else if (drag.anchor) { const p = groundAt(camera(W, H), e.offsetX, e.offsetY, W, H); if (p) { cam.x += drag.anchor[0] - p[0]; cam.z += drag.anchor[1] - p[1]; } }
@@ -2270,9 +2829,15 @@ function twoFinger(W, H) {
     }
     Object.assign(g, {a: n.a, b: n.b, mx: n.mx, my: n.my, d: n.d, ang: n.ang});
 }
+/** Over a structure icon the cursor is a pointer: a click opens it. */
+function pointerCursor(e) {
+    const on = e.pointerType !== 'touch' && !!globalThis.__finder?.hit?.(e.offsetX, e.offsetY, pickIn3D(), PICK_PX);
+    if (on !== (view.style.cursor === 'pointer')) view.style.cursor = on ? 'pointer' : '';
+}
+view.addEventListener('pointerleave', () => { mouseAt = null; });
 const endPointer = e => {
-    if (e.type === 'pointerup' && tap && tap.id === e.pointerId && Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) <= TAP_PX && !fly && fade < 0.5)
-        globalThis.__finder?.tap?.(e.offsetX, e.offsetY);
+    if (e.type === 'pointerup' && tap && tap.id === e.pointerId && (tap.lock || Math.hypot(e.offsetX - tap.x, e.offsetY - tap.y) <= TAP_PX)
+        && globalThis.__finder?.tap?.(tap.x, tap.y, pickIn3D(), tap.lock ? AIM_PX : PICK_PX) && tap.lock) { try { document.exitPointerLock?.(); } catch { /* ok */ } }
     if (e.type !== 'pointermove') tap = null;
     if (fly) { if (!drag || drag.id === undefined || drag.id === e.pointerId) drag = null; return; }
     if (e.pointerType !== 'touch') { drag = null; return; }
@@ -2321,14 +2886,19 @@ addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 addEventListener('blur', () => { keys.clear(); document.querySelectorAll('#flypad [data-toggle]').forEach(b => b.setAttribute('aria-pressed', 'false')); });
 function hover(px, py, W, H) {
     if (!lastCam || lastCam.fly) return;
-    const p = groundAt(lastCam, px, py, W, H); if (!p) return;
+    // the 2D map is drawn flat (drawMap), even zoomed in close enough for the 3D camera to tilt (Automatic 3D off): there the
+    // point under the cursor comes from the map's own transform, so it matches the chunk lines drawn on it
+    let p;
+    if (mode === '2d' && fade === 0) { const zc = zoomOf(H), c = Math.cos(cam.yaw), s = Math.sin(cam.yaw), u = (px - W / 2) / zc, v = (py - H / 2) / zc; p = [cam.x + c * u - s * v, cam.z + s * u + c * v]; }
+    else p = groundAt(lastCam, px, py, W, H);
+    if (!p) return;
     if (exact) {
         const info = exactInfo(p[0], p[1]);
-        $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
+        $('hover').textContent = `${Math.floor(p[0])}, ${Math.floor(p[1])}` + (info ? ` · ${biomeLabel(VBIOMES[info.b])} · surface Y≈${Math.ceil(info.h)}` : ' · …');
         return;
     }
     const h = world.sample(p[0], p[1]);
-    $('hover').textContent = `${Math.round(p[0])}, ${Math.round(p[1])} · ${BIOMES[world.b].name} · surface Y≈${Math.ceil(h)}`;
+    $('hover').textContent = `${Math.floor(p[0])}, ${Math.floor(p[1])} · ${BIOMES[world.b].name} · surface Y≈${Math.ceil(h)}`;
 }
 
 // ---- UI --------------------------------------------------------------------------------------------
@@ -2385,19 +2955,22 @@ $('random').onclick = () => { setSeed(parseSeed('').seed); track('Explorer seed'
 for (const k of ['exact', 'surface', 'cover', 'tint', 'budget', 'nearest']) { $(k).checked = opts[k]; $(k).onchange = () => { opts[k] = $(k).checked; }; }
 $('clouds').checked = opts.clouds; syncDimUI();   // only the overworld has clouds
  $('clouds').onchange = () => { opts.clouds = $('clouds').checked; store.set('seedx-clouds', opts.clouds ? '1' : '0'); };
+// automatic 3D (on by default): zooming in close on the map opens the 3D view. Off, the map stays 2D at every zoom (down to
+// MIN_DIST); the 3D and Fly buttons still open 3D
+$('auto3d').checked = opts.auto3d;
+$('auto3d').onchange = () => { opts.auto3d = $('auto3d').checked; store.set('seedx-auto3d', opts.auto3d ? '1' : '0'); };
 $('radius').value = opts.radius; $('radiusOut').textContent = opts.radius;
 $('radius').oninput = () => { opts.radius = Number($('radius').value); $('radiusOut').textContent = opts.radius; };
 $('sun').oninput = () => { opts.sun = Number($('sun').value) / 100; };
 for (const v of FAR_STEPS) $('farView').add(new Option(v ? `${v} chunks` : 'Off', String(v)));
 $('farView').value = String(opts.far);
 $('farView').onchange = () => { opts.far = Number($('farView').value); store.set('seedx-far', String(opts.far)); if (!opts.far) lod.clear(); };
-const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); $('fov').value = fovDeg; $('fovOut').textContent = fovDeg + '°'; };
+const setFov = d => { fovDeg = Math.min(110, Math.max(30, Math.round(d))); TAN3 = Math.tan(fovDeg * Math.PI / 360); cam.dist = Math.min(cam.dist, maxDist()); };
 setFov(fovDeg);
-$('fov').oninput = () => { setFov(Number($('fov').value)); store.set('voxel-demo-fov', String(fovDeg)); };
 $('mips').checked = opts.mips; $('mips').onchange = () => { opts.mips = $('mips').checked; applyFiltering(); };
 $('ssaa').checked = opts.ssaa; $('ssaa').onchange = () => { opts.ssaa = $('ssaa').checked; };
-$('flyin').onclick = () => { exitFly(); flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
-$('flyout').onclick = () => { exitFly(); flight = {from: cam.dist, to: 4000, t0: performance.now(), ms: 2500}; cam.tiltBias = 0; };
+$('flyin').onclick = () => { exitFly(); ask3d = true; flight = {from: cam.dist, to: 70, t0: performance.now(), ms: 4500}; cam.tiltBias = 0; };
+$('flyout').onclick = () => { exitFly(); ask3d = false; enterAskedAt = 0; flight = {from: cam.dist, to: 4000, t0: performance.now(), ms: 2500}; cam.tiltBias = 0; };
 $('flyMode').onclick = () => { fly ? exitFly() : enterFly(); };
 $('bench').onclick = () => {
     if (mode !== '3d' || (!fly && cam.dist > EXACT_DIST)) { stats.benchResult = 'Zoom into 3D first (Fly in), then run the benchmark.'; return; }
@@ -2463,15 +3036,94 @@ async function locate(id) {
     else { cam.x = f.x; cam.z = f.z; flight = {from: Math.max(cam.dist, 600), to: 110, t0: performance.now(), ms: 2200}; cam.tiltBias = 0.25; }
     return f;
 }
-/** Draw-ready copy of the current frame (3D view and 2D map, cross-faded as on screen), taken right after a frame is drawn. */
+/** Draw-ready copy of the current frame (3D view and 2D map, cross-faded as on screen, with the 3D view's structure icons), taken right after a frame is drawn. */
 function screenshot() {
     return new Promise(res => requestAnimationFrame(() => {
         const out = document.createElement('canvas'); out.width = mapCanvas.width; out.height = mapCanvas.height;
         const x = out.getContext('2d');
         if (fade > 0) x.drawImage(glCanvas, 0, 0, out.width, out.height);
         if (fade < 1) { x.globalAlpha = 1 - fade; x.drawImage(mapCanvas, 0, 0); }
+        if (iconsDrawn) { x.globalAlpha = fly ? 1 : fade; x.drawImage(iconCanvas, 0, 0); }   // the structure icons in 3D, as on the map
         out.toBlob(res, 'image/png');
     }));
+}
+// ---- block icons (the x-ray filter's picker, ui.js): every block drawn the same way, from the 3D view's own model quads ------
+// The block's first state, its model's quads (every slot's first option, block-entity models included: chests, banners,
+// heads), drawn in an isometric view from above the south-east corner, far quads first, each quad's texture mapped onto it
+// (an affine map from three of its corners, clipped to the quad), with the quad's own directional shade (as the game's
+// inventory) and plains tints. A plant (crossed sheets) reads as its sprite; a slab as a half block; a chest as a chest.
+// Fluids (their quads are made in the shader): a cube of their still texture. Nothing is fetched: the visitor's own game data.
+const blockIconCache = new Map(), iconTiles = new Map();
+let blockIndex = null;
+function iconTile(tex, tint, hi, shade) {   // a texture (its first frame) as a canvas, tinted and shaded: 16x16, or 64x64 for block entities
+    const key = tex + ',' + tint + ',' + hi + ',' + shade;
+    if (iconTiles.has(key)) return iconTiles.get(key);
+    const G = assets.gpu, S = hi ? 64 : 16, data = hi ? G.hiData : G.texData, layer = tex * 4 < G.texInfo.length ? G.texInfo[tex * 4] : -1, o0 = layer * S * S * 4;
+    let c = null;
+    if (layer >= 0 && o0 + S * S * 4 <= data.length) {
+        c = document.createElement('canvas'); c.width = c.height = S;
+        const x = c.getContext('2d'), img = x.createImageData(S, S), tw = G.tintW;
+        const tc = tint ? [0, 1, 2].map(k => G.tintTable[(tint * tw + 3) * 4 + k] / 255) : [1, 1, 1];   // column 3: plains
+        for (let p = 0; p < S * S; p++) { for (let k = 0; k < 3; k++) img.data[p * 4 + k] = data[o0 + p * 4 + k] * tc[k] * shade; img.data[p * 4 + 3] = data[o0 + p * 4 + 3]; }
+        x.putImageData(img, 0, 0);
+    }
+    iconTiles.set(key, c);
+    return c;
+}
+function blockIcon(name) {
+    if (!assets?.gpu?.texData) return null;
+    if (blockIconCache.has(name)) return blockIconCache.get(name);
+    const P_ = assets.payload, G = assets.gpu;
+    if (!blockIndex || blockIndex.src !== P_) {   // block name → its first state
+        const first = new Map();
+        for (let s = 1; s < P_.N; s++) { const b = P_.stateBlock[s]; if (!first.has(b)) first.set(b, s); }
+        blockIndex = {src: P_, byName: new Map(P_.blockNames.map((n, b) => [n.replace(/^minecraft:/, ''), first.get(b)]))};
+    }
+    const s = blockIndex.byName.get(name);
+    const Z = 32, scr = (x, y, z) => [Z / 2 + (x - z) * Z / 2, Z / 2 - y * Z / 2 + (x + z) * Z / 4];   // a unit cube fills 32 x 32
+    const quads = [];
+    if (s) {
+        // the model's quads: every slot's first option
+        for (let sl = P_.stateSlot0[s], se = sl + P_.stateSlotN[s]; sl < se; sl++) {
+            const op = P_.slotOpt0[sl];
+            for (let q = P_.optQ0[op], qe = q + P_.optQN[op]; q < qe; q++) {
+                const o = q * 20, fl = G.quadTex[o + 19];
+                if (fl & 16) continue;   // (fluid quads: their shape is made in the shader)
+                const c = [0, 1, 2, 3].map(k => [G.quadTex[o + k * 4], G.quadTex[o + k * 4 + 1], G.quadTex[o + k * 4 + 2], G.quadTex[o + k * 4 + 3]]);
+                quads.push({c, tex: G.quadTex[o + 16], tint: G.quadTex[o + 17], shade: G.quadTex[o + 18], hi: (fl & 8) !== 0, depth: c.reduce((a, p) => a + p[0] + p[1] + p[2], 0) / 4});
+            }
+        }
+        // no model quads (water, lava): a cube of the faces assets.js noted for the state
+        if (!quads.length) for (const [d, sh, cs] of [[2, 1, [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]]], [4, 0.8, [[0, 1, 1], [1, 1, 1], [1, 0, 1], [0, 0, 1]]], [0, 0.6, [[1, 1, 1], [1, 1, 0], [1, 0, 0], [1, 0, 1]]]]) {
+            const o = (s * 6 + d) * 4, t = G.stateFace[o];
+            if (t) quads.push({c: cs.map((p, k) => [...p, [0, 512 * 1024, 512 * 1024 + 512, 512][k]]), tex: t - 1, tint: G.stateFace[o + 1], shade: sh, hi: false, depth: 0});
+        }
+    }
+    let url = null;
+    if (quads.length) {
+        const out = document.createElement('canvas'); out.width = out.height = Z;
+        const ctx = out.getContext('2d'); ctx.imageSmoothingEnabled = false;
+        quads.sort((a, b) => a.depth - b.depth);   // far (low x + y + z) first: the painter's order seen from +x +y +z
+        let drawn = 0;
+        for (const q of quads) {
+            const tile = iconTile(q.tex, q.tint, q.hi, Math.round(q.shade * 100) / 100); if (!tile) continue;
+            const S = tile.width, P = q.c.map(p => scr(p[0], p[1], p[2])), T = q.c.map(p => [Math.floor(p[3] / 1024) / 512 * S, (p[3] % 1024) / 512 * S]);
+            // the affine map texture → screen through corners 0, 1, 3
+            const [u0, v0] = T[0], du1 = T[1][0] - u0, dv1 = T[1][1] - v0, du3 = T[3][0] - u0, dv3 = T[3][1] - v0, det = du1 * dv3 - du3 * dv1;
+            const area = (P[1][0] - P[0][0]) * (P[3][1] - P[0][1]) - (P[3][0] - P[0][0]) * (P[1][1] - P[0][1]);
+            if (Math.abs(det) < 1e-9 || Math.abs(area) < 0.05) continue;   // edge-on to the view, or no texture area
+            const ax = P[1][0] - P[0][0], ay = P[1][1] - P[0][1], bx = P[3][0] - P[0][0], by = P[3][1] - P[0][1];
+            const a = (ax * dv3 - bx * dv1) / det, b = (ay * dv3 - by * dv1) / det, c = (bx * du1 - ax * du3) / det, d = (by * du1 - ay * du3) / det;
+            ctx.save();
+            ctx.beginPath(); P.forEach(([x, y], k) => k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath(); ctx.clip();
+            ctx.setTransform(a, b, c, d, P[0][0] - a * u0 - c * v0, P[0][1] - b * u0 - d * v0);
+            ctx.drawImage(tile, 0, 0);
+            ctx.restore(); drawn++;
+        }
+        if (drawn) url = out.toDataURL();
+    }
+    blockIconCache.set(name, url);
+    return url;
 }
 /** The interface's view of the explorer (ui.js): camera, modes, and the actions behind the hotbar, menus and chat commands. */
 globalThis.__app = {
@@ -2484,6 +3136,33 @@ globalThis.__app = {
         if (live) return;   // while the slider moves: the URL when it's let go
         if (DIMENSION === 'nether') lod.clear();   // the far view's voxels are cut at it: made again (until then they're clamped to it)
         try { const p = new URLSearchParams(location.hash.slice(1)); p.set('cut', y); history.replaceState(null, '', '#' + p); } catch { /* sandbox */ }
+    },
+    /** X-ray (#134): {mode, blocks, key} or null. setXray(mode | null, blocks): the loaded chunks are meshed again (the
+     *  scheduler), nearest first; the link keeps it (&xray=, &xrayblocks= for the custom list). */
+    get xray() { return xray; },
+    /** Every block name the game data has ('minecraft:stone'…), for the x-ray filter's picker; [] before the data is in. */
+    blockNames: () => assets?.payload?.blockNames ?? [],
+    /** Icons for blocks (names without minecraft:), drawn here from the textures the 3D view already has: {name: data URL}.
+     *  Blocks with nothing to draw from (air, light, barrier, block entities drawn from their 64x64 textures) are left out. */
+    blockIcons: names => Object.fromEntries(names.map(n => [n, blockIcon(n)]).filter(([, u]) => u)),
+    get xrayProgress() { return {left: stats.xrayLeft ?? 0, total: xrayRun.total, running: !!xrayRun.t0, ms: xrayRun.ms}; },
+    get xrayAllowed() { return XRAY_ALLOWED; },
+    setXray(mode, blocks = '') {
+        if (!XRAY_ALLOWED) return null;   // (a live server's world)
+        const next = xrayOf(mode, blocks);
+        if ((next?.key ?? '') === (xray?.key ?? '')) return xray;
+        xray = next;
+        let n = 0; for (const ch of chunks.values()) if (!ch.terrain) n++;
+        Object.assign(xrayRun, {t0: n ? performance.now() : 0, total: n, ms: 0});
+        trackOnce('Explorer x-ray', {mode: next?.mode ?? 'off'});
+        try {
+            const p = new URLSearchParams(location.hash.slice(1));
+            if (next) p.set('xray', next.mode); else p.delete('xray');
+            if (next?.mode === 'custom') p.set('xrayblocks', next.blocks.join(',')); else p.delete('xrayblocks');
+            history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+        } catch { /* sandbox */ }
+        lastSchedule = -1e9;   // schedule the remeshes now, not at the next tick
+        return xray;
     },
     get dimension() { return DIMENSION; }, switchDimension: to => switchDim(to),
     /** The visitor's save (save-blocks.js SaveBlocks) whose finished chunks replace the generated ones, or null for none. */
@@ -2502,13 +3181,15 @@ globalThis.__app = {
     get fly() { return fly; }, get mode() { return fly ? 'fly' : mode; }, get seed() { return seed; }, get exact() { return exact; }, get genVersion() { return genVersion(); },
     /** The world generator's data in use (exact.js packWorldgen, with the world type), or null: spawn-layer.js. */
     get genPack() { return genPack; },
+    /** The superflat world's settings as the generator reads them (vanilla/flat.js flatSettings), or null: ui.js's Superflat string. */
+    flatSettings: () => genPack?.worldType === 'flat' ? packLoader(genPack).flat : null,
     get assetLabel() { return assetLabel; }, get structuresOn() { return structuresOn; }, get ready() { return !!assets; }, get mapReady() { return !!assets || !!genPack; },
     get ground() { return ground; }, get fovDeg() { return fovDeg; }, get epoch() { return epoch; },
     /** The 2D map's epoch: changes only when the world generator does (seed, data, dimension), not with the 3D view. */
     get mapEpoch() { return mapEpoch; },
     /** How much of the structure templates the workers' generator has (finder.js: starts need 1, pieces 2). */
     get templateLevel() { return exact ? genPack?.templates ?? 0 : 0; },
-    setSeed, setFov: d => { setFov(d); store.set('voxel-demo-fov', String(fovDeg)); },
+    setSeed, setFov,
     goto(x, z) { x = clampB(x); z = clampB(z); if (fly) { fly.x = x; fly.z = z; } else { cam.x = x; cam.z = z; flight = null; } },
     flyIn: () => $('flyin').click(), flyOut: () => $('flyout').click(), toggleFly: () => { fly ? exitFly() : enterFly(); },
     structureList, locate, screenshot, mapLayers,
@@ -2542,12 +3223,52 @@ function buildWorkerSelect() {
 let lastT = performance.now(), fpsAcc = [], statTimer = 0, lastSchedule = -1e9, lastMode = '';
 function resize() {
     const dpr = Math.min(2, devicePixelRatio || 1), [W, H] = sizeOf();
-    for (const cv of [glCanvas, mapCanvas]) {
+    for (const cv of [glCanvas, mapCanvas, iconCanvas]) {
+        if (!cv) continue;
         const k = cv === glCanvas && opts.ssaa ? Math.min(2, 4096 / (W * dpr), 4096 / (H * dpr)) : 1;
         const w = Math.round(W * dpr * k), h = Math.round(H * dpr * k);
         if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     }
     return dpr;
+}
+/** The fly camera in rock (#80). The main thread keeps meshes, not blocks: whether a block is a full opaque cube is asked of the
+ *  worker that made its chunk (a 'column' job of one block), remembered for the blocks around the camera, one question at a
+ *  time; a block not answered yet counts as last time's answer. eye: the eye's block (the fly view's ground height, exactInfo,
+ *  is the far view's, too coarse on a hillside: in rock above it the view stayed in daylight, and every ray leaving the loaded
+ *  chunks or reaching the world's floor without meeting a face showed the sky); near: the eye's block or a near-plane corner's
+ *  (a wall within a few hundredths of a block: the near plane cuts into it; draw3D's caps); wall: all four corners' (the whole
+ *  view starts inside the wall: as dark as with the eye in it). */
+const rockProbe = {known: new Map(), busy: false, solidKeys: null, of: null, epoch: -1, eye: false, near: false, wall: false};
+function blockSolid(bx, by, bz) {
+    const R = rockProbe, key = bx + ',' + by + ',' + bz, k = R.known.get(key);
+    if (k !== undefined || R.busy) return k;
+    const cx = Math.floor(bx / 16), cz = Math.floor(bz / 16), ch = chunks.get(cx + ',' + cz);
+    if (!ch) return false;   // (asked once the chunk is in)
+    const want = epoch;
+    R.busy = !!pool.run({type: 'column', cx, cz, x: bx, z: bz, y0: by, y1: by, prefer: ch.worker ?? -1}, d => {
+        R.busy = false;
+        if (want !== epoch) return;   // (another world: asked again)
+        R.known.set(key, !d.failed && !!d.keys && R.solidKeys.has(d.keys[0]));
+        if (R.known.size > 256) R.known.delete(R.known.keys().next().value);
+    });
+    return undefined;
+}
+function probeRock(c) {
+    const R = rockProbe, p = assets?.payload;
+    if (!exact || !pool || !p?.stateFlags || !c.fly) { R.eye = R.near = R.wall = false; return; }
+    if (R.of !== p || R.epoch !== epoch) { R.of = p; R.epoch = epoch; R.known.clear(); R.solidKeys = new Set(p.keys.filter((k, s) => p.stateFlags[s] & 1)); }
+    const at = v => blockSolid(Math.floor(v[0]), Math.floor(v[1]), Math.floor(v[2]));
+    const eye = at(c.pos);
+    if (eye !== undefined) R.eye = eye;
+    let near = eye, open = eye === false, solid = 0, known = 0;
+    const w = c.near * c.tan * c.aspect, h = c.near * c.tan;
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const s = at([0, 1, 2].map(i => c.pos[i] + c.d[i] * c.near + c.r[i] * w * a + c.u[i] * h * b));
+        if (s !== undefined) known++;
+        if (s) { near = true; solid++; } else if (s === undefined) open = false;
+    }
+    if (near) R.near = true; else if (open) R.near = false;
+    if (known === 4) R.wall = solid === 4;   // the whole near plane in rock: nothing of the open air in view
 }
 function frame(now) {
     const dt = Math.min(100, now - lastT); lastT = now; fpsAcc.push(dt); if (fpsAcc.length > 60) fpsAcc.shift();
@@ -2580,7 +3301,8 @@ function frame(now) {
         fly.x = clampB(fly.x); fly.z = clampB(fly.z);
         cam.x = fly.x; cam.z = fly.z; cam.dist = 60; mode = '3d';
         const surf = exact ? exactInfo(fly.x, fly.z)?.h ?? -1e9 : world.sample(fly.x, fly.z);
-        underground = fly.y < surf - 3; underwater = !underground && fly.y < PAGE_SEA - 0.1 && surf < fly.y;
+        probeRock(camera(W, H));
+        underground = fly.y < surf - 3 || rockProbe.eye || rockProbe.wall; underwater = !underground && fly.y < PAGE_SEA - 0.1 && surf < fly.y;
     } else {
         underground = false; underwater = false;
         const pan = cam.dist * 0.0012 * dt, fx = Math.sin(cam.yaw), fz = -Math.cos(cam.yaw);
@@ -2615,9 +3337,12 @@ function frame(now) {
         outFrom = cam.dist;
         const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
+        // the eye kept clear of the ground under it: up at once (never a frame inside a hill), down gently as the ground falls away
+        if (mode === '3d') { const need = orbitLift(W, H); camLift = need >= camLift ? need : camLift + (need - camLift) * Math.min(1, dt / 400); }
+        else camLift = 0;
         // into 3D only once something can be shown there (the far view around the target): until then the camera holds at the
         // hand-off height (a link or a zoom asking for closer is remembered, and flown to once 3D is in); never an empty sky
-        if (mode === '2d' && cam.dist < enterDist() && (assets || genPack)) {
+        if (mode === '2d' && cam.dist < enterDist() && (opts.auto3d || ask3d) && (assets || genPack)) {
             enterAskedAt ||= now; entryWant = Math.min(entryWant ?? cam.dist, cam.dist);
             if (!assets) enterAskedAt = now;   // (the safety timeout below counts from when the block assets are in)
             // exact: every chunk near the target in, so the 3D view never opens on coarse voxels near the camera; the far view's
@@ -2629,12 +3354,12 @@ function frame(now) {
                 : nearTilesReady || !opts.surface || (!lodOn() && now - enterAskedAt > ENTRY_WAIT) || now - enterAskedAt > 20000;
             if (assets && ready) {
                 globalThis.__enterWhy = {conductor: useConductor(), exact, reg: !!pool?.reg, exactIn, nearTilesReady, waited: Math.round(now - enterAskedAt), near: {...nearExact}};   // (load-timing / diagnostics)
-                mode = '3d'; enterAskedAt = 0; mark('enter3d');
+                mode = '3d'; enterAskedAt = 0; ask3d = false; mark('enter3d');
                 if (entryWant < cam.dist - 1) flight = {t0: now, ms: 900, from: cam.dist, to: entryWant};
                 entryWant = null;
             } else if (cam.dist < enterDist() - 1) { flight = null; cam.dist = enterDist() - 1; }
         }
-        else { enterAskedAt = 0; entryWant = null; }
+        else { enterAskedAt = 0; entryWant = null; if (!flight) ask3d = false; }   // (the 3D button's request lasts its flight)
         if (mode === '3d' && cam.dist > exitDist() && !cam.yaw && !cam.tiltBias) mode = '2d';   // (once north-up and top-down)
     }
     fade = Math.max(0, Math.min(1, fade + (mode === '3d' ? 1 : -1) * dt / FADE_MS));
@@ -2648,12 +3373,19 @@ function frame(now) {
     else if (lodOn() && fade > 0 && (cam.dist < exitDist() * 1.25 || fly)) lod.schedule(null, lodPick(c, H));   // the far picks follow the camera every frame
     uploads.sort((a, b) => a.pri - b.pri);
     const t0 = performance.now(); let up = 0;
-    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) { upload(uploads.shift()); up++; }
+    while (uploads.length && (!opts.budget || performance.now() - t0 < 4 || up === 0)) {
+        const u = uploads.shift(), t1 = performance.now(); upload(u); up++;
+        // per kind: count, total and longest ms on the main thread (debugging and tools/vtest/browser/upload-timing.mjs: __demo.stats.upl)
+        const ms = performance.now() - t1, k = u.kind === 'chunk' ? (u.relit ? 'relit' : u.terrain ? 'terrain' : 'chunk') : u.kind, s = (stats.upl ??= {})[k] ??= {n: 0, ms: 0, max: 0, over: 0};
+        s.n++; s.ms += ms; s.max = Math.max(s.max, ms); if (ms > 4) s.over++;
+    }
     stats.uploadMs = performance.now() - t0;
     if (fade > 0) draw3D(c); else Object.assign(stats, {calls: 0, faces: 0, tris: 0, solids: 0, visibleChunks: 0});
     if (fade < 1) drawMap(W, H, dpr);
+    drawIcons3D(c, W, H, dpr);
     drawMinimap(now, W, H, dpr);
     linkView(now);
+    cornerLabels(c, now);
     globalThis.__markers?.frame({seed, dimension: DIMENSION, project: markerProjector(c, W, H)});   // markers.js: spawn, players
     if (stats.bench && desiredChunkKeys.length && desiredChunkKeys.every(hasFinal)) {
         const ms = now - stats.bench.t0;
@@ -2663,6 +3395,27 @@ function frame(now) {
     if (now - statTimer > 250) { statTimer = now; renderStats(); }
     requestAnimationFrame(frame);
 }
+// The block coordinates of your chunk's four corner blocks, in 3D and fly with chunk borders on (markers.js labels), each at
+// its corner post where it meets the ground (the map's height there, or the sea). Remade when you cross into another chunk,
+// and once a second while a height isn't known yet.
+let cornersKey = '', cornersAt = 0, cornersMissing = false;
+function cornerLabels(c, now) {
+    const on = mapLayers.chunks && (fly || fade >= 0.5);
+    const px = fly ? c.pos[0] : cam.x, pz = fly ? c.pos[2] : cam.z, x0 = Math.floor(px / 16) * 16, z0 = Math.floor(pz / 16) * 16;
+    const key = on ? x0 + ',' + z0 + ',' + DIMENSION + ',' + seed : '';
+    if (key === cornersKey && !(on && cornersMissing && now - cornersAt > 1000)) return;
+    cornersKey = key; cornersAt = now; cornersMissing = false;
+    const num = v => String(v).replace('-', '−');
+    const list = !on ? [] : [[0, 0], [15, 0], [0, 15], [15, 15]].map(([i, j]) => {
+        const bx = x0 + i, bz = z0 + j, postX = x0 + (i ? 16 : 0), postZ = z0 + (j ? 16 : 0);
+        let h = exact ? exactInfo(bx, bz)?.h : null;
+        if (h == null) { cornersMissing = true; h = ground; }
+        if (DIMENSION === 'overworld') h = Math.max(h, PAGE_SEA);
+        const label = `${num(bx)}, ${num(bz)}`;
+        return {x: postX, y: h + 1, z: postZ, dim: DIMENSION, kind: 'label', label, tip: label};
+    });
+    globalThis.__markers?.set?.('corners', list);
+}
 /** Where a world point is on screen in CSS pixels (markers.js): on the 2D map while it shows, else in the 3D view (null behind
  *  the camera). The 3D view's matrix is camera-relative: the camera's position comes off first. */
 function markerProjector(c, W, H) {
@@ -2670,12 +3423,38 @@ function markerProjector(c, W, H) {
         const zc = zoomOf(H), co = Math.cos(cam.yaw), si = Math.sin(cam.yaw);
         return (x, y, z) => { const dx = x - cam.x, dz = z - cam.z; return [W / 2 + (co * dx + si * dz) * zc, H / 2 + (-si * dx + co * dz) * zc]; };
     }
+    return projector3D(c, W, H);
+}
+/** Where a world point is in the 3D view in CSS pixels (null behind the camera). */
+function projector3D(c, W, H) {
     const M = c.VP, [px, py, pz] = c.pos;
     return (x, y, z) => {
         x -= px; y -= py; z -= pz;
         const w = M[3] * x + M[7] * y + M[11] * z + M[15];
         return w <= 1e-3 ? null : [(1 + (M[0] * x + M[4] * y + M[8] * z + M[12]) / w) * W / 2, (1 - (M[1] * x + M[5] * y + M[9] * z + M[13]) / w) * H / 2];
     };
+}
+// The structure icons over the 3D view and fly (finder.js icons3D): the structures within reach of the camera (in 3D a few times
+// its distance, in fly a fixed range), each at the surface over it. Cleared once, not every frame, while the 2D map shows.
+const ICONS_FLY_R = 1024;
+let iconsDrawn = false;
+const iconsOn = () => (fly || fade > 0) && exact && !!globalThis.__finder?.icons3D;
+/** Whether a click or tap picks from the 3D view's icons, not the map's (the same hand-off as markerProjector). */
+const pickIn3D = () => !!fly || fade >= 0.5;
+function drawIcons3D(c, W, H, dpr) {
+    if (!ictx) return;
+    if (!iconsOn()) {
+        if (iconsDrawn) { ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, iconCanvas.width, iconCanvas.height); iconsDrawn = false; globalThis.__finder?.icons3D?.(ictx, null); }
+        return;
+    }
+    iconsDrawn = true;
+    iconCanvas.style.opacity = String(fly ? 1 : fade);
+    ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, iconCanvas.width, iconCanvas.height);
+    const p = fly ?? cam, R = fly ? ICONS_FLY_R : Math.max(384, Math.min(2048, cam.dist * 3));
+    const top = DIMENSION === 'nether' ? netherCut : Infinity;   // the nether's roof is cut away: its icons sit at the cut, not on the roof
+    const height = (x, z) => Math.min(top, Math.max(PAGE_SEA, exactInfo(x, z)?.h ?? ground));
+    globalThis.__finder.aim = fly && locked() ? [W / 2, H / 2, AIM_PX] : mouseAt && [...mouseAt, PICK_PX];
+    globalThis.__finder.icons3D(ictx, {project: projector3D(c, W, H), x: p.x, z: p.z, R, dpr, height});
 }
 function exactSummary() {
     let gen = 0, nb = 0, main = 0, cache = 0;
@@ -2762,8 +3541,8 @@ function holes() {
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
 globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
-    get desired() { return desiredChunkKeys; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
-    exactInfo: (x, z) => exactInfo(x, z),
+    get desired() { return desiredChunkKeys; }, get uploadsQueued() { return uploads.length; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
+    exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; }, get rockProbe() { return rockProbe; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */
     column: (x, z, y0 = -64, y1 = 319) => new Promise(res => {
         const go = () => { if (!pool.run({type: 'column', cx: Math.floor(x / 16), cz: Math.floor(z / 16), x, z, y0, y1}, d => res(d.keys))) setTimeout(go, 20); }; go(); })};

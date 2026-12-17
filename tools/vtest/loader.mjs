@@ -2,6 +2,9 @@
 import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url';
 import { toolsUrl } from './tools-dir.mjs';
 import { flatSettings } from '../../demo/vanilla/flat.js';
+import { legacyLoader } from '../../demo/vanilla/legacy/data.js';
+import { parseFlatString, flatLinkSettings } from '../../demo/flat-string.js';
+import { flatParams, flatSpecOf } from '../../demo/exact.js';
 export function fileLoader(root = toolsUrl('vanilla/data/')) {
   const cache = new Map();
   const loader = {
@@ -46,5 +49,20 @@ export function fileLoader(root = toolsUrl('vanilla/data/')) {
   // FLAT=1: a Superflat world with the world preset's settings; FLAT=<flat_level_generator_preset>, e.g. FLAT=snowy_kingdom
   // (the server: level-type=minecraft:flat, and that preset's settings as generator-settings)
   if (process.env.FLAT) loader.flat = flatSettings(loader, process.env.FLAT === '1' ? null : { preset: process.env.FLAT });
+  // FLAT_STRING=<the game's Superflat string>: that string pasted into a new Superflat world (the world type's own structures,
+  // no features or lakes), read as the Explorer does: demo/flat-string.js, then its #layers=…&biome=… link (exact.js)
+  if (process.env.FLAT_STRING) loader.flat = flatSettings(loader, flatStringSpec(loader, process.env.FLAT_STRING));
+  // data from before 26.3 (surface_rule in the noise settings): read through demo/vanilla/legacy/data.js (block states as 26.3
+  // writes them); VERSION=<game version> names it exactly (the data alone reads as 26.2)
+  let legacy = false;
+  try { legacy = loader.json('minecraft/worldgen/noise_settings/overworld.json').surface_rule !== undefined; } catch { /* no data */ }
+  if (legacy) { const L = legacyLoader(loader); L.version = process.env.VERSION; return L; }
   return loader;
+}
+
+/** The superflat spec the Explorer's link holds for a pasted string (refgen-features.mjs FLAT_STRING makes the server's world). */
+export function flatStringSpec(loader, text) {
+  const p = parseFlatString(text);
+  if (p.gameDefault) throw new Error('the game ignores this string: ' + p.problems.map(q => q.text).join(' '));
+  return flatSpecOf(new URLSearchParams(flatParams({ settings: flatLinkSettings(p, flatSettings(loader)) }).slice(1)));
 }

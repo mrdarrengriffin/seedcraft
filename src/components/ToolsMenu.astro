@@ -1,7 +1,7 @@
 ---
 // The tools menu: every tool from src/data/tools.ts, grouped by category, in a popover. Rendered once per page (hidden);
-// any button with [data-tools-menu] opens it under itself: the site's top bar, and the Explorer's wordmark (demo/ui.js makes
-// that button, so the listener is delegated). Styles are global and use only tokens that demo/ui.css also defines.
+// any button with [data-tools-menu] opens it under itself: the brand in the site's top bar (SiteBar.astro, the Explorer's
+// too; the listener is delegated). Styles are global and use only tokens that demo/ui.css also defines.
 import {CATEGORIES, toolsIn, toolUrl} from '../data/tools';
 interface Props { current?: string }
 const {current} = Astro.props;

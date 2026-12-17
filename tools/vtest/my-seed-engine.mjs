@@ -23,10 +23,12 @@ export function gameFiles() {
     walk(root);
     return files;
 }
+// VERSION=<version> with an older version's TOOLS_DIR: the page names it (exact.js worldgenVersionOf), as the data alone can't
+const withVersion = p => (process.env.VERSION ? {...p, version: process.env.VERSION} : p);
 /** One finder worker in this process (jobs run one at a time, as on one of the page's workers). */
 async function worker() {
     if (ask) return ask;
-    pack = packWorldgen(gameFiles());
+    pack = withVersion(packWorldgen(gameFiles()));
     const waiting = new Map();
     globalThis.self ??= {};
     globalThis.self.postMessage = m => { waiting.get(m.id)?.(m); waiting.delete(m.id); };
@@ -50,7 +52,7 @@ export async function nodePool() {
 }
 /** The world spawn's chunk, as the page's spawn worker answers 'origin'. */
 export function spawnOf(seed) {
-    const cg = createChunkGenerator(String(seed), packLoader(pack ?? packWorldgen(gameFiles())));
+    const cg = createChunkGenerator(String(seed), packLoader(pack ?? withVersion(packWorldgen(gameFiles()))));
     const o = findSpawnOrigin(cg.gen);
     return {x: o.x, z: o.z};
 }
@@ -62,14 +64,50 @@ export async function nodeFindsPool() {
         const root = toolsPath('vanilla/data'), all = new Map();
         const walk = d => { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else all.set('data/' + path.relative(root, p).split(path.sep).join('/'), new Uint8Array(fs.readFileSync(p))); } };
         walk(root);
-        job.setPack(findsPack = packWorldgen(all));
+        job.setPack(findsPack = withVersion(packWorldgen(all)));
     }
     let queue = Promise.resolve();
     return {workers: [1], run: msg => (queue = queue.then(() => job.findsJob(msg))), terminate() {}};
 }
-/** A ready ChainSearch for a seed (a number as text), on this process's worker. */
+/** The loot tool's scan (demo/loot-scan.js, as loot-worker.js runs it) in this process, on TOOLS_DIR/vanilla/data's world
+ *  data, templates and loot tables: loot-api.js LootPool's scan(q, progress). One scan engine per seed and dimension. */
+export async function nodeLootPool() {
+    const {createLootScan} = await import('../../demo/loot-scan.js');
+    const {legacyLoader} = await import('../../demo/vanilla/legacy/data.js');
+    const DATA = toolsPath('vanilla/data'), cache = new Map();
+    const raw = {
+        json(p) { let v = cache.get(p); if (v === undefined) { v = JSON.parse(fs.readFileSync(path.join(DATA, p), 'utf8')); cache.set(p, v); } return v; },
+        has: p => fs.existsSync(path.join(DATA, p)), bytes: p => new Uint8Array(fs.readFileSync(path.join(DATA, p))),
+    };
+    const loader = raw.json('minecraft/worldgen/noise_settings/overworld.json').surface_rule !== undefined ? Object.assign(legacyLoader(raw), {version: process.env.VERSION}) : raw;
+    const lootJson = p => { try { return raw.json(p); } catch { return null; } };
+    let key = '', scan = null;
+    return {
+        workers: [1],
+        async scan(q, progress = null) {
+            const k = q.seed + '|' + (q.dim ?? 'overworld');
+            if (k !== key) { key = k; scan = createLootScan({seed: String(q.seed), loader, lootJson, dim: q.dim ?? 'overworld'}); }
+            return scan.run({x: q.x, z: q.z, radius: q.radius, dungeons: !!q.dungeons, maxChunks: 6000}, p => progress?.(p));
+        },
+        terminate() {},
+    };
+}
+/** The container loot tables' catalog (demo/loot-catalog.js) on TOOLS_DIR/vanilla/data, as the page makes it from the jar. */
+let catalogP = null;
+export function nodeLootCatalog() {
+    return catalogP ??= (async () => {
+        const {createCatalog} = await import('../../demo/loot-catalog.js');
+        const DATA = toolsPath('vanilla/data'), names = [], cache = new Map();
+        const walk = d => { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else names.push('data/' + path.relative(DATA, p).split(path.sep).join('/')); } };
+        for (const d of ['loot_table', 'enchantment', 'tags/item', 'tags/enchantment']) if (fs.existsSync(path.join(DATA, 'minecraft', d))) walk(path.join(DATA, 'minecraft', d));
+        const json = p => { if (!cache.has(p)) { const f = path.join(DATA, p); cache.set(p, fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null); } return cache.get(p); };
+        return createCatalog(json, names);
+    })();
+}
+/** A ready ChainSearch for a seed (a number as text), on this process's worker. VERSION: the game version it says it is
+ *  (default 'node'; the loot step refuses 1.20). */
 export async function mySeedSearch(seed, onStatus = () => {}) {
-    const pool = await nodePool(), s = new ChainSearch(String(seed), 'node', onStatus);
-    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool});
+    const pool = await nodePool(), s = new ChainSearch(String(seed), process.env.VERSION ?? 'node', onStatus);
+    await s.ready({pool, Q, VBIOMES, spiralLength, spawn: async () => spawnOf(seed), findsPool: nodeFindsPool, lootPool: nodeLootPool, lootCatalog: nodeLootCatalog});
     return s;
 }
