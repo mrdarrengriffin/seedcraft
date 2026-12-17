@@ -59,3 +59,26 @@ test('the checker names mods and unknown types, and not mod loaders\' conditions
     assert.ok(!text.some((t: string) => t.includes('different game version')));
     assert.ok(checkPack(p, '26.4').some((i: {text: string}) => i.text.includes('different game version')));
 });
+
+test('the sample pack reads as a pack, checks clean for 26.3 and 26.4, and adds to the village tag', async () => {
+    // @ts-ignore: a plain ES module of the engine
+    const {samplePackFiles, SAMPLE_PACK_NAME} = await import('../demo/sample-pack.js');
+    const p = await readPack(samplePackFiles(), SAMPLE_PACK_NAME);
+    assert.equal(p.name, SAMPLE_PACK_NAME);
+    for (const v of ['26.3', '26.4']) assert.deepEqual(checkPack(p, v), []);
+    const tag = 'data/minecraft/tags/worldgen/biome/has_structure/village_plains.json';
+    const merged = mergePacks(new Map([[tag, j({values: ['minecraft:plains']})]]), [p], '26.3');
+    assert.deepEqual(parse(merged.get(tag)).values, ['minecraft:plains', 'seedcraft_sample:blossom_meadow']);
+    assert.ok(merged.has('data/seedcraft_sample/worldgen/biome/blossom_meadow.json'));
+});
+
+test('26.4 refuses a dimension whose biomes overlap in every climate parameter; touching edges are fine', async () => {
+    const all = [-1, 1], e = (biome: string, p: object) => ({biome, parameters: {temperature: all, humidity: all, continentalness: all, erosion: all, weirdness: all, depth: 0, offset: 0, ...p}});
+    const dim = (biomes: object[]) => pack({pack: {min_format: 121, max_format: 129}}, {'data/minecraft/dimension/overworld.json': {type: 'minecraft:overworld',
+        generator: {type: 'minecraft:noise', settings: 'minecraft:overworld', biome_source: {type: 'minecraft:multi_noise', biomes}}}});
+    const bad = await dim([e('minecraft:plains', {}), e('minecraft:desert', {erosion: [-1, -0.5]})]);
+    assert.ok(checkPack(bad, '26.4').some((i: {level: string, text: string}) => i.level === 'error' && i.text.includes('26.4 refuses')));
+    assert.deepEqual(checkPack(bad, '26.3'), []);
+    const ok = await dim([e('minecraft:plains', {erosion: [-0.5, 1]}), e('minecraft:desert', {erosion: [-1, -0.5]})]);
+    assert.deepEqual(checkPack(ok, '26.4'), []);
+});

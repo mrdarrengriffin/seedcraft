@@ -77,6 +77,19 @@ export function mergePacks(base, packs, version) {
     return out;
 }
 
+/** The first two entries of a multi_noise biome list, for different biomes and the same offset, whose climate ranges overlap
+ *  in every parameter ([i, j]), or null: what 26.4's Climate.ParameterList refuses. A range overlaps another when they're
+ *  equal or share more than an edge (after the game's rounding to 1/10000). */
+export function overlapIn(list) {
+    const q = v => Math.trunc(Math.fround(Math.fround(v) * 10000));
+    const r = p => (Array.isArray(p) ? p : [p, p]).map(q), P = ['temperature', 'humidity', 'continentalness', 'erosion', 'depth', 'weirdness'];
+    const pts = list.map(e => ({b: String(e?.biome), off: q(e?.parameters?.offset ?? 0), rs: P.map(k => r(e?.parameters?.[k] ?? 0))}));
+    const over = ([a, b], [c, d]) => (a === c && b === d) || Math.max(a, c) < Math.min(b, d);
+    for (let i = 0; i < pts.length; i++) for (let k = i + 1; k < pts.length; k++)
+        if (pts[i].b !== pts[k].b && pts[i].off === pts[k].off && pts[i].rs.every((x, t) => over(x, pts[k].rs[t]))) return [i, k];
+    return null;
+}
+
 // ---- what the port can generate
 const CARVERS = new Set(['cave', 'nether_cave', 'canyon']);
 const unNs = t => String(t).replace(/^minecraft:/, '');
@@ -95,6 +108,11 @@ export function checkPack(pack, version) {
         if (!j) { add('warn', `A file can't be read: ${n}`); continue; }
         if (j['fabric:load_conditions'] || j['neoforge:conditions'] || j['forge:conditions']) add('info', 'Has settings for mod loaders, which the game itself ignores (so does Seedcraft).');
         const kind = m?.[1];
+        // 26.4 refuses a dimension whose biome list has two biomes over the same climate (Climate.ParameterList validate)
+        if (!kind && version === '26.4' && Array.isArray(j.generator?.biome_source?.biomes)) {
+            const o = overlapIn(j.generator.biome_source.biomes);
+            if (o) add('error', `Its ${n.split('/').at(-1).replace(/\.json$/, '')} dimension lists two biomes for the same climate (entries ${o[0]} and ${o[1]}), which 26.4 refuses to load.`);
+        }
         if (kind === 'configured_feature' || kind === 'feature') { const t = unNs(j.type ?? ''); if (t && !SUPPORTED_FEATURE_TYPES.has(t) && !NON_WORLDGEN_FEATURE_TYPES.has(t)) note('feature', j.type); }
         if (kind === 'structure' && j.type && !(unNs(j.type) in STRUCTURE_TYPES)) note('structure', j.type);
         if (kind === 'configured_carver' || kind === 'carver') { if (j.type && !CARVERS.has(unNs(j.type))) note('carver', j.type); }
