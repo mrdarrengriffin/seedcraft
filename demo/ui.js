@@ -80,6 +80,8 @@ const bar = document.querySelector('.site-bar');
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
+    <div data-tip="The 2D map shows how high the ground is, at any zoom: worked out from the heights the map already has, nothing generated again">${select('heightMap', 'Height map', '<option value="">Off</option><option value="shade">Shaded relief</option><option value="contours">Contour lines</option><option value="elevation">Elevation colours</option>')}</div>
+    <p class="note" id="heightNote" aria-live="polite" hidden></p>
     <div class="checks">${check('auto3d', 'Automatic 3D', 'Zooming in close turns the map into the 3D view. Off: the map stays 2D however far you zoom in (the 3D button still opens 3D)')}${check('layerStructs', 'Structure icons')}${check('layerLabels', 'Structure labels')}${check('layerOutlines', 'Structure outlines', 'The outline of each structure and its pieces when zoomed in')}${check('layerSpawn', 'World spawn', 'Where new players appear: the seed\'s world spawn, worked out as the server does (Overworld)')}${check('layerGrid', 'Coordinate grid')}${check('layerSlime', 'Slime chunks', 'The chunks where slimes spawn below y 40 (Overworld)')}${check('layerChunks', 'Chunk borders', 'A line every 16 blocks where chunks meet, and a stronger one every 512 where region files meet, with their coordinates. In 3D and fly, every chunk nearby as a faint glass box from the bottom of the world to the top, with the chunk you\'re in in yellow. The readout shows the chunk under the cursor')}${check('layerMini', 'Minimap', 'The whole world in the corner, with your view marked. Tap it to go there')}${check('clouds', 'Clouds', 'The game\'s cloud layer in 3D and fly views')}</div>
     <a class="btn wide" id="findSeeds" href="/seed-finder/" data-tip="The seed finder, set up for this version and dimension">Find seeds like this…</a>`, true)}
   ${section('structs', 'Structures', `<div id="finderStructs" class="finder"></div>`)}
@@ -600,6 +602,20 @@ function applyLayers() {
 }
 for (const el of [layerStructs, layerLabels, layerOutlines, layerGrid, layerMini, layerSlime, layerChunks]) el.addEventListener('change', applyLayers);
 applyLayers();
+// the height map (#139): the link keeps it (&height=, main.js); the note says what the colours or lines mean at this zoom
+const HEIGHT_NOTES = {
+    shade: () => 'Hills lit from the north-west: slopes facing it are lighter, those facing away darker.',
+    contours: s => `A line every ${s} blocks of height, a stronger one every ${s * 4}.`,
+    elevation: (s, dim) => `Colours by height alone, in steps of ${s / 2} blocks: ` + (dim === 'nether' ? 'the floor under the cut, lava orange at the lava sea, then dark red to pale tan higher up.'
+        : dim === 'end' ? 'the islands’ low edges purple, their tops pale yellow.' : 'blue under the sea, then green, tan, brown and white up the hills.'),
+};
+$('heightMap').addEventListener('change', () => app()?.setHeightMode($('heightMap').value));
+function syncHeight(a) {
+    const m = a.heightMode ?? '';
+    if (document.activeElement !== $('heightMap') && $('heightMap').value !== m) $('heightMap').value = m;
+    const txt = m ? HEIGHT_NOTES[m](a.contourStep, a.dimension) : '';
+    if ($('heightNote').textContent !== txt) { $('heightNote').textContent = txt; $('heightNote').hidden = !txt; }
+}
 $('f3on').addEventListener('change', () => { $('f3').hidden = !$('f3on').checked; });
 // ---- Find seeds like this…: the seed finder (/seed-finder/) set up for this version, dimension and world type -------------
 const findSeeds = $('findSeeds');
@@ -710,6 +726,7 @@ function tick(now) {
         if (xrayCombo && (a.blockNames?.().length ?? 0) !== (xrayOpts?.n ?? 0)) xrayCombo.refresh();   // the game data arrived: the chips' names
         if (xrayCombo && $('xray').value === 'custom' && a.blockNames?.().length) warmXrayIcons();   // (only once the Filter is chosen)
         if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
+        syncHeight(a);
         if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
             if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
