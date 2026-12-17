@@ -352,7 +352,8 @@ const STEPS: Step[] = [
       .map(({s, n}) => `<b>${esc(stackLabel({...s, count: n}))}</b>`).join(' · ');
     return `<div class="inv" style="--cols:${cols}">${slots.map(s => slotHtml(s, q)).join('')}</div><p class="items">${lines || 'Empty.'}</p>`;
   }
-  // how the game's chunk order can change this container (loot-scan.js decorates each chunk both ways)
+  // how the game's chunk order can change this container (loot-scan.js decorates each chunk both ways, and with a neighbour first
+  // where one can change it)
   const ORDER_NOTE: Record<string, string> = {
     seed: 'The game builds chunks in whatever order its threads get to them. If the chunks next to this one are built first, this chest gets other loot:',
     alone: 'Only there if the game builds this chunk before the ones next to it (it builds chunks in whatever order its threads get to them).',
