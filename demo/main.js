@@ -16,6 +16,7 @@ import {canonicalSeed, parseSeed} from './seed.js';
 import {track, trackOnce, secondsBucket} from './track.js';
 import {overworldTable} from './vanilla/biomes.js';
 import {slimeChecker} from './slime.js';
+import {XrayMap, parseSlice, sliceLink, SLICE_DEFAULT, SLICE_WAIT} from './xray-map.js';
 import {mapPixelsWith, MAP_SEA} from './map-pixels.js';
 import {heightPixels, HEIGHT_MODES, contourStep} from './height-map.js';
 
@@ -107,8 +108,8 @@ const xrayOf = (mode, blocks) => {
 const XRAY_ALLOWED = xrayAllowedOn(document);
 if (!XRAY_ALLOWED) {
     lockXray();
-    if (['xray', 'xrayblocks'].some(k => params.has(k))) {
-        for (const k of ['xray', 'xrayblocks']) params.delete(k);
+    if (['xray', 'xrayblocks', 'xrayy'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks', 'xrayy']) params.delete(k);
         try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
     }
 }
@@ -119,7 +120,15 @@ if (params.has('xrayghost')) {   // (the opacity was a setting once: older links
     params.delete('xrayghost');
     try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
 }
-const xrayRun = {t0: 0, total: 0, ms: 0};   // the last switch: when, how many chunks, how long until every one was remeshed
+const xrayRun = {t0: 0, total: 0, ms: 0};
+// x-ray on the 2D map (xray-map.js): with x-ray on, the map zoomed in shows the chunks cut at these heights (&xrayy=y0..y1),
+// seen from above. Made by the workers from the final chunks ('slice' jobs), nearest the middle first, within SLICE_R blocks.
+let xraySlice = parseSlice(params.get('xrayy'), DIMENSION);
+const xrayMap = new XrayMap(), pendingSlice = new Set();
+const SLICE_ZOOM = 0.25, SLICE_R = Number(params.get('slicer')) || 640;   // (CSS px a block; blocks from the middle; #slicer=N: tests)
+const sliceKey = () => xray ? `${xray.key}|${mapEpoch}|${netherCut}` : '';   // (not the heights: the columns serve any slice)
+/** Whether the map shows the x-ray slice: x-ray on (never on a live server's world), the exact world with its block assets. */
+const sliceOn = () => !!xray && XRAY_ALLOWED && exact && !!assets;   // the last switch: when, how many chunks, how long until every one was remeshed
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -1057,6 +1066,7 @@ function clearAll(keepMap = false) {
         mapEpoch++;
         // map tiles of the previous data stay drawable (under the new ones) until the replacements cover the view: no black flash
         staleMap.forEach(b => b.close()); staleMap = new Map(mapTiles); mapTiles.clear(); mapInfo.clear(); exactStarts.clear(); pendingStarts.clear(); pendingMap.clear();
+        xrayMap.clear(); pendingSlice.clear();
     }
     // the conductor's records stay when only the block assets arrived over the same world generator data (keepMap)
     edgeStore.clear(); if (!keepMap) { conductor.reset(); conductorGen++; } idbPrefix = null; idbKnown = null;
@@ -1180,7 +1190,11 @@ function schedule(c, W, H) {
     // its chunks, not map detail and structure icons nobody will look at)
     const holding = mode === '2d' && enterAskedAt > 0 && (lodOn() || (!assets && useConductor() && opts.exact));
     const jobs = [], mapOn = fade < 1 && !fly && (!holding || mapBlank);
-    mapView = mapOn && !holding && mode === '2d'; manageMapPool(mapView);
+    // the x-ray slice covers the view (drawMap): none of the map's own tiles for it, no far view for a 3D hand-off and no extra
+    // map-only workers, so every worker makes the slice's chunks (the minimap still gets its tiles)
+    const slicing = mapOn && !holding && mode === '2d' && sliceOn() && zoomOf(H) >= SLICE_ZOOM;
+    mapView = mapOn && !holding && mode === '2d' && !slicing; manageMapPool(mapView);
+    if (!slicing) conductor.maxRecs = CONDUCTOR_RECS;
     if (mapOn || (mapLayers.minimap && !holding)) {   // the 2D map's tiles; in 3D and fly only the minimap's
         // the view's level, after two coarser ones (16× and 4× the blocks per pixel): a tile costs the same at any level, so
         // one round of the workers covers the whole view in a few coarse tiles while the detailed ones fill in on top of them
@@ -1203,10 +1217,10 @@ function schedule(c, W, H) {
                     trimMapTiles(); }});
         } };
         // holding (the map is only the backdrop of "Loading 3D"): the coarse levels only, a few tiles
-        if (mapOn) (holding ? levels.slice(0, -1) : levels).forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
+        if (mapOn && !slicing) (holding ? levels.slice(0, -1) : levels).forEach((bpp, i) => want(bpp, visibleMapTiles(W, H, bpp), -1e7 * (levels.length - i)));
         // after the view: the view's level ahead of a pan (where the view will be in ~0.6 s at the pan's speed), so tiles a pan
         // brings in are mostly made before they show
-        if (mapOn && !holding) {
+        if (mapOn && !holding && !slicing) {
             const now = performance.now(), dt = now - pan.t;
             if (dt > 0 && dt < 400) { const k = Math.min(1, dt / 120); pan.vx += ((cam.x - pan.x) / dt - pan.vx) * k; pan.vz += ((cam.z - pan.z) / dt - pan.vz) * k; }
             else pan.vx = pan.vz = 0;
@@ -1218,8 +1232,8 @@ function schedule(c, W, H) {
         if (mapLayers.minimap) { const f = miniFrame(W, H); want(f.bpp, miniTiles(f), -1.6e7); }
         // then, when nothing else is left to do: every coarser level over the view (a tile or two each), so a zoom-out of any
         // depth finds a map already made, and a thin margin around the view at 4x, for panning
-        if (mapOn && !holding) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
-        if (mapOn && !holding) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
+        if (mapOn && !holding && !slicing) for (let b = fine * 64; b <= MAX_BPP; b *= 4) want(b, visibleMapTiles(W, H, b), 1e9);
+        if (mapOn && !holding && !slicing) want(levels[levels.length - 2] ?? fine, visibleMapTiles(W, H, levels[levels.length - 2] ?? fine, 1.25), 1e9);
         // tiles sent to the workers that have left the view (a pan, a zoom) are called off: nothing offscreen holds up what's on it
         for (const [key, r] of mapSent) if (!wanted.has(key)) { r.pool.cancel(r); mapSent.delete(key); }
         for (const keys of saved.values()) readSavedTiles(prefix, keys);   // a level at a time, the coarsest (fewest tiles) first
@@ -1241,9 +1255,12 @@ function schedule(c, W, H) {
         }
     }
     // finder.js (structures, /locate, biomes): its worker jobs join the ranked list ({pri, key, set, msg, done} like the ones above)
-    if (exact && !holding) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
-    nearTilesReady = !lodOn(); desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so
-    if (lodOn()) {   // far terrain: the voxel LOD (lod-view.js)
+    // (not while the x-ray slice is still being made: its searches hold a worker for seconds each; the icons come after)
+    // (from before the block assets are in, when the slice will be made: a search started then would still hold its worker)
+    const sliceSoon = mapOn && !holding && mode === '2d' && !!xray && XRAY_ALLOWED && zoomOf(H) >= SLICE_ZOOM;
+    if (exact && !holding && !(sliceSoon && (!slicing || (stats.slice?.left ?? 1) > 0))) globalThis.__finder?.jobs(jobs, {cam, fly, epoch, mapOn: fade < 1 && !fly, zc: zoomOf(H), W, H});
+    nearTilesReady = !lodOn() || slicing; desiredTileCount = 0;   // with the far view: ready only once its picks for this camera say so (slicing: no far view, no workers kept for it)
+    if (lodOn() && !slicing) {   // far terrain: the voxel LOD (lod-view.js)
         if (cam.dist < exitDist() * 1.25 || fly) {
             const t0 = performance.now();
             lod.schedule(jobs, {...lodPick(c, H), low: underground});   // in a cave the far view isn't drawn: its jobs wait for the chunks'
@@ -1272,7 +1289,8 @@ function schedule(c, W, H) {
     desiredChunkKeys = []; nearExact = {have: 0, want: 0};
     const conducting = useConductor(), targets = [], targetSeen = new Set();
     // zooming in on the 2D map: the 3D view's chunks around the target are made (and meshed) ahead of the hand-off
-    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (opts.auto3d || ask3d);
+    // (not while the map shows the x-ray slice: its chunks go through the store instead, and the 3D view's would trim them away)
+    const pregen = conducting && mode === '2d' && !fly && cam.dist < PREGEN_DIST && (opts.auto3d || ask3d) && !(sliceOn() && zoomOf(H) >= SLICE_ZOOM);
     // the records (proto chunks, decorations) need only the world generator's data with every structure template; the final
     // chunks (the renderer's block ids) wait for the block assets
     const early = conducting && !assets && (genPack?.templates ?? 0) >= 2;
@@ -1404,6 +1422,40 @@ function schedule(c, W, H) {
         for (const [cx, cz, d] of svm.mapWants(DIMENSION, cam.x - R, cam.z - R, cam.x + R, cam.z + R, 160))
             if (svm.state(DIMENSION, cx, cz) === svm.SAVED && !svm.full(DIMENSION, cx, cz)) wantSaved(jobs, svm, cx, cz, -1e6 + d, false);
     }
+    // x-ray on the 2D map: the chunks in view cut at the slice's heights (xray-map.js), zoomed in far enough
+    stats.slice = null;
+    if (sliceOn() && mapOn && !holding && mode === '2d') {
+        xrayMap.setKey(sliceKey(), xray.mode === 'caves');
+        const zc = zoomOf(H), R = Math.min(SLICE_R, Math.hypot(W, H) / 2 / zc);
+        if (zc >= SLICE_ZOOM) {
+            const list = xrayMap.wants(cam.x, cam.z, R, 2500, pendingSlice);
+            // the final chunks: through the page's proto-chunk store (conductor.js), as the 3D view makes them: every proto chunk
+            // and decoration once, on whichever worker is free, nearest the middle first; then a 'slice' job on the worker that
+            // finished the chunk (it still has it). Chunks saved by an earlier visit are read back by the 'slice' job itself.
+            // (a centre-out circle keeps ~3 rows of records along its edge: ~1,000 for a big view, 200 MB, so only with the memory
+            // for it; else each chunk is made on its region's worker, as before)
+            const cond = useConductor() && !!assets && SLICE_RECS > 0;
+            if (cond) conductor.maxRecs = SLICE_RECS;
+            for (const [cx, cz, d] of list) {
+                const key = cx + ',' + cz, e = cond ? edgeStore.get(key) : null;
+                if (e) wantSlice(jobs, cx, cz, -1e6 + d, e.worker);
+                else if (cond && !idbHas(key) && conductor.owns(key)) targets.push({cx, cz, pri: d, key});
+                else wantSlice(jobs, cx, cz, -1e6 + d);
+            }
+            if (cond && targets.length) {
+                conductor.allowFinal = true; conductor.nearKeys = null;
+                // the jigsaw starts every proto chunk of the circle will read, asked for up front (nearest first), so idle
+                // workers make them ahead of the proto chunks instead of one block at a time at the front
+                jstartsSync();
+                if ((genPack?.templates ?? 0) >= 2) for (const t of targets) jstartsReady(t.cx, t.cz);
+                conductor.want(targets, k => edgeStore.has(k) || xrayMap.cols.has(k));
+                conductor.trim(Math.floor(cam.x / 16), Math.floor(cam.z / 16), Math.ceil(R / 16) + 6);
+                if (conductor.recs.size > conductor.maxRecs / 2) conductor.trimUnneeded();   // (the circle's outside edge)
+            } else if (cond && conductor.recs.size) { conductor.want([], () => false); conductor.trimUnneeded(); }   // all cut: the records go
+            stats.slice = {want: list.total, left: list.missing, cut: R < Math.hypot(W, H) / 2 / zc};
+        } else stats.slice = {want: 0, left: 0, zoomIn: true};
+        xrayMap.trim(cam.x, cam.z); xrayMap.trimCols(cam.x, cam.z, R);
+    }
     if (!targets.length) conductor.want([], () => false);   // nothing wanted: no new conductor jobs (its records stay until trimmed)
     // waiting to open the 3D view: map tiles still queued in the workers are called off (they'd hold up the conductor's jobs)
     if (holding && !mapBlank && targets.length) for (const [key, r] of mapSent) { r.pool.cancel(r); mapSent.delete(key); pendingMap.delete(key); }
@@ -1424,7 +1476,8 @@ function cancelStale() {
     }
 }
 // exact with features: the shared proto-chunk store and its jobs (conductor.js), on any free worker
-const conductor = new Conductor({maxRecs: phoneLike ? 300 : 480});   // ~200 KB each; a view keeps ~260 once made
+const CONDUCTOR_RECS = phoneLike ? 300 : 480, SLICE_RECS = !phoneLike && !params.has('slicegen') && (navigator.deviceMemory ?? 4) >= 8 ? 1200 : 0;   // (#slicegen: the old way, for comparisons)
+const conductor = new Conductor({maxRecs: CONDUCTOR_RECS});   // ~200 KB each; a view keeps ~260 once made (the x-ray map: up to SLICE_RECS)
 // #fixedorder: decorations in a fixed order for the view (conductor.js fixedOrder), so a link's blocks come out the same on
 // every load where neighbouring chunks' features overlap (tools/readme-shots.mjs: the README's lush cave)
 conductor.fixedOrder = params.has('fixedorder');
@@ -1531,6 +1584,22 @@ function wantGen(jobs, cx, cz, pri) {
 // regions share more of them on one worker — 2.25 instead of 4 proto chunks generated per final chunk)
 const REGION_SHIFT = FEATURES ? 3 : 2;
 function ownerOf(cx, cz) { return ((Math.imul(cx >> REGION_SHIFT, 73856093) ^ Math.imul(cz >> REGION_SHIFT, 19349663)) >>> 0) % pool.size; }
+/** A 'slice' job (x-ray on the 2D map): a worker makes the final chunk (or reads it back) and sends its columns (any height
+ *  cuts from them). Only on the worker owning the chunk's region (strict), like 'gen' jobs: neighbours share their proto
+ *  chunks and decorations there (sent to any idle worker instead, each would make the 5 x 5 chunks round it on its own). */
+function wantSlice(jobs, cx, cz, pri, worker = -1) {
+    const k = xrayMap.key, key = k + '|' + cx + ',' + cz, ck = cx + ',' + cz;
+    if (pendingSlice.has(key)) return;
+    const fin = worker >= 0, owner = fin ? worker : ownerOf(cx, cz);   // fin: the conductor finished it on that worker
+    jobs.push({pri, key, set: pendingSlice, prefer: () => owner, strict: true, msg: {type: 'slice', cx, cz, xray, prefer: owner, fin},
+        done: d => {
+            pendingSlice.delete(key); if (d.made) savedNow(cx, cz); xrayMap.put(k, cx, cz, d.cols);
+            stats.sliceMs = (stats.sliceMs ?? 0) + (d.genMs ?? 0); stats.slices = (stats.slices ?? 0) + 1;
+            // its edge strips aren't kept for the map (~50 KB a chunk); the conductor forgets it finished it, so a 3D view
+            // later reads it back from IndexedDB ('gen') instead of waiting on a chunk the store thinks it has
+            if (fin && mode === '2d' && d.cols) { edgeStore.delete(ck); conductor.finalised.delete(ck); }
+        }});
+}
 function storeEdges(dd) {
     if (!dd.edges) return;
     const sv = savedOn();
@@ -1766,6 +1835,19 @@ function drawMap(W, H, dpr) {
     // the visitor's save: its decoded chunks' top blocks over the generated map (save-blocks.js)
     const sv = savedOn();
     if (sv) { const R = Math.hypot(W, H) / 2 / zc; sv.drawMap(ctx, DIMENSION, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R); }
+    // x-ray (xray-map.js): the slice instead of the map, point-sampled like the tiles; chunks not cut yet a plain placeholder
+    // (opaque: the biome map never shows through, even for a frame while a pan brings new chunks in)
+    const sliceShown = sliceOn() && !!xrayMap.key && zc >= SLICE_ZOOM;
+    if (sliceShown) {
+        mapWant = mapHave = fallback = 0;   // (the map's own tiles aren't made under the slice: no "Map %" for them)
+        firstMapDrawn();
+        const R = Math.hypot(W, H) / 2 / zc + span, a = ctx.globalAlpha;
+        xrayMap.setSlice(xraySlice[0], xraySlice[1]);
+        stats.sliceQueue = xrayMap.render(cam.x, cam.z, 6);   // (re-cut for new heights: a few ms a frame, nearest first)
+        ctx.globalAlpha = 1; ctx.fillStyle = `rgb(${SLICE_WAIT})`; ctx.fillRect(-R, -R, 2 * R, 2 * R);
+        xrayMap.draw(ctx, cam.x, cam.z, cam.x - R, cam.z - R, cam.x + R, cam.z + R, !!stats.slice && !stats.slice.left && !stats.sliceQueue);
+        ctx.globalAlpha = a;
+    }
     stats.mapFallback = fallback; stats.bpp = bpp; stats.mapHave = mapHave; stats.mapWant = mapWant;
     if (mapWant && mapHave + fallback === mapWant && (genPack || bootMap)) { if (!stats.mapCovered) { stats.mapCovered = true; mark('mapcovered'); } firstMapDrawn(); }
     ctx.globalAlpha = 1;
@@ -2924,6 +3006,7 @@ function switchDim(to) {
     trackOnce('Explorer dimension', {dimension: to});
     const from = DIMENSION, p = fly ?? cam, px = Math.round(p.x), pz = Math.round(p.z), [x, z] = convertXZ(px, pz, from, to);
     DIMENSION = to; DIM = DIMENSION_INFO[to];
+    xraySlice = [...SLICE_DEFAULT[to]];
     if (fly) { fly.x = x; fly.z = z; fly.y = to === 'nether' ? Math.min(fly.y, netherCut - 4) : fly.y; }
     cam.x = x; cam.z = z; flight = null; ground = to === 'overworld' ? 70 : 64;
     exactSets = worldJson ? setsOf(worldJson) : [];
@@ -2932,6 +3015,7 @@ function switchDim(to) {
         const q = new URLSearchParams(location.hash.slice(1));
         q.set('x', x); q.set('z', z); q.delete('fly');
         if (to === 'overworld') q.delete('dim'); else q.set('dim', to);
+        if (q.has('xrayy')) q.set('xrayy', sliceLink(xraySlice));
         history.replaceState(null, '', '#' + q);
     } catch { /* sandbox */ }
     syncDimUI();
@@ -3174,10 +3258,33 @@ globalThis.__app = {
             const p = new URLSearchParams(location.hash.slice(1));
             if (next) p.set('xray', next.mode); else p.delete('xray');
             if (next?.mode === 'custom') p.set('xrayblocks', next.blocks.join(',')); else p.delete('xrayblocks');
+            if (next) p.set('xrayy', sliceLink(xraySlice)); else p.delete('xrayy');
             history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
         } catch { /* sandbox */ }
+        if (!next) { xrayMap.clear(); pendingSlice.clear(); }
         lastSchedule = -1e9;   // schedule the remeshes now, not at the next tick
         return xray;
+    },
+    /** X-ray on the 2D map (xray-map.js): the slice's heights [y0, y1], world Y. The map is cut again from the columns it has
+     *  (no new jobs: a drag of the slider re-colours it as it goes). live (dragging): the link is left until the drag ends. */
+    get xraySlice() { return [...xraySlice]; },
+    setXraySlice(y0, y1 = y0, live = false) {
+        if (!XRAY_ALLOWED) return null;   // (a live server's world)
+        const next = parseSlice(`${y0}..${y1}`, DIMENSION);
+        if (next[0] !== xraySlice[0] || next[1] !== xraySlice[1]) xraySlice = next;
+        else if (live) return [...xraySlice];
+        if (!live) try {
+            const p = new URLSearchParams(location.hash.slice(1));
+            if (xray) p.set('xrayy', sliceLink(xraySlice));
+            history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ','));
+        } catch { /* sandbox */ }
+        return [...xraySlice];
+    },
+    /** The x-ray map's progress: {on, want, left, zoomIn, cut, needData} (want/left: chunks in reach of the middle). */
+    get sliceProgress() {
+        const s = stats.slice;
+        return {on: !!xray && XRAY_ALLOWED && mode === '2d' && !fly, needData: !!xray && !sliceOn(), want: s?.want ?? 0, left: s?.left ?? 0, zoomIn: !!s?.zoomIn, cut: !!s?.cut,
+            recut: stats.sliceQueue ?? 0, kb: Math.round(xrayMap.bytes / 1024), chunks: xrayMap.chunks, jobs: stats.slices ?? 0, jobMs: Math.round(stats.sliceMs ?? 0)};
     },
     /** The 2D map's height layer (#139): '' (off), 'shade', 'contours' or 'elevation'; kept in the link (&height=). */
     get heightMode() { return heightMode; },
@@ -3570,7 +3677,7 @@ function holes() {
     return {holes: n, pixels: W * H, mask};
 }
 const lodDiff = () => drawTwice(() => { lod.faceCull = false; lod.plainWide = false; }, () => { lod.faceCull = true; lod.plainWide = true; });
-globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
+globalThis.__demo = {caveDiff, lodDiff, cullDiff, holes, get xrayMap() { return xrayMap; }, get jstarts() { return {done: jstarts.done.size, asked: jstarts.asked.size, want: jstarts.want.size}; },get mapTileCount() { return mapTiles.size; }, get genPack() { return genPack; }, get mapPacked() { return mapPacked.size; }, get mapWorkers() { return mapPool?.workers.length ?? 0; }, get cam() { return cam; }, get lastCam() { return lastCam; }, get assets() { return assets; }, conductor, get edges() { return edgeStore.size; }, get idb() { return idbKnown ? idbKnown.size : 'loading'; }, gpuMs, get pool() { return pool; }, get exact() { return exact; }, get stats() { return stats; }, get chunks() { return chunks; },
     get desired() { return desiredChunkKeys; }, get uploadsQueued() { return uploads.length; }, get tiles() { return {have: tiles.size, want: desiredTileCount}; }, get gpuBytes() { return gpuBytes + lod.bytes; }, get lod() { return lodOn() ? lod.stats() : null; }, get lodView() { return lod; },
     exactInfo: (x, z) => exactInfo(x, z), get camLift() { return camLift; }, get rockProbe() { return rockProbe; },
     /** Test hook: the block states of column x, z (y0..y1) as this page's workers generate them (exact or approximate). */

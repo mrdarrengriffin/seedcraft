@@ -14,6 +14,7 @@ import {chunkNBT, chunkSections, chunkStatus} from './schematic.js';
 import {STATES} from './vanilla/surface.js';
 import {seed32} from './seed.js';
 import {lodJob, lodPrefetch} from './lod-voxel.js';
+import {renderSlice} from './xray-map.js';
 
 export const CHUNK = 16, MINY = -64, HEIGHT = 384, SEA = 63;   // Minecraft 1.18+: Y -64 .. 319
 export const DEEP_OCEAN = 0, OCEAN = 1, BEACH = 2, PLAINS = 3, FOREST = 4, DESERT = 5, SNOWY_PLAINS = 6,
@@ -33,7 +34,7 @@ export function setAssets(payload) {
     A = payload; S = A.terrain; SF = A.stateFlags; QC = A.quadCull; QI = A.quadInfo; QS = A.stateQuadStart; QN = A.stateQuadCount; EM = A.stateEmit; QA = A.quadAO;
     QD = A.quadDir; SFL = A.stateFluid; SAM = A.stateAmount; FQ0 = A.fluidQ0; QE = A.quadCodes;
     SS0 = A.stateSlot0; SSN = A.stateSlotN; SO0 = A.slotOpt0; SON = A.slotOptN; ST = A.slotTotal; OQ0 = A.optQ0; OQN = A.optQN; OW = A.optW; SOFF = A.stateOffset;
-    setStructureAssets(payload); volCache.clear(); xrayMasks.clear();
+    setStructureAssets(payload); volCache.clear(); xrayMasks.clear(); sliceOre = null;
 }
 export const assetsLoaded = () => !!A;
 
@@ -81,6 +82,66 @@ function xrayMask(x) {
     if (x.mode !== 'caves') { m.flags = SF.slice(); for (let s = 1; s < N; s++) if (m.mask[s] === 1) m.flags[s] = 0; }
     xrayMasks.set(x.key, m);
     return m;
+}
+// ---- x-ray on the 2D map (#134): a final chunk's columns for the height slice (xray-map.js renders them) ---------------------
+// Each column as runs of cells, top down, each run one palette entry: open (air; caves mode: water too, kind 3), a block the
+// x-ray mode shows (kind 1) or one it leaves out (kind 2), with its colour; and the column's top full block (air under it is
+// cave air, over it the open sky). None of it depends on the slice's heights: the page cuts any slice from it at once, so
+// dragging the height slider needs no new jobs (xray-map.js renderSlice).
+// Ores get colours of their own: their textures' average is mostly the rock round the specks.
+const SLICE_ORES = [[/diamond/, [92, 232, 240]], [/emerald/, [40, 220, 100]], [/gold/, [250, 214, 60]], [/iron/, [226, 172, 140]],
+    [/copper/, [232, 124, 76]], [/lapis/, [64, 104, 232]], [/redstone/, [240, 44, 44]], [/coal/, [112, 112, 120]], [/quartz/, [240, 236, 226]],
+    [/ancient_debris/, [176, 116, 96]], [/amethyst/, [180, 124, 240]]];
+let sliceOre = null;
+function sliceColour(s, biome) {
+    if (!sliceOre) {
+        const per = A.blockNames.map(full => { const n = full.replace(/^minecraft:/, ''); return XRAY_ORES.test(n) ? SLICE_ORES.find(([re]) => re.test(n))?.[1] ?? null : null; });
+        sliceOre = Array.from({length: A.keys.length}, (_, t) => per[A.stateBlock[t]]);
+    }
+    return sliceOre[s] ?? colorOf(s, biome);
+}
+/** A chunk's slice columns (ids: renderer states, L layers from MINY; colBiome: page biome ids) for x-ray mode x
+ *  ({mode, blocks, key}): {pal: Uint8Array (r, g, b, kind) per entry (0: air), top: Int16Array(256), off: each column's first
+ *  run (257), runs: per run, top down, (top y − base) << pb | palette entry, pb, base}. null without x-ray, or once it's locked
+ *  (a live server). */
+export function sliceColumns(ids, L, colBiome, x) {
+    if (xrayLocked || !x || !A?.stateTopColor) return null;
+    const M = xrayMask(x).mask, caves = x.mode === 'caves', T = A.stateTopTint;
+    const palIx = new Map(), pal = [0, 0, 0, 0], top = new Int16Array(256), off = new Uint32Array(257);
+    let runs = new Int16Array(4096), n = 0;
+    const entry = (s, b) => {
+        const key = T[s] ? s * 256 + b : s;
+        let p = palIx.get(key);
+        if (p === undefined) {
+            const kind = caves && M[s] === 1 ? 3 : M[s] === 0 ? 1 : 2, c = sliceColour(s, b);
+            palIx.set(key, p = pal.length >> 2); pal.push(c[0], c[1], c[2], kind);
+        }
+        return p;
+    };
+    for (let i = 0; i < 256; i++) {
+        let t = MINY - 1;
+        for (let l = L - 1; l >= 0; l--) if (SF[ids[l * 256 + i]] & 1) { t = l + MINY; break; }
+        top[i] = t; off[i] = n >> 1;
+        const b = colBiome[i];
+        let last = -1;
+        for (let l = L - 1; l >= 0; l--) {
+            const s = ids[l * 256 + i], p = s ? entry(s, b) : 0;
+            if (p === last) continue;
+            if (n + 2 > runs.length) { const r = new Int16Array(runs.length * 2); r.set(runs); runs = r; }
+            runs[n++] = l + MINY; runs[n++] = p; last = p;
+        }
+        if (last < 0) { if (n + 2 > runs.length) { const r = new Int16Array(runs.length * 2); r.set(runs); runs = r; } runs[n++] = MINY; runs[n++] = 0; }   // (an empty column: air)
+    }
+    off[256] = n >> 1;
+    // packed, one number a run: (y − MINY) << pb | palette entry (16 bits when the palette has at most 128 entries: most chunks)
+    const nr = n >> 1, pb = pal.length >> 2 <= 128 ? 7 : 16, packed = pb === 7 ? new Uint16Array(nr) : new Uint32Array(nr);
+    for (let j = 0; j < nr; j++) packed[j] = (runs[2 * j] - MINY) * (1 << pb) + runs[2 * j + 1];
+    return {pal: Uint8Array.from(pal), top, off: nr <= 65535 ? Uint16Array.from(off) : off, runs: packed, pb, base: MINY};
+}
+/** The slice's colours for one final chunk as 16 x 16 RGBA (tests; the page renders the columns itself). */
+export function sliceChunk(ids, L, colBiome, y0, y1, x) {
+    const d = sliceColumns(ids, L, colBiome, x);
+    return d && renderSlice(d, y0, y1, x.mode === 'caves');
 }
 /** A worker's world: the exact 26.3 / 26.4 generator (needs the game's worldgen data, packed by exact.js) or the approximate one. */
 /** Never a silent mix: when the exact generator was asked for and can't be built in this worker, the worker does NOT
@@ -1035,10 +1096,11 @@ async function runJob0(world, m) {
     const ownSaved = m.type === 'chunk' && world.exact && !!m.savedKey && await ensureSaved(world, m);
     // (neither kept here nor sent: never the generated chunk in its place; the page sends it again with its bytes)
     if (m.savedKey && !ownSaved) return {msg: {id: m.id, failed: true, cancelled: true}, transfer: []};
-    if (world.prefetch && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column')) {
+    if (m.type === 'slice' && (xrayLocked || !world.exact)) return {msg: {id: m.id, failed: true, error: xrayLocked ? 'x-ray is off on this page' : 'x-ray map: exact world only'}, transfer: []};
+    if (world.prefetch && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column' || m.type === 'slice')) {
         const keys = [[m.cx, m.cz]];
         if (m.type === 'chunk') NB_OFFSETS_W.forEach(([dx, dz], k) => { if (!m.nb?.[k]) keys.push([m.cx + dx, m.cz + dz]); });
-        if (!ownSaved) await world.prefetch(keys.slice(0, 1), m.type === 'chunk');   // a mesh / relight job's own chunk exists (its edges reached the main thread)
+        if (!ownSaved) await world.prefetch(keys.slice(0, 1), m.type === 'chunk' || !!m.fin);   // a mesh / relight job's own chunk exists (its edges reached the main thread); a slice's too once the conductor finished it
         if (keys.length > 1) await world.prefetch(keys.slice(1));
         need = !world.have(ownSaved ? keys.slice(1) : keys);
     }
@@ -1054,7 +1116,7 @@ async function runJob0(world, m) {
     if (m.type === 'find') return (await import('./finder-job.js')).findJob(world, m);   // the finder (finder.js): structures, /locate, biomes
     // (map jobs never wait for it: the 2D map comes first and needs none of it)
     if (m.type === 'terrain' && await world.hasFinal?.(m.cx, m.cz)) return {msg: {id: m.id, skip: true}, transfer: []};   // the final chunk is made: no preview needed
-    if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column' || LENT.has(m.type))) { const r = world.ready(); if (need) await r; }
+    if (world.ready && (m.type === 'gen' || m.type === 'chunk' || m.type === 'column' || m.type === 'slice' || LENT.has(m.type))) { const r = world.ready(); if (need) await r; }
     if (LENT.has(m.type)) return lentJob(world, m);   // never stale: lent records always go back
     await checkpoint(world);
     const t0 = performance.now();
@@ -1082,6 +1144,12 @@ async function runJob0(world, m) {
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, !!m.caves, null, m.xray ?? null), t2 = performance.now();
         return {msg: {id: m.id, opaque: r.opaque, groups: r.groups, conn: r.conn, water: r.water, ghost: r.ghost, solids: r.solids, ring: null, maxY: g.maxY, pal: g.pal ?? null, xk: m.xray?.key ?? '', genMs: t1 - t0, meshMs: t2 - t1},
             transfer: [r.opaque.buffer, r.groups.buffer, r.conn.buffer, r.water.buffer, ...(r.ghost ? [r.ghost.buffer] : [])]};
+    }
+    if (m.type === 'slice') {   // x-ray on the 2D map (#134): a final chunk (made here, or read back from IndexedDB) cut at y0..y1
+        const f = world.chunk(m.cx, m.cz); world.takeEdges();   // (its edges aren't wanted: the map keeps no chunks)
+        const cols = sliceColumns(f.ids, f.L, f.colBiome, m.xray);
+        if (!cols) return {msg: {id: m.id, failed: true, error: 'x-ray is off on this page'}, transfer: []};
+        return {msg: {id: m.id, cols, made: true, genMs: performance.now() - t0}, transfer: [cols.pal.buffer, cols.top.buffer, cols.off.buffer, cols.runs.buffer]};
     }
     if (m.type === 'gen') {   // exact, phase 1: make a chunk (cached in this worker) and report its edge strips
         const f = world.chunk(m.cx, m.cz), edges = world.takeEdges();

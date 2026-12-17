@@ -194,6 +194,21 @@ export class Conductor {
         }
         if (!this.finalised.has(k) && !this.isFinal?.(k)) this.lost.add(k);
     }
+    /** Drop the records no wanted chunk needs any more: one is needed while a target not yet finished lies within 2 chunks
+     *  of it (that target's final job lends its 3x3, and the decorations of that 3x3 lend theirs). For a view whose edge isn't
+     *  the render radius (main.js: the x-ray map's circle), the records along the outside of the edge would otherwise stay
+     *  until the record budget stalls everything. A dropped record that had received writes makes its chunk `lost`, as in trim. */
+    trimUnneeded() {
+        const open = new Set();
+        for (const t of this.targets) if (!this.finalised.has(t.key)) open.add(t.key);
+        for (const [k, v] of this.recs) {
+            if (!v.rec) continue;   // (lent or being made)
+            const [x, z] = k.split(',').map(Number);
+            let needed = false;
+            for (let dx = -2; dx <= 2 && !needed; dx++) for (let dz = -2; dz <= 2; dz++) if (open.has(K(x + dx, z + dz))) { needed = true; break; }
+            if (!needed) { this.forget(k); this.stats.dropped++; }
+        }
+    }
     /** Drop records farther than r chunks from (cx, cz) (not lent ones: they come back first), and what was kept about far chunks. */
     trim(cx, cz, r) {
         const far = (k, m) => { const [x, z] = k.split(',').map(Number); return Math.max(Math.abs(x - cx), Math.abs(z - cz)) > m; };
