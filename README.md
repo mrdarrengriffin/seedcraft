@@ -42,7 +42,7 @@ Everything is at **[seedcraft.app](https://seedcraft.app/)**. Every tool runs in
 | [Slime chunks](https://seedcraft.app/slime-chunks/) | Every slime chunk around you, and seeds with big clusters of them. |
 | [Spawn and strongholds](https://seedcraft.app/spawn/) | A seed's exact world spawn, all 128 strongholds, an eye of ender triangulator and the End gateways. |
 | [Speedrun seeds](https://seedcraft.app/speedrun/) | Practice seeds for speedruns, filtered for a fast start, with the route to the stronghold. |
-| [Seed cracker](https://seedcraft.app/seed-cracker/) | Enter structures you have seen in game and get the world seed back. |
+| [Seed cracker](https://seedcraft.app/seed-cracker/) | Enter structures, a dungeon or bedrock you have seen in game and get the world seed back. |
 | [Seed-aware loot](https://seedcraft.app/loot/) | The exact contents of the chests in a seed, enchanted golden apples and all. |
 | **Players** | |
 | [Player lookup](https://seedcraft.app/player/) | A player's UUID, skin and cape, and a `/give` command for their head. |
@@ -91,8 +91,9 @@ flowchart LR
 ## ✨ The Explorer
 
 Any seed, in any version from 1.20 to 26.4, from the 60-million-block world border down to single blocks: a biome map with
-every structure where the game puts it, a 3D view with x-ray (<kbd>X</kbd>) and chunk borders, and a fly camera (<kbd>F</kbd>)
-that goes into caves. Open your own world and it switches to that world's seed, version and world type. It works on phones (pinch, twist, two-finger tilt,
+every structure where the game puts it and a height map, a 3D view with x-ray (<kbd>X</kbd>) and chunk borders, and a fly camera (<kbd>F</kbd>)
+that goes into caves. On the map, x-ray cuts the world at any height and shows it from above: ores at diamond level, caves,
+lava lakes and buildings underground. Open your own world and it switches to that world's seed, version and world type. It works on phones (pinch, twist, two-finger tilt,
 an on-screen pad) and every view has its own link.
 
 <table>
@@ -118,7 +119,7 @@ an on-screen pad) and every view has its own link.
 | **Tilt** | Right-drag up and down | Slide two fingers up or down |
 | **Map · 3D · Fly** | <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>, or <kbd>F</kbd> to fly | Buttons at the bottom |
 | **Fly** | Mouse looks, <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Space</kbd> / <kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed | Drag to look; pad to move |
-| **X-ray** | <kbd>X</kbd> in 3D (or View → X-ray) | View → X-ray |
+| **X-ray** | <kbd>X</kbd> in 3D or on the map (or View → X-ray); on the map, View → Map slice at sets the height | View → X-ray |
 | **Interface** | <kbd>P</kbd> panel · <kbd>F1</kbd> hide all · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug · <kbd>Esc</kbd> close | "Seed and controls" sheet |
 
 </details>
@@ -141,7 +142,9 @@ Everything after `#` in the URL, for example `#seed=123&x=200&z=-40&dist=300`:
 | `far` | Far view in chunks: `0` (off), `32`, `64`, `128`, `256` or `512` (default 256; 128 on phones) |
 | `version` | `release`, `snapshot` or a version id to read from Mojang (exact for every release from 1.20 to 26.4) |
 | `type` | World type: `large_biomes`, `amplified`, `single_biome` (with `biome=`) or `flat` (with `preset=` or `layers=`) |
-| `xray` | 3D x-ray: `ores`, `caves` or `custom` (with `xrayblocks=diamond_ore,spawner,…`) |
+| `xray` | X-ray: `ores`, `caves` or `custom` (with `xrayblocks=diamond_ore,spawner,…`) |
+| `xrayy` | The 2D x-ray's height slice: `y0..y1` (for example `-63..-56`, diamond level) or one Y |
+| `height` | The 2D map's height map: `shade` (shaded relief), `contours` or `elevation` (elevation colours) |
 | `workers` | Number of worker threads |
 | `procedural` | The procedural stand-in world (no game data) |
 | `approx` | The approximate generator, even when game data is loaded |

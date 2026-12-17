@@ -173,7 +173,7 @@ const bar = document.querySelector('.site-bar');
 <dialog id="about" class="surface dialog" aria-labelledby="aboutH">
   <h2 id="aboutH">About ${esc(NAME)}</h2>
   <div class="prose">
-    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world, a 3D view down to single blocks with ${XRAY_OK ? 'x-ray and ' : ''}chunk borders, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's world generator for every version from 1.20 to 26.4, checked block by block against chunks from each version's official server.</p>
+    <p>A free, open-source explorer for Minecraft: Java Edition seeds: a 2D biome map of the whole world with a height map${XRAY_OK ? ' and an x-ray slice at any height' : ''}, a 3D view down to single blocks with ${XRAY_OK ? 'x-ray and ' : ''}chunk borders, a fly camera that goes into caves, and a finder for the nearest structures. Everything runs in your browser; terrain comes from a port of the game's world generator for every version from 1.20 to 26.4, checked block by block against chunks from each version's official server.</p>
     <h3>Credits</h3>
     <p>Built on the game's own data and the Minecraft community's shared research into how worlds are generated.</p>
     <h3>Unofficial</h3>
@@ -183,7 +183,7 @@ const bar = document.querySelector('.site-bar');
     <h3>Shortcuts</h3>
     <ul><li>Drag to pan · wheel to zoom · right-drag or Shift-drag to turn and tilt · <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · <kbd>Q</kbd>/<kbd>E</kbd> turn · click or tap a structure icon for its details</li>
       <li><kbd>1</kbd> map · <kbd>2</kbd> 3D · <kbd>3</kbd> or <kbd>F</kbd> fly (click to look, then click with a structure icon in the middle for its details, <kbd>Space</kbd>/<kbd>Shift</kbd> up and down, hold <kbd>R</kbd> for speed)</li>
-      <li>${XRAY_OK ? '<kbd>X</kbd> x-ray (see underground in 3D) · ' : ''}<kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
+      <li>${XRAY_OK ? '<kbd>X</kbd> x-ray (see underground, in 3D or on the map) · ' : ''}<kbd>P</kbd> panel · <kbd>F1</kbd> hide the interface · <kbd>F2</kbd> screenshot · <kbd>F3</kbd> debug overlay · <kbd>Esc</kbd> close / leave fly</li></ul>
   </div>
   <form method="dialog"><button class="btn primary">Done</button></form>
 </dialog>
