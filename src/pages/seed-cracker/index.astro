@@ -7,6 +7,7 @@ import Site from '@/layouts/Site.astro';
 import {toolBySlug} from '@/data/tools';
 import {TYPES} from '@/lib/cracker/core';
 import Progress from '@/components/Progress.astro';
+import Accordion from '@/components/Accordion.astro';
 
 const slug = 'seed-cracker';
 const tool = toolBySlug(slug);
@@ -20,7 +21,8 @@ const tool = toolBySlug(slug);
   <div class="page-head">
     <h1>{tool && <img class="icon" data-icon={tool.icon} data-item={tool.item} width="32" height="32" alt="" />}Seed cracker</h1>
     <p class="lede">Lost a world's seed, or want a server's? Enter where you've seen structures in it, and the seed cracker
-      works the seed out, right here in your browser. Six to eight structures is usually enough.</p>
+      works the seed out, right here in your browser. Six to eight structures is usually enough; a dungeon or a patch of the
+      bedrock floor settles the rest.</p>
   </div>
 
   <div class="cols">
@@ -66,6 +68,30 @@ const tool = toolBySlug(slug);
         <ol id="biomeList" class="rows" aria-label="Biomes"></ol>
         <div class="row"><button class="btn" type="button" id="addBiome" disabled>Add a biome</button></div>
       </section>
+
+      <section class="panel" aria-labelledby="underTitle">
+        <h2 id="underTitle">Dungeons and bedrock <span class="muted">(optional)</span></h2>
+        <p class="note">Structures give the seed's lower 48 bits. If the seed isn't one the game picked or a short one you typed,
+          the last 16 need more: one dungeon with its floor marked is enough on its own.</p>
+        <ol id="clueList" class="chain chain-steps clue-chain" aria-label="Dungeons and bedrock"></ol>
+        <div class="row">
+          <button class="btn" type="button" id="addDungeon">Add a dungeon</button>
+          <button class="btn" type="button" id="addBedrock">Add a bedrock patch</button>
+        </div>
+        <Accordion quiet title="How to note a dungeon or the bedrock floor">
+          <div class="stack help-body">
+            <p><b>A dungeon</b> (a mossy cobblestone room with a monster spawner): stand on the spawner, or look at it, and copy its
+              X, Y and Z from F3's <b>Targeted block</b> line. Count the room's inside, between the walls: 5 or 7 blocks each way.
+              Then mark the floor, with north at the top (F3's <b>Facing</b> line says which way north is): mossy, plain
+              cobblestone, or a hole. The middle cell is the block under the spawner. Leave anything hidden by chests or water
+              unmarked. A dungeon that shares its chunk with another, or overlaps one, may only partly match.</p>
+            <p><b>Bedrock</b>: dig down to Y -60 and clear a patch, then mark which blocks of one layer are bedrock. The corner is the
+              block at the patch's north-west (smallest X and Z). Layers -61 and -62 tell the most per block, but even a big patch
+              only narrows the last 16 bits to a handful of seeds, so add a dungeon or a few biomes too.</p>
+            <p>Seeds from 1.18 on. Mark only what you're sure of: a few mistakes lower a seed's match score but don't lose it.</p>
+          </div>
+        </Accordion>
+      </section>
     </div>
 
     <div class="stack side-col">
@@ -73,6 +99,28 @@ const tool = toolBySlug(slug);
         <h2 id="runTitle">Crack it</h2>
         <div class="meter" aria-hidden="true"><div class="fill" id="meterFill"></div><div class="need"></div></div>
         <p id="meterText" class="meter-text" aria-live="polite">Loading the game's structure data…</p>
+        <div class="meter up" aria-hidden="true"><div class="fill" id="upFill"></div><div class="need"></div></div>
+        <p id="upText" class="meter-text" aria-live="polite"></p>
+        <Accordion quiet title="How much each clue tells">
+          <div class="stack bits-help">
+            <p class="note">A seed is 64 bits. Each clue rules out a share of the seeds; a clue worth 10 bits leaves about one seed
+              in 1,000. The cracker needs:</p>
+            <ul class="hints note">
+              <li><b>The lower 48 bits</b>, from structures. Each tells about 7 to 10 bits: pyramids, temples, huts and igloos the
+                most, villages, shipwrecks and ruined portals less. Six to eight make the 48, with a few to spare.</li>
+              <li><b>The last 16 bits</b>, only if the game didn't pick the seed and it wasn't typed as text or a short number:</li>
+            </ul>
+            <dl class="bits-list note">
+              <div><dt>A dungeon, floor marked</dt><dd>35 to 60 bits: one is plenty</dd></div>
+              <div><dt>A dungeon's spawner only</dt><dd>about 12 bits (13 above Y 0)</dd></div>
+              <div><dt>Its room size</dt><dd>2 bits</dd></div>
+              <div><dt>A floor block</dt><dd>0.4 (mossy) or 2 (cobblestone)</dd></div>
+              <div><dt>A bedrock patch</dt><dd>half its blocks' worth, at most 12; all bedrock together at most 14</dd></div>
+              <div><dt>A biome</dt><dd>about 3 bits</dd></div>
+            </dl>
+            <p class="note">Aim for 16 bits or more for the last part (20 to be safe), or a dungeon with its floor.</p>
+          </div>
+        </Accordion>
         <div class="row">
           <button class="btn primary" type="button" id="run" disabled>Crack the seed</button>
           <button class="btn" type="button" id="cancel" hidden>Cancel</button>
@@ -105,6 +153,13 @@ const tool = toolBySlug(slug);
       turns days into seconds. Then the last 16 bits: seeds the game picked itself, and seeds typed as text or a short number,
       can each only be one or two values, which are checked with the exact world generator. Any other seed needs a few biomes,
       tested against all 65,536 possibilities.</p>
+    <p>Dungeons and the bedrock floor come from a different random number generator, seeded with all 64 bits, so they settle
+      those last 16 bits quickly: for each of the 65,536 seeds, the cracker replays the game's dungeon tries in the
+      dungeon's chunk (where each one lands, the room's size, then each floor block's mossy-or-not draw) and the bedrock draw
+      for every block you marked, in a few microseconds, with no terrain to build. Each seed gets a match score: the share of
+      everything you entered that it explains, weighted by how much each clue tells, so a mistyped block lowers the true
+      seed's score instead of losing it. Bedrock tells less than its size suggests: its random draws are barely mixed, so a
+      few seeds share almost the same floor.</p>
     <p>The salts and spacings are read from Mojang's own game files in your browser, so they always match the latest release.
       Nothing you enter leaves your computer.</p>
   </div>
@@ -144,6 +199,37 @@ const tool = toolBySlug(slug);
   .meter .fill.enough { background: var(--accent-hover); }
   .meter .need { position: absolute; top: 0; bottom: 0; left: calc(100% * 48 / 64); border-left: 2px solid var(--text); }
   .meter-text { margin: var(--s2) 0 var(--s3); }
+  .meter.up .need { left: calc(100% * 16 / 24); }
+  .bits-help { margin-top: var(--s2); }
+  .bits-help p, .bits-help ul { margin: 0; }
+  .bits-list { display: grid; gap: var(--s1); margin: 0; }
+  .bits-list > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: var(--s2); }
+  .bits-list dt { color: var(--text); }
+  .bits-list dd { margin: 0; }
+  .clue-chain { margin-bottom: var(--s3); }
+  .clue-chain:empty { display: none; }
+  :global(.clue-bits) { flex-basis: 100%; }
+  :global(.clue-dims) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+  :global(.clue-grid-box) { display: flex; flex-direction: column; gap: var(--s2); }
+  :global(.clue-grid-box .note) { margin: 0; }
+  :global(.clue-grid) { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 2px; max-width: calc(var(--cols) * 34px); }
+  :global(.clue-grid .cell) { aspect-ratio: 1; min-width: 0; padding: 0; border: 1px dashed var(--border-strong); border-radius: 2px; background: var(--sunken);
+    color: var(--text-muted); font: 600 11px/1 var(--mono); cursor: pointer; display: grid; place-items: center; }
+  :global(.clue-grid .cell:hover) { border-color: var(--focus); }
+  :global(.clue-grid .cell:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+  :global(.clue-grid .cell.centre) { box-shadow: inset 0 0 0 2px var(--warn); }
+  :global(.clue-grid .cell[data-v="b"]) { background: #2a2a2e; border: 1px solid #55555c; color: #d8d8dd; }
+  :global(.clue-grid .cell[data-v="b"])::after { content: "B"; }
+  :global(.clue-grid .cell[data-v="o"]) { background: #8d8d92; border: 1px solid #a8a8ad; color: #222; }
+  :global(.clue-grid .cell[data-v="m"]) { background: #4f7a3a; border: 1px solid #6c9a52; color: #f1f7ea; }
+  :global(.clue-grid .cell[data-v="m"])::after { content: "M"; }
+  :global(.clue-grid .cell[data-v="c"]) { background: #9a9a9a; border: 1px solid #b8b8b8; color: #1d1d1d; }
+  :global(.clue-grid .cell[data-v="c"])::after { content: "C"; }
+  :global(.clue-grid .cell[data-v="h"]) { background: #0b0b0d; border: 1px solid #3a3a40; color: #9a9aa3; }
+  :global(.clue-grid .cell[data-v="h"])::after { content: "–"; }
+  :global(.result .match) { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
+  :global(.result .score) { font-family: var(--mono); font-weight: 600; padding: 0 6px; border-radius: var(--radius); border: 1px solid var(--border-strong); color: var(--text-strong); }
+  :global(.result .score.full) { border-color: var(--accent-hover); color: var(--accent-hover); }
   .cr-status { margin: var(--s3) 0; }
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) var(--s4); margin: 0; }
   .stats dt { font-size: var(--fs-meta); color: var(--text-muted); }
@@ -160,6 +246,9 @@ const tool = toolBySlug(slug);
   import {readHash, writeHash, esc} from '../../lib/urlstate';
   import {track, bucket} from '../../lib/track';
   import {progressBar, type Step} from '../../lib/progress';
+  import {upperBits, matchScore, bedrockToHash, dungeonToHash, bedrockFromHash, dungeonFromHash, dungeonError,
+    type ClueScore, type BedrockClue, type DungeonClue} from '../../lib/cracker/upper';
+  import {createClueCards, bitsWords, type Clue} from '../../lib/cracker/clue-cards';
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const obsList = $('obsList'), biomeList = $('biomeList'), meterFill = $('meterFill'), meterText = $('meterText');
@@ -265,6 +354,18 @@ const tool = toolBySlug(slug);
     return li;
   }
   const num = (s: string) => /^\s*[-+]?\d+\s*$/.test(s) ? parseInt(s, 10) : NaN;
+  // the underground clues: step cards (src/lib/cracker/clue-cards.ts) over this list
+  const clues: Clue[] = [];
+  const cards = createClueCards($('clueList'), clues, () => update());
+  /** the clues ready to use: a dungeon with its spawner's X, Y and Z, a bedrock patch with its corner and a block marked */
+  function readClues() {
+    const bedrock: BedrockClue[] = [], dungeons: DungeonClue[] = [];
+    for (const c of clues) {
+      if (c.kind === 'dungeon') { if (![c.x, c.y, c.z].some(isNaN) && !dungeonError(c)) dungeons.push({x: c.x, y: c.y, z: c.z, sx: c.sx, sz: c.sz, floor: c.floor}); }
+      else if (![c.x, c.z].some(isNaN) && /[bo]/.test(c.cells)) bedrock.push({x: c.x, y: c.y, z: c.z, w: c.w, h: c.h, cells: c.cells});
+    }
+    return {bedrock, dungeons};
+  }
   function readForm() {
     const obs: Observation[] = [], biomes: BiomeObservation[] = [];
     for (const li of obsList.children) {
@@ -286,9 +387,20 @@ const tool = toolBySlug(slug);
     writeHash({
       s: obs.map(o => `${o.type}:${o.mode === 'chunk' ? 'c' : 'm'}:${o.x}:${o.z}`).join('~'),
       b: biomes.map(b => `${b.biome.replace(/^minecraft:/, '')}:${b.x}:${b.y}:${b.z}`).join('~'),
+      // every card, even unfinished (NaN fields come back empty)
+      dg: clues.filter(c => c.kind === 'dungeon').map(c => dungeonToHash(c as DungeonClue).replace(/NaN/g, '')).join('~'),
+      bd: clues.filter(c => c.kind === 'bedrock').map(c => bedrockToHash(c as BedrockClue).replace(/NaN/g, '')).join('~'),
       workers: hash.get('workers') ?? undefined,
     });
   }
+  /** a hash part with empty X, Y or Z (an unfinished card) → the clue with NaN there */
+  const partial = <T,>(s: string, parse: (s: string) => T | null): T | null => {
+    const parts = s.split(':'), blanks = [0, 1, 2].filter(k => parts[k] === '');
+    for (const k of blanks) parts[k] = '0';
+    const c = parse(parts.join(':')) as any;
+    if (c) for (const k of blanks) c['xyz'[k]] = NaN;
+    return c;
+  };
   function loadHash() {
     for (const part of (hash.get('s') ?? '').split('~').filter(Boolean)) {
       const [type, mode, x, z] = part.split(':');
@@ -298,6 +410,12 @@ const tool = toolBySlug(slug);
       const [b, x, y, z] = part.split(':');
       if (/^[a-z_]+$/.test(b)) biomeRow({biome: 'minecraft:' + b, x: num(x), y: num(y), z: num(z)});
     }
+    for (const part of (hash.get('dg') ?? '').split('~').filter(Boolean)) { const d = partial(part, dungeonFromHash); if (d) clues.push({kind: 'dungeon', ...d}); }
+    for (const part of (hash.get('bd') ?? '').split('~').filter(Boolean)) {
+      const b = partial(part, bedrockFromHash);
+      if (b) { if (!(b.y >= -63 && b.y <= -60)) b.y = -61; clues.push({kind: 'bedrock', ...b}); }
+    }
+    cards.draw();
     if (!obsList.children.length) for (let i = 0; i < 3; i++) obsRow();
   }
 
@@ -311,7 +429,25 @@ const tool = toolBySlug(slug);
     clearTimeout(meterTimer);
     meterTimer = window.setTimeout(refreshMeter, 150);
   }
+  /** The second meter: what the dungeons, bedrock and biomes tell about the last 16 bits */
+  function refreshUpper() {
+    const {bedrock, dungeons} = readClues(), {biomes} = readForm(), u = upperBits(bedrock, dungeons, biomes.length);
+    $('upFill').style.width = Math.min(100, u.total / 24 * 100) + '%';
+    $('upFill').classList.toggle('enough', u.total >= 16);
+    const parts = [dungeons.length && `${dungeons.length} dungeon${dungeons.length === 1 ? '' : 's'}`,
+      bedrock.length && `${bedrock.length} bedrock patch${bedrock.length === 1 ? '' : 'es'}`,
+      biomes.length && `${biomes.length} biome${biomes.length === 1 ? '' : 's'}`].filter(Boolean);
+    let text = parts.length ? `Last 16 bits: ${bitsWords(u.total)} from ${parts.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`
+      : 'Last 16 bits: none yet. Only needed if the game didn\'t pick the seed and it wasn\'t typed as text or a short number.';
+    if (parts.length) {
+      if (u.total >= 16) text += ' Enough to pick out the seed.';
+      else text += ` Add about ${bitsWords(Math.max(1, 20 - u.total)).replace('about ', '')} more: a dungeon with its floor is plenty.`;
+      if (bedrock.length && u.bedrock >= 13 && !dungeons.length && biomes.length < 2) text += ' Bedrock on its own often leaves a few seeds.';
+    }
+    $('upText').textContent = text;
+  }
   function refreshMeter() {
+    refreshUpper();
     if (!files) return;
     const {obs} = readForm();
     for (const n of obsList.querySelectorAll('.row-note')) n.remove();
@@ -355,7 +491,7 @@ const tool = toolBySlug(slug);
   }
   function setRunning(on: boolean) {
     running = on; runBtn.hidden = on; cancelBtn.hidden = !on;
-    for (const el of document.querySelectorAll<HTMLInputElement>('.rows input, .rows select, .rows button, #addObs, #addBiome, #example, #clearAll')) el.disabled = on;
+    for (const el of document.querySelectorAll<HTMLInputElement>('.rows input, .rows select, .rows button, #addObs, #addBiome, #example, #clearAll, #addDungeon, #addBedrock, #clueList input, #clueList select, #clueList button')) el.disabled = on;
     if (!on) refreshMeter();
   }
   cancelBtn.onclick = () => { if (running) track(phase, {result: 'cancelled'}); cancelled = true; stopAll(); setRunning(false); status.idle('Cancelled.'); };
@@ -423,13 +559,15 @@ const tool = toolBySlug(slug);
     status.note(`${seeds.length} structure seed${seeds.length === 1 ? '' : 's'} in ${searchSecs.toFixed(1)} s. Checking full seeds with the world generator…`);
     status.at(CRACK[1].name);
     const fits = await lift(seeds, P, obs, biomes, searchSecs);
-    if (fits !== null) track('Seed crack', fits ? {result: 'found', seeds: bucket(fits), structures: bucket(obs.length)}
-      : {result: 'structure seed', seeds: bucket(seeds.length), structures: bucket(obs.length)});
+    if (fits !== null) track('Seed crack', fits ? {result: 'found', seeds: bucket(fits), structures: bucket(obs.length), underground: bucket(clues.length)}
+      : {result: 'structure seed', seeds: bucket(seeds.length), structures: bucket(obs.length), underground: bucket(clues.length)});
     setRunning(false);
   }
 
   // ---------------------------------------------------------------- the upper 16 bits
-  type Verdict = {seed: bigint; why: string; structures: {ok: boolean; got: string | null}[]; biomes: {ok: boolean; got: string}[]};
+  /** A full seed checked with the world generator, and its match score (upper.ts matchScore) over everything entered */
+  type Verdict = {seed: bigint; why: string; score: number; structures: {ok: boolean; got: string | null}[]; biomes: {ok: boolean; got: string}[]; clues: ClueScore[]};
+  const FULL = 0.9999;   // a score this high: everything entered matches
   let reqId = 0;
   function ask(w: Worker, msg: object, onProgress?: (m: any) => void): Promise<any> {
     const id = ++reqId;
@@ -451,95 +589,139 @@ const tool = toolBySlug(slug);
     w.onmessage = null;
     return w;
   }
-  function verifyMsg(P: Problem, s48: number, seed: bigint, biomes: BiomeObservation[]) {
+  type Under = ReturnType<typeof readClues>;
+  function verifyMsg(P: Problem, s48: number, seed: bigint, biomes: BiomeObservation[], under: Under) {
     const chunks = hitChunks({obs: makeSpecObs(P)}, s48);
-    return {op: 'verify', seed: seed.toString(), biomes,
+    return {op: 'verify', seed: seed.toString(), biomes, bedrock: under.bedrock, dungeons: under.dungeons,
       obs: P.constraints.map((c, i) => ({set: c.set, cx: chunks[i]![0], cz: chunks[i]![1], ids: c.placement.structures}))};
   }
   const makeSpecObs = (P: Problem) => exactSpec(P).obs;
+  const verdict = (P: Problem, seed: bigint, why: string, v: any): Verdict => ({seed, why, structures: v.structures, biomes: v.biomes, clues: v.clues,
+    score: matchScore(v.structures.map((s: {ok: boolean}, i: number) => ({ok: s.ok, bits: P.constraints[i].bits})), v.biomes, v.clues)});
 
-  /** The number of full seeds that fit (0: only structure seeds were shown), or null when cancelled. */
+  /** The number of full seeds that fit everything (0: none, so structure seeds or close matches were shown), or null when
+   *  cancelled. With dungeons, bedrock or biomes and no special seed that fits, it goes on to try all 65,536 itself. */
   async function lift(seeds: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], searchSecs: number): Promise<number | null> {
     let all: Map<string, Uint8Array>;
     try { all = await loadStarts(); } catch (e) { showStructureSeeds(seeds, P, [], searchSecs); status.idle('Couldn\'t read the game\'s structure templates from Mojang: ' + (e as Error).message, true); return 0; }
     if (cancelled) return null;
-    const w = await liftWorker(all);
-    const found: Verdict[] = [];
+    const under = readClues(), w = await liftWorker(all);
+    const tried: Verdict[] = [];
     // every full seed to check, in the same order as before, so the bar counts real checks
     const checks = seeds.flatMap(s48 => specialSeeds(BigInt(s48)).map(({seed, why}) => ({s48, seed, why})));
     for (const [i, {s48, seed, why}] of checks.entries()) {
       if (cancelled) return null;
       status.at(CRACK[2].name, `Checking full seeds ${i + 1} of ${checks.length}`, i, checks.length);
-      const v = await ask(w, verifyMsg(P, s48, seed, biomes));
-      if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why, structures: v.structures, biomes: v.biomes});
+      tried.push(verdict(P, seed, why, await ask(w, verifyMsg(P, s48, seed, biomes, under))));
     }
-    const secs = (performance.now() - t0) / 1000;
-    if (found.length) { showFound(found, P, obs, biomes, secs); return found.length; }
+    stopAll();
+    const secs = (performance.now() - t0) / 1000, nFull = tried.filter(v => v.score >= FULL).length;
+    if (nFull) { showFound(tried, P, obs, secs); return nFull; }
+    // no seed the game picked or a typed one explains everything: with clues for the last 16 bits, try all 65,536 of each
+    // structure seed (when there are only a few)
+    if (under.bedrock.length + under.dungeons.length + biomes.length && seeds.length <= 4) return sweep(seeds, P, obs, biomes, tried);
     showStructureSeeds(seeds, P, biomes, secs);
     return 0;
   }
 
-  async function sweep(s48: number, P: Problem, obs: Observation[], biomes: BiomeObservation[]) {
+  /** Tries all 65,536 upper 16 bits of each structure seed against the clues, then checks the best with the world generator.
+   *  `earlier`: seeds already checked (shown with the rest, by score). Returns how many fit everything, or null if cancelled. */
+  async function sweep(s48s: number[], P: Problem, obs: Observation[], biomes: BiomeObservation[], earlier: Verdict[] = []): Promise<number | null> {
     setRunning(true); cancelled = false; phase = 'Seed crack sweep';
     status.start(SWEEP);
     status.note('');
     const all = await loadStarts();
-    const t1 = performance.now();
+    if (cancelled) return null;
+    const under = readClues(), t1 = performance.now();
     // the structures' own biome checks at their chunk centres (the start chunk under this structure seed)
     const simple = new Set(['minecraft:desert_pyramids', 'minecraft:jungle_temples', 'minecraft:swamp_huts', 'minecraft:igloos', 'minecraft:shipwrecks', 'minecraft:ocean_ruins', 'minecraft:ocean_monuments']);
-    const chunks = hitChunks({obs: makeSpecObs(P)}, s48);
     const ws = await Promise.all(Array.from({length: WORKERS}, () => liftWorker(all)));
+    if (cancelled) return null;
     const sets = [...new Set(P.constraints.map(c => c.set).filter(s => simple.has(s)))];
     const biomeSets = sets.length ? (await ask(ws[0], {op: 'biomeSets', sets})).sets : {};
-    const columns = P.constraints.map((c, i) => simple.has(c.set) && chunks[i] ? {x: chunks[i]![0] * 16 + 8, z: chunks[i]![1] * 16 + 8, biomes: biomeSets[c.set]} : null).filter(Boolean);
-    const skip = specialSeeds(BigInt(s48)).map(s => Number(BigInt.asUintN(64, s.seed) >> 48n));
-    const per = Math.ceil(65536 / ws.length), counts = new Array(ws.length).fill(0);
-    let survivorsSeen = 0;
+    const per = Math.ceil(65536 / ws.length), total = 65536 * s48s.length;
+    const cands: {s48: number; up: number; score: number}[] = [];
+    let before = 0;
     progressBox.hidden = false;
-    status.at(1, 'Trying upper 16 bits 0 of 65,536', 0, 65536);
-    status.note('Trying all 65,536 upper 16 bits against your biomes.');
-    const surv = (await Promise.all(ws.map((w, k) => ask(w, {op: 'sweep', s48: String(s48), from: k * per, to: Math.min(65536, (k + 1) * per), biomes, columns, skip}, m => {
-      counts[k] = m.progress; survivorsSeen = Math.max(survivorsSeen, m.survivors);
-      const n = counts.reduce((a, b) => a + b, 0), el = (performance.now() - t1) / 1000;
-      $('stRate').textContent = `${fmt(n / el)} full seeds a second`;
-      $('stTime').textContent = `${el.toFixed(1)} s`;
-      status.at(1, `Trying upper 16 bits ${n.toLocaleString('en-GB')} of 65,536`, n, 65536);
-      if (n > 2000) status.note(`About ${fmtTime(el / n * 65536 - el)} to go.`);
-    })))).flatMap(r => r.survivors as number[]);
-    if (cancelled) return;
-    const found: Verdict[] = [], tryUps = surv.slice(0, 40);
-    for (const [i, up] of tryUps.entries()) {
-      if (cancelled) return;
-      status.at(2, `Checking full seeds ${i + 1} of ${tryUps.length}`, i, tryUps.length);
-      status.note(`${surv.length} seed${surv.length === 1 ? '' : 's'} fit the biomes.`);
-      const seed = withUpper(BigInt(s48), up), v = await ask(ws[0], verifyMsg(P, s48, seed, biomes));
-      if (v.structures.every((s: {ok: boolean}) => s.ok) && v.biomes.every((b: {ok: boolean}) => b.ok)) found.push({seed, why: 'its biomes match', structures: v.structures, biomes: v.biomes});
+    status.at(1, `Trying upper 16 bits 0 of ${total.toLocaleString('en-GB')}`, 0, total);
+    status.note(s48s.length > 1 ? `Trying all 65,536 upper 16 bits of each of the ${s48s.length} structure seeds against your clues.` : 'Trying all 65,536 upper 16 bits against your clues.');
+    for (const s48 of s48s) {
+      const chunks = hitChunks({obs: makeSpecObs(P)}, s48);
+      const columns = P.constraints.map((c, i) => simple.has(c.set) && chunks[i] ? {x: chunks[i]![0] * 16 + 8, z: chunks[i]![1] * 16 + 8, biomes: biomeSets[c.set]} : null).filter(Boolean);
+      const skip = earlier.length ? specialSeeds(BigInt(s48)).map(s => Number(BigInt.asUintN(64, s.seed) >> 48n)) : [];
+      const counts = new Array(ws.length).fill(0);
+      const surv = (await Promise.all(ws.map((w, k) => ask(w, {op: 'sweep', s48: String(s48), from: k * per, to: Math.min(65536, (k + 1) * per), biomes, columns, skip,
+        bedrock: under.bedrock, dungeons: under.dungeons}, m => {
+        counts[k] = m.progress;
+        const n = before + counts.reduce((a, b) => a + b, 0), el = (performance.now() - t1) / 1000;
+        $('stRate').textContent = `${fmt(n / el)} full seeds a second`;
+        $('stTime').textContent = `${el.toFixed(1)} s`;
+        status.at(1, `Trying upper 16 bits ${n.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')}`, n, total);
+        if (n > 2000) status.note(`About ${fmtTime(el / n * total - el)} to go.`);
+      })))).flatMap(r => r.survivors as {up: number; score: number}[]);
+      if (cancelled) return null;
+      before += 65536;
+      for (const s of surv) cands.push({s48, ...s});
+    }
+    // the best by the sweep's score (clues and biomes), checked with the world generator: those close to the best, at most 40
+    cands.sort((a, b) => b.score - a.score);
+    const found: Verdict[] = [...earlier], tryC = cands.filter(c => c.score >= cands[0].score - 0.2).slice(0, 40);
+    for (const [i, c] of tryC.entries()) {
+      if (cancelled) return null;
+      status.at(2, `Checking full seeds ${i + 1} of ${tryC.length}`, i, tryC.length);
+      status.note(`${cands.length.toLocaleString('en-GB')} seed${cands.length === 1 ? '' : 's'} fit your clues well enough.`);
+      const seed = withUpper(BigInt(c.s48), c.up);
+      found.push(verdict(P, seed, 'its clues for the last 16 bits match', await ask(ws[0], verifyMsg(P, c.s48, seed, biomes, under))));
     }
     stopAll();
-    const secs = (performance.now() - t0) / 1000;
-    track('Seed crack sweep', {result: found.length ? 'found' : 'none', seeds: bucket(found.length)});
-    if (found.length) showFound(found, P, obs, biomes, secs);
-    else status.idle(`Done in ${secs.toFixed(1)} s.`);
-    if (!found.length) results.innerHTML = `<p>None of the 65,536 seeds with structure seed <code>${s48}</code> matches every biome and structure${surv.length > 40 ? ' among the first 40 that fit the biomes: add more biomes' : ''}. Check the biome names and coordinates (Y matters underground).</p>`;
-    setRunning(false);
+    const secs = (performance.now() - t0) / 1000, nFull = found.filter(f => f.score >= FULL).length;
+    track('Seed crack sweep', {result: nFull ? 'found' : found.some(f => f.score >= 0.75) ? 'close' : 'none', seeds: bucket(nFull), underground: bucket(clues.length)});
+    if (found.some(f => f.score >= 0.5)) showFound(found, P, obs, secs);
+    else {
+      status.idle(`Done in ${secs.toFixed(1)} s.`);
+      resultsPanel.hidden = false;
+      results.innerHTML = `<p>None of the 65,536 seeds with ${s48s.length === 1 ? `structure seed <code>${s48s[0]}</code>` : 'these structure seeds'} comes close to your
+        dungeons, bedrock and biomes. Check their coordinates (the spawner's Y matters, and north is the top of each grid), and
+        that they're from the Overworld.</p>`;
+    }
+    return nFull;
   }
 
   const explorerLink = (seed: bigint, P: Problem, s48: number) => {
     const c = hitChunks({obs: makeSpecObs(P)}, s48)[0];
     return `/explorer/#seed=${seed}` + (c ? `&x=${c[0] * 16 + 8}&z=${c[1] * 16 + 8}` : '');
   };
-  function showFound(found: Verdict[], P: Problem, obs: Observation[], biomes: BiomeObservation[], secs: number) {
+  const pct = (s: number) => s >= FULL ? '100%' : `${Math.min(99, Math.round(100 * s))}%`;
+  /** one underground clue's line on a result (the clues come back bedrock patches first, then dungeons) */
+  function clueLine(c: ClueScore, i: number, under: Under) {
+    const ok = c.bits > 0 && c.matched >= c.bits - 1e-9;
+    if (c.kind === 'bedrock') { const b = under.bedrock[i]; return `Bedrock at Y ${b.y} from ${b.x}, ${b.z}: ${c.detail} match${ok ? '' : ` (${pct(c.matched / c.bits)})`}.`; }
+    const d = under.dungeons[i - under.bedrock.length];
+    return c.detail === 'no dungeon tried there' ? `Dungeon at ${d.x}, ${d.y}, ${d.z}: this seed doesn't try a dungeon there.`
+      : `Dungeon at ${d.x}, ${d.y}, ${d.z}: a ${c.detail}${ok ? ', all as you noted' : ` (${pct(c.matched / c.bits)} of it)`}.`;
+  }
+  function showFound(found: Verdict[], P: Problem, obs: Observation[], secs: number) {
     resultsPanel.hidden = false;
     status.idle(`Done in ${secs.toFixed(1)} s.`);
-    results.innerHTML = (found.length > 1 ? `<p>${found.length} seeds fit everything you entered. Add another structure or biome to tell them apart.</p>` : '') + found.map(f => {
-      const s48 = Number(BigInt.asUintN(48, f.seed));
-      return `<div class="result found">
-        <div class="note">${found.length === 1 ? 'Your world seed' : 'A world seed that fits'} (${esc(f.why)})</div>
+    const under = readClues();
+    const list = [...found].sort((a, b) => b.score - a.score).filter((f, i, a) => f.score >= 0.5 && a.findIndex(g => g.seed === f.seed) === i).slice(0, 5);
+    const nFull = list.filter(f => f.score >= FULL).length;
+    const intro = nFull === 1 ? '' : nFull > 1 ? `<p>${nFull} seeds fit everything you entered. Add a dungeon, a biome or another structure to tell them apart.</p>`
+      : '<p>No seed fits everything you entered, so here are the closest, best first. A high score with one clue off usually means that clue was noted wrong.</p>';
+    results.innerHTML = intro + list.map((f, k) => {
+      const s48 = Number(BigInt.asUintN(48, f.seed)), full = f.score >= FULL;
+      const okS = f.structures.filter(s => s.ok).length, nS = f.structures.length, okB = f.biomes.filter(b => b.ok).length;
+      const items = [
+        `${okS === nS ? `All ${nS}` : `${okS} of ${nS}`} structure${nS === 1 ? '' : 's'} generate there with this seed, checked with the exact world generator.`,
+        f.biomes.length ? `${okB === f.biomes.length ? `All ${okB}` : `${okB} of ${f.biomes.length}`} biome${f.biomes.length === 1 ? '' : 's'} match.` : '',
+        ...f.clues.map((c, i) => clueLine(c, i, under)),
+        `Structure seed (lower 48 bits): ${s48}. Found as ${esc(f.why)}.`];
+      return `<div class="result${full ? ' found' : ''}">
+        <div class="match"><span class="score${full ? ' full' : ''}">Match ${pct(f.score)}</span>
+          <span class="note">${full ? (nFull === 1 ? 'Your world seed' : 'A world seed that fits') : 'A close match'}</span></div>
         <div class="seed">${f.seed}</div>
-        <ul><li>All ${obs.length} structure${obs.length === 1 ? '' : 's'} generate there with this seed, checked with the exact world generator.</li>
-          ${biomes.length ? `<li>All ${biomes.length} biome${biomes.length === 1 ? '' : 's'} match.</li>` : ''}
-          <li>Structure seed (lower 48 bits): ${s48}</li></ul>
-        <div class="row"><a class="btn primary" href="${explorerLink(f.seed, P, s48)}">Open in the Explorer</a>
+        <ul>${items.filter(Boolean).map(t => `<li>${t}</li>`).join('')}</ul>
+        <div class="row"><a class="btn${k === 0 ? ' primary' : ''}" href="${explorerLink(f.seed, P, s48)}">Open in the Explorer</a>
           <button class="btn copy" type="button" data-seed="${f.seed}">Copy seed</button></div>
       </div>`;
     }).join('');
@@ -548,17 +730,21 @@ const tool = toolBySlug(slug);
   function showStructureSeeds(seeds: number[], P: Problem, biomes: BiomeObservation[], secs: number) {
     resultsPanel.hidden = false;
     status.idle(`Structure search done in ${secs.toFixed(1)} s.`);
-    const many = seeds.length > 20;
+    const many = seeds.length > 20, under = readClues(), has = biomes.length + under.bedrock.length + under.dungeons.length > 0;
     results.innerHTML = `<p>${seeds.length === 1 ? 'The structure seed is' : `${seeds.length} structure seeds fit`}: the lower 48 bits of your world seed.
       ${seeds.length > 1 ? 'Add another structure to narrow them down. ' : ''}It isn't a seed the game picked itself, or one typed as text or a short number,
-      so the last 16 bits need ${biomes.length ? 'a full search against your biomes' : 'a few biomes: add three to five (with X, Y and Z from F3), then try all 65,536'}.</p>` +
+      so the last 16 bits need ${has ? 'a full search against your clues' : 'a dungeon, a bedrock patch or a few biomes: add them, then try all 65,536'}.</p>` +
       seeds.slice(0, 20).map(s => `<div class="result">
         <div class="note">Structure seed</div><div class="seed">${s}</div>
-        <div class="row"><button class="btn ${biomes.length ? 'primary' : ''} sweep" type="button" data-s48="${s}">Try all 65,536 full seeds</button>
+        <div class="row"><button class="btn ${has ? 'primary' : ''} sweep" type="button" data-s48="${s}">Try all 65,536 full seeds</button>
           <button class="btn copy" type="button" data-seed="${s}">Copy</button></div>
-        ${biomes.length ? '' : '<p class="note">Without biomes, only the structures\' own biome checks are used: slower, and it may leave several seeds.</p>'}
+        ${has ? '' : '<p class="note">Without clues, only the structures\' own biome checks are used: slower, and it may leave several seeds.</p>'}
       </div>`).join('') + (many ? `<p class="note">And ${seeds.length - 20} more.</p>` : '');
-    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => { const {obs, biomes} = readForm(); t0 = performance.now(); sweep(Number(b.dataset.s48), P, obs, biomes).catch(e => { status.idle('Failed: ' + e.message, true); track('Seed crack sweep', {result: 'error'}); stopAll(); setRunning(false); }); };
+    for (const b of results.querySelectorAll<HTMLButtonElement>('.sweep')) b.onclick = () => {
+      const {obs, biomes} = readForm(); t0 = performance.now();
+      sweep([Number(b.dataset.s48)], P, obs, biomes).then(() => setRunning(false))
+        .catch(e => { status.idle('Failed: ' + e.message, true); track('Seed crack sweep', {result: 'error'}); stopAll(); setRunning(false); });
+    };
     wireCopy();
   }
   function wireCopy() {
@@ -574,15 +760,25 @@ const tool = toolBySlug(slug);
   obsList.addEventListener('click', removeRow); biomeList.addEventListener('click', removeRow);
   $('addObs').onclick = () => { const last = obsList.lastElementChild; const li = obsRow(last ? {type: (last.querySelector('.type') as HTMLSelectElement).value, mode: (last.querySelector('.mode') as HTMLSelectElement).value as Observation['mode']} : {}); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
   addBiome.onclick = () => { const li = biomeRow(); (li.querySelector('.x') as HTMLInputElement).focus(); update(); };
-  $('clearAll').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; obsRow(); results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = true; if (!running) status.idle(''); update(); };
-  // seed 20261130: six structures near spawn, as a player would note them (middles in blocks; two exact start chunks)
+  $('addDungeon').onclick = () => cards.add('dungeon');
+  $('addBedrock').onclick = () => cards.add('bedrock');
+  $('clearAll').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; clues.length = 0; cards.draw(); obsRow(); results.innerHTML = ''; resultsPanel.hidden = true; progressBox.hidden = true; if (!running) status.idle(''); update(); };
+  // seed 20261130: seven structures near spawn, as a player would note them (middles in blocks; two exact start chunks), and
+  // a dungeon and a bedrock patch read from the official server's world of that seed (tools/cracker-test.mjs --upper)
   const EXAMPLE: Observation[] = [
     {type: 'jungle_temple', mode: 'middle', x: -1321, z: 53}, {type: 'swamp_hut', mode: 'middle', x: 1300, z: 1395},
     {type: 'pillager_outpost', mode: 'chunk', x: 33, z: -20}, {type: 'shipwreck', mode: 'middle', x: 402, z: 111},
     {type: 'ocean_monument', mode: 'chunk', x: -23, z: 37}, {type: 'village', mode: 'middle', x: 167, z: 28},
     {type: 'ruined_portal', mode: 'middle', x: 133, z: 133},
   ];
-  $('example').onclick = () => { obsList.innerHTML = ''; biomeList.innerHTML = ''; for (const o of EXAMPLE) obsRow(o); update(); };
+  const EXAMPLE_CLUES: Clue[] = [
+    {kind: 'dungeon', ...dungeonFromHash('27:-20:4:5:7:m3c2m12cm9c2mcm2cm')!},
+    {kind: 'bedrock', ...bedrockFromHash('0:-61:0:6:6:ob2o3bo8bo3b3o5b2ob2o4')!},
+  ];
+  $('example').onclick = () => {
+    obsList.innerHTML = ''; biomeList.innerHTML = ''; for (const o of EXAMPLE) obsRow(o);
+    clues.length = 0; clues.push(...EXAMPLE_CLUES.map(c => ({...c}))); cards.draw(); update();
+  };
   runBtn.onclick = () => { crack().catch(e => { status.idle('Failed: ' + (e as Error).message, true); track('Seed crack', {result: 'error'}); stopAll(); setRunning(false); }); };
 
   loadHash();
