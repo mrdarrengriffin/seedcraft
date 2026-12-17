@@ -37,6 +37,27 @@ test('pages: x-ray is offered on the Explorer, never on the Server map or a page
     assert.equal(xrayAllowedOn({body: {dataset: {app: 'explorer'}}}), true);
     assert.equal(xrayAllowedOn({body: {dataset: {app: 'server-map'}}}), false);
     assert.equal(xrayAllowedOn({body: {dataset: {xray: 'off'}}}), false);
+    assert.equal(xrayAllowedOn({body: {dataset: {app: 'server-map-embed'}}}), false, 'any server page');
+    assert.equal(xrayAllowedOn({body: {dataset: {app: 'server'}}}), false);
+    assert.equal(xrayAllowedOn({body: {dataset: {app: 'serverless-demo'}}}), true, '(only "server" itself and its variants)');
+});
+
+// The 3D slice (#134): a band mesh has only the layers y0..y1, and the blocks the cut goes through show their faces there.
+// Before the lock; the lock is checked at the end of the file (it can't be undone).
+test('3D slice: only the band, its cut faces capped', () => {
+    setAssets(payload());
+    const STONE = {mode: 'custom', blocks: ['stone'], key: 'custom:stone'}, b0 = MINY + 4, b1 = MINY + 7;
+    const whole = mesh(STONE), band = mesh({...STONE, band: [b0, b1]});
+    const ys = (r: {opaque: Uint32Array}) => { const out = new Set<number>(); for (let k = 0; k < r.opaque.length; k += 3) out.add(((r.opaque[k] >> 8) & 255) + MINY); return out; };
+    assert.ok([...ys(band)].every(y => y >= b0 && y <= b1), 'nothing outside the band');
+    // 4 layers of 16 x 16 stone: a top and bottom cap of 256 faces each, and 4 sides of 16 x 4
+    assert.equal(band.opaque.length / 3, 256 * 2 + 4 * 16 * 4, 'the slab, closed: its cut faces drawn');
+    // without the band, the same layers have no top or bottom faces (buried): what the GPU clip alone shows while dragging
+    let inWhole = 0; for (let k = 0; k < whole.opaque.length; k += 3) { const y = ((whole.opaque[k] >> 8) & 255) + MINY; if (y >= b0 && y <= b1) inWhole++; }
+    assert.equal(inWhole, 4 * 16 * 4, 'the whole mesh: only the chunk sides in those layers (hollow when clipped)');
+    // ores mode: the ore at MINY + 10 is outside a band below it, inside one round it
+    assert.equal(mesh({...ORES, band: [b0, b1]}).opaque.length, 0);
+    assert.equal(mesh({...ORES, band: [MINY + 9, MINY + 11]}).opaque.length / 3, 6);
 });
 
 // the same chunk as final-chunk ids (y from MINY, 256 a layer), for the 2D slice
@@ -118,7 +139,8 @@ test('mesher: x-ray uncovers the buried ore, until it is locked; then no job can
     lockXray();
     assert.equal(xrayIsLocked(), true);
     for (const x of [ORES, {mode: 'caves', blocks: [], key: 'caves'}]) assert.equal(slice(MINY + 8, MINY + 12, x), null, `${x.mode}: no slice once locked`);
-    for (const x of [{mode: 'ores', blocks: [], key: 'ores'}, {mode: 'caves', blocks: [], key: 'caves'}, {mode: 'custom', blocks: ['diamond_ore'], key: 'custom:diamond_ore'}]) {
+    for (const x of [{mode: 'ores', blocks: [], key: 'ores'}, {mode: 'caves', blocks: [], key: 'caves'}, {mode: 'custom', blocks: ['diamond_ore'], key: 'custom:diamond_ore'},
+        {mode: 'ores', blocks: [], key: 'ores', band: [MINY + 9, MINY + 11]}, {mode: 'custom', blocks: ['stone'], key: 'custom:stone', band: [MINY + 4, MINY + 7]}]) {   // (the 3D slice too)
         const r = mesh(x);
         assert.deepEqual(r.opaque, off.opaque, `${x.mode}: the same mesh as without x-ray`);
         assert.equal(r.ghost, null);

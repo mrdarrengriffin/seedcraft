@@ -62,7 +62,9 @@ let xrayLocked = false;
 export function lockXray() { xrayLocked = true; xrayMasks.clear(); }
 export const xrayIsLocked = () => xrayLocked;
 /** Whether a page may offer x-ray at all (main thread: its document). */
-export const xrayAllowedOn = doc => { const d = doc?.body?.dataset ?? {}; return d.app !== 'server-map' && d.xray !== 'off'; };
+// (any server page: data-app="server-map" and its variants, e.g. an embedded one; it covers every x-ray view: 3D, its height
+// slice in 3D and fly, and the 2D map's slice)
+export const xrayAllowedOn = doc => { const d = doc?.body?.dataset ?? {}; return !/^server(-|$)/.test(String(d.app ?? '')) && d.xray !== 'off'; };
 function xrayMask(x) {
     let m = xrayMasks.get(x.key);
     if (m) return m;
@@ -732,13 +734,23 @@ export function meshChunk(vol, maxY, biomes, cx = 0, cz = 0, seeds = null, seedL
     // x-ray: light and sky connection from the real blocks, then (ores, custom) the mesh culled with the hidden states as air
     const xr = xrayMask(xray), real = SF;
     xr.real = real;
-    try { return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr); }
+    try { return meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr, xray.band ?? null); }
     finally { SF = real; }
 }
-function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr) {
+// x-ray's height slice in 3D (#134, main.js 'band' meshes): only the layers y0..y1 meshed, everything above and below as air,
+// so the blocks the cut goes through show their faces there (caves mode: natural blocks' faces to the cut go faint, as their
+// faces to the open air do). No light pass: x-ray is drawn full bright, so every cell counts as open sky.
+let bandLight = null;
+function bandCut(vol, y0, y1) {
+    const out = new Uint16Array(vol.length), a = Math.max(1, y0 - MINY + 1) * LAYER, b = Math.min(PH, y1 - MINY + 2) * LAYER;
+    if (b > a) out.set(vol.subarray(a, b), a);
+    return out;
+}
+function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, xr, band = null) {
     const bx = cx * 16, bz = cz * 16;
-    const {sky, blk, top} = computeLight(vol, maxY, seeds, seedL);
-    const skyC = caves ? skyConnected(vol, sky, top, connSeeds, seedL) : null;
+    if (band && !bandLight) bandLight = {sky: new Uint8Array(LAYER * PH).fill(15), blk: new Uint8Array(LAYER * PH), top: PH - 1};
+    const {sky, blk, top} = band ? bandLight : computeLight(vol, maxY, seeds, seedL);
+    const skyC = caves && !band ? skyConnected(vol, sky, top, connSeeds, seedL) : null;
     const XM = xr?.mask, RF = xr?.real, keyCaves = caves && !xr;   // x-ray: every face in the plain groups (no cave keys)
     const ghost = xr ? new Grow() : null, GHOST_L = 30 * 0x8421;   // (ghost faces: lit as open sky; the shader draws x-ray full bright)
     if (xr?.flags) SF = xr.flags;
@@ -756,6 +768,7 @@ function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, x
     // column and its neighbour up to the column's top (the part a coarser far-terrain tile beside it can leave open)
     const colTop = new Int16Array(LAYER).fill(MINY - 1);
     for (let c = 0; c < LAYER; c++) for (let l = Math.min(PH - 1, yMax - MINY + 2); l >= 1; l--) if (SF[vol[c + LAYER * l]] & 1) { colTop[c] = l - 1 + MINY; break; }
+    if (band) vol = bandCut(vol, band[0], band[1]);   // (after the column tops: cave air stays what it is in the real chunk)
     let lw0 = 0, lw2 = 0;   // the light words of the quad being emitted
     // smooth light for the 4 corners of a face whose light cell is j and in-plane axes (ua, va), corner sides from bits
     const smooth = (j, ua, va, bits) => {
@@ -785,9 +798,9 @@ function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, x
         if (faces) emitFluid(vol, sky, blk, i, s, ft, faces, pos, w1, ghost, sec, 0);
     };
     // caves: whether cell j is cave air (under the top full block of its column; the padding's columns included)
-    const caveAir = j => { const l = (j / LAYER) | 0; return l - 1 + MINY < colTop[j - l * LAYER]; };
+    const caveAir = j => { const l = (j / LAYER) | 0, y = l - 1 + MINY; return y < colTop[j - l * LAYER] && !(band && (y < band[0] || y > band[1])); };
     const flat = (s, b) => { const s5 = s * 2, b5 = b * 2; lw2 = s5 * 0x8421 | (b5 & 7) * 0x249 << 20; lw0 = (b5 >> 3) * 0x55 << 24; };
-    for (let y = MINY; y <= yMax; y++) for (let pz = 1; pz <= 16; pz++) for (let px = 1; px <= 16; px++) {
+    for (let y = band ? Math.max(MINY, band[0]) : MINY, ye = band ? Math.min(yMax, band[1]) : yMax; y <= ye; y++) for (let pz = 1; pz <= 16; pz++) for (let px = 1; px <= 16; px++) {
         const i = px + P * (pz + P * (y - MINY + 1)), s = vol[i];
         if (!s) continue;
         const xm = XM ? XM[s] : 0;
@@ -871,6 +884,8 @@ function meshChunk0(vol, maxY, biomes, cx, cz, seeds, seedL, caves, connSeeds, x
           }
         }
     }
+    if (band) { const {faces, off} = opaque.sorted(GROUPS * SECTIONS);   // (no light: nothing for the neighbours' relight)
+        return {opaque: faces, groups: off, conn: new Uint16Array(SECTIONS).fill(ALL_PAIRS), water: trans.done(), ghost: ghost?.done() ?? null, solids, quads, ring: null}; }
     const ring = {L: top, inner: ringLight(sky, blk, INNER_RING, top), pad: ringLight(sky, blk, PAD_RING, top)};
     // what this chunk was told about its padding counts as seen, even where its own view of a cell differs (so the second pass always settles)
     if (seeds) for (let k = 0, n = Math.min(seeds.length, ring.pad.length); k < n; k++) { const a = ring.pad[k], b = seeds[k];
@@ -1123,7 +1138,8 @@ async function runJob0(world, m) {
     if (m.type === 'chunk') {
         // a relight (second light pass) usually lands on the worker that built the chunk: reuse its volume
         const key = (world.exact ? 'x' : '') + world.seedKey + ':' + m.cx + ',' + m.cz;
-        let g = m.seeds && !m.first ? volCacheGet(key) : null;   // (a first build with its neighbours' light makes its volume)
+        if (m.band && (xrayLocked || !m.xray)) return {msg: {id: m.id, failed: true, error: 'x-ray is off on this page'}, transfer: []};
+        let g = (m.seeds && !m.first) || m.band ? volCacheGet(key) : null;   // (a first build with its neighbours' light makes its volume)
         const cached = !!g;
         if (!g) { g = world.exact ? world.padded(m.cx, m.cz, m.nb, !!m.ownEdges) : generateChunk(world, m.cx, m.cz); volCachePut(key, g); }
         if (m.showcase) for (const [x, y, z, id] of m.showcase) {   // #showcase test bench (debugging aid)
@@ -1131,6 +1147,13 @@ async function runJob0(world, m) {
             if (px >= 0 && px < P && pz >= 0 && pz < P) { g.vol[px + P * (pz + P * (y - MINY + 1))] = id; if (y > g.maxY) g.maxY = y; }
         }
         checkStale(world);
+        if (m.band) {   // x-ray's slice in 3D (#134): only the band y0..y1, its cut faces capped (main.js keeps it beside the chunk's mesh)
+            const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, null, 0, false, null, {...m.xray, band: m.band}), t2 = performance.now();
+            const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;
+            const transfer = [r.opaque.buffer, r.groups.buffer, r.water.buffer, ...(r.ghost ? [r.ghost.buffer] : [])];
+            if (edges) for (const e of edges) for (const a of e.sides) transfer.push(a.buffer);
+            return {msg: {id: m.id, band: m.band, opaque: r.opaque, groups: r.groups, water: r.water, ghost: r.ghost, edges, xk: m.xray.key, genMs: t1 - t0, meshMs: t2 - t1, cached}, transfer};
+        }
         const t1 = performance.now(), r = meshChunk(g.vol, g.maxY, g.biomes, m.cx, m.cz, m.seeds, m.seedL, !!m.caves, m.connSeeds ?? null, m.xray ?? null), t2 = performance.now();
         // exact: the edge strips of every chunk this job finalised (the main thread hands them to the neighbours' jobs)
         const edges = world.exact ? world.takeEdges().map(e => ({...e, sides: e.sides.map(a => a.slice())})) : null;

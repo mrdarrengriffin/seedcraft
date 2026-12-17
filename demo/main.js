@@ -106,8 +106,8 @@ const xrayOf = (mode, blocks) => {
 const XRAY_ALLOWED = xrayAllowedOn(document);
 if (!XRAY_ALLOWED) {
     lockXray();
-    if (['xray', 'xrayblocks', 'xrayy'].some(k => params.has(k))) {
-        for (const k of ['xray', 'xrayblocks', 'xrayy']) params.delete(k);
+    if (['xray', 'xrayblocks', 'xrayy', 'xray3d'].some(k => params.has(k))) {
+        for (const k of ['xray', 'xrayblocks', 'xrayy', 'xray3d']) params.delete(k);
         try { history.replaceState(null, '', '#' + params.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
     }
 }
@@ -127,6 +127,23 @@ const SLICE_ZOOM = 0.25, SLICE_R = Number(params.get('slicer')) || 640;   // (CS
 const sliceKey = () => xray ? `${xray.key}|${mapEpoch}|${netherCut}` : '';   // (not the heights: the columns serve any slice)
 /** Whether the map shows the x-ray slice: x-ray on (never on a live server's world), the exact world with its block assets. */
 const sliceOn = () => !!xray && XRAY_ALLOWED && exact && !!assets;   // the last switch: when, how many chunks, how long until every one was remeshed
+// x-ray's slice in 3D and fly (#134): only the blocks between the same heights as the map's slice (one slider, one &xrayy=), so
+// switching views keeps it. While the slider moves, the chunks' own x-ray meshes are clipped on the GPU (draw3D: uniforms, no
+// jobs, no remesh); once it's let go, the chunks in view are meshed again with only the band ('band' meshes, world.js
+// meshChunk), nearest first, so the blocks the cut goes through show their faces instead of their hollow insides. A newer
+// height supersedes the jobs still queued for an older one. &xray3d=full: the 3D view shows the whole height, as before.
+let slice3d = params.get('xray3d') !== 'full', bandSlice = [...xraySlice];   // bandSlice: the heights the band meshes are made for (the slider let go)
+const pendingBand = new Set(), bandRun = {t0: 0, total: 0, ms: 0};
+const bandOn = () => !!xray && XRAY_ALLOWED && slice3d;
+const bandKey = () => `${xray?.key ?? ''}|${bandSlice[0]}..${bandSlice[1]}`;
+/** The slider let go (or the slice set at once): the band meshes are made for these heights from now on. */
+function settleBand() {
+    if (bandSlice[0] === xraySlice[0] && bandSlice[1] === xraySlice[1]) return;
+    bandSlice = [...xraySlice];
+    let n = 0; for (const ch of chunks.values()) if (!ch.terrain) n++;
+    Object.assign(bandRun, {t0: bandOn() && n ? performance.now() : 0, total: n, ms: 0});
+    lastSchedule = -1e9;   // (the jobs now, not at the next tick)
+}
 let world = new World(seed);
 const cam = {x: Number(params.get('x')) || 0, z: Number(params.get('z')) || 0, dist: Number(params.get('dist')) || 3200, yaw: Number(params.get('yaw')) || 0, tiltBias: Number(params.get('tilt')) || 0};
 const clampB = v => Math.max(-BORDER, Math.min(BORDER, v));
@@ -670,7 +687,7 @@ void main() {
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide, uGhost;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly, uOut; uniform float uDay, uLamp, uCutY, uCutLo, uHide, uGhost;
 in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
@@ -679,7 +696,9 @@ float curve(float l) {   // Minecraft's light curve, then its brightness setting
 void main() {
   vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
-  if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
+  // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise); x-ray's slice (#134): nothing
+  // under its bottom either (uCutLo), or (uOut: what's outside the slice, drawn faint) only what's outside it
+  if (uOut == 1 ? vY <= uCutY && vY >= uCutLo : vY > uCutY || vY < uCutLo) discard;
   // caps: only a solid's back faces. A sheet (a flat element: plant crosses, fire, vines) has no inside: its back is the other
   // face of the same plane (that one drawn already) or nothing (one-sided), so a cap there fought it or darkened it (#73)
   if (uPass == 2 && (vHi & 4) != 0) discard;
@@ -1054,7 +1073,9 @@ function sortTranslucent(m, lx, ly, lz) {
     return n;
 }
 function freeFaces(m) { if (!m) return; gl.deleteTexture(m.tex); gpuBytes -= m.bytes; }
-function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); freeFaces(c.ghost); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+function dropChunk(key) { const c = chunks.get(key); if (!c) return; freeFaces(c.opaque); freeFaces(c.water); freeFaces(c.ghost); dropBand(c); setCoverage(c.cx, c.cz, false); chunks.delete(key); }
+/** A chunk's x-ray band mesh (the 3D slice), freed. */
+function dropBand(c) { const b = c.band; if (!b) return; freeFaces(b.opaque); freeFaces(b.water); freeFaces(b.ghost); c.band = null; }
 function dropTile(key) { const t = tiles.get(key); if (!t) return; gl.deleteVertexArray(t.vao); t.bufs.forEach(b => gl.deleteBuffer(b)); gpuBytes -= t.bytes; tiles.delete(key); }
 /** Forget everything generated. keepMap: the 2D map (tiles, structure icons) stays, made by the same world generator. */
 function clearAll(keepMap = false) {
@@ -1068,20 +1089,31 @@ function clearAll(keepMap = false) {
     }
     // the conductor's records stay when only the block assets arrived over the same world generator data (keepMap)
     edgeStore.clear(); if (!keepMap) { conductor.reset(); conductorGen++; } idbPrefix = null; idbKnown = null;
-    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); pendingSaved.clear(); uploads.length = 0;
+    pendingChunks.clear(); pendingGen.clear(); pendingRelight.clear(); relightWanted.clear(); pendingTiles.clear(); pendingTerrain.clear(); terrainSkip.clear(); pendingSaved.clear(); pendingBand.clear(); uploads.length = 0;
 }
 function upload(job) {
     if (job.kind === 'lod') { if (job.epoch === epoch) lod.upload(job.L, job.nx, job.nz, job.d); return; }
+    if (job.kind === 'band') {   // x-ray's slice in 3D: kept beside the chunk's own mesh, only while it's still the band wanted
+        const ch = chunks.get(job.cx + ',' + job.cz), d = job.d;
+        pendingBand.delete(job.cx + ',' + job.cz);
+        if (!ch || ch.terrain || !bandOn() || d.xk !== xray.key || d.band[0] !== bandSlice[0] || d.band[1] !== bandSlice[1]) return;
+        dropBand(ch);
+        ch.band = {key: bandKey(), opaque: faceBuffer(d.opaque), groups: d.groups, water: translucentFaces(d.water), ghost: d.ghost ? faceBuffer(d.ghost) : null};
+        return;
+    }
     if (job.kind === 'chunk') {
         const {cx, cz, d} = job, key = cx + ',' + cz;
         if (job.terrain) { if (chunks.has(key)) return; }   // a terrain stand-in never replaces anything
         else if (job.relit) { pendingRelight.delete(key); if (!hasFinal(key)) return; stats.relit++; }
         else pendingChunks.delete(key);   // pending until it is on the GPU, so it's never requested twice
         const born = job.relit ? chunks.get(key).born : performance.now(), covSince = chunks.get(key)?.covSince ?? performance.now(), standIn = job.relit ? chunks.get(key)?.standIn ?? null : job.standIn ?? null;
+        // a relight in the same x-ray mode keeps the band mesh (the same blocks; a band has no light of its own)
+        const band = job.relit && chunks.get(key)?.xk === (d.xk ?? '') ? chunks.get(key).band ?? null : null;
+        if (band) chunks.get(key).band = null;
         dropChunk(key);
         const pal = d.pal ? Int32Array.from(IDENT_PAL, i => d.pal[i] ?? d.pal[0]) : IDENT_PAL;
         chunks.set(key, {cx, cz, maxY: d.maxY, opaque: faceBuffer(d.opaque), groups: d.groups, conn: d.conn, vis: 0, water: translucentFaces(d.water), ghost: d.ghost ? faceBuffer(d.ghost) : null, solids: d.solids, ring: d.ring, worker: d.worker, born, pal, terrain: !!job.terrain, xk: d.xk ?? ''});
-        chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; setCoverage(cx, cz, true, covSince);
+        chunks.get(key).covSince = covSince; chunks.get(key).standIn = standIn; chunks.get(key).band = band; setCoverage(cx, cz, true, covSince);
         if (job.terrain) return;
         // light across chunk edges: this chunk, or a neighbour, may now see brighter light at the shared edge than its own solve had
         for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
@@ -1139,6 +1171,7 @@ function camera(w, h, lift = camLift) {
  *  tilt with higher ground behind the target (a hillside) it would be inside the hill, looking out through the backs of its
  *  faces at the unlit caves within. The samples reach past the near plane's corners. */
 function orbitLift(W, H) {
+    if (bandOn()) return 0;   // (x-ray's slice: the ground over the band is cut away, so the eye may sit in it, looking down into the band)
     const c = camera(W, H, 0), [ex, ey, ez] = c.pos, R = 2 + cam.dist * 0.03, margin = 3 + cam.dist * 0.04, k = R * 0.7;
     let top = -Infinity;
     for (const [dx, dz] of [[0, 0], [R, 0], [-R, 0], [0, R], [0, -R], [k, k], [-k, k], [k, -k], [-k, -k]]) {
@@ -1387,6 +1420,26 @@ function schedule(c, W, H) {
             }, done: (dd, e) => { if (e !== epoch) return pendingRelight.delete(key); storeEdges(dd); uploads.push({kind: 'chunk', relit: true, cx, cz, d: dd, pri: d - 7e5}); }});
         }
         stats.xrayLeft = xrayLeft;
+        // x-ray's slice in 3D: each chunk in view meshed again with only the band, once its x-ray mesh is in; nearest first,
+        // after the x-ray switch's own remeshes. Queued jobs for an older height drop out (msg: null); answers for one are thrown away.
+        let bandLeft = 0;
+        if (bandOn() && (mode !== '2d' || fly)) {
+            const bk = bandKey(), r2 = (opts.radius + 0.5) ** 2;
+            for (const [key, ch] of chunks) {
+                if (ch.terrain || ch.xk !== xk || ch.band?.key === bk) continue;
+                const cx = ch.cx, cz = ch.cz;
+                if ((cx + 0.5 - cam.x / 16) ** 2 + (cz + 0.5 - cam.z / 16) ** 2 > r2 && !fly) continue;
+                bandLeft++;
+                if (pendingBand.has(key) || pendingRelight.has(key) || pendingChunks.has(key)) continue;
+                const p = fly ?? cam, d = Math.hypot(cx * 16 + 8 - p.x, cz * 16 + 8 - p.z);
+                jobs.push({pri: d - 6e5, key, set: pendingBand, prefer: () => chunks.get(key)?.worker ?? -1, msg: () => {
+                    const c2 = chunks.get(key); if (!c2 || c2.terrain || !bandOn() || c2.xk !== xray.key || c2.band?.key === bandKey()) return null;
+                    return {type: 'chunk', cx, cz, band: [...bandSlice], prefer: c2.worker ?? -1, ownEdges: useConductor()};
+                }, done: (dd, e) => { if (e !== epoch) return pendingBand.delete(key); if (dd.edges) storeEdges(dd); uploads.push({kind: 'band', cx, cz, d: dd, pri: d - 6e5}); }});
+            }
+        } else if (!bandOn()) for (const ch of chunks.values()) if (ch.band) dropBand(ch);
+        stats.bandLeft = bandLeft;
+        if (bandRun.t0 && !bandLeft) { bandRun.ms = performance.now() - bandRun.t0; bandRun.t0 = 0; console.info(`x-ray slice: ${bandRun.total} chunks meshed with the band in ${Math.round(bandRun.ms)} ms`); }
         if (xrayRun.t0 && !xrayLeft) { xrayRun.ms = performance.now() - xrayRun.t0; xrayRun.t0 = 0; console.info(`x-ray: ${xrayRun.total} chunks remeshed in ${Math.round(xrayRun.ms)} ms`); }
         if (conducting) {
             targets.sort((a, b) => a.pri - b.pri); conductor.want(targets, k => edgeStore.has(k)); conductor.trim(ccx, ccz, R + 6);
@@ -1655,7 +1708,7 @@ function pump() {
             if (sv?.full(DIMENSION, msg.cx, msg.cz)) { msg.savedKey = true; msg.saved = sv.payload(DIMENSION, msg.cx, msg.cz) ?? (sv.state(DIMENSION, msg.cx, msg.cz), null); }
         }
         // a first build takes the light its loaded neighbours already give its edges (world.js firstSeeds): no relight for them
-        if (msg.type === 'chunk' && !msg.seeds && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
+        if (msg.type === 'chunk' && !msg.seeds && !msg.band && !params.has('norelight') && !params.has('nofirstseeds')) { const sd = firstSeeds(msg.cx, msg.cz, chunkAt); if (sd) msg = {...msg, ...sd, first: true}; }
         if ((msg.type === 'chunk' || msg.type === 'terrain') && DIMENSION === 'overworld' && !params.has('nocaves')) msg = {...msg, caves: true};   // cave faces apart (draw3D caveView)
         if ((msg.type === 'chunk' || msg.type === 'terrain') && xray) msg = {...msg, xray};
         if (idle >= 0) msg = {...msg, prefer: idle};
@@ -2251,8 +2304,13 @@ const EDGE_NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /** The index ranges of a chunk's visible faces (visible sections; groups that can face the camera; edge faces where the
  *  neighbour isn't drawn), merged where they touch. ox, oz: the chunk's corner relative to the camera. Returns the run count.
  *  back: the opposite, the groups whose faces can face away from the camera (their back sides: the fly camera's caps). */
+// x-ray's slice in 3D, for this frame (draw3D): the band meshes' key while they match the slider ('' otherwise), and the
+// sections the slice touches (the others aren't drawn at all)
+let drawBand = '', bandSecs = 0xffffff;
+/** What draw3D draws for a chunk: its band mesh while that is the slice's, else its own. */
+const meshOf = ch => drawBand && ch.band?.key === drawBand ? ch.band : ch;
 function chunkRuns(ch, ox, oz, cy, caves = true, back = false) {
-    const off = ch.groups, vis = ch.vis, ng = caves && off.length > CAVE_KEY + 1 ? GROUPS + EDGE_GROUP : GROUPS;   // groups past GROUPS: the cave faces' 0-6
+    const off = meshOf(ch).groups, vis = ch.vis & bandSecs, ng = caves && off.length > CAVE_KEY + 1 ? GROUPS + EDGE_GROUP : GROUPS;   // groups past GROUPS: the cave faces' 0-6
     let n = 0, a0 = -1, a1 = -1, faces = 0;
     for (let gg = 0; gg < ng; gg++) {
         const g = gg < GROUPS ? gg : gg - GROUPS;
@@ -2326,6 +2384,13 @@ function draw3D(c) {
     // x-ray: the far view hidden (its surface would cover the see-through chunks at their edges; #xraylod keeps it)
     const lodDraw = lodOn() && !underground && (!xray || params.has('xraylod')), [yBase, fluidY] = LOD_FRAME[DIMENSION];
     const sliced = DIMENSION === 'nether' && exact;   // the nether's slice view: clipped at netherCut in the shaders, caps drawn
+    // x-ray's slice (#134): everything outside y0..y1 clipped in the shader (the slider's live heights: no remesh while it
+    // moves); each chunk's band mesh drawn instead of its own once it's made for these heights (capped cut faces)
+    const band = bandOn() && !holeTest ? xraySlice : null;
+    drawBand = band && bandSlice[0] === band[0] && bandSlice[1] === band[1] ? bandKey() : '';
+    bandSecs = 0xffffff;
+    if (band) { bandSecs = 0; for (let s = Math.max(0, (band[0] - MINY) >> 4), e = Math.min(SECTIONS - 1, (band[1] - MINY) >> 4); s <= e; s++) bandSecs |= 1 << s; }
+    const yLo = band ? Math.max(MINY, band[0]) : MINY;
     let exactBox = null;   // the exact chunks' bounds (blocks): far-view nodes clear of them draw with the plain shader
     for (const ch of chunks.values()) { const x = ch.cx * 16, z = ch.cz * 16; if (!exactBox) exactBox = [x, z, x + 16, z + 16]; else { if (x < exactBox[0]) exactBox[0] = x; if (z < exactBox[1]) exactBox[1] = z; if (x + 16 > exactBox[2]) exactBox[2] = x + 16; if (z + 16 > exactBox[3]) exactBox[3] = z + 16; } }
     const lodArgs = (cc, range, pass = 0) => { const p = frustumPlanes(cc.VP); return {c: cc, range, pass, tick: now / 50, fog, tgt, day, skyCol, cover: opts.exact && opts.cover, tint: opts.tint, fluidY, yBase, clampY: DIMENSION === 'nether' ? netherCut + 1 : 1e9, visible: (...b) => boxVisible(p, ...b), exactBox}; };
@@ -2341,7 +2406,8 @@ function draw3D(c) {
     stats.caves = caves;
     if (opts.exact) for (const ch of chunks.values()) {
         const ox = ch.cx * 16 - c.pos[0], oz = ch.cz * 16 - c.pos[2];
-        if (boxVisible(pl, ox, MINY - c.pos[1], oz, ox + 16, ch.maxY + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
+        const yHi = band ? Math.min(ch.maxY, band[1]) : ch.maxY;
+        if (yHi >= yLo && boxVisible(pl, ox, yLo - c.pos[1], oz, ox + 16, yHi + 1 - c.pos[1], oz + 16)) visible.push([ch, ox, oz]);
     }
     gpuEnd(); gpuBegin('opaque');
     const U = faceProg.u;
@@ -2356,24 +2422,27 @@ function draw3D(c) {
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
-    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
+    gl.uniform1f(U.uCutY, Math.min(sliced ? netherCut + 1 - c.pos[1] : 1e9, band ? band[1] + 1.01 - c.pos[1] : 1e9)); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
+    gl.uniform1f(U.uCutLo, band ? band[0] - 0.01 - c.pos[1] : -1e9);
     for (const [ch, ox, oz] of visible) {
-        if (!ch.opaque || !ch.vis) continue;
+        if (!meshOf(ch).opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
         if (!runs) continue;
         const age = (now - ch.born) / 700;
         gl.uniform4f(U.uTint, 0.2, 1, 0.35, opts.tint ? Math.max(0.18, 0.75 * (1 - age)) : 0);
         gl.uniform1f(U.uHide, holeTest ? 0 : chunkHide(ch, now, lodDraw));
         gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
-        gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex);
+        gl.bindTexture(gl.TEXTURE_2D, meshOf(ch).opaque.tex);
         if (multiDraw) multiDraw.multiDrawElementsWEBGL(gl.TRIANGLES, runCounts, 0, gl.UNSIGNED_INT, runOffsets, 0, runs);
         else for (let r = 0; r < runs; r++) gl.drawElements(gl.TRIANGLES, runCounts[r], gl.UNSIGNED_INT, runOffsets[r]);
         calls++; faces += runCounts.faces; solids += ch.solids;
     }
-    if (sliced && visible.length) {   // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark
+    // the cut's caps: where it slices through rock the inside of the solid (its back faces) shows, flat and dark. x-ray's
+    // slice: the same for chunks still drawn from their own mesh (while the slider moves; a band mesh has its cut faces)
+    if ((sliced || band) && visible.length) {
         gl.cullFace(gl.FRONT); gl.uniform1i(U.uPass, 2); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
-            if (!ch.opaque || ch.maxY <= netherCut) continue;
+            if (!ch.opaque || (sliced && ch.maxY <= netherCut) || meshOf(ch) !== ch) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
             gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex); gl.drawElements(gl.TRIANGLES, ch.opaque.count * 6, gl.UNSIGNED_INT, 0); calls++;
         }
@@ -2427,10 +2496,20 @@ function draw3D(c) {
         gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.enable(gl.CULL_FACE);
         gl.uniform1i(U.uPass, 3); gl.uniform1f(U.uGhost, XRAY_GHOST); gl.uniform4f(U.uTint, 0, 0, 0, 0); gl.uniform1f(U.uHide, 0);
         for (const [ch, ox, oz] of visible) {
-            if (!ch.ghost || !ch.vis) continue;
+            const g = meshOf(ch).ghost;
+            if (!g || !ch.vis) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
-            gl.bindTexture(gl.TEXTURE_2D, ch.ghost.tex); gl.drawElements(gl.TRIANGLES, ch.ghost.count * 6, gl.UNSIGNED_INT, 0);
-            calls++; faces += ch.ghost.count;
+            gl.bindTexture(gl.TEXTURE_2D, g.tex); gl.drawElements(gl.TRIANGLES, g.count * 6, gl.UNSIGNED_INT, 0);
+            calls++; faces += g.count;
+        }
+        if (band && !sliced && params.has('xrayout')) {   // (#xrayout: what x-ray shows outside the slice, faint too; a comparison)
+            gl.uniform1i(U.uOut, 1); gl.uniform1f(U.uGhost, Number(params.get('xrayout')) || 0.12);
+            for (const [ch, ox, oz] of visible) {
+                if (!ch.opaque) continue;
+                gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal);
+                gl.bindTexture(gl.TEXTURE_2D, ch.opaque.tex); gl.drawElements(gl.TRIANGLES, ch.opaque.count * 6, gl.UNSIGNED_INT, 0); calls++;
+            }
+            gl.uniform1i(U.uOut, 0);
         }
         gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.uniform1i(U.uPass, 0);
     }
@@ -2440,16 +2519,17 @@ function draw3D(c) {
         // back to front (sortTranslucent; the nearest chunks first while the frame's budget lasts), blended, writing depth, the
         // back of a block's face culled (fluids keep both sides, to be seen from under water). Holes: drawn solid.
         let budget = 60000;
-        for (const [ch, ox, oz] of visible) if (ch.water && ch.vis && budget > 0) budget -= sortTranslucent(ch.water, -ox, c.pos[1] - MINY, -oz);
+        for (const [ch, ox, oz] of visible) { const w = meshOf(ch).water; if (w && ch.vis && budget > 0) budget -= sortTranslucent(w, -ox, c.pos[1] - MINY, -oz); }
         gl.useProgram(faceProg.p); if (!holeTest) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
         gl.uniform1i(U.uPass, 1); gl.uniform4f(U.uTint, 0, 0, 0, 0);
         gl.bindVertexArray(faceVao); gl.activeTexture(gl.TEXTURE6);
         visible.sort((a, b) => (b[1] + 8) ** 2 + (b[2] + 8) ** 2 - (a[1] + 8) ** 2 - (a[2] + 8) ** 2);
         for (const [ch, ox, oz] of visible) {
-            if (!ch.water || !ch.vis) continue;
+            const w = meshOf(ch).water;
+            if (!w || !ch.vis) continue;
             gl.uniform3f(U.uOrigin, ox, MINY - c.pos[1], oz); gl.uniform1iv(U.uPal, ch.pal); gl.uniform1f(U.uHide, chunkHide(ch, now, lodDraw));
-            gl.bindTexture(gl.TEXTURE_2D, ch.water.tex); gl.drawElements(gl.TRIANGLES, ch.water.count * 6, gl.UNSIGNED_INT, 0);
-            calls++; faces += ch.water.count;
+            gl.bindTexture(gl.TEXTURE_2D, w.tex); gl.drawElements(gl.TRIANGLES, w.count * 6, gl.UNSIGNED_INT, 0);
+            calls++; faces += w.count;
         }
         gl.depthMask(true); gl.disable(gl.BLEND);
     }
@@ -2468,7 +2548,8 @@ function draw3D(c) {
     Object.assign(stats, {calls, faces, tris: tris + faces * 2, solids, visibleChunks: visible.length, clouds: 0});
     // chunk borders before the clouds: the clouds write depth, so walls under them would only show in the faint pass
     if (mapLayers.chunks && !holeTest) { gpuBegin('chunk borders'); drawChunkBorders3D(c); gpuEnd(); }
-    if (!holeTest && opts.clouds && DIMENSION === 'overworld' && !underground && !underwater) { gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
+    if (!holeTest && opts.clouds && DIMENSION === 'overworld' && !underground && !underwater && !bandOn()) {   // (x-ray's slice: no clouds over the band)
+        gpuBegin('clouds'); drawClouds(c, day, skyCol); gpuEnd(); }
     // finder.js: the structure found or picked, as the outlines of its bounding box and pieces
     const found = globalThis.__finder?.boxes3D?.();
     if (found) drawBoxes3D(c, found);
@@ -2936,7 +3017,7 @@ function switchDim(to) {
     trackOnce('Explorer dimension', {dimension: to});
     const from = DIMENSION, p = fly ?? cam, px = Math.round(p.x), pz = Math.round(p.z), [x, z] = convertXZ(px, pz, from, to);
     DIMENSION = to; DIM = DIMENSION_INFO[to];
-    xraySlice = [...SLICE_DEFAULT[to]];
+    xraySlice = [...SLICE_DEFAULT[to]]; bandSlice = [...xraySlice];
     if (fly) { fly.x = x; fly.z = z; fly.y = to === 'nether' ? Math.min(fly.y, netherCut - 4) : fly.y; }
     cam.x = x; cam.z = z; flight = null; ground = to === 'overworld' ? 70 : 64;
     exactSets = worldJson ? setsOf(worldJson) : [];
@@ -3203,6 +3284,7 @@ globalThis.__app = {
         const next = parseSlice(`${y0}..${y1}`, DIMENSION);
         if (next[0] !== xraySlice[0] || next[1] !== xraySlice[1]) xraySlice = next;
         else if (live) return [...xraySlice];
+        if (!live) settleBand();   // (3D: the band meshes for the new heights)
         if (!live) try {
             const p = new URLSearchParams(location.hash.slice(1));
             if (xray) p.set('xrayy', sliceLink(xraySlice));
@@ -3210,6 +3292,17 @@ globalThis.__app = {
         } catch { /* sandbox */ }
         return [...xraySlice];
     },
+    /** X-ray's slice in 3D and fly: true while the 3D view shows only the slice's heights (false: the whole height,
+     *  &xray3d=full). bandProgress: the chunks still to be meshed with the band since the slider was let go, and how long it took. */
+    get xraySlice3d() { return slice3d; },
+    setXraySlice3d(on) {
+        if (!XRAY_ALLOWED) return null;   // (a live server's world)
+        slice3d = !!on; lastSchedule = -1e9;
+        if (slice3d) { bandSlice = [NaN, NaN]; settleBand(); }   // (timed from here)
+        try { const p = new URLSearchParams(location.hash.slice(1)); if (slice3d) p.delete('xray3d'); else p.set('xray3d', 'full'); history.replaceState(null, '', '#' + p.toString().replace(/%2C/g, ',')); } catch { /* sandbox */ }
+        return slice3d;
+    },
+    get bandProgress() { return {on: bandOn(), left: stats.bandLeft ?? 0, total: bandRun.total, running: !!bandRun.t0, ms: bandRun.ms, live: bandOn() && (bandSlice[0] !== xraySlice[0] || bandSlice[1] !== xraySlice[1])}; },
     /** The x-ray map's progress: {on, want, left, zoomIn, cut, needData} (want/left: chunks in reach of the middle). */
     get sliceProgress() {
         const s = stats.slice;
@@ -3387,7 +3480,8 @@ function frame(now) {
             }
         }
         outFrom = cam.dist;
-        const gh = Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
+        // (x-ray's slice in 3D: the orbit looks at the middle of the band, not the ground over it)
+        const gh = bandOn() && mode === '3d' ? (xraySlice[0] + xraySlice[1] + 1) / 2 : Math.max(PAGE_SEA, exact ? exactInfo(cam.x, cam.z)?.h ?? ground : world.sample(cam.x, cam.z));
         ground += (gh - ground) * Math.min(1, dt / 250);
         // the eye kept clear of the ground under it: up at once (never a frame inside a hill), down gently as the ground falls away
         if (mode === '3d') { const need = orbitLift(W, H); camLift = need >= camLift ? need : camLift + (need - camLift) * Math.min(1, dt / 400); }

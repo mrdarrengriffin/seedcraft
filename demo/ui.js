@@ -79,9 +79,10 @@ const bar = document.querySelector('.site-bar');
       <form class="field" id="xrayForm" autocomplete="off" hidden><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
     <p class="note" id="xrayNote" aria-live="polite" hidden></p>
     <div id="sliceRow" class="slice" hidden>
-      ${slider('sliceY', 'Map slice at', -64, 319, 1, '<span id="sliceOut">Y −56</span>', -56)}
+      ${slider('sliceY', 'Slice at', -64, 319, 1, '<span id="sliceOut">Y −56</span>', -56)}
       <div data-tip="How far below that height the map looks: the first block x-ray shows, from the top down">${select('sliceDepth', 'Looking down', [1, 4, 8, 16, 32, 64].map(n => `<option value="${n}">${n === 1 ? '1 block' : n + ' blocks'}</option>`).join(''))}</div>
       <div class="slice-levels" id="sliceLevels" role="group" aria-label="Levels"></div>
+      <div class="checks">${check('slice3d', 'Slice the 3D view too', 'In 3D and fly, only the blocks between these heights. Off: the whole height, everything x-ray shows')}</div>
       <p class="note" id="sliceNote" aria-live="polite"></p></div>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
@@ -587,6 +588,7 @@ function syncSlice() {
         box.hidden = !levels.length;
     }
     for (const b of box.children) b.setAttribute('aria-pressed', String(Number(b.dataset.y0) === y0 && Number(b.dataset.y1) === y1));
+    $('slice3d').checked = a.xraySlice3d !== false;
 }
 function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.setXraySlice(y0, y1); syncSlice(); }
 {
@@ -601,6 +603,7 @@ function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.set
     });
     y.addEventListener('change', () => setSlice(...wanted()));
     d.addEventListener('change', () => setSlice(...wanted()));
+    $('slice3d').addEventListener('change', () => app()?.setXraySlice3d?.($('slice3d').checked));
     $('sliceLevels').addEventListener('click', e => { const b = e.target.closest('button[data-y0]'); if (b) setSlice(Number(b.dataset.y0), Number(b.dataset.y1)); });
     addEventListener('app-dimension', () => syncSlice());
     // (before main.js starts: the link's slice, so the controls don't jump)
@@ -611,7 +614,13 @@ function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.set
 function sliceText(a) {
     const p = a.sliceProgress; if (!p) return '';
     if (p.needData) return 'The map slice needs the game data (Game data, below).';
-    if (!p.on) return 'Open the 2D map (1) to see this slice from above.';
+    if (!p.on) {   // 3D and fly: the slice in 3D (main.js band meshes)
+        const b = a.bandProgress;
+        if (!b?.on) return 'The 3D view shows the whole height. Open the 2D map (1) to see this slice from above.';
+        if (b.live) return 'Only the slice shows. Let go to finish its cut faces.';
+        if (b.left > 0) return `Only the slice shows. Finishing its cut faces: ${b.left.toLocaleString('en-GB')} chunk${b.left === 1 ? '' : 's'} to go…`;
+        return 'Only the blocks in the slice show. Open the 2D map (1) to see it from above.';
+    }
     if (p.zoomIn) return 'Zoom in to see the slice.';
     if (p.left > 0) return `Cutting ${(p.want - p.left).toLocaleString('en-GB')} of ${p.want.toLocaleString('en-GB')} chunks…`;
     const what = a.xray?.mode === 'caves' ? 'Caves bright (their floors), rock dim.' : 'Ores and other blocks bright, rock dim, caves black.';
