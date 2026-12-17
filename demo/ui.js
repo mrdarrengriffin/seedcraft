@@ -11,6 +11,7 @@ import {track} from './track.js';
 import {parseFlatString, flatString, flatLinkSettings, OTHER_BIOMES} from './flat-string.js';
 import {flatParams, flatSpecOf} from './exact.js';
 import {xrayAllowedOn} from './world.js';
+import {SLICE_RANGE, SLICE_LEVELS, parseSlice, sliceLabel} from './xray-map.js';
 
 const app = () => globalThis.__app;
 // x-ray is never offered on a live server's world (world.js xrayAllowedOn: the Server map): no controls, no shortcut
@@ -73,10 +74,15 @@ const bar = document.querySelector('.site-bar');
       <div class="row"><button class="btn" id="flatStrUse" type="submit" form="flatStrForm">Use string</button><button class="btn" id="flatStrCopy" type="button">Copy</button></div>
       <p class="note" id="flatStrNote" aria-live="polite"></p></div>
     <div id="cutRow" hidden>${slider('cut', 'Cut at', 32, 127, 1, 'Y <span id="cutOut">100</span>', 100)}</div>
-    <div class="xray"${XRAY_OK ? '' : ' hidden'} data-tip="See underground in 3D: common filler left out so what's buried shows through, lit full bright. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Filter</option>')}</div>
+    <div class="xray"${XRAY_OK ? '' : ' hidden'} data-tip="See underground. In 3D, common filler is left out so what's buried shows through, lit full bright; on the 2D map, the world is cut at the height you pick and seen from above. X turns it on and off">${select('xray', 'X-ray <kbd>X</kbd>', '<option value="">Off</option><option value="ores">Ores and structures</option><option value="caves">Caves</option><option value="custom">Filter</option>')}</div>
     <div id="xrayRow" class="xray-pick" hidden><div id="xrayPick"></div><p class="note">Only these blocks are drawn. Pick them from the list, or type a pattern with * (any letters) and press Enter: diamond* is both diamond ores.</p>
       <form class="field" id="xrayForm" autocomplete="off" hidden><label for="xrayBlocks">Blocks</label><input id="xrayBlocks" type="text" spellcheck="false" autocapitalize="off" placeholder="diamond*, spawner, chest"></form></div>
     <p class="note" id="xrayNote" aria-live="polite" hidden></p>
+    <div id="sliceRow" class="slice" hidden>
+      ${slider('sliceY', 'Map slice at', -64, 319, 1, '<span id="sliceOut">Y −56</span>', -56)}
+      <div data-tip="How far below that height the map looks: the first block x-ray shows, from the top down">${select('sliceDepth', 'Looking down', [1, 4, 8, 16, 32, 64].map(n => `<option value="${n}">${n === 1 ? '1 block' : n + ' blocks'}</option>`).join(''))}</div>
+      <div class="slice-levels" id="sliceLevels" role="group" aria-label="Levels"></div>
+      <p class="note" id="sliceNote" aria-live="polite"></p></div>
     ${slider('sun', 'Sun', 8, 100, 1, '<span id="sunOut">100%</span>', 100)}
     ${slider('radius', 'Render distance', 3, 18, 1, '<span id="radiusOut"></span> chunks', 10)}
     <div data-tip="Distant terrain as coarse blocks straight from the world generator, out to this many chunks. Off: only the exact chunks">${select('farView', 'Far view')}</div>
@@ -468,12 +474,13 @@ function applyXray(mode) {
     a.setXray(mode || null, xrayList.join(','));
     if (mode) xrayLast = mode;
     syncXray();
-    if (mode && a.mode === '2d') say(`X-ray on (${XRAY_LABEL[mode]}): it shows in the 3D view (2 or F)`);
+    if (mode && a.mode === '2d') say(`X-ray on (${XRAY_LABEL[mode]}): the map cut at ${sliceLabel(a.xraySlice ?? [0, 0])}, seen from above`);
     else say(mode ? `X-ray on: ${XRAY_LABEL[mode]}` : 'X-ray off');
 }
 function syncXray() {
-    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayNote']) $(id).hidden = true; return; }
+    if (!XRAY_OK) { for (const id of ['xrayRow', 'xrayNote', 'sliceRow']) $(id).hidden = true; return; }
     const x = app()?.xray;
+    $('sliceRow').hidden = !x; if (x) syncSlice();
     if (x || document.activeElement !== $('xray')) $('xray').value = x?.mode ?? ($('xray').value === 'custom' && !xrayList.length ? 'custom' : '');
     if (x) xrayLast = x.mode;
     $('xrayRow').hidden = $('xray').value !== 'custom';
@@ -560,6 +567,49 @@ function mountXrayPicker() {
     mountXrayPicker(); addEventListener('site-ui', mountXrayPicker);
     $('xray').addEventListener('change', () => { $('xrayRow').hidden = $('xray').value !== 'custom'; applyXray($('xray').value); });
     $('xrayForm').addEventListener('submit', e => { e.preventDefault(); applyXray('custom'); $('xrayBlocks').blur(); });
+}
+// ---- x-ray on the 2D map (#134, xray-map.js): the height the map is cut at, and how far down it looks from there. The slider
+// moves the top of the slice; the link keeps both (&xrayy=y0..y1).
+const DEPTHS = [1, 4, 8, 16, 32, 64];
+function syncSlice() {
+    const a = app(); if (!a?.xraySlice) return;
+    const dim = a.dimension ?? 'overworld', [lo, hi] = SLICE_RANGE[dim] ?? SLICE_RANGE.overworld, [y0, y1] = a.xraySlice, y = $('sliceY'), d = $('sliceDepth');
+    y.min = String(lo); y.max = String(hi);
+    if (document.activeElement !== y) y.value = String(y1);
+    $('sliceOut').textContent = sliceLabel([y0, y1]);
+    const depth = y1 - y0 + 1;
+    if (![...d.options].some(o => Number(o.value) === depth)) d.add(new Option(`${depth} blocks`, String(depth)));
+    d.value = String(depth);
+    const levels = SLICE_LEVELS[dim] ?? [], box = $('sliceLevels');
+    if (box.dataset.dim !== dim) {
+        box.dataset.dim = dim;
+        box.innerHTML = levels.map(([l, a0, a1]) => `<button class="btn" type="button" data-y0="${a0}" data-y1="${a1}" data-tip="${esc(sliceLabel([a0, a1]))}">${esc(l)}</button>`).join('');
+        box.hidden = !levels.length;
+    }
+    for (const b of box.children) b.setAttribute('aria-pressed', String(Number(b.dataset.y0) === y0 && Number(b.dataset.y1) === y1));
+}
+function setSlice(y0, y1) { const a = app(); if (!a?.setXraySlice) return; a.setXraySlice(y0, y1); syncSlice(); }
+{
+    const y = $('sliceY'), d = $('sliceDepth');
+    const wanted = () => { const top = Number(y.value), depth = Number(d.value) || 1; return [top - depth + 1, top]; };
+    y.addEventListener('input', () => { $('sliceOut').textContent = sliceLabel(wanted()); });
+    y.addEventListener('change', () => setSlice(...wanted()));
+    d.addEventListener('change', () => setSlice(...wanted()));
+    $('sliceLevels').addEventListener('click', e => { const b = e.target.closest('button[data-y0]'); if (b) setSlice(Number(b.dataset.y0), Number(b.dataset.y1)); });
+    addEventListener('app-dimension', () => syncSlice());
+    // (before main.js starts: the link's slice, so the controls don't jump)
+    const [y0, y1] = parseSlice(new URLSearchParams(location.hash.slice(1)).get('xrayy'));
+    y.value = String(y1); $('sliceOut').textContent = sliceLabel([y0, y1]);
+}
+/** The line under the slice: what the map shows, or why it doesn't yet. */
+function sliceText(a) {
+    const p = a.sliceProgress; if (!p) return '';
+    if (p.needData) return 'The map slice needs the game data (Game data, below).';
+    if (!p.on) return 'Open the 2D map (1) to see this slice from above.';
+    if (p.zoomIn) return 'Zoom in to see the slice.';
+    if (p.left > 0) return `Cutting ${(p.want - p.left).toLocaleString('en-GB')} of ${p.want.toLocaleString('en-GB')} chunks…`;
+    const what = a.xray?.mode === 'caves' ? 'Caves bright (their floors), rock dim.' : 'Ores and other blocks bright, rock dim, caves black.';
+    return `${what}${p.cut ? ' Only the middle of the view: zoom in for all of it.' : ''}`;
 }
 // "x, z" (or "x y z") in the dimension shown; "o: x, z" or "n: x, z" an overworld or nether position, converted (× or ÷ 8)
 {
@@ -712,6 +762,7 @@ function tick(now) {
         if ((a.xray?.key ?? '') !== xraySeen) { xraySeen = a.xray?.key ?? ''; syncXray(); }   // (also when set from elsewhere: __app.setXray)
         if (xp) { const busy = xp.left > 0 && xp.total > 0, txt = busy ? `Rebuilding ${xp.total - Math.min(xp.left, xp.total)} of ${xp.total} chunks…` : '';
             if (xn.textContent !== txt) { xn.textContent = txt; xn.hidden = !txt; } }
+        if (a.xray && !$('sliceRow').hidden) { const t = sliceText(a), sn = $('sliceNote'); if (sn.textContent !== t) sn.textContent = t; }
         const p = a.fly ?? {x: a.cam.x, y: a.ground, z: a.cam.z}, mode = a.mode;
         if (mode !== lastMode) {
             lastMode = mode;
