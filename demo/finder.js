@@ -57,10 +57,40 @@ const NETHER = [
 const END = [S('end_cities', 'End City', 'purpur', '#c39bd3', false, [['end_city', '']], {type: 'random_spread', spacing: 20})];
 const SETS_BY = {overworld: OVERWORLD, nether: NETHER, end: END};
 let SETS = OVERWORLD, setById, structById, setsDim = null;
+// ---- data packs (#29): the structure sets the game data really has (main.js app.structureSets): a pack's change to one of
+// the game's sets (its spacing, structures it adds) and, in the overworld, a pack's own sets as rows of their own. With the
+// game's own data nothing differs, and the rows above are used as they are.
+const words = s => s.split('_').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+const nameOf = id => words(id.slice(id.indexOf(':') + 1).split('/').at(-1));
+const PACK_COLOURS = ['#ff7eb6', '#7ee0ff', '#c6ff7e', '#ffb37e', '#b57eff', '#7effc4'];
+function withData(list, dim) {
+    const data = app()?.structureSets?.();
+    if (!data?.size) return list;
+    const spread = p => String(p?.type).replace(/^minecraft:/, '') === 'random_spread';
+    const out = list.map(s => {
+        const d = data.get(s.id); if (!d) return s;
+        const known = new Set(s.structures.map(t => t.id)), extra = s.only ? [] : d.structures.filter(id => !known.has(id));
+        const spacing = s.type === 'random_spread' && spread(d.placement) && d.placement.spacing !== s.spacing ? d.placement.spacing : s.spacing;
+        if (!extra.length && spacing === s.spacing) return s;
+        return {...s, spacing, structures: [...s.structures, ...extra.map(id => ({id, label: nameOf(id)}))]};
+    });
+    if (dim === 'overworld') {
+        let k = 0;
+        for (const [id, d] of data) {
+            if (id.startsWith('minecraft:') || !spread(d.placement) || !d.structures.length) continue;
+            const one = d.structures.length === 1, p = d.placement;
+            out.push({id, key: id, label: one ? nameOf(d.structures[0]) : nameOf(id), icon: 'compass', color: PACK_COLOURS[k++ % PACK_COLOURS.length], under: false, pack: true,
+                structures: d.structures.map(t => ({id: t, label: one ? '' : nameOf(t)})), type: 'random_spread', spacing: p.spacing,
+                ...(typeof p.frequency === 'number' && p.frequency < 1 ? {frequency: p.frequency} : {})});
+        }
+    }
+    return out;
+}
 /** The current dimension's sets (main.js app.dimension; it can change in place). */
 function useDim(dim = app()?.dimension ?? 'overworld') {
-    if (dim === setsDim) return;
-    setsDim = dim; SETS = SETS_BY[dim] ?? OVERWORLD;
+    const key = dim + '|' + (app()?.setsGen ?? 0);
+    if (key === setsDim) return;
+    setsDim = key; SETS = withData(SETS_BY[dim] ?? OVERWORLD, dim);
     setById = new Map(SETS.map(s => [s.id, s]));
     structById = new Map(SETS.flatMap(s => s.structures.map(t => [t.id, {set: s, ...t}])));
     if (selected && !SETS.includes(selected)) { selected = null; results = []; }

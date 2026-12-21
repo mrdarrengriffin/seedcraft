@@ -12,6 +12,7 @@
 import { STATES } from '../surface.js';
 import { INFO } from './block-info.js';
 import { defaultState } from '../block-defaults.js';
+import { resPath } from '../ids.js';
 import { CODE_TAGS as LEGACY_CODE_TAGS } from '../legacy/code-tags.js';
 
 export const DIRS = [[0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]];   // Direction.values()
@@ -117,7 +118,7 @@ export function createBlocks(loader) {
     if (s) return s;
     s = new Set(); tagSets.set(t, s);
     let j;
-    try { j = loader.json(`minecraft/tags/block/${t.slice(10)}.json`); } catch { j = { values: [] }; }
+    try { j = loader.json(resPath(t, 'tags/block')); } catch { j = { values: [] }; }
     for (let v of j.values) {
       const req = typeof v === 'object' ? v.required !== false : true; v = typeof v === 'object' ? v.id : v;
       if (v.startsWith('#')) for (const x of tagSet(v)) s.add(x); else s.add(v);
@@ -155,7 +156,8 @@ export function createBlocks(loader) {
   return B;
 }
 
-// Parse a BlockState JSON ({Name, Properties}, or {id, properties} as 26.3 writes it) or "name[k=v]" string into a STATES id (properties merged over the default state).
+// Parse a BlockState JSON ({Name, Properties}, or {id, properties} as 26.3 writes it) or "name[k=v]" string into a STATES id
+// (properties merged over the default state).
 export function stateFromJson(s) {
   if (typeof s === 'string') return STATES.id(s.includes(':') || s.includes('[') ? s : 'minecraft:' + s);
   const n = s.Name ?? s.id, P = s.Properties ?? s.properties;

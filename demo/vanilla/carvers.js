@@ -20,34 +20,14 @@
 import { Legacy } from './random.js';
 import { msin, mcos } from './version.js';
 import { STATES, setBlock, getBlock, AIR_ID, WATER_ID, LAVA_ID } from './surface.js';
+import { resPath } from './ids.js';
+import { floatProvider, intProvider } from './features/providers.js';
+import { gaussian } from './features/rand.js';
 
 const fr = Math.fround;
 const PI_F = fr(Math.PI), TWO_PI_F = fr(Math.PI * 2), HALF_PI_F = fr(Math.PI / 2);
 
-// ---- value providers
-function floatProvider(j) {
-  if (typeof j === 'number') { const c = fr(j); return () => c; }
-  switch (j.type.replace('minecraft:', '')) {
-    case 'constant': { const c = fr(j.value); return () => c; }
-    case 'uniform': { const a = fr(j.min_inclusive), b = fr(j.max_exclusive), d = fr(b - a); return r => fr(fr(r.nextFloat() * d) + a); }
-    case 'trapezoid': {
-      const min = fr(j.min), max = fr(j.max), plateau = fr(j.plateau), range = fr(max - min);
-      const ps = fr(fr(range - plateau) / 2), pe = fr(range - ps);
-      return r => { const a = fr(r.nextFloat() * pe), b = fr(r.nextFloat() * ps); return fr(fr(min + a) + b); };
-    }
-    default: throw new Error('float provider ' + j.type);
-  }
-}
-function intProvider(j) {
-  if (typeof j === 'number') return () => j;
-  switch (j.type.replace('minecraft:', '')) {
-    case 'constant': return () => j.value;
-    case 'uniform': return r => r.nextIntBound(j.max_inclusive - j.min_inclusive + 1) + j.min_inclusive;
-    case 'biased_to_bottom': return r => j.min_inclusive + r.nextIntBound(r.nextIntBound(j.max_inclusive - j.min_inclusive + 1) + 1);
-    case 'very_biased_to_bottom': return r => j.min_inclusive + r.nextIntBound(r.nextIntBound(r.nextIntBound(j.max_inclusive - j.min_inclusive + 1) + 1) + 1);
-    default: throw new Error('int provider ' + j.type);
-  }
-}
+// value providers: the features' (every type the game has, e.g. clamped_normal, which data packs' carvers use)
 
 export function createCarvers(gen, biomeSource, surface, loader) {
   // WorldGenerationContext: min gen y = max(chunk min y, generator min y), gen depth = min(chunk height, generator depth)
@@ -64,7 +44,7 @@ export function createCarvers(gen, biomeSource, surface, loader) {
   function carverDef(id) {
     let c = carverDefs.get(id);
     if (c) return c;
-    const j = loader.json(`minecraft/worldgen/carver/${id.replace(/^minecraft:/, '')}.json`), t = j.type.replace('minecraft:', '');
+    const j = loader.json(resPath(id, 'worldgen/carver')), t = j.type.replace('minecraft:', '');
     if (t === 'cave') c = { t, prob: fr(j.probability), y: heightProvider(j.y), count: intProvider(j.count), thickness: floatProvider(j.thickness),
       weird: !!j.weird_thickness_bias, room: floatProvider(j.room_vertical_radius_multiplier), hMul: floatProvider(j.horizontal_radius_multiplier),
       vMul: floatProvider(j.vertical_radius_multiplier), startV: floatProvider(j.start_vertical_radius_multiplier ?? 1.0), floor: floatProvider(j.floor_level) };
@@ -78,7 +58,7 @@ export function createCarvers(gen, biomeSource, surface, loader) {
     return c;
   }
   const biomeCarvers = biomeSource.names.map(n => {
-    const b = loader.json(`minecraft/worldgen/biome/${n.slice(10)}.json`);
+    const b = loader.json(resPath(n, 'worldgen/biome'));
     return [].concat(b.carvers ?? []).map(carverDef);
   });
   // carver biome per source chunk (point path at quart y 0), memoised
@@ -91,10 +71,15 @@ export function createCarvers(gen, biomeSource, surface, loader) {
   }
   // setLargeFeatureSeed scale pairs depend only on seed + index
   const scales = [];
-  function largeFeatureRandom(index, sx, sz) {
+  // G: the carving pass's gaussian state. The pass has one WorldgenRandom, whose setSeed re-seeds only the random it wraps, so
+  // its spare gaussian (MarsagliaPolarGaussian) survives setLargeFeatureSeed: a carver's spare goes to the pass's next one
+  // (clamped_normal providers; vanilla's carvers draw none)
+  function largeFeatureRandom(index, sx, sz, G) {
     let s = scales[index];
     if (!s) { const r = Legacy.fromSeed(seed + BigInt(index)); s = scales[index] = [r.nextLong(), r.nextLong(), BigInt.asIntN(64, seed + BigInt(index))]; }
-    return Legacy.fromSeed(BigInt.asIntN(64, (BigInt(sx) * s[0]) ^ (BigInt(sz) * s[1]) ^ s[2]));
+    const r = Legacy.fromSeed(BigInt.asIntN(64, (BigInt(sx) * s[0]) ^ (BigInt(sz) * s[1]) ^ s[2]));
+    G.nextDouble = () => r.nextDouble(); r.nextGaussian = () => gaussian(G);
+    return r;
   }
 
   const maskMinY = minY + 1, maskMaxY = minY + genDepth - 1 - 7, maskH = maskMaxY - maskMinY + 1;
@@ -222,10 +207,11 @@ export function createCarvers(gen, biomeSource, surface, loader) {
       }
     }
 
+    const G = { haveG: false, nextG: 0, nextDouble: null };
     for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++) {
       const sx = cx + dx, sz = cz + dz, list = sourceCarvers(sx, sz);
       for (let i = 0; i < list.length; i++) {
-        const c = list[i], r = largeFeatureRandom(i, sx, sz);
+        const c = list[i], r = largeFeatureRandom(i, sx, sz, G);
         if (!(r.nextFloat() <= c.prob)) continue;
         if (c.t === 'cave') carveCave(c, r, sx, sz); else carveCanyon(c, r, sx, sz);
       }

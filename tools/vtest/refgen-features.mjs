@@ -39,7 +39,9 @@ if (strip.includes('carvers') || strip.includes('features')) {
     fs.writeFileSync(path.join(biomeDst, f), JSON.stringify(b));
   }
 }
-if (process.env.EXTRA_PACK) fs.cpSync(process.env.EXTRA_PACK, path.join(dir, 'world/datapacks/extra'), { recursive: true });   // experiments (see loader.mjs DATA_OVERLAY)
+// EXTRA_PACK=<dir>[;<dir>…]: data packs, in load order (named extra-1, extra-2… so the server adds them in that order; see
+// loader.mjs DATA_OVERLAY, which takes the same list)
+(process.env.EXTRA_PACK ?? '').split(';').filter(Boolean).forEach((p, i) => fs.cpSync(p, path.join(dir, `world/datapacks/extra-${i + 1}`), { recursive: true }));
 // 26.x saves the overworld in world/dimensions/minecraft/overworld; older versions in world/region
 const region26 = path.join(dir, 'world/dimensions/minecraft/overworld/region'), regionOld = path.join(dir, 'world/region');
 const regionNow = () => (!fs.existsSync(region26) && fs.existsSync(regionOld) ? regionOld : region26);

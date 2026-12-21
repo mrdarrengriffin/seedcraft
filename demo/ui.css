@@ -178,6 +178,19 @@ a.btn { text-decoration: none; }
 #dataChip { flex: 1; min-width: 0; justify-content: flex-start; padding: 0 var(--s2); overflow: hidden; }
 #dataChip .label { color: var(--text); }
 #dataChip.warn #dataChipTxt { color: var(--warn); }
+/* the data packs in use (#29): a line under the Game data chip, so a packed world never passes for the game's own */
+#packStrip { margin: var(--s1) var(--s3) 0; justify-content: flex-start; gap: var(--s2); padding: 0 var(--s2); min-width: 0;
+  border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#packStrip[hidden] { display: none; }
+#sheetPacks { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-hover); font-weight: normal; }
+#packStrip .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+#packStrip .pack-dot { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--accent); }
+/* Game data → Data packs: each pack in use as a card, its name and what it changes over its buttons */
+#packList { gap: var(--s2); }
+#packList .pack-card { flex-direction: column; align-items: stretch; gap: var(--s1); padding: var(--s2); border: 1px solid var(--border); border-radius: var(--r, 6px); }
+#packList .pc-text { display: flex; flex-direction: column; min-width: 0; }
+#packList .pc-text .who { font-weight: 600; color: var(--text-strong, var(--text)); }
+#packList .pc-btns { display: flex; gap: var(--s1); justify-content: flex-end; }
 
 /* ---- side panel: 280 px, 16 px padding, sections divided by 1 px lines ---- */
 #panel { position: fixed; top: calc(var(--bar-h) + var(--edge)); left: var(--edge); bottom: var(--edge); width: var(--panel-w); z-index: 11;
