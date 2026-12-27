@@ -624,14 +624,19 @@ precision highp float; precision highp int; precision highp sampler2D; precision
 uniform highp usampler2D uFaces;
 uniform mat4 uVP; uniform vec3 uOrigin; uniform vec2 uTarget; uniform vec2 uFog; uniform float uTick, uLamp, uSkyMin;
 uniform sampler2D uQuads, uTexInfo, uTints; uniform int uPal[16];   // the chunk's biome palette: tint-table columns
+uniform int uCutY;   // the nether's slice view: the top block layer kept, from the chunk's floor (huge otherwise)
 uniform int uSolidOnly;   // 1: only the faces of full opaque cubes (the fly camera's caps); the others collapse
 const float AO[4] = float[4](0.5, 0.68, 0.84, 1.0);
 ${QUAD_GLSL}
-out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; out float vY; flat out int vHi;
+out vec3 vUV; out vec3 vTint; out vec3 vLamp; out vec2 vSL; out float vShade; out float vFog; flat out int vHi;
 void main() {
   int fi = gl_VertexID >> 2, c = gl_VertexID & 3;
   uvec3 face = texelFetch(uFaces, ivec2(fi & ${FACE_W - 1}, fi >> ${Math.log2(FACE_W)}), 0).xyz;
   uint a = face.x, b = face.y, l2 = face.z;
+  int by = int(((a >> 8u) & 255u) | ((b >> 15u) & 1u) << 8u);   // the block's height above the chunk's floor
+  // the nether's cut drops whole blocks, by their own height. (Clipping pixels at the cut's plane flickered: the top faces of the
+  // last layer kept and the undersides of the first one dropped lie exactly in it, so rounding decided each pixel, #153)
+  if (by > uCutY) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   int q = quadOf(b), biome = uPal[int((b >> 16u) & 15u)];
   ivec2 qb = ivec2((q & 255) * 5, q >> 8);
   vec4 k = texelFetch(uQuads, qb + ivec2(c, 0), 0), info = texelFetch(uQuads, qb + ivec2(4, 0), 0);
@@ -655,7 +660,7 @@ void main() {
       u = (4.0 + 8.0 * d.x) * 32.0; v = (4.0 + 8.0 * d.y) * 32.0;
     }
   }
-  vec3 pos = uOrigin + vec3(float(a & 15u), float(((a >> 8u) & 255u) | ((b >> 15u) & 1u) << 8u), float((a >> 4u) & 15u)) + cp;
+  vec3 pos = uOrigin + vec3(float(a & 15u), float(by), float((a >> 4u) & 15u)) + cp;
   int offType = (fl >> 1) & 3;
   if (offType > 0) pos += vec3((float((b >> 20u) & 15u) / 15.0 - 0.5) * 0.5, (float((b >> 24u) & 15u) / 15.0 - 1.0) * 0.2, (float((b >> 28u) & 15u) / 15.0 - 0.5) * 0.5);
   vec4 ti = texelFetch(uTexInfo, ivec2(int(info.x + 0.5), 0), 0);
@@ -672,13 +677,12 @@ void main() {
   vLamp = vec3(min(uLamp * 1.3 / (1.0 + dl * dl), 1.0)) * vec3(1.0, 0.93, 0.82);
   vShade = info.z * (fluid ? 1.0 : AO[(a >> (16u + uint(c) * 2u)) & 3u]);
   vFog = smoothstep(uFog.x, uFog.y, length(pos.xz - uTarget));
-  vY = pos.y;
   gl_Position = uVP * vec4(pos, 1.0);
 }`;
 const FACE_FS = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DArray;
-uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uCutY, uHide, uGhost;
-in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; in float vY; flat in int vHi; out vec4 o;
+uniform sampler2DArray uTex, uHi; uniform vec3 uFogColor; uniform vec4 uTint; uniform int uPass, uBack, uSolidOnly; uniform float uDay, uLamp, uHide, uGhost;
+in vec3 vUV; in vec3 vTint; in vec3 vLamp; in vec2 vSL; in float vShade; in float vFog; flat in int vHi; out vec4 o;
 float curve(float l) {   // Minecraft's light curve, then its brightness setting at the default (gamma 0.5)
   float f = l / 15.0, b = f / (4.0 - 3.0 * f), g = 1.0 - b;
   return mix(b, 1.0 - g * g * g * g, 0.5);
@@ -686,7 +690,6 @@ float curve(float l) {   // Minecraft's light curve, then its brightness setting
 void main() {
   vec4 t = (vHi & 1) == 1 ? texture(uHi, vUV) : texture(uTex, vUV);
   if (uPass == 1 && uBack == 0 && !gl_FrontFacing && (vHi & 2) == 0) discard;   // translucent: a block face's back isn't drawn (as the game culls it)
-  if (vY > uCutY) discard;   // the nether's slice view: nothing above the cut (uCutY: camera-relative; far away otherwise)
   // caps: only a solid's back faces. A sheet (a flat element: plant crosses, fire, vines) has no inside: its back is the other
   // face of the same plane (that one drawn already) or nothing (one-sided), so a cap there fought it or darkened it (#73)
   if (uPass == 2 && (vHi & 4) != 0) discard;
@@ -2432,7 +2435,7 @@ function draw3D(c) {
     gl.uniformMatrix4fv(U.uVP, false, c.VP); gl.uniform2f(U.uTarget, ...tgt); gl.uniform2f(U.uFog, ...fog);
     gl.uniform3f(U.uFogColor, ...skyCol); gl.uniform1i(U.uTex, 0); gl.uniform1i(U.uQuads, 2); gl.uniform1i(U.uTexInfo, 3); gl.uniform1i(U.uTints, 4); gl.uniform1i(U.uHi, 5);
     gl.uniform1f(U.uTick, now / 50); gl.uniform1f(U.uDay, day); gl.uniform1f(U.uLamp, lamp); gl.uniform1i(U.uPass, 0); gl.uniform1i(U.uBack, holeTest ? 1 : 0);
-    gl.uniform1f(U.uCutY, sliced ? netherCut + 1 - c.pos[1] : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
+    gl.uniform1i(U.uCutY, sliced ? netherCut - MINY : 1e9); gl.uniform1f(U.uSkyMin, xray ? 15 : sliced ? 12 : 0);   // x-ray: full bright, nothing underground is black
     for (const [ch, ox, oz] of visible) {
         if (!ch.opaque || !ch.vis) continue;
         const runs = chunkRuns(ch, ox, oz, c.pos[1], caves);
