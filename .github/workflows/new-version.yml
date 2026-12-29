@@ -1,0 +1,104 @@
+# Every day: is there a Minecraft: Java Edition release the site doesn't list as exact yet (src/data/versions.ts)? If so,
+# make worlds with its official server and compare them with ours (tools/version-check.mjs). A match opens a pull request that
+# adds the version; a mismatch opens an issue with the results. Snapshots are left out. Nothing is merged by itself.
+# The game's files stay on the runner, which is thrown away: never upload or cache them (CLAUDE.md, hard rule 1).
+name: New game version
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'A release to check now, e.g. 26.4.1 (empty: any not listed yet)'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: new-version
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      versions: ${{ steps.list.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.version }}
+        run: |
+          if [ -n "$ASKED" ]; then
+            [[ "$ASKED" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "not a release: $ASKED"; exit 1; }
+            echo "versions=[\"$ASKED\"]" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          todo='[]'
+          for v in $(node tools/version-check.mjs --list | jq -r '.[]'); do
+            # already reported, and still open: wait for someone to deal with it
+            open=$(gh issue list --state open --limit 200 --json title --jq "[.[] | select(.title | startswith(\"Minecraft $v:\"))] | length")
+            pulls=$(gh pr list --state open --head "version-$v" --json number --jq length)
+            if [ "$open" = 0 ] && [ "$pulls" = 0 ]; then todo=$(jq -c --arg v "$v" '. + [$v]' <<< "$todo"); else echo "$v is already reported"; fi
+          done
+          echo "to check: $todo"; echo "versions=$todo" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: find
+    if: needs.find.outputs.versions != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ${{ fromJSON(needs.find.outputs.versions) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ matrix.version }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Compare with the official server
+        id: compare
+        run: |
+          code=0; JAVA=java node tools/version-check.mjs "$V" "$RUNNER_TEMP/mc" --apply --report="$RUNNER_TEMP/report.md" || code=$?
+          [ -f "$RUNNER_TEMP/report.md" ] && cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" -le 1 ]   # 2: the check itself couldn't run, so this run fails and tomorrow's tries again
+      - name: It matches - open a pull request
+        if: steps.compare.outputs.code == '0'
+        run: |
+          npm test
+          if git diff --quiet; then echo "$V is listed already"; exit 0; fi
+          git config user.name 'github-actions[bot]'; git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "version-$V"; git commit -qam "Versions: $V is generated exactly"; git push -f origin "version-$V"
+          { cat "$RUNNER_TEMP/report.md"; echo; echo "This adds $V to the tools' version lists. Text that says \"1.20 to …\" isn't changed. [The run]($RUN)"; } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "version-$V" --title "Versions: $V is generated exactly" --body-file "$RUNNER_TEMP/body.md" || {
+            # the repository setting that lets Actions open pull requests is off
+            echo "Open the pull request: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/version-$V?expand=1" >> "$RUNNER_TEMP/body.md"
+            gh issue create --title "Minecraft $V: matches, ready to add" --label accuracy --label "area: explorer" --body-file "$RUNNER_TEMP/body.md"; }
+      - name: It doesn't match - open an issue
+        if: steps.compare.outputs.code == '1'
+        run: |
+          { cat "$RUNNER_TEMP/report.md"; echo; echo "The generator needs work before $V can be listed as exact. To run it again: \`node tools/version-check.mjs $V\` (tools/vtest/NOTES.md). [The run]($RUN)"; } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "Minecraft $V: worlds don't match the official server yet" --label accuracy --label "area: explorer" --body-file "$RUNNER_TEMP/body.md"

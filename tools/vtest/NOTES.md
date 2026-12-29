@@ -721,6 +721,11 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
   unchanged. Against release worlds: stripped 99.99995%, carvers 99.99965%, stored biomes 100%, features spawn 99.81906% /
   98.307%, ice caves 99.92193% / 99.221% (`icecaves` world), features + structures 99.67499%, feature order 197/197, feature
   types agree (55). Its data packs need format 129 (pre-2: 128).
+- **26.4.1** (2026-12-29, this PC): its worldgen data is byte-identical to 26.4's, its 1,511 changed data files differ only in
+  DataVersion, and no worldgen class changed. Carvers 99.99965% and stored biomes 100%, as 26.4. Determinism set (3 runs, features +
+  structures): runs differ at 0.199%, fixed blocks 99.98406% (5,566 differ); 26.4 the same day: 0.160%, 99.96954% (10,644).
+  Features spawn, 3 runs each: 99.767–99.774%; 26.4 the same day 99.765–99.806% (so one run's figure moves by about 0.05).
+  Structure starts 11/11 (408 chunks). `node tools/version-check.mjs 26.4.1` makes these comparisons.
 - **A biome asked for above or below the world** (2026-12-17, #78; `biomes.js` `zoomed`): 26.4's chunk keeps a biome for each
   of its blocks, and `getBiome` first moves y into the world (−64..319), then reads that block's biome. Up to 26.3 the fuzzy
   zoom ran at the y asked for and only the quart it chose was moved into range, which can land on another column. Emerald ore
@@ -731,6 +736,16 @@ node bone-scan.mjs [seed] [x] [z] [r]            # full pipeline around a point,
   untouched (their path doesn't move y).
 - The probe (Probe/StructProbe) doesn't compile against 26.4 (RandomState.create, NoiseChunk, getBaseHeight changed); FeatProbe
   does (block flags/classes for the new blocks).
+
+### New releases — `tools/version-check.mjs`
+```
+node tools/version-check.mjs --list                                # releases from 26.3 on that src/data/versions.ts doesn't list
+node tools/version-check.mjs <version> [root] [--servers=4] [--apply]   # set up, make worlds with its server, compare, report
+```
+`.github/workflows/new-version.yml` runs it every day on GitHub's runner. A match opens a pull request that adds the version to
+`src/data/versions.ts`; a mismatch opens an issue with the table of results. Exit code 2 means the check itself couldn't run. Each
+check has a least share and a least number of things compared, so an empty comparison fails. A new minor version (26.5) also
+needs the "1.20 to 26.x" text and `demo/save-open.js` `exactVersion` updated by hand (`npm test` checks the second).
 
 ### Older versions (#77) — `demo/vanilla/legacy/`
 ```
