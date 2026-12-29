@@ -5,9 +5,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {EXACT_VERSIONS} from '../src/data/versions.ts';
-import {EXACT_LEGACY_VERSIONS} from '../demo/vanilla/version.js';
+import {EXACT_LEGACY_VERSIONS, isLegacyWorldgen} from '../demo/vanilla/version.js';
 
-const older = EXACT_VERSIONS.filter(v => v !== '26.3' && v !== '26.4');
+const older = EXACT_VERSIONS.filter(isLegacyWorldgen);   // before 26.3
 
 test('Open your world switches to every older exact release, and only those', () => {
     const src = fs.readFileSync(new URL('../demo/save-open.js', import.meta.url), 'utf8');
@@ -19,4 +19,11 @@ test('Open your world switches to every older exact release, and only those', ()
 
 test('every version the generator knows by its data is one the tools offer', () => {
     for (const v of Object.values(EXACT_LEGACY_VERSIONS)) assert.ok(older.includes(v), `${v} isn't in src/data/versions.ts`);
+});
+
+test('every newer exact release is one "Open your world" takes as exact', () => {
+    const src = fs.readFileSync(new URL('../demo/save-open.js', import.meta.url), 'utf8');
+    const m = /const exactVersion = v => \/(.+?)\/\.test/.exec(src);
+    assert.ok(m, 'no exactVersion pattern in demo/save-open.js');
+    for (const v of EXACT_VERSIONS.filter(v => !isLegacyWorldgen(v))) assert.match(v, new RegExp(m[1]));
 });
